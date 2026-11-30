@@ -46,7 +46,9 @@ struct SeededTarget {
 /// Create one rule per target in `region`, each rule carrying exactly one target, and
 /// return the targets in the order they were first registered.
 ///
-/// `label` keeps the rule names and the addresses of one call distinct from another's.
+/// `label` keeps the rule names and the addresses of one call distinct from another's,
+/// and the region is part of every rule NAME too, because a name is taken for the whole
+/// account rather than per region.
 async fn seed_targets(
     emulator: &Emulator,
     region: &str,
@@ -62,7 +64,7 @@ async fn seed_targets(
                 region,
                 "/createNotificationRule",
                 &json!({
-                    "Name": format!("{label}-{index}"),
+                    "Name": format!("{label}-{region}-{index}"),
                     "Resource": format!("arn:aws:codecommit:{region}:123456789012:Repo{index}"),
                     "DetailType": "BASIC",
                     "EventTypeIds": ["codecommit-repository-pull-request-created"],

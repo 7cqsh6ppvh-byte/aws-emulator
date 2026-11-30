@@ -225,7 +225,7 @@ async fn the_taken_name_refusal_is_a_constant_that_echoes_neither_the_name_nor_t
     }
 }
 
-/// RULE: a rename onto a name another rule in the region holds is refused with the SAME
+/// RULE: a rename onto a name another rule of the account holds is refused with the SAME
 /// text the create path states for the class, and echoes neither the submitted name nor
 /// the other rule.
 ///
@@ -402,7 +402,13 @@ async fn a_present_rule_is_served_and_only_another_regions_endpoint_reports_it_a
         ("created in ap-south-1", "ap-south-1", "us-west-2"),
     ] {
         let (status, created) = emulator
-            .post_in(region, "/createNotificationRule", &create_body("present"))
+            .post_in(
+                region,
+                "/createNotificationRule",
+                // The name carries the region: a rule name is taken for the whole
+                // account, so the next row cannot re-use this one's.
+                &create_body(&format!("present-{region}")),
+            )
             .await;
         assert_eq!(
             status, 200,

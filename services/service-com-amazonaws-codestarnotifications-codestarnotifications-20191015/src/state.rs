@@ -3,8 +3,8 @@
 //! Engine state for the com-amazonaws-codestarnotifications-codestarnotifications-20191015 service.
 //!
 //! This is the notification-rule store every handler in `src/ops/` reads and writes:
-//! the rules themselves, the per-region name index that makes rule names unique within
-//! a region of the account, the account-wide target registry, the idempotency-token
+//! the rules themselves, the account-wide name index that makes rule names unique within
+//! the account, the account-wide target registry, the idempotency-token
 //! ledger, and the small set of helpers (ARNs, ids, page tokens, request fingerprints)
 //! the handlers share so no two operations keep their own copy of a resource.
 
@@ -16,11 +16,12 @@ use std::time::SystemTime;
 pub struct ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
     /// The primary store, keyed by the rule's ARN.
     pub rules: HashMap<String, NotificationRule>,
-    /// `Name` -> rule ARN, keyed per REGION: a notification rule is a regional
-    /// resource, so the name it must be unique against is the one taken in the region
-    /// the request was signed for. The index behind `ResourceAlreadyExistsException`;
-    /// build its key with [`rule_name_key`].
-    pub rule_names: HashMap<String, String>,
+    /// `Name` -> rule ARN, keyed by the NAME alone: a notification rule name identifies
+    /// the rule within the ACCOUNT, so a name one region's rule holds is taken for every
+    /// regional endpoint of that account. The index behind
+    /// `ResourceAlreadyExistsException`; reach it through [`Self::rule_arn_named`],
+    /// [`Self::claim_rule_name`] and [`Self::release_rule_name`].
+    rule_names: HashMap<String, String>,
     /// `(region, operation, ClientRequestToken)` -> the request it first served, so a
     /// replay of the same token on the same operation in the same region with the same
     /// parameters answers with the original resource. Reach it through
@@ -320,14 +321,30 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         self.rules.len()
     }
 
+    /// The ARN of the rule that holds `name`, if the account holds one. The name index is
+    /// account-wide, so this answers the same whichever region the asking request was
+    /// signed for.
+    pub fn rule_arn_named(&self, name: &str) -> Option<&str> {
+        self.rule_names.get(name).map(String::as_str)
+    }
+
+    /// Record that the rule at `arn` now holds `name` in the account.
+    pub fn claim_rule_name(&mut self, name: &str, arn: &str) {
+        self.rule_names.insert(name.to_string(), arn.to_string());
+    }
+
+    /// Give `name` back to the account, so the next request may take it.
+    pub fn release_rule_name(&mut self, name: &str) {
+        self.rule_names.remove(name);
+    }
+
     /// Remove the rule `arn` names from this region, with everything that only existed
     /// for it: its name index entry, its target subscriptions and the idempotency
     /// records that served it. `None` when this region does not hold it.
     pub fn remove_rule(&mut self, region: &str, arn: &str) -> Option<NotificationRule> {
         self.rule_in_region(region, arn)?;
         let removed = self.rules.remove(arn)?;
-        self.rule_names
-            .remove(&rule_name_key(&removed.region, &removed.name));
+        self.release_rule_name(&removed.name);
         for target in &removed.targets {
             let address = target.target_address.clone();
             self.unregister_target(&removed.arn, &address);
@@ -460,15 +477,6 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         ordered.sort_by_key(|target| target.sequence);
         ordered
     }
-}
-
-/// The key [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::rule_names`]
-/// is indexed by: a rule name is unique within one region of the account, so the same
-/// name may be taken once per region.
-pub fn rule_name_key(region: &str, name: &str) -> String {
-    // `\u{1f}` (unit separator) matches neither a region nor `NotificationRuleName`'s
-    // `^[A-Za-z0-9\-_ ]+$`, so two different pairs cannot collide on one key.
-    format!("{region}\u{1f}{name}")
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -847,8 +855,8 @@ pub fn now_timestamp() -> ::aws_smithy_types::DateTime {
 /// either of them the other's resource, and a token first used at one regional endpoint
 /// has no memory at another.
 ///
-/// The region belongs in the key for the reason every other index of this store carries
-/// one (see [`rule_name_key`] and
+/// The region belongs in the key for the reason the rule store itself is read per region
+/// (see
 /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::rule_in_region`]):
 /// a notification rule is held by the region whose endpoint minted it, so a ledger
 /// shared across regions would answer a replay with a resource the endpoint that served

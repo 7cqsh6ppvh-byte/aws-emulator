@@ -281,7 +281,13 @@ async fn a_rule_arn_from_another_region_is_absent_rather_than_denied() {
         ("created in ap-south-1", "ap-south-1", "us-west-2"),
     ] {
         let (status, created) = emulator
-            .post_in(home, "/createNotificationRule", &create_body("cross-region"))
+            .post_in(
+                home,
+                "/createNotificationRule",
+                // The name carries the region: a rule name is taken for the whole
+                // account, so the next row cannot re-use this one's.
+                &create_body(&format!("cross-region-{home}")),
+            )
             .await;
         assert_eq!(
             status, 200,

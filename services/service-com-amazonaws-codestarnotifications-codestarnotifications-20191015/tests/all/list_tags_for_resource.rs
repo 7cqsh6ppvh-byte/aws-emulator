@@ -451,7 +451,12 @@ async fn a_rule_is_listed_and_untagged_through_its_own_region() {
             .post_in(
                 home,
                 "/createNotificationRule",
-                &create_body("regional-tags", &[("team", "dev"), ("env", "prod")]),
+                // The name carries the region: a rule name is taken for the whole
+                // account, so the next row cannot re-use this one's.
+                &create_body(
+                    &format!("regional-tags-{home}"),
+                    &[("team", "dev"), ("env", "prod")],
+                ),
             )
             .await;
         assert_eq!(

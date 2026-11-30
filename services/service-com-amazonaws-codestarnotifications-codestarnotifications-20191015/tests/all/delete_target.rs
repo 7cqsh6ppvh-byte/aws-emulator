@@ -350,7 +350,9 @@ async fn seed_one_rule_per_region(
             emulator,
             case,
             region,
-            "cross-region-holder",
+            // The name carries the region: a rule name is taken for the whole account, so
+            // one name cannot be re-used by the next region's rule.
+            &format!("cross-region-holder-{region}"),
             &[(TARGET_TYPES[0], shared.to_string())],
         )
         .await;

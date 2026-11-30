@@ -823,7 +823,12 @@ async fn an_idempotency_token_is_scoped_to_the_region_it_was_first_used_in() {
 
     for (index, case) in TOKEN_REGION_CASES.iter().enumerate() {
         let label = case.label;
-        let name = format!("region-scope-{index}");
+        // A rule name is taken for the whole ACCOUNT, so each endpoint's rule carries a
+        // name of its own: what this row varies is the region the TOKEN was first used
+        // in, not the name.
+        let name_in = |region: &str| format!("region-scope-{index}-{region}");
+        let name = name_in(case.first);
+        let replay_name = name_in(case.replayed);
         let token = format!("region-scope-token-{index}");
 
         let first_body = regional_create_body(&name, case.first, &token);
@@ -838,7 +843,7 @@ async fn an_idempotency_token_is_scoped_to_the_region_it_was_first_used_in() {
         let first_arn = string(&created, "Arn");
         assert_arn(label, &first_arn, case.first);
 
-        let replay_body = regional_create_body(&name, case.replay_resource, &token);
+        let replay_body = regional_create_body(&replay_name, case.replay_resource, &token);
         let (status, replayed) = emulator
             .post_in(case.replayed, "/createNotificationRule", &replay_body)
             .await;
@@ -896,8 +901,8 @@ async fn an_idempotency_token_is_scoped_to_the_region_it_was_first_used_in() {
                 );
                 assert_eq!(
                     string(&described, "Name"),
-                    name,
-                    "case {label:?}: expected Name {name:?}, got {described}"
+                    replay_name,
+                    "case {label:?}: expected Name {replay_name:?}, got {described}"
                 );
 
                 // the other region's rule is not,
@@ -1001,16 +1006,19 @@ async fn a_subscribe_token_is_scoped_to_the_region_it_was_first_used_in() {
 
     for (index, (first, other)) in SUBSCRIBE_REGION_PAIRS.iter().enumerate() {
         let case = format!("{first} then {other}");
-        let name = format!("subscribe-region-{index}");
+        // A rule name is taken for the whole ACCOUNT, so each region's rule carries a name
+        // of its own; what this row varies is where the TOKEN was first used.
+        let name_first = format!("subscribe-region-{index}-{first}");
+        let name_other = format!("subscribe-region-{index}-{other}");
         let token = format!("subscribe-region-token-{index}");
         let address = format!("arn:aws:sns:{first}:123456789012:subscribe-region-{index}");
 
-        // One rule per region, each holding the name its own region's index has free.
+        // One rule per region, each holding a name of its own.
         let (status, in_first) = emulator
             .post_in(
                 first,
                 "/createNotificationRule",
-                &untargeted_create_body(&name, first),
+                &untargeted_create_body(&name_first, first),
             )
             .await;
         assert_eq!(
@@ -1022,7 +1030,7 @@ async fn a_subscribe_token_is_scoped_to_the_region_it_was_first_used_in() {
             .post_in(
                 other,
                 "/createNotificationRule",
-                &untargeted_create_body(&name, other),
+                &untargeted_create_body(&name_other, other),
             )
             .await;
         assert_eq!(
@@ -1519,35 +1527,42 @@ async fn filters_or_within_a_name_and_and_across_names() {
     }
 }
 
-/// A notification rule is a REGIONAL resource: the same name is free in another region,
-/// a listing names only the region it was asked in, and an ARN from another region is
-/// not found through this region's endpoint.
+/// A notification rule is a REGIONAL resource: a listing names only the region it was
+/// asked in, and an ARN from another region is not found through this region's endpoint.
+/// Its NAME is not regional, though — the name index is the account's, which the suites
+/// at the end of this file cover — so each region's rule here carries a name of its own.
 #[tokio::test]
 async fn rules_are_scoped_to_the_region_they_were_created_in() {
     let emulator = Emulator::new();
-    let request = json!({
-        "Name": "shared-name",
-        "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
-        "DetailType": "BASIC",
-        "EventTypeIds": ["codecommit-repository-pull-request-created"],
-        "Targets": [],
-    });
+    let request_for = |region: &str| {
+        json!({
+            "Name": format!("scoped-{region}"),
+            "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+            "DetailType": "BASIC",
+            "EventTypeIds": ["codecommit-repository-pull-request-created"],
+            "Targets": [],
+        })
+    };
 
     let mut arns: BTreeMap<&str, String> = BTreeMap::new();
     for region in ["us-east-1", "eu-west-1", "ap-southeast-2"] {
         let (status, created) = emulator
-            .post_in(region, "/createNotificationRule", &request)
+            .post_in(region, "/createNotificationRule", &request_for(region))
             .await;
         assert_eq!(
             status, 200,
-            "case {region:?}: the same name is free in each region, got {status} with {created}"
+            "case {region:?}: a rule of its own name is created in each region, got {status} with {created}"
         );
         arns.insert(region, string(&created, "Arn"));
     }
 
-    // The name IS taken within one region.
+    // The name IS taken once a rule holds it.
     let (status, parsed) = emulator
-        .post_in("eu-west-1", "/createNotificationRule", &request)
+        .post_in(
+            "eu-west-1",
+            "/createNotificationRule",
+            &request_for("eu-west-1"),
+        )
         .await;
     assert_eq!(
         status, 409,
@@ -2240,7 +2255,7 @@ async fn the_rule_store_is_bounded_across_every_region() {
                     &region,
                     "/createNotificationRule",
                     &json!({
-                        "Name": format!("spread-{index}"),
+                        "Name": format!("spread-{region}-{index}"),
                         "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
                         "DetailType": "BASIC",
                         "EventTypeIds": ["codecommit-repository-pull-request-created"],
@@ -2626,5 +2641,393 @@ async fn an_unmodelled_enum_value_is_refused() {
             status, 400,
             "case {member:?}={value:?}: expected 400, got {status} with {parsed}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// WHERE A RULE NAME IS UNIQUE
+//
+// A notification rule name identifies the rule within the ACCOUNT — not within one of its
+// regions — so a name any rule of the account holds is taken at every regional endpoint of
+// that account, and is free again, everywhere, as soon as its holder is deleted or renamed
+// away. (`smithy_query(query="doc",shape="CreateNotificationRuleRequest",member="Name")`:
+// "Notification rule names must be unique in your Amazon Web Services account", which
+// `ResourceAlreadyExistsException`'s own doc repeats.) The suites below assert that over a
+// TABLE whose rows differ along what the rule generalises over: the region the holder was
+// created in, the region the second request is signed for, the FORM of the name, and
+// whether the second request creates or renames. The regional SCOPE of the resource
+// ITSELF — which endpoint serves and lists a rule — is `rules_are_scoped_to_the_region_they_were_created_in`
+// above.
+// ---------------------------------------------------------------------------------------
+
+/// The regions these suites drive. Any region is as good as any other here: what the rows
+/// vary is only whether a request reaches the endpoint that created the rule.
+const NAME_REGIONS: [&str; 4] = ["us-east-1", "eu-west-1", "ap-southeast-2", "us-west-2"];
+
+/// The name forms the rows span: `NotificationRuleName` is len 1..64 over
+/// `^[A-Za-z0-9\-_ ]+$`
+/// (`smithy_query(query="operation",operation="CreateNotificationRule")`), so the table
+/// carries a plain name, one with a space, one with both allowed punctuation marks, the
+/// shortest name there is, and one at the modelled maximum length.
+fn name_forms() -> Vec<String> {
+    vec![
+        "plain".to_string(),
+        "A Spaced Name".to_string(),
+        "mixed-name_2".to_string(),
+        "x".to_string(),
+        "n".repeat(64),
+    ]
+}
+
+/// The text this service states for a rule-name conflict, as `error_message_rules` pins
+/// it: one fixed sentence pair for the class, interpolating nothing.
+const NAME_TAKEN_TEXT: &str = "The notification rule was not created because another \
+                              notification rule already exists with the same name. \
+                              Notification rule names must be unique within an AWS \
+                              account. This helps prevent exceeding the maximum allowed \
+                              number of notification rules.";
+
+/// A well-formed `CreateNotificationRule` body for `name`.
+fn named_rule_body(name: &str) -> Value {
+    json!({
+        "Name": name,
+        "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+        "DetailType": "BASIC",
+        "EventTypeIds": ["codecommit-repository-pull-request-created"],
+        "Targets": [],
+    })
+}
+
+/// The ARNs `ListNotificationRules` reports in `region`.
+async fn arns_listed_in(emulator: &Emulator, case: &str, region: &str) -> Vec<String> {
+    let (status, listed) = emulator
+        .post_in(region, "/listNotificationRules", &json!({}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from /listNotificationRules, got {status} with {listed}"
+    );
+    listed
+        .get("NotificationRules")
+        .and_then(Value::as_array)
+        .map(|rules| rules.iter().map(|rule| string(rule, "Arn")).collect())
+        .unwrap_or_default()
+}
+
+/// The `Name` the rule at `arn` reports through `region`'s endpoint.
+async fn name_described_in(emulator: &Emulator, case: &str, region: &str, arn: &str) -> String {
+    let (status, described) = emulator
+        .post_in(region, "/describeNotificationRule", &json!({ "Arn": arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from /describeNotificationRule, got {status} with {described}"
+    );
+    string(&described, "Name")
+}
+
+/// RULE: a name one rule of the account holds is taken at every regional endpoint of that
+/// account, so a second create asking for it is HTTP 409 `ResourceAlreadyExistsException`
+/// with the class's text, and the refused request stores nothing.
+///
+/// The rows differ in the form of the name, the region the holder was created in and the
+/// region the second create is signed for (the holder's own, and the three others).
+#[tokio::test]
+async fn a_taken_rule_name_is_refused_at_every_regional_endpoint() {
+    for (index, name) in name_forms().iter().enumerate() {
+        let home = NAME_REGIONS[index % NAME_REGIONS.len()];
+        let emulator = Emulator::new();
+        let case = format!("{name:?} held in {home}");
+        let (status, created) = emulator
+            .post_in(home, "/createNotificationRule", &named_rule_body(name))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first create must succeed, got {status} with {created}"
+        );
+        let holder_arn = string(&created, "Arn");
+
+        for signing_region in NAME_REGIONS {
+            let case = format!("{case}, create signed for {signing_region}");
+            let (status, body) = emulator
+                .post_in(
+                    signing_region,
+                    "/createNotificationRule",
+                    &named_rule_body(name),
+                )
+                .await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: a name the account holds is a 409, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceAlreadyExistsException",
+                "case {case:?}: got {body}"
+            );
+            let stated = message(&body);
+            assert_eq!(
+                stated, NAME_TAKEN_TEXT,
+                "case {case:?}: expected the service's fixed text, got {stated:?}"
+            );
+
+            // The refusal stored nothing: the endpoint it was signed for still holds only
+            // what it held before — the holder in its own region, no rule anywhere else.
+            let served = arns_listed_in(&emulator, &case, signing_region).await;
+            let expected: Vec<String> = if signing_region == home {
+                vec![holder_arn.clone()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                served, expected,
+                "case {case:?}: a refused create must store nothing, got {served:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the conflict is about the name being EQUAL, so a name no rule holds is accepted
+/// at every endpoint however close it is to a taken one.
+#[tokio::test]
+async fn a_rule_name_no_rule_holds_is_accepted_at_every_regional_endpoint() {
+    let emulator = Emulator::new();
+    let (status, created) = emulator
+        .post_in(
+            NAME_REGIONS[0],
+            "/createNotificationRule",
+            &named_rule_body("taken"),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the holder\": the first create must succeed, got {status} with {created}"
+    );
+
+    // Each row is a name that is NOT the held one: one longer, one shorter, one that
+    // merely contains it, one differing in a single character.
+    for (index, name) in ["taken2", "take", "not-taken", "taker"].iter().enumerate() {
+        let region = NAME_REGIONS[(index + 1) % NAME_REGIONS.len()];
+        let case = format!("{name:?} in {region}");
+        let (status, body) = emulator
+            .post_in(region, "/createNotificationRule", &named_rule_body(name))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a free name must be accepted, got {status} with {body}"
+        );
+        let arn = string(&body, "Arn");
+        let stored = name_described_in(&emulator, &case, region, &arn).await;
+        assert_eq!(
+            stored, *name,
+            "case {case:?}: the stored rule must hold the name it was created with, got {stored:?}"
+        );
+    }
+}
+
+/// RULE: the same account-wide index governs a RENAME, so `UpdateNotificationRule` cannot
+/// move a rule onto a name another rule of the account holds, whichever region either of
+/// them lives in, and the refused rename leaves the rule's name alone.
+///
+/// `UpdateNotificationRule` models no `ResourceAlreadyExistsException`
+/// (`smithy_query(query="operation",operation="UpdateNotificationRule")` lists
+/// `ConfigurationException`, `ResourceNotFoundException` and `ValidationException`), so
+/// only the SHAPE differs from the create path: HTTP 400 `ValidationException` carrying
+/// the same text.
+///
+/// The rows differ in the region of the rule that HOLDS the name, the region of the rule
+/// being renamed, and the form of the name.
+#[tokio::test]
+async fn a_rename_onto_a_rule_name_the_account_holds_is_refused() {
+    let names = name_forms();
+    for (holder_index, holder_region) in NAME_REGIONS.iter().enumerate() {
+        for (mover_index, mover_region) in NAME_REGIONS.iter().enumerate() {
+            let name = &names[(holder_index + mover_index) % names.len()];
+            let emulator = Emulator::new();
+            let case = format!("{name:?} held in {holder_region}, mover in {mover_region}");
+
+            let (status, holder) = emulator
+                .post_in(
+                    holder_region,
+                    "/createNotificationRule",
+                    &named_rule_body(name),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: seeding the holder must succeed, got {status} with {holder}"
+            );
+            let (status, mover) = emulator
+                .post_in(
+                    mover_region,
+                    "/createNotificationRule",
+                    &named_rule_body("the-mover"),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: seeding the mover must succeed, got {status} with {mover}"
+            );
+            let mover_arn = string(&mover, "Arn");
+
+            let (status, body) = emulator
+                .post_in(
+                    mover_region,
+                    "/updateNotificationRule",
+                    &json!({ "Arn": mover_arn, "Name": name }),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a rename onto a held name is a 400, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: got {body}"
+            );
+            let stated = message(&body);
+            assert_eq!(
+                stated, NAME_TAKEN_TEXT,
+                "case {case:?}: expected the service's fixed text, got {stated:?}"
+            );
+
+            let kept = name_described_in(&emulator, &case, mover_region, &mover_arn).await;
+            assert_eq!(
+                kept, "the-mover",
+                "case {case:?}: a refused rename must leave the rule's name alone, got {kept:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a rename onto the name the rule ITSELF holds is no conflict — no OTHER rule holds
+/// it — whichever region the rule lives in.
+#[tokio::test]
+async fn a_rename_onto_the_rules_own_name_is_accepted_in_every_region() {
+    for region in NAME_REGIONS {
+        let emulator = Emulator::new();
+        let case = format!("self-rename in {region}");
+        let (status, created) = emulator
+            .post_in(region, "/createNotificationRule", &named_rule_body("itself"))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create must succeed, got {status} with {created}"
+        );
+        let arn = string(&created, "Arn");
+
+        let (status, body) = emulator
+            .post_in(
+                region,
+                "/updateNotificationRule",
+                &json!({ "Arn": arn, "Name": "itself" }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: renaming to its own name must succeed, got {status} with {body}"
+        );
+        let kept = name_described_in(&emulator, &case, region, &arn).await;
+        assert_eq!(
+            kept, "itself",
+            "case {case:?}: the rule must keep its name, got {kept:?}"
+        );
+    }
+}
+
+/// RULE: the index holds a name only while a rule holds it, so deleting the holder — or
+/// renaming it away — frees the name at EVERY endpoint of the account, and the rule that
+/// then takes it holds it against every endpoint in turn.
+///
+/// The rows differ in how the name is released (a delete, a rename) and in the region that
+/// then takes it (the holder's own, and the three others).
+#[tokio::test]
+async fn a_released_rule_name_is_free_at_every_regional_endpoint() {
+    for release_by_rename in [false, true] {
+        for taker_region in NAME_REGIONS {
+            let emulator = Emulator::new();
+            let case = format!(
+                "released by {}, retaken in {taker_region}",
+                if release_by_rename { "rename" } else { "delete" }
+            );
+            let home = NAME_REGIONS[0];
+            let (status, created) = emulator
+                .post_in(
+                    home,
+                    "/createNotificationRule",
+                    &named_rule_body("recycled"),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the create must succeed, got {status} with {created}"
+            );
+            let holder_arn = string(&created, "Arn");
+
+            if release_by_rename {
+                let (status, renamed) = emulator
+                    .post_in(
+                        home,
+                        "/updateNotificationRule",
+                        &json!({ "Arn": holder_arn, "Name": "moved-away" }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the rename must succeed, got {status} with {renamed}"
+                );
+            } else {
+                let (status, deleted) = emulator
+                    .post_in(
+                        home,
+                        "/deleteNotificationRule",
+                        &json!({ "Arn": holder_arn }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the delete must succeed, got {status} with {deleted}"
+                );
+            }
+
+            let (status, retaken) = emulator
+                .post_in(
+                    taker_region,
+                    "/createNotificationRule",
+                    &named_rule_body("recycled"),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a released name must be free, got {status} with {retaken}"
+            );
+            let new_arn = string(&retaken, "Arn");
+            assert_ne!(
+                new_arn, holder_arn,
+                "case {case:?}: the retaken name must belong to a NEW rule"
+            );
+            let stored = name_described_in(&emulator, &case, taker_region, &new_arn).await;
+            assert_eq!(
+                stored, "recycled",
+                "case {case:?}: the new rule must hold the released name, got {stored:?}"
+            );
+
+            // And it is held again now, against every endpoint in turn.
+            for signing_region in NAME_REGIONS {
+                let (status, body) = emulator
+                    .post_in(
+                        signing_region,
+                        "/createNotificationRule",
+                        &named_rule_body("recycled"),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 409,
+                    "case {case:?}, retried in {signing_region}: the retaken name is held \
+                     again, got {status} with {body}"
+                );
+            }
+        }
     }
 }

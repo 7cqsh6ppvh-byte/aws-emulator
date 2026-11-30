@@ -218,14 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Rule names stay unique per account and region, so a rename onto another
-        // rule's name is refused rather than silently shadowing it.
+        // Rule names stay unique within the ACCOUNT, so a rename onto a name another
+        // rule holds — in this region or any other — is refused rather than silently
+        // shadowing it.
         if let Some(name) = input.name.as_deref() {
-            if name != current.name
-                && store
-                    .rule_names
-                    .contains_key(&st::rule_name_key(&region, name))
-            {
+            if name != current.name && store.rule_arn_named(name).is_some() {
                 // The name-uniqueness refusal states the class's one text and nothing of
                 // the request: `Name` is `@sensitive`, and the rule that holds the name
                 // is a resource this caller did not name. Only the SHAPE differs from the
@@ -279,12 +276,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if let Some(name) = input.name.clone() {
             if name != previous_name {
-                store
-                    .rule_names
-                    .remove(&st::rule_name_key(&region, &previous_name));
-                store
-                    .rule_names
-                    .insert(st::rule_name_key(&region, &name), arn.clone());
+                store.release_rule_name(&previous_name);
+                store.claim_rule_name(&name, &arn);
             }
         }
         for address in removed {

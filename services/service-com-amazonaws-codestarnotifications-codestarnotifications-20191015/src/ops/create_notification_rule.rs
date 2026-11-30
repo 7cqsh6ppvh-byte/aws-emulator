@@ -3,7 +3,7 @@
 //! @op CreateNotificationRule
 //!
 //! Mints a notification rule and persists it in [`crate::state`]: the rule's id and
-//! ARN, its name (unique per account and region), resource, detail type, status, event type ids,
+//! ARN, its name (unique within the account), resource, detail type, status, event type ids,
 //! targets and tags. The ARN it returns is the key `DescribeNotificationRule`,
 //! `Subscribe`, `UpdateNotificationRule` and `DeleteNotificationRule` read back.
 //!
@@ -284,10 +284,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if store
-            .rule_names
-            .contains_key(&st::rule_name_key(&region, &input.name))
-        {
+        // A rule name identifies the rule within the ACCOUNT, so a name any rule of the
+        // account holds is taken whichever region this request was signed for.
+        if store.rule_arn_named(&input.name).is_some() {
             return Err(
                 CreateNotificationRuleErrorModeled::ResourceAlreadyExistsException(
                     ResourceAlreadyExistsException {
@@ -358,9 +357,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for target in &targets {
             store.register_target(&arn, target);
         }
-        store
-            .rule_names
-            .insert(st::rule_name_key(&region, &input.name), arn.clone());
+        store.claim_rule_name(&input.name, &arn);
         store.rules.insert(arn.clone(), rule);
         if let Some(token) = input.client_request_token.as_deref() {
             store.remember_idempotent_request(
