@@ -11,6 +11,12 @@
 //! same configuration and destination for is refused too (`FlowLogAlreadyExists`): one
 //! monitoring is turned on once.
 //!
+//! What the request says has to AGREE with itself before any of that: a `ResourceIds` entry is
+//! an id of the kind `ResourceType` names, and the destination is named ONCE — by `LogGroupName`
+//! or by `LogDestination`, never both ([`crate::state::flow_log_resource_id_names_its_type`],
+//! [`crate::state::flow_log_destination_named_twice`]). Both are facts of the request alone, so
+//! they are settled before the store is reached and nothing is stored for them.
+//!
 //! The DESTINATION is resolved too, where the service that owns it holds it
 //! ([`crate::state::absent_flow_log_destination`]): logging cannot be turned on towards a
 //! bucket or a delivery stream that is not there, so a create naming one is answered the
@@ -245,6 +251,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One resource gets one flow log however many times the batch names it.
         let resource_ids = state::deduplicate_ids(&input.resource_ids);
 
+        // "The IDs of the resources to monitor" (`$ResourceIds`) and "the type of resource to
+        // monitor" (`$ResourceType`) describe one resource TOGETHER, so an entry carrying an id
+        // of another kind describes no resource at all: the two members cannot both be
+        // honoured ([`state::flow_log_resource_id_is_not_of_its_type`]). A fact of the REQUEST,
+        // so it is settled here — before the store is reached — rather than reported as a
+        // resource of the named kind that is merely absent, which would send the caller to
+        // create the resource instead of to fix the type it asked for.
+        if let Some(mismatched) = resource_ids
+            .iter()
+            .find(|id| !state::flow_log_resource_id_names_its_type(&input.resource_type, id))
+        {
+            return Err(state::flow_log_resource_id_is_not_of_its_type(
+                &input.resource_type,
+                mismatched,
+            ));
+        }
+
         // "This parameter is not supported for transit gateway resource types. It is
         // required for the other resource types" (`$TrafficType`).
         match (monitors_transit_gateway, input.traffic_type.as_deref()) {
@@ -270,6 +293,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| state::LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS.to_string());
         let publishes_to_log_group =
             log_destination_type == state::LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS;
+
+        // "specify the ARN of a CloudWatch Logs log group … Alternatively, use the LogGroupName
+        // parameter" (`$LogDestination`) — the two members are two ways of naming the ONE
+        // destination this flow log publishes to, so a request that carries both has named two
+        // destinations for one delivery and is refused
+        // ([`state::flow_log_destination_named_twice`]). Asked before the rules each
+        // destination type puts on its own members, because a request that named the
+        // destination twice has not said which member those rules apply to.
+        if input.log_group_name.is_some() && input.log_destination.is_some() {
+            return Err(state::flow_log_destination_named_twice());
+        }
 
         // "The name of a new or existing CloudWatch Logs log group where Amazon EC2
         // publishes your flow logs. This parameter is valid only if the destination type is

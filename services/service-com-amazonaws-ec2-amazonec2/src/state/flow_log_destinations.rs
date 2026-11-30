@@ -136,6 +136,26 @@ pub fn invalid_flow_log_destination<E>(
     )
 }
 
+/// Refuse a `CreateFlowLogs` that named its destination TWICE — a CloudWatch Logs log group by
+/// name and a destination ARN — : HTTP 400 [`INVALID_PARAMETER`], with the sentence a recorded
+/// refusal of this class pins: wholly fixed text naming both modelled members, with no part
+/// taken from the request.
+///
+/// "specify the ARN of a CloudWatch Logs log group … Alternatively, use the LogGroupName
+/// parameter" (`CreateFlowLogsRequest$LogDestination`): the two members are two ways of naming
+/// the ONE destination a flow log publishes to, so a request carrying both has named two
+/// destinations for one delivery and is refused rather than served under whichever of them the
+/// service picked. Asked before the per-destination-type member rules
+/// ([`flow_log_member_unsupported_for_destination`]), because a request that named the
+/// destination twice has not told the service which member to read the type's rule against.
+pub fn flow_log_destination_named_twice<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        "Please only provide LogGroupName or only provide LogDestination.",
+    )
+}
+
 /// Refuse a member the destination type in force does not take at all: HTTP 400
 /// [`INVALID_PARAMETER`], with the sentence a recorded refusal of this class pins — the
 /// member's own name, the fixed ` is not supported when LogDestinationType is `, and the

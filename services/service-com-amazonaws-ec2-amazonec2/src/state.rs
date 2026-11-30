@@ -3101,6 +3101,12 @@ pub mod flow_log_destinations;
 /// handler reaches it as `crate::state::absent_flow_log_destination` like any helper of this
 /// module.
 pub mod flow_log_destination_existence;
+/// WHAT a flow log monitors — the id form each monitored resource kind is minted with, the
+/// reading of a `ResourceIds` entry against the kind a request asked for, and the refusal for
+/// an entry that is no id of that kind — in a file of its own rather than as more lines here.
+/// Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::flow_log_resource_id_names_its_type` like any helper of this module.
+pub mod flow_log_monitored_resources;
 /// EC2's request-PARAMETER validation refusal — the envelope, the path a parameter is named
 /// by, how a list parameter's value prints, and the refusal for a value outside a
 /// parameter's form — in a file of its own rather than as more lines here. Everything it
@@ -3558,6 +3564,8 @@ pub use flow_log_s3_delivery::*;
 pub use flow_log_destinations::*;
 
 pub use flow_log_destination_existence::*;
+
+pub use flow_log_monitored_resources::*;
 
 pub use parameter_validation::*;
 

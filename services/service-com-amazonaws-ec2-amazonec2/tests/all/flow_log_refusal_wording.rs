@@ -111,12 +111,13 @@ async fn create_to_destination(
 // ---------------------------------------------------------------------------
 
 /// One row of the member-vs-type table: the case, the destination type the request names (or
-/// none, for the member's documented default), the destination of that type, the members the
-/// request adds, and the member the refusal must name.
+/// none, for the member's documented default), the destination of that type (or none, where
+/// the member under test is the one that names the destination), the members the request adds,
+/// and the member the refusal must name.
 type UnsupportedMemberRow<'row> = (
     &'row str,
     Option<&'row str>,
-    &'row str,
+    Option<&'row str>,
     Vec<(String, String)>,
     &'row str,
 );
@@ -233,6 +234,11 @@ async fn each_destination_type_serves_the_arn_its_documentation_gives_it() {
 /// refused them — HTTP 400 `InvalidParameter`, naming the member and the destination type in
 /// force — and nothing is stored. The rows differ in the member, in the destination type, and
 /// in whether the type came from the request or from the member's documented default.
+///
+/// A row about `LogGroupName` names NO destination ARN beside it: naming the destination twice
+/// is its own refusal, asked first (`a_destination_named_twice_is_refused_naming_both_members`
+/// in the member-agreement suite), so the rule under test here is reached by naming the group
+/// alone under a type that does not take it.
 #[tokio::test]
 async fn a_member_the_destination_type_does_not_take_is_refused_naming_both() {
     let (router, engine) = super::ec2_query::emulator();
@@ -244,42 +250,42 @@ async fn a_member_the_destination_type_does_not_take_is_refused_naming_both() {
         (
             "a log group name for an Amazon S3 destination",
             Some("s3"),
-            BUCKET_ARN,
+            None,
             vec![param("LogGroupName", "/aws/vpc/flow-logs")],
             "LogGroupName",
         ),
         (
             "a log group name for a Firehose destination",
             Some("kinesis-data-firehose"),
-            STREAM_ARN,
+            None,
             vec![param("LogGroupName", "/aws/vpc/flow-logs")],
             "LogGroupName",
         ),
         (
             "destination options for a CloudWatch Logs destination",
             Some("cloud-watch-logs"),
-            LOG_GROUP_ARN,
+            Some(LOG_GROUP_ARN),
             vec![param("DestinationOptions.FileFormat", "plain-text")],
             "DestinationOptions",
         ),
         (
             "destination options for the default destination type",
             None,
-            LOG_GROUP_ARN,
+            Some(LOG_GROUP_ARN),
             vec![param("DestinationOptions.HiveCompatiblePartitions", "true")],
             "DestinationOptions",
         ),
         (
             "destination options for a Firehose destination",
             Some("kinesis-data-firehose"),
-            STREAM_ARN,
+            Some(STREAM_ARN),
             vec![param("DestinationOptions.PerHourPartition", "true")],
             "DestinationOptions",
         ),
         (
             "every destination option at once, for a CloudWatch Logs destination",
             Some("cloud-watch-logs"),
-            LOG_GROUP_ARN,
+            Some(LOG_GROUP_ARN),
             vec![
                 param("DestinationOptions.FileFormat", "parquet"),
                 param("DestinationOptions.HiveCompatiblePartitions", "true"),
@@ -294,9 +300,11 @@ async fn a_member_the_destination_type_does_not_take_is_refused_naming_both() {
             param("ResourceType", "VPC"),
             param("ResourceId.1", &vpc_id),
             param("TrafficType", "ALL"),
-            param("LogDestination", log_destination),
             param("DeliverLogsPermissionArn", DELIVER_LOGS_ROLE_ARN),
         ];
+        if let Some(log_destination) = log_destination {
+            params.push(param("LogDestination", log_destination));
+        }
         if let Some(log_destination_type) = log_destination_type {
             params.push(param("LogDestinationType", log_destination_type));
         }

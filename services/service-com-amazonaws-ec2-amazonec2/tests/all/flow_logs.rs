@@ -979,12 +979,6 @@ async fn a_create_naming_an_absent_resource_is_refused_and_stores_nothing() {
             vec!["eni-0123456789abcdef0"],
             "InvalidNetworkInterfaceId.NotFound",
         ),
-        (
-            "a VPC id given for the subnet resource type",
-            "Subnet",
-            vec![vpc_id.as_str()],
-            "InvalidSubnetId.NotFound",
-        ),
     ];
 
     for (case, resource_type, resource_ids, expected_code) in &cases {
@@ -1305,13 +1299,15 @@ async fn a_create_is_held_to_the_members_its_resource_and_destination_require() 
             "MissingParameter",
         ),
         refusal(
+            // The group alone: naming a destination ARN beside it is the destination-named-
+            // twice refusal, which is asked before the rules a destination type puts on its
+            // own members.
             "a log group name for an S3 destination type",
             vec![
                 param("ResourceType", "VPC"),
                 param("ResourceId.1", &vpc_id),
                 param("TrafficType", "ALL"),
                 param("LogDestinationType", "s3"),
-                param("LogDestination", "arn:aws:s3:::flow-logs-bucket"),
                 param("LogGroupName", "not-for-s3"),
             ],
             "InvalidParameter",
@@ -1606,9 +1602,12 @@ struct DestinationCase {
 /// tells a client the destination really was given as an ARN.
 ///
 /// The rows differ in the destination TYPE (the three the model admits, including the one
-/// left to its default), in WHICH member named the destination (the group name, a group ARN,
-/// a group ARN carrying the log-stream wildcard, or both members at once), and so in whether
-/// each of the two members is reported at all.
+/// left to its default) and in WHICH member named the destination (the group name, a group
+/// ARN, or a group ARN carrying the log-stream wildcard), and so in whether each of the two
+/// members is reported at all. Naming BOTH members at once is not a row here: that request is
+/// refused rather than served, which the sibling suite
+/// `flow_log_request_member_agreement::a_destination_named_twice_is_refused_naming_both_members`
+/// covers.
 #[tokio::test]
 async fn destination_arn_reports_only_what_the_request_gave() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -1624,7 +1623,6 @@ async fn destination_arn_reports_only_what_the_request_gave() {
     const GROUP_ARN: &str = "arn:aws:logs:eu-west-1:111122223333:log-group:arn-named-group";
     const WILDCARD_GROUP_ARN: &str =
         "arn:aws:logs:ap-south-1:444455556666:log-group:wildcard-group:*";
-    const OTHER_GROUP_ARN: &str = "arn:aws:logs:sa-east-1:777788889999:log-group:other-group";
     const BUCKET_ARN: &str = "arn:aws:s3:::flow-log-bucket/vpc-flow-logs/";
     const STREAM_ARN: &str = "arn:aws:firehose:eu-central-1:111122223333:deliverystream:flow-logs";
 
@@ -1660,14 +1658,6 @@ async fn destination_arn_reports_only_what_the_request_gave() {
             log_destination: Some(WILDCARD_GROUP_ARN),
             reported_log_destination: Some(WILDCARD_GROUP_ARN),
             reported_log_group_name: Some("wildcard-group"),
-        },
-        DestinationCase {
-            name: "cloud-watch-logs named by both members at once",
-            log_destination_type: Some(LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS),
-            log_group_name: Some("both-ways-group"),
-            log_destination: Some(OTHER_GROUP_ARN),
-            reported_log_destination: Some(OTHER_GROUP_ARN),
-            reported_log_group_name: Some("both-ways-group"),
         },
         DestinationCase {
             name: "s3 named by a bucket ARN",
