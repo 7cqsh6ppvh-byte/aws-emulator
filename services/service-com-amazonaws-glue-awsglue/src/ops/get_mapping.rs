@@ -139,6 +139,17 @@ pub const MAX_MAPPING_SINKS: usize = 100;
 /// [`MAX_MAPPING_SINKS`] pages of it.
 pub const MAX_MAPPING_ENTRIES: usize = 10_000;
 
+/// The connection type the `S3` member of a `Location` is written through: the one location
+/// kind whose data is written as FILES, which is why a write to it is a write through a
+/// format ([`crate::ops::get_plan`]'s location sink).
+pub(crate) const S3_CONNECTION_TYPE: &str = "s3";
+
+/// The connection type the `Jdbc` member of a `Location` is written through.
+const JDBC_CONNECTION_TYPE: &str = "jdbc";
+
+/// The connection type the `DynamoDB` member of a `Location` is written through.
+const DYNAMODB_CONNECTION_TYPE: &str = "dynamodb";
+
 /// The member of a `Location` that ADDRESSES one, as the connection type its name states
 /// and the arguments it carries.
 ///
@@ -159,9 +170,9 @@ pub(crate) fn addressed_location(
 ) -> Option<(&'static str, &[CodeGenNodeArg])> {
     let location = location?;
     [
-        ("s3", location.s3.as_deref()),
-        ("jdbc", location.jdbc.as_deref()),
-        ("dynamodb", location.dynamo_db.as_deref()),
+        (S3_CONNECTION_TYPE, location.s3.as_deref()),
+        (JDBC_CONNECTION_TYPE, location.jdbc.as_deref()),
+        (DYNAMODB_CONNECTION_TYPE, location.dynamo_db.as_deref()),
     ]
     .into_iter()
     .find_map(|(connection_type, args)| {

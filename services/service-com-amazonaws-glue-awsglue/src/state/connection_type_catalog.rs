@@ -635,17 +635,16 @@ pub fn authentication_configuration(authentication_types: &[&str]) -> Option<Aut
     }
     let supports = |kind: &str| authentication_types.contains(&kind);
 
-    // Each admitted authentication type describes itself, as the modelled
-    // `AllowedValue$Description` is for.
-    let mut authentication_type = required_input(
-        "AuthenticationType",
-        "The kind of credentials this connection authenticates with.",
-    );
+    // The authentication type's own descriptor is the one the service publishes for every
+    // connection type, and each type it admits describes itself under the modelled
+    // `AllowedValue$Description`.
+    let mut authentication_type =
+        required_input("AuthenticationType", AUTHENTICATION_TYPE_DESCRIPTION);
     authentication_type.allowed_values = Some(
         authentication_types
             .iter()
             .map(|kind| AllowedValue {
-                description: Some(authentication_type_description(kind).to_string()),
+                description: Some(authentication_type_description(kind)),
                 value: (*kind).to_string(),
             })
             .collect(),
@@ -667,29 +666,17 @@ pub fn authentication_configuration(authentication_types: &[&str]) -> Option<Aut
     })
 }
 
-/// What the authentication type named here is, as the value describes itself where a
-/// connection type admits it.
-fn authentication_type_description(kind: &str) -> &'static str {
-    match kind {
-        AUTHENTICATION_TYPE_BASIC => {
-            "Authentication with the user name and password the data source is reached as."
-        }
-        AUTHENTICATION_TYPE_OAUTH2 => {
-            "Authentication with an access token obtained from the provider's OAuth2 \
-             authorization server."
-        }
-        AUTHENTICATION_TYPE_CUSTOM => {
-            "Authentication with the credentials the connector itself defines the keys of."
-        }
-        AUTHENTICATION_TYPE_IAM => {
-            "Authentication with the identity the caller's own credentials speak for, so the \
-             connection holds none."
-        }
-        // Every value here comes from a catalog entry's own list, so no other kind can reach
-        // this; a value the model adds later describes itself as authentication in general
-        // rather than as one of the four above.
-        _ => "Authentication with the credentials this kind calls for.",
-    }
+/// What the `AuthenticationType` property of a connection type IS, as the service publishes
+/// the descriptor: one sentence, the same for every connection type, because the property is
+/// the same property — which type of authentication a connection of it is created with.
+const AUTHENTICATION_TYPE_DESCRIPTION: &str = "Authentication type to connect to data source.";
+
+/// How one admitted authentication type describes itself in the `AllowedValues` of the
+/// `AuthenticationType` property: the value, followed by what it is — authentication. The
+/// description is composed from the VALUE, so a value the model adds later describes itself
+/// the same way the four it declares today do.
+fn authentication_type_description(kind: &str) -> String {
+    format!("{kind} Authentication")
 }
 
 /// What the compute environment named here is, as its configuration describes it.

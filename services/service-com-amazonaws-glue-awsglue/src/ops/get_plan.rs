@@ -5,11 +5,15 @@
 //! This is the ONLY file to touch for this operation.
 //!
 //! Generates the ETL code that performs a mapping: a linear pipeline per target table,
-//! reading the source table out of the Data Catalog, applying the requested mapping to it,
-//! selecting the mapped fields and writing them to the target. The nodes are the ones Glue
-//! codegen emits — `DataSource`, `ApplyMapping`, `SelectFields`, `ResolveChoice`,
-//! `DataSink` — each annotated with its type, its arguments, the name it binds and the
-//! frame it reads, and named `<kind><position>` in one counter across the whole script.
+//! reading the source table out of the Data Catalog, applying the requested mapping to it
+//! and writing the mapped frame to the target. The nodes are the ones Glue codegen emits —
+//! `DataSource`, `ApplyMapping`, `SelectFields`, `ResolveChoice`, `DataSink` — each
+//! annotated with its type, its arguments, the name it binds and the frame it reads, and
+//! named `<kind><position>` in one counter across the whole script. A pipeline carries only
+//! the nodes its DESTINATION calls for: the mapped fields are selected and their types
+//! resolved where the destination is a catalog TABLE, whose stored schema the written frame
+//! has to match, and a write to a `Location`, which holds no schema of its own, takes the
+//! mapped frame as it is.
 //!
 //! The plan is computed from the STORED table definitions: every table the request names
 //! is resolved in the Data Catalog, the script names the catalog's own spelling of its
@@ -21,10 +25,12 @@
 //! A `Mapping` entry that names a target table belongs to that target's pipeline alone, and
 //! one that names none belongs to every pipeline. `Location` is where the mapped data goes
 //! when no target TABLE says so, so it is the sink of a request that names no `Sinks` and is
-//! not read by one that does. A request that states NEITHER — nowhere for the mapped data to
-//! go — is refused with `InvalidInputException` before anything is looked up, under the rule
-//! this operation shares with the mapping proposal
-//! ([`crate::ops::get_mapping::states_a_destination`]).
+//! not read by one that does; the member of `Location` that carries arguments names the
+//! connection type written through, its arguments are the write's connection options, and
+//! the one named `format` is the write's own format argument. A request that states
+//! NEITHER — nowhere for the mapped data to go — is refused with `InvalidInputException`
+//! before anything is looked up, under the rule this operation shares with the mapping
+//! proposal ([`crate::ops::get_mapping::states_a_destination`]).
 //!
 //! `Language` picks which member carries it: `SCALA` answers `ScalaCode`, and `PYTHON` or
 //! no language at all answers `PythonScript`. Nothing is persisted — two identical calls
@@ -159,6 +165,24 @@ const UNTYPED_FIELD_TYPE: &str = "string";
 /// resolves each field's type against the target table the catalog holds, which is what
 /// makes the written frame match the target's stored schema.
 const MATCH_CATALOG_CHOICE: &str = "MATCH_CATALOG";
+
+/// The name of the `Location` argument that states the FORMAT the mapped data is written
+/// in. Every other argument of the location is a connection option of the write, but the
+/// format is an argument of the write itself, so the generated call carries it as one
+/// ([`location_sink`]).
+///
+/// The name is matched exactly: a `CodeGenNodeArg$Name` is the name of an argument of the
+/// generated code, and an argument name of that code is case-sensitive, so an argument named
+/// any other way is one of the connection options rather than this one.
+const FORMAT_ARGUMENT: &str = "format";
+
+/// The format files are written in where the location names none: JSON, the format Glue's
+/// generated code writes a file target in by default. A write of FILES — the `S3` member of
+/// `Location` ([`crate::ops::get_mapping::S3_CONNECTION_TYPE`]) — is a write through a
+/// format, so the generated call names one whether the location does or not; a location
+/// reached by a driver (JDBC, DynamoDB) is written through that driver, which takes a format
+/// only where the location itself states one.
+const DEFAULT_FILE_FORMAT: &str = "json";
 
 /// Which language's member of the answer carries the generated code.
 ///
@@ -345,6 +369,10 @@ enum NodeKind {
     LocationSink {
         connection_type: &'static str,
         options: Vec<(String, String)>,
+        /// The format the frame is written in, which the writer takes as an argument of its
+        /// OWN rather than as one of its connection options: the location's `format`
+        /// argument ([`FORMAT_ARGUMENT`]), where it names one.
+        format: Option<String>,
     },
 }
 
@@ -395,13 +423,36 @@ fn push(nodes: &mut Vec<Node>, kind: NodeKind, input: Option<usize>) -> usize {
 /// it takes (`CodeGenNodeArg`), in the order the request listed them.
 fn location_sink(location: Option<&Location>) -> Option<NodeKind> {
     let (connection_type, args) = super::get_mapping::addressed_location(location)?;
+    let mut format = None;
+    let mut options: Vec<(String, String)> = Vec::with_capacity(args.len());
+    for arg in args {
+        // The format is the writer's own argument, so it is taken OUT of the options the
+        // writer is handed; the last one the location states is the one it writes in.
+        if arg.name == FORMAT_ARGUMENT {
+            format = Some(arg.value.clone());
+        } else {
+            options.push((arg.name.clone(), arg.value.clone()));
+        }
+    }
+    // A file target is written through a format, so the generated write names one even where
+    // the location does not.
+    if format.is_none() && connection_type == super::get_mapping::S3_CONNECTION_TYPE {
+        format = Some(DEFAULT_FILE_FORMAT.to_string());
+    }
     Some(NodeKind::LocationSink {
         connection_type,
-        options: args
-            .iter()
-            .map(|arg| (arg.name.clone(), arg.value.clone()))
-            .collect(),
+        options,
+        format,
     })
+}
+
+/// One OPTIONAL argument of a generated call or annotation, as the generated code spells it
+/// where the plan states it and nothing at all where it does not — the separator included,
+/// since an argument that may be absent cannot leave one behind.
+fn optional_argument(name: &str, value: Option<&String>) -> String {
+    value
+        .map(|stated| format!(", {name} = {}", quoted(stated)))
+        .unwrap_or_default()
 }
 
 /// The whole plan: the source node, then one pipeline per target — map, select, and either
@@ -424,14 +475,14 @@ fn plan(
     const SOURCE: usize = 0;
 
     if sinks.is_empty() {
-        // No target table: the pipeline still maps and selects the fields the request
-        // asked for, and writes them only if the request named a location to write to.
+        // No target table: the pipeline maps the fields the request asked for and writes
+        // the mapped frame to the location the request named, if it named one. A location
+        // holds no schema of its own for the frame to be conformed to, so the mapped frame
+        // is what is written — nothing selects or resolves between the two.
         let fields = fields_of(source, None, mapping);
-        let paths = fields.iter().map(|held| held.target_path.clone()).collect();
         let mapped = push(&mut nodes, NodeKind::ApplyMapping { fields }, Some(SOURCE));
-        let selected = push(&mut nodes, NodeKind::SelectFields { paths }, Some(mapped));
         if let Some(sink) = location_sink(location) {
-            push(&mut nodes, sink, Some(selected));
+            push(&mut nodes, sink, Some(mapped));
         }
         return nodes;
     }
@@ -560,14 +611,17 @@ fn annotated_args(kind: &NodeKind, name: &str) -> String {
         NodeKind::LocationSink {
             connection_type,
             options,
+            format: written_in,
         } => format!(
-            "connection_type = {connection_type}, connection_options = {options}, {context}",
+            "connection_type = {connection_type}, connection_options = {options}{format}, \
+             {context}",
             connection_type = quoted(connection_type),
             options = option_object(
                 options
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
             ),
+            format = optional_argument(FORMAT_ARGUMENT, written_in.as_ref()),
         ),
     }
 }
@@ -624,15 +678,17 @@ fn python_call(kind: &NodeKind, name: &str, input: &str) -> String {
         NodeKind::LocationSink {
             connection_type,
             options,
+            format: written_in,
         } => format!(
             "glueContext.write_dynamic_frame.from_options(frame = {input}, connection_type = \
-             {connection_type}, connection_options = {options}, {context})",
+             {connection_type}, connection_options = {options}{format}, {context})",
             connection_type = quoted(connection_type),
             options = option_object(
                 options
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
             ),
+            format = optional_argument(FORMAT_ARGUMENT, written_in.as_ref()),
         ),
     }
 }
@@ -689,15 +745,18 @@ fn scala_call(kind: &NodeKind, name: &str, input: &str) -> String {
         NodeKind::LocationSink {
             connection_type,
             options,
+            format: written_in,
         } => format!(
             "glueContext.getSinkWithFormat(connectionType = {connection_type}, options = \
-             JsonOptions(\"\"\"{options}\"\"\"), {context}).writeDynamicFrame({input})",
+             JsonOptions(\"\"\"{options}\"\"\"){format}, {context})\
+             .writeDynamicFrame({input})",
             connection_type = quoted(connection_type),
             options = option_object(
                 options
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()))
             ),
+            format = optional_argument(FORMAT_ARGUMENT, written_in.as_ref()),
         ),
     }
 }

@@ -7,8 +7,10 @@
 //! and the requested mapping — a `DataSource` node reading the source table out of the
 //! catalog, then, per target table, an `ApplyMapping` of the entries that belong to that
 //! target, a `SelectFields` of the fields it mapped, a `ResolveChoice` against the target's
-//! stored schema and a `DataSink` writing to it; a request naming no target table maps,
-//! selects and writes to the location it named. Every node is annotated with its
+//! stored schema and a `DataSink` writing to it; a request naming no target table maps and
+//! writes the mapped frame to the location it named, with nothing between the mapping and
+//! the write because a location holds no schema to conform the frame to. Every node is
+//! annotated with its
 //! type, arguments, the name it binds and the frame it reads, and named `<kind><position>`
 //! in one counter across the script. Each table is named by the spelling the CATALOG holds,
 //! and a mapping entry that leaves a type unstated takes the type the stored column
@@ -319,7 +321,7 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a location and no target table: the plan maps, selects and writes there",
+            case: "a location and no target table: the plan maps and writes there",
             language: None,
             source: flat("orders", &[("id", Some("int"))]),
             sinks: vec![],
@@ -336,15 +338,14 @@ fn rows() -> Vec<Row> {
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
-                "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
-                 transformation_ctx = \"selectfields2\")",
-                "datasink3 = glueContext.write_dynamic_frame.from_options(frame = \
-                 selectfields2, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_only/\"}, transformation_ctx = \"datasink3\")",
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/orders_only/\"}, format = \"json\", transformation_ctx = \
+                 \"datasink2\")",
             ],
         },
         Row {
-            case: "an S3 location is where a plan with no target table writes",
+            case: "an S3 location is written in the format it names",
             language: None,
             source: flat("orders", &[("id", Some("int"))]),
             sinks: vec![],
@@ -361,12 +362,10 @@ fn rows() -> Vec<Row> {
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
-                "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
-                 transformation_ctx = \"selectfields2\")",
-                "datasink3 = glueContext.write_dynamic_frame.from_options(frame = \
-                 selectfields2, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_out/\", \"format\": \"parquet\"}, transformation_ctx = \
-                 \"datasink3\")",
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/orders_out/\"}, format = \"parquet\", transformation_ctx = \
+                 \"datasink2\")",
             ],
         },
         Row {
@@ -384,11 +383,9 @@ fn rows() -> Vec<Row> {
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
-                "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
-                 transformation_ctx = \"selectfields2\")",
-                "datasink3 = glueContext.write_dynamic_frame.from_options(frame = \
-                 selectfields2, connection_type = \"jdbc\", connection_options = \
-                 {\"connectionName\": \"warehouse\"}, transformation_ctx = \"datasink3\")",
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"jdbc\", connection_options = \
+                 {\"connectionName\": \"warehouse\"}, transformation_ctx = \"datasink2\")",
             ],
         },
         Row {
@@ -406,12 +403,10 @@ fn rows() -> Vec<Row> {
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
-                "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
-                 transformation_ctx = \"selectfields2\")",
-                "datasink3 = glueContext.write_dynamic_frame.from_options(frame = \
-                 selectfields2, connection_type = \"dynamodb\", connection_options = \
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"dynamodb\", connection_options = \
                  {\"dynamodb.output.tableName\": \"orders_out\"}, transformation_ctx = \
-                 \"datasink3\")",
+                 \"datasink2\")",
             ],
         },
         Row {
@@ -431,11 +426,10 @@ fn rows() -> Vec<Row> {
                  additional_options = {\"another\": \"value\", \"inferSchema\": \"true\"})",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
-                "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
-                 transformation_ctx = \"selectfields2\")",
-                "datasink3 = glueContext.write_dynamic_frame.from_options(frame = \
-                 selectfields2, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_out/\"}, transformation_ctx = \"datasink3\")",
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/orders_out/\"}, format = \"json\", transformation_ctx = \
+                 \"datasink2\")",
             ],
         },
         Row {
@@ -453,11 +447,10 @@ fn rows() -> Vec<Row> {
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
-                "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
-                 transformation_ctx = \"selectfields2\")",
-                "datasink3 = glueContext.write_dynamic_frame.from_options(frame = \
-                 selectfields2, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_out/\"}, transformation_ctx = \"datasink3\")",
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/orders_out/\"}, format = \"json\", transformation_ctx = \
+                 \"datasink2\")",
             ],
         },
         Row {
@@ -504,12 +497,10 @@ fn rows() -> Vec<Row> {
                 "val applymapping1 = datasource0.applyMapping(mappings = Seq((\"id\", \
                  \"int\", \"id\", \"int\")), caseSensitive = false, transformationContext = \
                  \"applymapping1\")",
-                "val selectfields2 = applymapping1.selectFields(paths = Seq(\"id\"), \
-                 transformationContext = \"selectfields2\")",
-                "val datasink3 = glueContext.getSinkWithFormat(connectionType = \"s3\", \
+                "val datasink2 = glueContext.getSinkWithFormat(connectionType = \"s3\", \
                  options = JsonOptions(\"\"\"{\"path\": \
-                 \"s3://bucket/orders_out/\"}\"\"\"), transformationContext = \
-                 \"datasink3\").writeDynamicFrame(selectfields2)",
+                 \"s3://bucket/orders_out/\"}\"\"\"), format = \"json\", \
+                 transformationContext = \"datasink2\").writeDynamicFrame(applymapping1)",
             ],
         },
     ]
@@ -589,28 +580,39 @@ fn get_plan_request(row: &Row) -> Value {
     request
 }
 
-/// The node statements of a generated script: the lines between the job's init and its
-/// commit that are not `@`-annotations, with the Scala body's indentation removed.
-fn statements(script: &str, scala: bool) -> Vec<String> {
-    let (init, commit, comment) = if scala {
-        ("    Job.init(", "    Job.commit()", "//")
+/// The BODY of a generated script: the lines between the job's init and its commit,
+/// `@`-annotations included, with the Scala body's indentation removed.
+///
+/// ONE copy of where a script's node blocks begin and end, shared with the suite that reads
+/// the annotations too ([`crate::get_plan_location_write`]), so the two cannot disagree
+/// about it.
+pub(crate) fn script_body(script: &str, scala: bool) -> Vec<String> {
+    let (init, commit) = if scala {
+        ("    Job.init(", "    Job.commit()")
     } else {
-        ("job.init(", "job.commit()", "##")
+        ("job.init(", "job.commit()")
     };
     script
         .lines()
         .skip_while(|line| !line.starts_with(init))
         .skip(1)
         .take_while(|line| *line != commit)
-        .map(str::trim_start)
+        .map(|line| line.trim_start().to_string())
+        .collect()
+}
+
+/// The node statements of a generated script: its body without the `@`-annotations.
+fn statements(script: &str, scala: bool) -> Vec<String> {
+    let comment = if scala { "//" } else { "##" };
+    script_body(script, scala)
+        .into_iter()
         .filter(|line| !line.starts_with(comment))
-        .map(str::to_string)
         .collect()
 }
 
 /// The generated code of a row's answer: the member its `Language` asks for, with the other
 /// member absent.
-fn generated(case: &str, answered: &Value, scala: bool) -> String {
+pub(crate) fn generated(case: &str, answered: &Value, scala: bool) -> String {
     let (asked, other) = if scala {
         ("ScalaCode", "PythonScript")
     } else {
