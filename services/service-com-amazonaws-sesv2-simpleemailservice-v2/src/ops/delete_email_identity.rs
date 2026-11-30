@@ -164,16 +164,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // An identity's S/MIME certificate associations are resources held BY the
-        // identity, and deleting it would orphan the ones it still signs with, so the
-        // identity goes only once nothing signs for it: the caller disassociates
-        // first, and a disassociated association no longer holds the identity. The
-        // refusal names the identity by ARN, which identifies the resource whatever
-        // spelling the request addressed it with.
-        if record
-            .certificates
-            .values()
-            .any(crate::state::IdentityCertificateRecord::signs)
-        {
+        // identity, and deleting it would orphan every record of one, so the identity
+        // goes only once it holds NO association record at all — whatever status that
+        // record carries: one being prepared for signing, one ready for it, one whose
+        // preparation ended in failure and one a disassociation left out of use until
+        // the clean-up has taken it away all hold the identity back
+        // ([`crate::state::EmailIdentityRecord::holds_certificate_association`]). The
+        // caller disassociates first and waits for the record to go. The refusal names
+        // the identity by ARN, which identifies the resource whatever spelling the
+        // request addressed it with.
+        if record.holds_certificate_association() {
             let arn = crate::state::identity_arn(&region, &record.name);
             return Err(DeleteEmailIdentityErrorModeled::BadRequestException(BadRequestException {
                 message: Some(format!(

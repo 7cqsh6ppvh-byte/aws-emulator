@@ -25,7 +25,8 @@
 //!   afterwards;
 //! * a second association for an address that already has one is refused, and so is a
 //!   `FromAddress` that does not name an address the identity covers;
-//! * an identity that still signs with a certificate cannot be deleted;
+//! * an identity that holds a certificate association RECORD cannot be deleted, whatever
+//!   status that record carries, and becomes deletable only once no record of one is left;
 //! * a paginated listing answers with at most `PageSize` associations and a `NextToken`
 //!   only while associations remain behind that page, so a walk that follows the token
 //!   terminates and visits every association exactly once.
@@ -1022,7 +1023,7 @@ async fn one_address_holds_one_certificate_at_a_time() {
 }
 
 #[tokio::test]
-async fn an_identity_that_still_signs_with_a_certificate_cannot_be_deleted() {
+async fn an_identity_that_holds_a_signing_certificate_cannot_be_deleted() {
     let ses = Ses::new();
     let identity = "example.com";
     let from_address = "sender@example.com";
@@ -1070,7 +1071,8 @@ async fn an_identity_that_still_signs_with_a_certificate_cannot_be_deleted() {
         );
     }
 
-    // Once nothing signs for it, the identity goes.
+    // The removal takes the association out of use, and the identity goes once the
+    // record of it has been cleaned up — not while the account still holds it.
     let removed = ses
         .disassociate(json!({
             "EmailIdentity": identity,
@@ -1082,10 +1084,11 @@ async fn an_identity_that_still_signs_with_a_certificate_cannot_be_deleted() {
         "expected the association to be removed, got {} {:?}",
         removed.status, removed.body
     );
+    clean_up_associations(&ses, "still signing", identity, from_address).await;
     let deleted = ses.delete_identity(identity).await;
     assert_eq!(
         deleted.status, 200,
-        "expected the delete to be served once nothing signs for the identity, got {} {:?}",
+        "expected the delete to be served once the identity holds no association, got {} {:?}",
         deleted.status, deleted.body
     );
     let read_back = ses.get_identity(identity).await;
@@ -1100,6 +1103,252 @@ async fn an_identity_that_still_signs_with_a_certificate_cannot_be_deleted() {
         "expected the deleted identity's own not-found sentence, got {:?}",
         read_back.message()
     );
+}
+
+/// Drive every clean-up the association for `from_address` still owes until the identity
+/// holds no association record at all.
+///
+/// Each pass brings the next owed transition into the past and reads the listing, which
+/// materialises it, so the walk never waits on the wall clock. The bound is generous: a
+/// disassociated association owes two transitions (out of use, then cleaned up).
+async fn clean_up_associations(ses: &Ses, case: &str, identity: &str, from_address: &str) {
+    for _ in 0..8 {
+        let listed = ses
+            .list_certificates(json!({ "EmailIdentity": identity }))
+            .await;
+        if listed.certificates().is_empty() {
+            return;
+        }
+        ses.due_certificate(identity, from_address);
+    }
+    panic!("case {case:?}: the association was still listed after every clean-up pass");
+}
+
+/// One row of the delete-guard table: how the identity's single association is brought
+/// into the status under test, and the status a listing then reports it in.
+struct DeleteGuardCase {
+    case: &'static str,
+    identity: &'static str,
+    from_address: &'static str,
+    /// Whether the certificate the association names is one its HOLDER holds: a
+    /// well-formed ARN the holder has nothing under is what makes the preparation end
+    /// `FAILED`.
+    certificate_held: bool,
+    /// Whether the association is disassociated before the delete is attempted.
+    disassociated: bool,
+    /// How many clock-owed transitions are brought due before the delete is attempted.
+    transitions_due: usize,
+    /// The modelled `IdentityCertificateStatus` the identity then holds the association
+    /// in.
+    holds: &'static str,
+}
+
+/// The rows span what the rule generalises over — the status the association record
+/// carries — crossed with the kind of identity holding it, and so cover each status of
+/// `IDENTITY_CERTIFICATE_STATUS_VALUES` an association of this emulator can be read in.
+const DELETE_GUARD_CASES: &[DeleteGuardCase] = &[
+    DeleteGuardCase {
+        case: "a domain identity whose association is being prepared",
+        identity: "example.com",
+        from_address: "sender@example.com",
+        certificate_held: true,
+        disassociated: false,
+        transitions_due: 0,
+        holds: "PROVISIONING",
+    },
+    DeleteGuardCase {
+        case: "an address identity whose association is ready for signing",
+        identity: "signer@example.net",
+        from_address: "signer@example.net",
+        certificate_held: true,
+        disassociated: false,
+        transitions_due: 1,
+        holds: "ACTIVE",
+    },
+    DeleteGuardCase {
+        case: "a domain identity whose association names a certificate nothing holds",
+        identity: "failed.example.com",
+        from_address: "sender@failed.example.com",
+        certificate_held: false,
+        disassociated: false,
+        transitions_due: 0,
+        holds: "FAILED",
+    },
+    DeleteGuardCase {
+        case: "a domain identity whose association was disassociated",
+        identity: "inactive.example.com",
+        from_address: "sender@inactive.example.com",
+        certificate_held: true,
+        disassociated: true,
+        transitions_due: 0,
+        holds: "INACTIVE",
+    },
+    DeleteGuardCase {
+        case: "an address identity whose disassociated association is being cleaned up",
+        identity: "leaving@example.net",
+        from_address: "leaving@example.net",
+        certificate_held: true,
+        disassociated: true,
+        transitions_due: 1,
+        holds: "DEPROVISIONING",
+    },
+];
+
+/// RULE: an identity is held back from deletion by HOLDING the record of a certificate
+/// association, whatever status that record carries — one being prepared, one ready for
+/// signing, one whose preparation failed and one a disassociation left on its way out all
+/// hold it — the refusal leaves the identity exactly as it was, and the delete is served
+/// only once no record of an association is left.
+#[tokio::test]
+async fn any_certificate_association_record_holds_the_identity_back_from_deletion() {
+    for DeleteGuardCase {
+        case,
+        identity,
+        from_address,
+        certificate_held,
+        disassociated,
+        transitions_due,
+        holds,
+    } in DELETE_GUARD_CASES
+    {
+        let ses = Ses::new();
+        let arn = if *certificate_held {
+            ses.signing_certificate(case).await
+        } else {
+            // A well-formed ACM certificate ARN the holder holds nothing under, which is
+            // what the preparation of the association cannot be made out of.
+            certificate_arn("00000000-0000-0000-0000-000000000000")
+        };
+        ses.with_held_association(identity, from_address, &arn)
+            .await;
+        if *disassociated {
+            let removed = ses
+                .disassociate(json!({
+                    "EmailIdentity": identity,
+                    "FromAddress": from_address,
+                }))
+                .await;
+            assert_eq!(
+                removed.status, 200,
+                "case {case:?}: expected the removal to be served, got {} {:?}",
+                removed.status, removed.body
+            );
+            ses.hold_certificate(identity, from_address);
+        }
+        for _ in 0..*transitions_due {
+            ses.due_certificate(identity, from_address);
+            ses.list_certificates(json!({ "EmailIdentity": identity }))
+                .await;
+            ses.hold_certificate(identity, from_address);
+        }
+        let listed = ses
+            .list_certificates(json!({ "EmailIdentity": identity }))
+            .await;
+        assert_eq!(
+            member(&listed.certificates()[0], "Status"),
+            *holds,
+            "case {case:?}: expected the identity to hold a {holds} association, got {:?}",
+            listed.body
+        );
+
+        let refused = ses.delete_identity(identity).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected the delete to be refused, got {} {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_code(),
+            "BadRequestException",
+            "case {case:?}: expected BadRequestException, got {:?} ({:?})",
+            refused.error_code(),
+            refused.message()
+        );
+        assert_eq!(
+            refused.message(),
+            format!(
+                "Cannot delete <{}> because it has certificates associated with it. \
+                 Disassociate all certificates and try again.",
+                identity_arn(HOME, identity)
+            ),
+            "case {case:?}: expected the refusal to name the identity by ARN, got {:?}",
+            refused.message()
+        );
+
+        // The refusal has no effect: the identity is read back exactly as it was.
+        let still_there = ses.get_identity(identity).await;
+        assert_eq!(
+            still_there.status, 200,
+            "case {case:?}: expected the refused delete to leave the identity, got {} {:?}",
+            still_there.status, still_there.body
+        );
+        let expected_kind = if identity.contains('@') {
+            "EMAIL_ADDRESS"
+        } else {
+            "DOMAIN"
+        };
+        assert_eq!(
+            member(&still_there.body, "IdentityType"),
+            expected_kind,
+            "case {case:?}: expected the identity to read back as {expected_kind}, got {:?}",
+            still_there.body
+        );
+
+        // Removing the association is idempotent, and the record it leaves behind goes on
+        // holding the identity until the clean-up has taken it away.
+        for attempt in 0..2 {
+            let removed = ses
+                .disassociate(json!({
+                    "EmailIdentity": identity,
+                    "FromAddress": from_address,
+                }))
+                .await;
+            assert_eq!(
+                removed.status, 200,
+                "case {case:?}: expected removal attempt {attempt} to be served, got {} {:?}",
+                removed.status, removed.body
+            );
+        }
+        ses.hold_certificate(identity, from_address);
+        let leaving = ses
+            .list_certificates(json!({ "EmailIdentity": identity }))
+            .await;
+        assert!(
+            !leaving.certificates().is_empty(),
+            "case {case:?}: expected the removed association to still be listed, got {:?}",
+            leaving.body
+        );
+        let still_refused = ses.delete_identity(identity).await;
+        assert_eq!(
+            (still_refused.status, still_refused.error_code().as_str()),
+            (400, "BadRequestException"),
+            "case {case:?}: expected the record left by the removal to hold the identity, got {} {:?}",
+            still_refused.status,
+            still_refused.body
+        );
+
+        // And once no record of an association is left, the delete is served.
+        clean_up_associations(&ses, case, identity, from_address).await;
+        let deleted = ses.delete_identity(identity).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: expected the delete to be served once no association record is left, \
+             got {} {:?}",
+            deleted.status, deleted.body
+        );
+        let gone = ses.get_identity(identity).await;
+        assert_eq!(
+            gone.status, 404,
+            "case {case:?}: expected the deleted identity to be gone, got {} {:?}",
+            gone.status, gone.body
+        );
+        assert_eq!(
+            gone.message(),
+            format!("Email identity <{identity}> does not exist."),
+            "case {case:?}: expected the deleted identity's not-found sentence, got {:?}",
+            gone.message()
+        );
+    }
 }
 
 #[tokio::test]
@@ -1828,11 +2077,11 @@ async fn the_preparation_of_an_association_ends_where_the_certificate_allows() {
     }
 }
 
-/// RULE: an association whose preparation failed signs nothing, so the identity holding
-/// it can be deleted — and it is still an association the account holds, so removing it
-/// takes it out of use and the address can take another certificate.
+/// RULE: an association whose preparation failed is still an association the account
+/// HOLDS, so a second one for the same address is refused, removing it takes it out of use
+/// and the address can take another certificate once the record has been cleaned up.
 #[tokio::test]
-async fn a_failed_association_signs_nothing_and_can_still_be_removed() {
+async fn a_failed_association_is_still_a_record_the_account_holds() {
     let ses = Ses::new();
     let identity = "example.com";
     let from_address = "sender@example.com";
@@ -1911,42 +2160,13 @@ async fn a_failed_association_signs_nothing_and_can_still_be_removed() {
         gone.body
     );
 
-    // Nothing signs for the identity, so it can be deleted — which a certificate being
-    // prepared or ready for signing would hold.
+    // Nothing is left of the association, so the identity can be deleted — which the
+    // record of one, in any status, would have held back.
     let deleted = ses.delete_identity(identity).await;
     assert_eq!(
         deleted.status, 200,
-        "expected the identity to be deletable once nothing signs for it, got {} {:?}",
+        "expected the identity to be deletable once no association record is left, got {} {:?}",
         deleted.status, deleted.body
-    );
-
-    // And a FAILED association holds nothing back either, because it signs nothing: a
-    // second account whose only association failed can delete its identity straight
-    // away.
-    let other = Ses::new();
-    other.create_identity(identity).await;
-    other
-        .associate(json!({
-            "EmailIdentity": identity,
-            "FromAddress": from_address,
-            "CertificateArn": certificate_arn("deadbeef-3333-4333-8333-333333333333"),
-        }))
-        .await;
-    other.due_certificate(identity, from_address);
-    let listed = other
-        .list_certificates(json!({ "EmailIdentity": identity }))
-        .await;
-    assert_eq!(
-        member(&listed.certificates()[0], "Status"),
-        "FAILED",
-        "expected the second account's association to have failed, got {:?}",
-        listed.body
-    );
-    let deleted_with_failed = other.delete_identity(identity).await;
-    assert_eq!(
-        deleted_with_failed.status, 200,
-        "expected an identity whose only association FAILED to be deletable, got {} {:?}",
-        deleted_with_failed.status, deleted_with_failed.body
     );
 }
 

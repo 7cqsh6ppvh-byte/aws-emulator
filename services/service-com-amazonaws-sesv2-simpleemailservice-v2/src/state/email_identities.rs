@@ -359,17 +359,6 @@ impl IdentityCertificateRecord {
         self.status_due_at = now.checked_add(CERTIFICATE_SETTLE).unwrap_or(now);
     }
 
-    /// Whether this association is one the identity signs with: a `PROVISIONING` one
-    /// is being prepared for signing and an `ACTIVE` one is ready for it, while a
-    /// `FAILED` one never became usable and a disassociated one is on its way out, so
-    /// neither signs anything.
-    pub fn signs(&self) -> bool {
-        matches!(
-            self.status,
-            CertificateStatus::Provisioning | CertificateStatus::Active
-        )
-    }
-
     /// Whether this association is still in force — one the account holds rather than
     /// one already on its way out.
     ///
@@ -706,6 +695,18 @@ impl EmailIdentityRecord {
                 value: value.clone(),
             })
             .collect()
+    }
+
+    /// Whether this identity HOLDS a certificate association.
+    ///
+    /// What holds an identity back from being deleted is holding the RECORD of an
+    /// association, not holding one that can sign with: an association whose
+    /// preparation ended in failure and one a disassociation took out of use are both
+    /// records the account still holds, and they hold the identity exactly as a
+    /// `PROVISIONING` or an `ACTIVE` one does. A record goes when its clean-up falls
+    /// due ([`Self::settle`]), and the identity is deletable from then on.
+    pub fn holds_certificate_association(&self) -> bool {
+        !self.certificates.is_empty()
     }
 
     /// Whether a request signed for `region` is answered from this identity.
