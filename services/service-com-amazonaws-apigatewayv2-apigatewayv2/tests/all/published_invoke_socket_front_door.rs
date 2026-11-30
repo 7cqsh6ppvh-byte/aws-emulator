@@ -133,14 +133,8 @@ impl Answered {
     }
 }
 
-/// Send one request to a core-owned address of this service over a real connection and read
-/// the whole answer.
-///
-/// Every such address negotiates encryption in band, so a client that opens in the clear is
-/// served in the clear — which is what this does, one request per connection
-/// (`Connection: close`), so the read ends with the answer. `host` is the `Host` the client
-/// sends: the address itself, or the custom DOMAIN NAME a caller pointed at it. `headers` are
-/// whatever else the client sends.
+/// Send one request carrying NO body to a core-owned address of this service, and read the
+/// whole answer: [`request_with_body`] for a client that sends nothing but its fields.
 ///
 /// `pub(crate)`: this is the ONE raw HTTP/1.1 client the suites that drive these addresses
 /// use, so none of them can read an answer differently from another.
@@ -152,6 +146,34 @@ pub(crate) async fn request(
     host: &str,
     headers: &[(&str, &str)],
 ) -> Answered {
+    request_with_body(case, authority, method, path, host, headers, "").await
+}
+
+/// Send one request to a core-owned address of this service over a real connection and read
+/// the whole answer.
+///
+/// Every such address negotiates encryption in band, so a client that opens in the clear is
+/// served in the clear — which is what this does, one request per connection
+/// (`Connection: close`), so the read ends with the answer. `host` is the `Host` the client
+/// sends: the address itself, or the custom DOMAIN NAME a caller pointed at it. `headers` are
+/// whatever else the client sends.
+///
+/// `body` is what the client sends after the fields: a request carrying one STATES its length,
+/// as an HTTP/1.1 message with a body must, and a request carrying none states no length at all
+/// — which is what a client that only reads sends.
+///
+/// `pub(crate)` with [`request`]: the suites that POST to one of these addresses write the
+/// request with the same client the ones that only read it do.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn request_with_body(
+    case: &str,
+    authority: &str,
+    method: &str,
+    path: &str,
+    host: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Answered {
     let port = dialable_port(case, authority);
     let mut stream = tokio::time::timeout(
         ANSWER_DEADLINE,
@@ -161,10 +183,14 @@ pub(crate) async fn request(
     .unwrap_or_else(|_| panic!("case {case:?}: {authority} did not accept a connection in time"))
     .unwrap_or_else(|error| panic!("case {case:?}: {authority} refused a connection: {error}"));
     let mut wire = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    if !body.is_empty() {
+        wire.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
     for (name, value) in headers {
         wire.push_str(&format!("{name}: {value}\r\n"));
     }
     wire.push_str("\r\n");
+    wire.push_str(body);
     tokio::time::timeout(ANSWER_DEADLINE, stream.write_all(wire.as_bytes()))
         .await
         .unwrap_or_else(|_| panic!("case {case:?}: the request was not written in time"))
@@ -234,10 +260,14 @@ pub(crate) fn served_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngi
 
 /// One api of a case: its id, and the authority and base path a client of its published
 /// `ApiEndpoint` addresses.
-struct Published {
-    api_id: String,
-    authority: String,
-    base: String,
+///
+/// `pub(crate)` beside [`announced_parts`], which is what fills it: every suite that DIALS an
+/// api's published address holds the value split exactly this way, so none of them can read what
+/// was announced differently from another.
+pub(crate) struct Published {
+    pub(crate) api_id: String,
+    pub(crate) authority: String,
+    pub(crate) base: String,
 }
 
 impl Published {
