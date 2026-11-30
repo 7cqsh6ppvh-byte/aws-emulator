@@ -8,13 +8,14 @@
 //! a signed AWS SDK request observes.
 //!
 //! The rule under test: which of this service's two not-found sentences a refusal carries
-//! follows the RESOURCE the ARN identifies, not the route that looked it up. Under the error
+//! follows the ROUTE that looked the resource up. Under the error
 //! the model defines for a resource the service does not hold
 //! (`smithy_query(query="shape",shape="ResourceNotFoundException")`: client error, HTTP 404,
 //! one `message` member), every resource of this service is reported as the required resource
 //! it is, naming the kind its ARN identifies — "The following required resource '<Kind>'
-//! cannot be found: '<arn>'." — on every route that resolves it; the INFRASTRUCTURE
-//! configuration's own read and delete are the one recorded exception, quoting the ARN by
+//! cannot be found: '<arn>'." — on the routes that resolve it as something their request
+//! required; a CONFIGURATION read, and the INFRASTRUCTURE configuration's delete, are the
+//! recorded exception, quoting the ARN by
 //! itself: "The resource ARN '<arn>' was not found."
 //!
 //! The rows span what the rule generalises over: the kind the ARN names (the alternation of
@@ -45,7 +46,8 @@ const ACCOUNT: &str = "000000000000";
 enum Sentence {
     /// The kind-naming sentence every resource of this service is reported in.
     Kind,
-    /// The ARN-only sentence the INFRASTRUCTURE configuration's own read and delete carry.
+    /// The ARN-only sentence a CONFIGURATION read, and the INFRASTRUCTURE configuration's
+    /// delete, carry.
     Arn,
 }
 
@@ -262,7 +264,7 @@ fn routes_of(kind: &str, region: &str, arn: &str) -> Vec<Route> {
                 method: "GET",
                 uri: format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 body: None,
-                sentence: Sentence::Kind,
+                sentence: Sentence::Arn,
             },
             Route {
                 operation: "DeleteDistributionConfiguration",
@@ -368,9 +370,9 @@ async fn assert_every_route_reports_it_missing(
 }
 
 /// RULE: an ARN this Region holds nothing under is reported as the required resource it is,
-/// naming the kind that ARN identifies, on every route that resolves it — for every kind an
-/// ARN of this service may name — while the infrastructure configuration's own read and delete
-/// quote the ARN alone.
+/// naming the kind that ARN identifies, on every route that resolves it as something its
+/// request required — for every kind an ARN of this service may name — while a configuration
+/// read, and the infrastructure configuration's delete, quote the ARN alone.
 #[tokio::test]
 async fn every_route_reports_a_missing_resource_in_the_sentence_that_resource_carries() {
     let router = emulator();
@@ -488,8 +490,7 @@ async fn create_infrastructure(router: &MultiServiceRouter, region: &str, name: 
 /// RULE applied to the two CONFIGURATION families side by side, over the whole lifecycle of
 /// one configuration of each: while it is stored its read answers it, and once it is gone — or
 /// asked for through another Region's endpoint — every route reports it missing in the sentence
-/// that family carries, the distribution configuration naming its kind on its READ as on every
-/// other route.
+/// that route carries, both families quoting the ARN alone on their READ.
 #[tokio::test]
 async fn the_two_configuration_families_keep_their_own_sentence_through_their_lifecycle() {
     // (the kind, how one is created, how one is read, how one is deleted)

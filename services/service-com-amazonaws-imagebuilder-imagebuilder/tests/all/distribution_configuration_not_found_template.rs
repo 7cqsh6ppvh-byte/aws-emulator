@@ -7,15 +7,15 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what a
 //! signed AWS SDK request observes.
 //!
-//! The rule under test: a read addressing one of this service's ARNs that the calling Region
-//! resolves to nothing is refused with the not-found error the model defines
-//! (`ResourceNotFoundException`, HTTP 404;
+//! The rule under test: a configuration read — the route whose whole subject is one
+//! configuration's own ARN — that the calling Region resolves to nothing is refused with the
+//! not-found error the model defines (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and its message is the
-//! required-resource template whose ONLY variable parts are the KIND that ARN identifies and the
-//! identifier as the request carried it: "The following required resource '<kind>' cannot be
-//! found: '<identifier>'." Nothing else of the request — the Region it was signed for, the client
-//! token, the number of target Regions the configuration had — reaches the sentence, and the
-//! refusal is unchanged however many times it is asked for, because a read writes nothing.
+//! ARN-only template whose ONLY variable part is that ARN as the request carried it: "The
+//! resource ARN '<identifier>' was not found." Nothing else of the request — the Region it was
+//! signed for, the client token, the number of target Regions the configuration had — reaches
+//! the sentence, and the refusal is unchanged however many times it is asked for, because a read
+//! writes nothing.
 //!
 //! The rows span what the rule generalises over: the form of the configuration name the ARN
 //! carries (one character, hyphens, underscores and digits, a long name), the Region and the
@@ -37,19 +37,12 @@ const REGION: &str = "us-west-2";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) a minted ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The fixed text that opens the required-resource sentence, up to the kind it names. Spelled out
-/// here rather than taken from the crate, so a reworded refusal fails.
-const TEMPLATE_HEAD: &str = "The following required resource '";
+/// The fixed text that opens the ARN-only sentence, up to the ARN it quotes. Spelled out here
+/// rather than taken from the crate, so a reworded refusal fails.
+const TEMPLATE_HEAD: &str = "The resource ARN '";
 
-/// The fixed text between the kind and the identifier.
-const TEMPLATE_MIDDLE: &str = "' cannot be found: '";
-
-/// The fixed text that closes the sentence after the identifier.
-const TEMPLATE_TAIL: &str = "'.";
-
-/// The kind token a distribution-configuration ARN identifies: the model's own shape name for
-/// that resource (`smithy_query(query="shape",shape="DistributionConfiguration")`).
-const KIND: &str = "DistributionConfiguration";
+/// The fixed text that closes the sentence after the ARN.
+const TEMPLATE_TAIL: &str = "' was not found.";
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -145,8 +138,8 @@ async fn read(router: &MultiServiceRouter, arn: &str) -> (u16, Value) {
     .await
 }
 
-/// Assert the read of `arn` is refused as a missing required resource, with the kind and the ARN
-/// as the sentence's only variable parts, and answer the message it carried.
+/// Assert the read of `arn` is refused as a resource this Region resolves to nothing, with that
+/// ARN as the sentence's only variable part, and answer the message it carried.
 async fn assert_reported_missing(router: &MultiServiceRouter, case: &str, arn: &str) -> String {
     let (status, answer) = read(router, arn).await;
     assert_eq!(
@@ -159,28 +152,21 @@ async fn assert_reported_missing(router: &MultiServiceRouter, case: &str, arn: &
         "case {case:?}: expected ResourceNotFoundException, got {code:?} with {answer}"
     );
     let actual = error_message(case, &answer);
-    let expected = format!("{TEMPLATE_HEAD}{KIND}{TEMPLATE_MIDDLE}{arn}{TEMPLATE_TAIL}");
+    let expected = format!("{TEMPLATE_HEAD}{arn}{TEMPLATE_TAIL}");
     assert_eq!(
         actual, expected,
         "case {case:?}: expected the message {expected:?}, got {actual:?}"
     );
 
-    // The same sentence, read as template plus variable parts: the fixed text is where it
-    // belongs and the stretch between the kind and the close is the ARN the request carried,
-    // character for character.
+    // The same sentence, read as template plus variable part: the fixed text is where it belongs
+    // and the stretch between its two halves is the ARN the request carried, character for
+    // character.
     let opened = actual.strip_prefix(TEMPLATE_HEAD).unwrap_or_else(|| {
         panic!("case {case:?}: expected the message to open with {TEMPLATE_HEAD:?}, got {actual:?}")
     });
-    let closed = opened.strip_suffix(TEMPLATE_TAIL).unwrap_or_else(|| {
+    let identifier = opened.strip_suffix(TEMPLATE_TAIL).unwrap_or_else(|| {
         panic!("case {case:?}: expected the message to close with {TEMPLATE_TAIL:?}, got {actual:?}")
     });
-    let (kind, identifier) = closed.split_once(TEMPLATE_MIDDLE).unwrap_or_else(|| {
-        panic!("case {case:?}: expected {TEMPLATE_MIDDLE:?} in the message, got {actual:?}")
-    });
-    assert_eq!(
-        kind, KIND,
-        "case {case:?}: expected the kind {KIND:?}, got {kind:?} in {actual:?}"
-    );
     assert_eq!(
         identifier, arn,
         "case {case:?}: expected the identifier {arn:?}, got {identifier:?} in {actual:?}"
@@ -200,8 +186,8 @@ fn entry(region: &str) -> Value {
 }
 
 /// RULE: every read that resolves a distribution-configuration ARN to nothing reports it in the
-/// required-resource sentence whose only variable parts are the kind and that ARN — whatever form
-/// the ARN's name, Region and account field take.
+/// ARN-only sentence whose only variable part is that ARN — whatever form the ARN's name, Region
+/// and account field take.
 #[tokio::test]
 async fn the_missing_distribution_configuration_sentence_varies_only_in_the_arn() {
     let router = emulator();
@@ -248,7 +234,7 @@ async fn the_missing_distribution_configuration_sentence_varies_only_in_the_arn(
     // ARN out and what is left is one and the same fixed text.
     for (index, (case, arn)) in rows.iter().enumerate() {
         let skeleton = sentences[index].replace(arn.as_str(), "<arn>");
-        let expected = format!("{TEMPLATE_HEAD}{KIND}{TEMPLATE_MIDDLE}<arn>{TEMPLATE_TAIL}");
+        let expected = format!("{TEMPLATE_HEAD}<arn>{TEMPLATE_TAIL}");
         assert_eq!(
             skeleton, expected,
             "case {case:?}: expected the fixed text {expected:?}, got {skeleton:?}"

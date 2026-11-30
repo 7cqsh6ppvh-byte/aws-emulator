@@ -7,16 +7,16 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
 //! a signed AWS SDK request observes.
 //!
-//! The rule under test: WHICH of the two sentences a refusal carries follows the RESOURCE the
-//! ARN identifies, under the error this service models for a resource it does not hold
+//! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE that
+//! looked the resource up, under the error this service models for a resource it does not hold
 //! (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A call addressed by the
-//! INFRASTRUCTURE configuration's own ARN — its read and its delete — reports the ARN it
-//! could not resolve, quoted and by itself: "The resource ARN '<arn>' was not found.", while
-//! every other lookup — the distribution configuration's read, a delete, an update, a tagging
-//! write, a reference a create resolves, and the reads of the versioned families — is
-//! reported in the kind-naming sentence "The following required resource '<Kind>' cannot be
-//! found: '<arn>'."
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A CONFIGURATION read — the
+//! route whose whole subject is one configuration's own ARN, on either family — and the
+//! infrastructure configuration's delete report the ARN they could not resolve, quoted and by
+//! itself: "The resource ARN '<arn>' was not found.", while every other lookup — a delete, an
+//! update, a tagging write, a reference a create resolves, and the reads of the versioned
+//! families — is reported in the kind-naming sentence "The following required resource '<Kind>'
+//! cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,
 //! why the ARN resolves to nothing (nothing ever created it, it was deleted, its name only
@@ -39,21 +39,15 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence a call addressed by the INFRASTRUCTURE configuration's own ARN carries for a
-/// lookup it cannot resolve, spelled out here rather than taken from the crate so a reworded
-/// refusal fails.
+/// The sentence a CONFIGURATION read carries for an ARN it cannot resolve, spelled out here
+/// rather than taken from the crate so a reworded refusal fails.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
-/// The sentence every other resource of this service is reported missing in.
+/// The sentence every other lookup of this service reports a missing resource in.
 fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
-}
-
-/// [`kind_sentence`] for the distribution configuration, whose every route names its kind.
-fn distribution_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -186,8 +180,8 @@ struct Family {
     minted: &'static str,
     read: &'static str,
     delete: &'static str,
-    /// The sentence a lookup of a configuration of this family that resolves to nothing
-    /// carries, for the ARN the request named.
+    /// The sentence this family's own READ carries for a configuration that resolves to
+    /// nothing, for the ARN the request named.
     missing: fn(&str) -> String,
 }
 
@@ -219,7 +213,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    missing: distribution_sentence,
+    missing: arn_sentence,
 };
 
 const INFRASTRUCTURE: Family = Family {
@@ -262,10 +256,9 @@ async fn create(
         .to_string()
 }
 
-/// RULE: the READ of either configuration family reports an ARN it cannot resolve in the
-/// sentence that family carries — the distribution configuration naming its kind, the
-/// infrastructure configuration quoting the ARN alone — whatever the reason the ARN resolves
-/// to nothing and whatever form the configuration name takes.
+/// RULE: the READ of either configuration family reports an ARN it cannot resolve by quoting
+/// that ARN and naming no kind — whatever the reason the ARN resolves to nothing and whatever
+/// form the configuration name takes.
 #[tokio::test]
 async fn a_configuration_read_reports_an_unresolvable_arn_in_its_own_sentence() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
@@ -387,9 +380,10 @@ struct Reference {
     arn: String,
 }
 
-/// RULE's boundary: the kind-naming sentence does not belong to one route — every call that
-/// looks a resource up carries it, naming the KIND the ARN identifies, while the same absent
-/// infrastructure-configuration ARN is reported by itself on that family's own routes.
+/// RULE's boundary: the kind-naming sentence does not belong to one resource kind — every call
+/// that looks a resource up as something its request REQUIRED carries it, naming the KIND the
+/// ARN identifies, while the same absent configuration ARN is reported by itself on the read
+/// route.
 #[tokio::test]
 async fn a_call_that_resolves_a_reference_names_the_kind() {
     let router = emulator();
