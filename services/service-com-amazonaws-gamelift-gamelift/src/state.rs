@@ -577,6 +577,8 @@ pub enum PageKind {
     MatchmakingRuleSets,
     /// `DescribeMatchmakingConfigurations`.
     MatchmakingConfigurations,
+    /// `ListScripts`.
+    Scripts,
 }
 
 impl PageKind {
@@ -591,6 +593,7 @@ impl PageKind {
             Self::Computes => 'm',
             Self::MatchmakingRuleSets => 'r',
             Self::MatchmakingConfigurations => 'c',
+            Self::Scripts => 's',
         }
     }
 }
@@ -3319,6 +3322,23 @@ impl ComAmazonawsGameliftGameliftState {
         } else {
             self.scripts.get(id_or_arn)
         }
+    }
+
+    /// Every stored script, oldest first, so a paginated walk is stable across calls.
+    ///
+    /// `ListScripts` documents no order for the records it reports, so any total order
+    /// serves it; a stable one is what lets a `NextToken` resume where the previous page
+    /// ended instead of skipping or repeating a record. "Script names do not need to be
+    /// unique" while ids are, so the id breaks a tie between two scripts created at the
+    /// same instant.
+    pub fn scripts_in_order(&self) -> Vec<&ScriptRecord> {
+        let mut scripts: Vec<&ScriptRecord> = self.scripts.values().collect();
+        scripts.sort_by(|left, right| {
+            left.creation_time
+                .cmp(&right.creation_time)
+                .then_with(|| left.script_id.cmp(&right.script_id))
+        });
+        scripts
     }
 
     /// The `Name` of the queue a `GameSessionQueueNameOrArn` names, or `None` when no

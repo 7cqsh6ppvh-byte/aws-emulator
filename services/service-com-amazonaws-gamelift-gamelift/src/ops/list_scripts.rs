@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListScripts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListScripts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListScripts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the stored Realtime script records — "retrieves script records for all Realtime
+//! scripts that are associated with the Amazon Web Services account in use" — in sequential
+//! pages, and changes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -150,20 +145,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListScripts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListScriptsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListScripts"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListScriptsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "Retrieves script records for all Realtime scripts that are associated with the
+        // Amazon Web Services account in use." The listing is per ACCOUNT, not per Region:
+        // this store holds the one account's scripts (see
+        // [`crate::state::MAX_SCRIPTS_PER_ACCOUNT`]) and `DescribeScript` serves the same
+        // record whatever Region the request named, so narrowing by the request's Region
+        // here would hide scripts a describe still reports. Each record is rendered from the
+        // one stored projection `CreateScript` wrote, so this list and a describe of the
+        // same script can only agree.
+        let scripts: Vec<Script> = state
+            .scripts_in_order()
+            .into_iter()
+            .map(crate::state::ScriptRecord::to_modelled)
+            .collect();
+
+        // "Use this parameter with NextToken to get results as a set of sequential pages":
+        // the page resumes at the boundary the previous call's token names, and a token this
+        // collection did not issue is no offset into it — a parameter value the service
+        // cannot read, which is the modelled `InvalidRequestException`.
+        let Some((page, next_token)) = crate::state::paginate(
+            crate::state::PageKind::Scripts,
+            &scripts,
+            input.limit,
+            input.next_token.as_deref(),
+        ) else {
+            return Err(ListScriptsErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(
+                        "NextToken is not a pagination token this service issued.".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        Ok(ListScriptsOutput {
+            scripts: Some(page),
+            next_token,
+        })
     }
 }

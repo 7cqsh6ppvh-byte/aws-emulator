@@ -875,3 +875,298 @@ async fn a_runtime_version_outside_the_documented_catalog_is_still_refused() {
         "the stored script reports the default runtime version, got {described}"
     );
 }
+
+/// The `Script` records `ListScripts` reports for `request`.
+async fn list_scripts(gamelift: &GameLift, request: Value) -> Vec<Value> {
+    let listed = gamelift.ok("ListScripts", request).await;
+    listed["Scripts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("ListScripts must report a list, got {listed}"))
+}
+
+/// The `ScriptId`s `ListScripts` reports for `request`, in the order it reports them.
+async fn listed_script_ids(gamelift: &GameLift, request: Value) -> Vec<String> {
+    list_scripts(gamelift, request)
+        .await
+        .iter()
+        .map(script_id_of)
+        .collect()
+}
+
+/// One script to store before the listing assertions run: the create body it is stored by.
+struct ListedScript {
+    label: &'static str,
+    request: Value,
+}
+
+/// The scripts the listing rows below are asserted against. They differ along what the
+/// listing generalises over: which of the two documented file sources the create named, the
+/// size of a local zip file (including the modelled minimum), whether the create carried a
+/// name at all, two scripts SHARING a name ("script names do not need to be unique"), a name
+/// at the modelled maximum length, both documented `NodeJsVersion` values, and whether the
+/// script carries tags.
+fn listed_scripts() -> Vec<ListedScript> {
+    vec![
+        ListedScript {
+            label: "a local zip upload with a name and a version",
+            request: json!({
+                "Name": "listed-core",
+                "Version": "1.0.0",
+                "ZipFile": zip_file_member(&zip_bytes(512)),
+                "NodeJsVersion": NODE_JS_VERSIONS[0],
+            }),
+        },
+        ListedScript {
+            label: "a second script under the same name",
+            request: json!({
+                "Name": "listed-core",
+                "Version": "2.0.0",
+                "ZipFile": zip_file_member(&zip_bytes(8)),
+                "NodeJsVersion": NODE_JS_VERSIONS[1],
+            }),
+        },
+        ListedScript {
+            label: "a zip upload at the modelled minimum size, carrying no name at all",
+            request: json!({
+                "ZipFile": zip_file_member(&zip_bytes(0)),
+                "NodeJsVersion": NODE_JS_VERSIONS[1],
+            }),
+        },
+        ListedScript {
+            label: "a caller-owned storage location",
+            request: json!({
+                "Name": "listed-from-my-bucket",
+                "StorageLocation": caller_location("scripts/listed.zip"),
+                "NodeJsVersion": NODE_JS_VERSIONS[0],
+            }),
+        },
+        ListedScript {
+            label: "a tagged script",
+            request: json!({
+                "Name": "listed-tagged",
+                "ZipFile": zip_file_member(&zip_bytes(64)),
+                "NodeJsVersion": NODE_JS_VERSIONS[1],
+                "Tags": [{"Key": "owner", "Value": "liveops"}],
+            }),
+        },
+        ListedScript {
+            label: "a name at the modelled maximum length",
+            request: json!({
+                "Name": "n".repeat(MAX_NAME_LENGTH),
+                "ZipFile": zip_file_member(&zip_bytes(3)),
+                "NodeJsVersion": NODE_JS_VERSIONS[0],
+            }),
+        },
+    ]
+}
+
+/// `ListScripts` reports the account's stored script records — "retrieves script records for
+/// all Realtime scripts that are associated with the Amazon Web Services account in use" —
+/// each one the record `CreateScript` stored and `DescribeScript` reads back, and reporting
+/// them changes nothing: a script leaves the collection only when `DeleteScript` removes it.
+#[tokio::test]
+async fn the_list_reports_every_stored_script_as_the_create_and_the_describe_do() {
+    let gamelift = GameLift::new();
+
+    // A fresh store holds no scripts, so the list is an empty collection rather than a
+    // refusal or a missing member, and there is no page after it.
+    let listed = gamelift.ok("ListScripts", json!({})).await;
+    assert_eq!(
+        listed["Scripts"],
+        json!([]),
+        "case \"a store holding no scripts\": the list must report an empty collection, got \
+         {listed}"
+    );
+    assert_eq!(
+        listed["NextToken"],
+        Value::Null,
+        "case \"a store holding no scripts\": an exhausted collection hands out no token, got \
+         {listed}"
+    );
+
+    let rows = listed_scripts();
+    let mut created: Vec<Value> = Vec::new();
+    for row in &rows {
+        let response = gamelift.ok("CreateScript", row.request.clone()).await;
+        created.push(response["Script"].clone());
+    }
+
+    // Every stored script is reported, once, whichever way it was created.
+    let mut reported = listed_script_ids(&gamelift, json!({})).await;
+    reported.sort();
+    let mut expected: Vec<String> = created.iter().map(script_id_of).collect();
+    expected.sort();
+    assert_eq!(
+        reported, expected,
+        "case \"every stored script\": the list must report exactly the created scripts, got \
+         {reported:?}"
+    );
+
+    // Each reported record is the STORED one: what the create reported, member for member,
+    // and what a describe of the same script reports — selected by id and by ARN.
+    for listed in list_scripts(&gamelift, json!({})).await {
+        let script_id = script_id_of(&listed);
+        let row_label = rows
+            .iter()
+            .zip(&created)
+            .find(|(_, script)| script_id_of(script) == script_id)
+            .map(|(row, _)| row.label)
+            .unwrap_or_else(|| panic!("the list reported a script nothing created: {script_id:?}"));
+        let create_record = created
+            .iter()
+            .find(|script| script_id_of(script) == script_id)
+            .expect("the created record of a listed script");
+        assert_eq!(
+            &listed, create_record,
+            "case {row_label:?}: a listed script must be the created record, got {listed}"
+        );
+        for (selector_label, selector) in [
+            ("the script id", json!(&script_id)),
+            ("the script ARN", json!(script_arn(&script_id))),
+        ] {
+            let described = gamelift
+                .ok("DescribeScript", json!({"ScriptId": selector}))
+                .await;
+            assert_eq!(
+                described["Script"], listed,
+                "case {row_label:?} by {selector_label:?}: the list and the describe must serve \
+                 the one stored record, got {}",
+                described["Script"]
+            );
+        }
+    }
+
+    // Listing the scripts changed nothing: the same list, run again, reports exactly the
+    // same collection.
+    let first = list_scripts(&gamelift, json!({})).await;
+    let second = list_scripts(&gamelift, json!({})).await;
+    assert_eq!(
+        first, second,
+        "case \"a repeated list\": reporting the scripts must not change what a later list \
+         reports, got {second:?}"
+    );
+
+    // A script leaves the collection when, and only when, it is deleted.
+    let removed = script_id_of(&created[2]);
+    gamelift
+        .ok("DeleteScript", json!({"ScriptId": &removed}))
+        .await;
+    let after: Vec<String> = listed_script_ids(&gamelift, json!({})).await;
+    assert!(
+        !after.contains(&removed),
+        "case \"a deleted script\": the list must not report {removed:?}, got {after:?}"
+    );
+    let mut survivors: Vec<String> = expected
+        .iter()
+        .filter(|id| **id != removed)
+        .cloned()
+        .collect();
+    survivors.sort();
+    let mut after_sorted = after.clone();
+    after_sorted.sort();
+    assert_eq!(
+        after_sorted, survivors,
+        "case \"a deleted script\": every other script must still be reported, got \
+         {after_sorted:?}"
+    );
+}
+
+/// `ListScripts` pages the collection it reports — "use this parameter with `NextToken` to
+/// get results as a set of sequential pages" — where each page holds at most `Limit`
+/// records, the token it hands back resumes exactly where that page ended, and a token this
+/// collection did not issue is refused.
+#[tokio::test]
+async fn the_script_list_pages_the_collection_and_refuses_a_foreign_token() {
+    let gamelift = GameLift::new();
+    // Nine scripts, so a page size divides the collection evenly for some rows and leaves a
+    // partial last page for others. Every third one is stored from the caller's own bucket,
+    // so the walk pages records of both documented file sources.
+    let stored = 9;
+    for index in 0..stored {
+        let mut body = json!({
+            "Name": format!("paged-{index}"),
+            "NodeJsVersion": NODE_JS_VERSIONS[index % NODE_JS_VERSIONS.len()],
+        });
+        if index % 3 == 0 {
+            body["StorageLocation"] = caller_location(&format!("scripts/paged-{index}.zip"));
+        } else {
+            body["ZipFile"] = zip_file_member(&zip_bytes(index));
+        }
+        gamelift.ok("CreateScript", body).await;
+    }
+
+    // The order the unpaged list reports is the order a paged walk must reproduce.
+    let whole = listed_script_ids(&gamelift, json!({})).await;
+    assert_eq!(
+        whole.len(),
+        stored,
+        "case \"the unpaged list\": every stored script must be reported, got {whole:?}"
+    );
+    for page_size in [1_usize, 2, 3, 9, 50] {
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut request = json!({"Limit": page_size});
+            if let Some(token) = &token {
+                request["NextToken"] = json!(token);
+            }
+            let response = gamelift.ok("ListScripts", request).await;
+            let page = response["Scripts"].as_array().cloned().unwrap_or_default();
+            assert!(
+                page.len() <= page_size,
+                "case page size {page_size}: a page must hold at most Limit scripts, got {}",
+                page.len()
+            );
+            walked.extend(page.iter().map(script_id_of));
+            match response["NextToken"].as_str() {
+                Some(next) => token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(
+            walked, whole,
+            "case page size {page_size}: the paged walk must report every script once, in the \
+             order the unpaged list reports, got {walked:?}"
+        );
+    }
+
+    // A token minted for another collection is not an offset into this one, and neither is a
+    // value this service never issued.
+    gamelift
+        .ok("CreateLocation", json!({"LocationName": "custom-scripts"}))
+        .await;
+    let other = gamelift.ok("ListLocations", json!({"Limit": 1})).await;
+    let mut tokens = vec!["not-a-token-this-service-issued".to_string()];
+    tokens.extend(other["NextToken"].as_str().map(str::to_string));
+    for token in tokens {
+        let (status, code) = gamelift
+            .err("ListScripts", json!({"NextToken": token}))
+            .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidRequestException"),
+            "case token {token:?}: a token this collection did not issue must be refused, got \
+             {status} {code}"
+        );
+    }
+
+    // `Limit` is modelled `PositiveInteger` with range min 1, so the bound is the model's:
+    // one below it is refused by the boundary walk.
+    for limit in [0, -1] {
+        let (status, code) = gamelift.err("ListScripts", json!({"Limit": limit})).await;
+        assert_eq!(
+            status, 400,
+            "case Limit {limit}: a Limit below the modelled minimum must be refused with 400, \
+             got {status} {code}"
+        );
+    }
+
+    // The refused calls stored nothing and removed nothing: the collection is the nine
+    // scripts the creates made.
+    assert_eq!(
+        listed_script_ids(&gamelift, json!({})).await,
+        whole,
+        "case \"after the refusals\": the refused calls must leave the collection as it was"
+    );
+}
