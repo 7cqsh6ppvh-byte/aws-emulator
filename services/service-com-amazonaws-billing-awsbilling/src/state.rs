@@ -40,6 +40,10 @@
 //! credit-application pass of the `credit_application` module: it applies the
 //! balance of each credit to the charges of the bills below, in the order AWS
 //! applies several credits to one bill, and consumes the balance it applied.
+//! What MOVES a credit between the accounts of the family is `TransferCredit`,
+//! whose state-side change — the owner, the credit's sharing settings, and the
+//! record of a completed transfer a replay answers from — lives in the
+//! `credit_transfers` module.
 //!
 //! [`ComAmazonawsBillingAwsbillingState::support_eligible_spend`] holds the
 //! Support-eligible spend of each linked account and billing month, from which
@@ -159,6 +163,12 @@ pub use private_pricing_contracts::*;
 mod page_size;
 
 pub use page_size::*;
+
+/// Moving a credit to another account of the consolidated billing family, which
+/// `TransferCredit` performs.
+mod credit_transfers;
+
+pub use credit_transfers::*;
 
 /// `CUSTOM`, the `BillingViewType` a view created through `CreateBillingView`
 /// carries (one of `BILLING_VIEW_TYPE_VALUES` in `ops::types`).
@@ -774,6 +784,28 @@ impl Credit {
     pub fn sharing_scope_is_cost_category_rule(&self) -> bool {
         self.credit_sharing_type.as_deref() == Some(CREDIT_SHARING_TYPE_COST_CATEGORY_RULE)
     }
+
+    /// This credit's AVAILABLE balance, in the minor units this service's money
+    /// arithmetic works on: "its remaining balance minus any amount reserved for
+    /// a bill that isn't finalized", as the modeled
+    /// `TransferCreditResponse$amount` documents it.
+    ///
+    /// That is `estimatedAmount` wherever one is recorded — "the estimated
+    /// remaining balance, including in-flight (open) bills that have not yet
+    /// been finalized", which is what the credit-application pass records on a
+    /// credit with an application still in flight (see the `credit_application`
+    /// module) — and the unused balance itself otherwise, nothing being
+    /// reserved.
+    ///
+    /// `None` for a balance outside the amounts [`amount_minor`] reads, so a
+    /// caller computing on it refuses rather than rounding a value it cannot
+    /// read.
+    pub fn available_balance_minor(&self) -> Option<i64> {
+        match self.estimated_amount.as_ref() {
+            Some(estimated) => amount_minor(&estimated.currency_amount),
+            None => amount_minor(&self.remaining_amount.currency_amount),
+        }
+    }
 }
 
 /// Per-service state for com-amazonaws-billing-awsbilling. A handler reaches it through [`service_state`].
@@ -847,6 +879,11 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// Source of the next `creditId` [`Self::mint_credit_id`] hands out — the id
     /// a credit `RedeemCredits` mints is stored under in `credits`.
     pub next_credit_id: u64,
+    /// The transfer each `clientToken` has already completed, so a replayed
+    /// `TransferCredit` answers with the outcome of the transfer it already
+    /// performed instead of moving a credit a second time — see the
+    /// `credit_transfers` module. Bounded by [`MAX_CREDIT_TRANSFERS`].
+    pub credit_transfers: BTreeMap<String, CreditTransfer>,
     /// Every persisted account-month of Support-eligible spend, keyed and
     /// ordered by [`SupportEligibleSpend::key`] (billing month, then account)
     /// so `ListBusinessSupportAccountCharges` seeks straight to one month and
@@ -955,6 +992,9 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // The modeled `CreditId` admits `^[0-9]+$`, so the first id minted
             // is the first positive number.
             next_credit_id: 1,
+            // No credit has been transferred yet, so no `clientToken` names a
+            // completed transfer to replay.
+            credit_transfers: BTreeMap::new(),
             // Nothing has been charged to the account yet, so no account has
             // Support-eligible spend: AWS documents no charge every account
             // carries by default, the way it documents the PRIMARY billing

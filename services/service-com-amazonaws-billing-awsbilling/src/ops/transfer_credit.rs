@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TransferCredit
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TransferCredit`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TransferCredit::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: moves the credit the request names to another account of this
+//! emulator's consolidated billing family, in
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::credits`] — the ledger
+//! `GetCredits` reports from. Only the owning account changes: the credit keeps its
+//! id, its balances, its validity period and its applicable products, and the
+//! transfer removes the credit's sharing settings wherever this service holds them
+//! (see the `credit_transfers` module of `crate::state`). A caller that is not the
+//! payer of the family, a destination outside the family or already owning the
+//! credit, a credit this ledger does not hold, and a credit that has ended or has no
+//! available balance are each refused with the error the model declares for them. A
+//! `dryRun` reports the same answer and changes nothing, and a `clientToken` makes a
+//! retry answer with the transfer it already performed.
 //!
 //! ## Shape of an operation
 //!
@@ -182,18 +185,322 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TransferCredit` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TransferCreditErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `ctx` carries request metadata only; this operation needs none of it. The
+        // transfer is performed BY the calling account — "you must be the payer of
+        // both accounts" — and every request to this emulator is signed by the one
+        // account it presents (`crate::state::caller_account_id`). `clientToken` is
+        // modeled on the body for this operation (it carries no `@httpHeader`
+        // binding, unlike `CreateBillingView$clientToken`), so the member is the
+        // only place it arrives.
+        let _ = ctx;
+
+        // One instant for the whole call, so the clock cannot move between the
+        // decision that the credit's validity period is still open and the transfer
+        // that relies on it.
+        let now = std::time::SystemTime::now();
+        let caller = crate::state::caller_account_id();
+        let dry_run = input.dry_run.unwrap_or(false);
+
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| unavailable_store("the billing credit store is unavailable"))?;
+        let mut store = state.lock();
+
+        // "If you retry a successful request with the same client token and
+        // parameters, the retry completes without performing any further actions. If
+        // you reuse a client token with different parameters, the request fails with
+        // a ValidationException." Decided first and from the record of what that
+        // token already performed: a retry is not a second transfer, so it is not
+        // re-decided against a ledger its own first attempt changed — after the
+        // transfer the credit is owned BY the destination, which a fresh request may
+        // not name.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TransferCredit"))
+        // A dry run performs nothing, so it has nothing to retry: it neither reads
+        // nor writes this record, and answers from the credit as it stands.
+        if !dry_run {
+            if let Some(done) = input
+                .client_token
+                .as_deref()
+                .and_then(|token| store.credit_transfer_of_token(token))
+            {
+                if !done.was_made_by(&input.credit_id, &input.destination_account_id) {
+                    return Err(field_validation_failed(
+                        CLIENT_TOKEN_FIELD,
+                        CLIENT_TOKEN_REUSED_MESSAGE,
+                    ));
+                }
+                return Ok(TransferCreditOutput {
+                    source_credit_id: done.source_credit_id.clone(),
+                    // "Always the same as sourceCreditId, because a transfer moves
+                    // the credit and creates no new one."
+                    new_credit_id: Some(done.source_credit_id.clone()),
+                    destination_account_id: done.destination_account_id.clone(),
+                    amount: done.amount.clone(),
+                    // The record is of a transfer that was PERFORMED: a dry run
+                    // records nothing, so no replay can report one.
+                    dry_run: false,
+                });
+            }
+        }
+
+        // "You must be the payer of both accounts." The accounts a caller pays for
+        // are those of the consolidated billing family it is the management account
+        // of (`is_billing_family_management_account`), so any other caller pays for
+        // neither the account that owns the credit nor the destination. The sentence
+        // is FIXED for this error class: it names no account and nothing from the
+        // request, so a caller cannot learn from the wording which account the
+        // service thinks it is.
+        if !store.is_billing_family_management_account(caller) {
+            return Err(not_the_payer());
+        }
+
+        // "The account must be in your consolidated billing family and must not be
+        // the current owner": the destination's own documented constraint, so each
+        // half of it is refused as the member that carried it failing validation.
+        if store
+            .family_account_name(&input.destination_account_id)
+            .is_none()
+        {
+            return Err(field_validation_failed(
+                DESTINATION_ACCOUNT_ID_FIELD,
+                OUTSIDE_FAMILY_MESSAGE,
+            ));
+        }
+
+        // The credit the request moves, resolved the way every reader of a
+        // `creditId` in this crate resolves one: an id is the number its digits
+        // denote, so a spelling differing only in leading zeros names the same
+        // credit (`ComAmazonawsBillingAwsbillingState::credit_of_id`).
+        let Some(credit) = store.credit_of_id(&input.credit_id) else {
+            return Err(credit_not_found(&input.credit_id));
+        };
+        // The account that owns the credit is the OTHER of the two accounts the
+        // payer must pay for, so a credit owned by an account outside the family is
+        // not this caller's to move — the same refusal, for the same reason.
+        if store.family_account_name(&credit.account_id).is_none() {
+            return Err(not_the_payer());
+        }
+        if credit.account_id == input.destination_account_id {
+            return Err(field_validation_failed(
+                DESTINATION_ACCOUNT_ID_FIELD,
+                CURRENT_OWNER_MESSAGE,
+            ));
+        }
+        // "You can't transfer a credit that has ended, has no available balance, or
+        // is the original credit of a split." Each is the current state of the
+        // credit rather than anything a caller could fix in the request, which is
+        // what the modeled conflict reports. A credit's end date is the instant its
+        // validity period closes, so the clock alone decides the first; the second is
+        // the available balance below, which is also what leaves the original credit
+        // of a split untransferable — a split moves the whole available balance into
+        // the credits it creates.
+        if credit.end_date.is_some_and(|end| end <= now) {
+            return Err(credit_conflict(&credit.credit_id, ENDED_MESSAGE));
+        }
+        let Some(available_minor) = credit.available_balance_minor() else {
+            return Err(unavailable_store(&format!(
+                "the stored balance of credit {} is not an amount this emulator can read",
+                credit.credit_id
+            )));
+        };
+        if available_minor <= 0 {
+            return Err(credit_conflict(
+                &credit.credit_id,
+                NO_AVAILABLE_BALANCE_MESSAGE,
+            ));
+        }
+        // The credit keeps its id through the transfer, so the id the response
+        // reports is the one the ledger holds it under rather than the spelling the
+        // request used.
+        let source_credit_id = credit.credit_id.clone();
+        // "The available balance of the credit, which is its remaining balance minus
+        // any amount reserved for a bill that isn't finalized" — and the transfer
+        // leaves it untouched: the credit keeps its balance, and an amount reserved
+        // for a bill that is not finalized moves with the credit and still applies
+        // to that bill.
+        let amount = crate::state::amount(available_minor);
+
+        // "Specifies whether to validate the request and return the result without
+        // changing the credit": every decision above is made, nothing is written,
+        // and the answer states that it was a dry run.
+        if dry_run {
+            return Ok(TransferCreditOutput {
+                source_credit_id,
+                // "A dry run omits this field."
+                new_credit_id: None,
+                destination_account_id: input.destination_account_id,
+                amount,
+                dry_run: true,
+            });
+        }
+
+        // Asked BEFORE the credit moves: the token promises that a retry performs
+        // nothing, and a transfer this store could remember nothing about could not
+        // keep that promise, so such a request is refused rather than performed
+        // half way.
+        if !store.has_room_for_a_credit_transfer(input.client_token.as_deref()) {
+            return Err(transfer_record_full());
+        }
+
+        let moved = store
+            .move_credit_to_account(&input.credit_id, &input.destination_account_id)
+            .is_some();
+        // The move cannot report `None` here: it resolves the same id, under the
+        // same lock, that the credit above was read through, so nothing can have
+        // removed it in between. Asserted in a debug build, where a test sees the
+        // invariant break; a release build answers the request rather than panicking.
+        debug_assert!(
+            moved,
+            "the credit this transfer resolved must still be in the ledger it is moved in"
+        );
+
+        if let Some(token) = input.client_token.clone() {
+            let remembered = store.record_credit_transfer(
+                token,
+                crate::state::CreditTransfer {
+                    source_credit_id: source_credit_id.clone(),
+                    destination_account_id: input.destination_account_id.clone(),
+                    amount: amount.clone(),
+                },
+            );
+            // Same reasoning as the move: the capacity guard above decided this
+            // predicate under the same lock.
+            debug_assert!(
+                remembered,
+                "a store with room for a transfer record must keep the one this transfer made"
+            );
+        }
+
+        // The record of a state-changing call: which credit moved, and between which
+        // accounts. The `clientToken` is not recorded — it is the caller's own
+        // value, and the record of the transfer is the credit and the accounts.
+        tracing::info!(
+            operation = "TransferCredit",
+            credit_id = %source_credit_id,
+            destination_account_id = %input.destination_account_id,
+            outcome = "transferred",
+            "moved a credit to another account of the consolidated billing family"
+        );
+
+        Ok(TransferCreditOutput {
+            source_credit_id: source_credit_id.clone(),
+            // "Always the same as sourceCreditId, because a transfer moves the
+            // credit and creates no new one."
+            new_credit_id: Some(source_credit_id),
+            destination_account_id: input.destination_account_id,
+            amount,
+            dry_run: false,
+        })
     }
+}
+
+/// The `clientToken` member name, as the modeled `ValidationExceptionField` reports
+/// it.
+const CLIENT_TOKEN_FIELD: &str = "clientToken";
+
+/// The `destinationAccountId` member name, for the same purpose.
+const DESTINATION_ACCOUNT_ID_FIELD: &str = "destinationAccountId";
+
+/// The `fieldValidationFailed` member of the modeled `ValidationExceptionReason`
+/// enum (`smithy_query(query="shape",shape="ValidationExceptionReason")`): the
+/// reason the value of a member broke one of this operation's rules.
+const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+
+/// The refusal of a `clientToken` this emulator has already completed a DIFFERENT
+/// transfer under — "if you reuse a client token with different parameters, the
+/// request fails with a ValidationException".
+const CLIENT_TOKEN_REUSED_MESSAGE: &str =
+    "clientToken was already used for a request with different parameters";
+
+/// The refusal of a caller that is not the payer of the two accounts a transfer
+/// moves a credit between — the operation's own documented requirement, stated as
+/// AWS words it.
+const NOT_THE_PAYER_MESSAGE: &str = "You must be the payer of both accounts.";
+
+/// The refusal of a destination outside the caller's consolidated billing family,
+/// from the modeled `destinationAccountId` constraint: "the account must be in your
+/// consolidated billing family and must not be the current owner".
+const OUTSIDE_FAMILY_MESSAGE: &str =
+    "destinationAccountId must be an account in your consolidated billing family";
+
+/// The refusal of a destination that already owns the credit, from the other half of
+/// that same constraint.
+const CURRENT_OWNER_MESSAGE: &str =
+    "destinationAccountId must not be the current owner of the credit";
+
+/// The refusal of a credit whose validity period has closed — "you can't transfer a
+/// credit that has ended".
+const ENDED_MESSAGE: &str = "You can't transfer a credit that has ended.";
+
+/// The refusal of a credit with nothing left to move — "you can't transfer a credit
+/// that ... has no available balance".
+const NO_AVAILABLE_BALANCE_MESSAGE: &str =
+    "You can't transfer a credit that has no available balance.";
+
+/// Refuse the request with the modeled 400 `ValidationException`, naming the member
+/// that failed and why, so the caller can fix the request from the error alone.
+fn field_validation_failed(field: &str, message: &str) -> TransferCreditError {
+    TransferCreditErrorModeled::ValidationException(ValidationException {
+        message: message.to_string(),
+        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: field.to_string(),
+            message: message.to_string(),
+        }]),
+    })
+    .into()
+}
+
+/// Refuse the request with the modeled 403 `AccessDeniedException`: the caller does
+/// not pay for the accounts this transfer would move a credit between.
+fn not_the_payer() -> TransferCreditError {
+    TransferCreditErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: NOT_THE_PAYER_MESSAGE.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 404 `ResourceNotFoundException` for a `creditId` this ledger holds no
+/// credit under, reporting the id that resolved to nothing and the resource type it
+/// names.
+fn credit_not_found(credit_id: &str) -> TransferCreditError {
+    TransferCreditErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: format!("credit {credit_id} does not exist"),
+        resource_id: credit_id.to_string(),
+        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 409 `ConflictException` for a credit whose current state no transfer
+/// can move, naming the credit the conflict is about.
+fn credit_conflict(credit_id: &str, message: &str) -> TransferCreditError {
+    TransferCreditErrorModeled::ConflictException(ConflictException {
+        message: message.to_string(),
+        resource_id: credit_id.to_string(),
+        resource_type: crate::state::CREDIT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// The refusal of a transfer this emulator has no room to remember.
+///
+/// [`crate::state::MAX_CREDIT_TRANSFERS`] is an emulator resource bound, not a
+/// published AWS quota, and the request that meets it is perfectly valid — so it is
+/// answered with the modeled server error naming the bound, never with a
+/// `ValidationException` telling the caller to fix a request that is not at fault.
+fn transfer_record_full() -> TransferCreditError {
+    unavailable_store(&format!(
+        "this emulator remembers at most {} credit transfers per billing family and \
+         already remembers that many",
+        crate::state::MAX_CREDIT_TRANSFERS
+    ))
+}
+
+/// The modeled 500 `InternalServerException` for a store this process cannot reach or
+/// cannot compute on, so no transfer is reported for a credit nothing could move.
+fn unavailable_store(message: &str) -> TransferCreditError {
+    TransferCreditErrorModeled::InternalServerException(InternalServerException {
+        message: message.to_string(),
+    })
+    .into()
 }
