@@ -127,6 +127,65 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}"#),
     },
+    // The Elastic Beanstalk policies AWS publishes at the account ROOT: the grants a client
+    // provisions an environment's INSTANCE PROFILE and its service role from before it
+    // launches one (the web and worker tier policies, the multi-container Docker one, and the
+    // customer-side half of managed platform updates), beside the read-only grant published
+    // with them. They are the attachments an Elastic Beanstalk launch is prepared by, so an
+    // account that cannot resolve them cannot build the identities an environment needs at
+    // all. Their documents are grants this project has not read, so each carries none; the
+    // family's service-side policies sit under `/aws-service-role/` and `/service-role/`
+    // below, which is where AWS publishes those.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSElasticBeanstalkManagedUpdatesCustomerRolePolicy",
+        policy_id: "ANPA7KQZMJTW5VPNHLRD2",
+        default_version_id: "v6",
+        published: "2019-11-25T20:44:29Z",
+        revised: "2024-07-24T18:46:11Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSElasticBeanstalkMulticontainerDocker",
+        policy_id: "ANPA5VPNHLRD2KQZMJTW8",
+        default_version_id: "v3",
+        published: "2016-02-11T18:23:21Z",
+        revised: "2019-11-14T18:12:03Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSElasticBeanstalkReadOnly",
+        policy_id: "ANPA3MJTWQZKV5PNHLRD6",
+        default_version_id: "v1",
+        published: "2024-01-04T18:11:07Z",
+        revised: "2024-01-04T18:11:07Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSElasticBeanstalkWebTier",
+        policy_id: "ANPAWQZKMJT5VPNHLRD39",
+        default_version_id: "v6",
+        published: "2016-02-11T18:24:40Z",
+        revised: "2024-01-18T18:48:52Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSElasticBeanstalkWorkerTier",
+        policy_id: "ANPAZJT5WQKMVPNHLRD47",
+        default_version_id: "v4",
+        published: "2016-02-11T18:25:36Z",
+        revised: "2023-04-20T17:45:11Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSElementalMediaConvertFullAccess",
