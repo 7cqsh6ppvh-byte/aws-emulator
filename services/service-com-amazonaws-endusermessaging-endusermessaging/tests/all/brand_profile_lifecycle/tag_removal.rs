@@ -40,8 +40,11 @@ fn query_value(value: &str) -> String {
 
 /// `UntagResource`. `resourceArn` is a non-greedy `@httpLabel`, so the ARN travels
 /// percent-encoded as one path segment; `tagKeys` is an `@httpQuery` LIST, so each key
-/// travels as its own repetition of that parameter.
-async fn untag(em: &Emulator, resource_arn: &str, keys: &[String]) -> Reply {
+/// travels as its own repetition of that parameter. `pub(super)` because the
+/// `tags_after_delete` suite beside this one asks the same removal of an ARN whose
+/// resource is gone, and the three tagging calls have to be sent the one way a client
+/// sends them.
+pub(super) async fn untag(em: &Emulator, resource_arn: &str, keys: &[String]) -> Reply {
     let query: Vec<String> = keys
         .iter()
         .map(|key| format!("tagKeys={}", query_value(key)))

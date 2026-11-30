@@ -30,6 +30,10 @@
 //!   type of this service;
 //! * `UntagResource` takes off the resource exactly the keys its `tagKeys` names and
 //!   leaves every other key alone (the `tag_removal` child suite);
+//! * once the resource a `resourceArn` names is deleted, that ARN names nothing, so
+//!   the read, the write and the removal are all `ResourceNotFoundException` (404) and
+//!   the tags the resource carried are gone with its record (the `tags_after_delete`
+//!   child suite);
 //! * a `resourceArn` that is not the ARN of a resource of this service's own
 //!   namespace — not an ARN at all, or one of another vendor — and one scoped to
 //!   another partition or Region, are `ValidationException` (400), and an ARN of this
@@ -66,6 +70,12 @@ mod tag_writes;
 #[path = "brand_profile_lifecycle/tag_removal.rs"]
 mod tag_removal;
 
+/// What the same three tagging calls answer once the resource their `resourceArn` names
+/// is DELETED: the tag state goes with the record, so the ARN names nothing. A child
+/// module of this suite, declared the way `tag_writes` is.
+#[path = "brand_profile_lifecycle/tags_after_delete.rs"]
+mod tags_after_delete;
+
 /// This service's sigv4 signing name, from the model (`OPERATIONS.md`, "Wire protocol").
 const SIGNING_NAME: &str = "end-user-messaging";
 
@@ -87,6 +97,12 @@ struct Reply {
     /// The wire error code (`x-amzn-errortype`, else the body's `__type`), with any
     /// `namespace#` prefix stripped. `None` on success.
     error: Option<String>,
+    /// The `x-amzn-errortype` HEADER exactly as the response carried it, with nothing
+    /// read out of the body: `None` when the response carried no such header. Kept
+    /// beside `error` because that one falls back to the body, so it cannot tell a
+    /// refusal that named its error shape on the wire from one that named it only in
+    /// its body.
+    error_type_header: Option<String>,
     body: Value,
 }
 
@@ -168,6 +184,7 @@ impl Emulator {
             None
         } else {
             header_error
+                .clone()
                 .or_else(|| body["__type"].as_str().map(str::to_string))
                 .map(|code| {
                     code.rsplit('#')
@@ -182,6 +199,7 @@ impl Emulator {
         Reply {
             status,
             error,
+            error_type_header: header_error,
             body,
         }
     }

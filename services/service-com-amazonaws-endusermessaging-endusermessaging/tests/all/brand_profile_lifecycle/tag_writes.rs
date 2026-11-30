@@ -33,8 +33,11 @@ use service_com_amazonaws_endusermessaging_endusermessaging::state::{
 use super::{reported_tags, sorted, tag_body, Emulator, Reply};
 
 /// `TagResource`. `resourceArn` is a non-greedy `@httpLabel`, so the ARN travels
-/// percent-encoded as one path segment, the way an SDK client sends it.
-async fn tag(em: &Emulator, resource_arn: &str, tags: &[(String, String)]) -> Reply {
+/// percent-encoded as one path segment, the way an SDK client sends it. `pub(super)`
+/// because the `tags_after_delete` suite beside this one asks the same write of an ARN
+/// whose resource is gone, and the three tagging calls have to be sent the one way a
+/// client sends them.
+pub(super) async fn tag(em: &Emulator, resource_arn: &str, tags: &[(String, String)]) -> Reply {
     tag_raw(em, resource_arn, tag_body(tags)).await
 }
 
