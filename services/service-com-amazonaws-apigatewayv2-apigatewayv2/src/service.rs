@@ -61,7 +61,11 @@
 //!   ([`websocket::serve_with_transport`], which performs the authorizer and the `$connect`
 //!   route the handshake's refusals come from), and from
 //!   [`Service::override_routing_error`] ([`websocket::serve`]) for the one handshake the
-//!   front door would refuse before naming an operation;
+//!   front door would refuse before naming an operation — which performs those SAME steps,
+//!   over the transport this service remembered ([`crate::state::invoke_transport`]), and
+//!   refuses a credential it cannot verify rather than admitting one
+//!   ([`invoke::sigv4_authentication::credential_where_nothing_can_verify`]), so which seam
+//!   answers never decides what a `$connect` route's authorization owes;
 //! - [`invoke`] — an ordinary HTTP request to a route of a deployed HTTP api stage: the
 //!   claim ([`invoke::claims_parts`]), and the serving ([`invoke::serve`]) as an OPERATION
 //!   of this service's own ([`Service::override_operation`]), which is how the router hands
@@ -78,9 +82,15 @@
 //! `execute-api` service AWS publishes the invoke endpoint and the `execute-api:Invoke`
 //! action under — so a correctly signed invoke never matches that name and would be refused
 //! before the stage is reached, whatever the api's records say. What a route's
-//! `AuthorizationType` requires of the request is unchanged: `AWS_IAM` still admits only a
-//! request that CARRIES a SigV4 credential ([`invoke::carries_sigv4_credential`]), and
-//! refuses one that carries none.
+//! `AuthorizationType` requires of the request is unchanged, and it is CHECKED rather than
+//! assumed: `AWS_IAM` admits only a request presenting a SigV4 credential
+//! ([`invoke::carries_sigv4_credential`]) that then AUTHENTICATES — the access key id names
+//! a credential this emulator holds and the signature is the one that credential's secret
+//! produces — which this plane asks the emulator's OWN authenticator about, under the data
+//! plane's signing name ([`invoke::sigv4_authentication`], where the whole rule and its one
+//! exception, an emulator running with request authentication off, are stated). A request
+//! carrying no credential, and one whose credential does not authenticate, are both refused
+//! before the api's records decide anything and before any integration runs.
 //!
 //! One invoke is served from the ROUTING-ERROR seam instead, and
 //! [`front_door_refuses_as_cross_site`] states why: the router refuses a request it names an
@@ -91,7 +101,16 @@
 //! CROSS-ORIGIN request to an api's endpoint, which is exactly the request an api's
 //! `CorsConfiguration` exists for, so it is served like any other: the seam carries no
 //! request context of its own, so the route's integration is performed over the transport
-//! this service remembered instead ([`crate::state::invoke_transport`]).
+//! this service remembered instead ([`crate::state::invoke_transport`]). "Like any other" is
+//! the whole point and is what keeps this from being a way around a check: that seam answers
+//! through the same [`invoke`] path, so the matched route's `AuthorizationType` is applied
+//! there too — an `AWS_IAM` route still authenticates the presented credential against this
+//! emulator's own authenticator ([`invoke::sigv4_authentication`], which reads the handle
+//! this service remembered precisely so the seam carrying no request context asks the same
+//! question), and a JWT or custom authorizer is still asked. The browser-set headers decide
+//! only WHICH seam answers, and are no input to what the api's records and the caller's
+//! credential decide; the cross-origin answer itself is the api's own `CorsConfiguration`'s,
+//! which is the one thing the front door could not compute for it.
 //!
 //! Beside those two there is a THIRD data plane, addressed on the domain every portal this
 //! service mints reports (`EndpointConfigurationResponse$PortalDefaultDomainName`):
@@ -138,6 +157,10 @@ mod content_handling_strategy;
 mod data_plane;
 mod invoke;
 mod jwt;
+// How a `boolean` member of a request body is read when the body carries it as a JSON
+// string: as the boolean that string spells. Applied at the same protocol seam, for the
+// same reason; that module states the whole rule.
+mod lenient_boolean;
 // The `AWS/ApiGateway` series a stage publishes about the traffic it served, which is the
 // only way a client observes a data plane that answers over a socket rather than through a
 // response a later call can read.
@@ -289,6 +312,15 @@ fn stated_violation(violation: &Violation) -> Option<String> {
             "integrationType",
             ViolationKind::MissingRequiredMember | ViolationKind::EnumValue(_),
         ) => Some(crate::state::INTEGRATION_TYPE_REQUIRED.to_string()),
+        // `CreateStage$StageName`, the `@required` member a stage is identified by. A
+        // request that carries no name at all — the member absent — is the same refusal as
+        // one carrying the empty string, which the handler words from the one sentence
+        // that states the requirement
+        // ([`crate::state::STAGE_NAME_NON_EMPTY_MESSAGE`]), so both are worded with it
+        // rather than with the generic constraint clause.
+        ("stageName", ViolationKind::MissingRequiredMember) => {
+            Some(crate::state::STAGE_NAME_NON_EMPTY_MESSAGE.to_string())
+        }
         _ => None,
     }
 }
@@ -364,20 +396,39 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for HttpApiDataPlane<Eng> {
         })
     }
 
-    /// NO auth scheme, which is what the router reads as "served unsigned".
+    /// No auth scheme for the ROUTER to apply, which is not an unauthenticated surface: this
+    /// plane authenticates its own callers, under its own signing name.
     ///
     /// An invoke of a deployed stage is not a modelled operation of this service, and the
-    /// credential it carries is not this service's to verify: the router verifies a named
-    /// operation's SigV4 credential against the signing name of the service that CLAIMED
-    /// the request, and this service's is its control plane's (`apigateway`), while an
-    /// invoke is signed under the data plane's own (`execute-api`). Declaring no scheme is
-    /// what lets the stage answer a correctly signed invoke at all, and it leaves the
-    /// modelled operations untouched: the router reads the schemes off the MODELLED
-    /// operation first, and every control-plane request resolves one.
+    /// credential it carries is not the ROUTER's to verify from here: the router verifies a
+    /// named operation's SigV4 credential against the signing name of the service that
+    /// CLAIMED the request, and this service's is its control plane's (`apigateway`), while an
+    /// invoke is signed under the data plane's own (`execute-api`) — so a correctly signed
+    /// invoke matches no scheme the router could check here and would be refused before the
+    /// stage is reached. Declaring none leaves the modelled operations untouched: the router
+    /// reads the schemes off the MODELLED operation first, and every control-plane request
+    /// resolves one, so every control-plane request is still verified by the front door.
     ///
-    /// What a route's `AuthorizationType` requires of the request is unchanged — `AWS_IAM`
-    /// still admits only a request that CARRIES a SigV4 credential
-    /// ([`invoke::carries_sigv4_credential`]), and refuses one that carries none.
+    /// What a route's `AuthorizationType` requires of the request is unchanged, and is
+    /// CHECKED where the plane serves it:
+    ///
+    /// - `NONE` is the authorization type a route carries by default, and AWS serves such a
+    ///   route to an anonymous caller, so this plane does too;
+    /// - `AWS_IAM` admits only a request presenting a SigV4 credential
+    ///   ([`invoke::carries_sigv4_credential`]) that then AUTHENTICATES — the access key id
+    ///   names a credential this emulator holds and the signature is the one that
+    ///   credential's secret produces. That verification is the emulator's OWN authenticator,
+    ///   ASKED about this plane's signing name and this emulator's own credential store
+    ///   ([`invoke::sigv4_authentication`]), so an invoke is held to the same canonical
+    ///   request, clock skew and chunk signatures every other request of this process is, and
+    ///   a made-up access key id or a wrong signature is refused `403` before the api's
+    ///   records decide anything and before any integration runs;
+    /// - `JWT` and `CUSTOM` are decided by the api's own authorizer, which is asked on the
+    ///   same path.
+    ///
+    /// The one request served without that question is one this emulator answers nowhere else
+    /// either: an emulator running with request authentication off verifies no signature
+    /// anywhere, and a stage of it must not be the single surface that does.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         Some(&[])
     }
@@ -432,16 +483,22 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         request: &'a RtRequest,
         input_schema: &Schema,
     ) -> Result<Box<dyn aws_smithy_schema::serde::ShapeDeserializer + 'a>, ProtocolError> {
-        // The model's own codec, reading a content-handling member the way this service
-        // reads one: a strategy its enum does not declare names no conversion, so the member
-        // is read as carrying no value rather than refused before a handler runs. See
-        // [`content_handling_strategy`]; every other member is read and judged exactly as
-        // the model declares it.
+        // The model's own codec, reading the two members this service reads itself:
+        //
+        // * a content-handling member whose strategy the enum does not declare names no
+        //   conversion, so it is read as carrying no value rather than refused before a
+        //   handler runs ([`content_handling_strategy`]);
+        // * a `boolean` member of the body carried as the string `"true"`/`"false"` names
+        //   that boolean ([`lenient_boolean`]).
+        //
+        // Every other member is read and judged exactly as the model declares it.
         let inner = self
             .entry
             .protocol()
             .deserialize_input(request, input_schema)?;
-        Ok(content_handling_strategy::reading(inner))
+        Ok(content_handling_strategy::reading(
+            lenient_boolean::reading(inner),
+        ))
     }
 
     fn serialize_output(
@@ -630,11 +687,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // so the two steps a handshake's answer needs an in-process transport for — the
         // `$connect` route's authorizer and that route's own integration — are performed;
         // this seam answers the one handshake the front door would otherwise refuse itself
-        // (a cross-site one), from the api's records alone.
+        // (a cross-site one), and it performs those same two steps over the transport this
+        // service remembered, exactly as the invoke seam below does. The credential an
+        // `AWS_IAM` `$connect` route requires is read through the same one reading
+        // ([`invoke::sigv4_authentication`]), which REFUSES a credential it cannot verify
+        // instead of admitting it — so a browser-set header, which is all that decides which
+        // seam answers, cannot turn a `$connect` route's authorization into a step that was
+        // skipped. A handshake that reached no transport at all is answered from the api's
+        // records, which refuse exactly the configurations nothing could decide.
         //
         // So is an invoke of an HTTP api's stage, whatever credential it carries: reaching
-        // it BEFORE authentication is what lets a client holding only a bearer token, or
-        // one signing for the data plane's own signing name, be answered at all.
+        // it BEFORE the ROUTER's own verification is what lets a client holding only a
+        // bearer token, or one signing for the data plane's own signing name, be answered at
+        // all — the router would verify neither against this service's control-plane name.
+        // It is not reached before AUTHENTICATION: this seam answers through the same
+        // [`invoke`] path the named operation does, so the matched route's
+        // `AuthorizationType` is applied here too and an `AWS_IAM` route still has the
+        // presented credential authenticated against this emulator's own authenticator
+        // ([`invoke::sigv4_authentication`], asked over the transport this service
+        // remembered). What differs is only which seam carries that transport.
         if websocket::claims_request(&*self.engine, req) {
             return Some(websocket::serve(&*self.engine, req));
         }

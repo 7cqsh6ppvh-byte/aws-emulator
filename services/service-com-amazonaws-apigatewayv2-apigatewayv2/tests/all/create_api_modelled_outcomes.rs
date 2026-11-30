@@ -135,14 +135,18 @@ fn rows() -> Vec<Row> {
             json!({ "name": 7, "protocolType": "HTTP" }),
             Expect::RefusedAtTheBoundary,
         ),
+        // A `boolean` member carried as a STRING names a boolean rather than a body the
+        // input cannot be read from: the recorded service serves such a create (201, the
+        // member reported as the boolean the string named). The reading is
+        // `service::lenient_boolean`'s; `stage_name_forms` is the table for it.
         json_row(
-            "DisableExecuteApiEndpoint of the wrong JSON type: a string",
+            "DisableExecuteApiEndpoint carried as a string, which names a boolean",
             json!({
                 "name": "wrong-typed-flag",
                 "protocolType": "HTTP",
                 "disableExecuteApiEndpoint": "true"
             }),
-            Expect::RefusedAtTheBoundary,
+            Expect::Created,
         ),
         json_row(
             "Tags of the wrong JSON type: a list",

@@ -122,8 +122,10 @@ fn stated_strategy(
 ///
 /// The protocol seam hands back an owned `Box<dyn ShapeDeserializer>` while a nested walk
 /// hands each level a `&mut dyn ShapeDeserializer`, and both wear the same wrapper — so the
-/// wrapper is generic over this and the forwarding body below is written once.
-trait InnerDeserializer {
+/// wrapper is generic over this and the forwarding body below is written once. Shared with
+/// the other reading this seam installs ([`super::lenient_boolean`]), which wraps a
+/// deserializer the same two ways.
+pub(super) trait InnerDeserializer {
     fn get(&mut self) -> &mut dyn ShapeDeserializer;
     fn peek(&self) -> &dyn ShapeDeserializer;
 }

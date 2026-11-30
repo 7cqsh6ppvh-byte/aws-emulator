@@ -2920,55 +2920,16 @@ pub fn resolve_route_settings(
     }
 }
 
-/// The sentence API Gateway refuses a `CreateStage` naming a stage its api already
-/// holds with.
-///
-/// A stage is identified by its name within its api, so the conflict is that the name
-/// is taken; the sentence states that and names nothing from the request, so it is the
-/// same for every name.
-pub const STAGE_ALREADY_EXISTS_MESSAGE: &str = "Stage already exists";
-
-/// The `StageName` of the stage that serves an api's root: "the $default stage"
-/// (`Stage$ApiGatewayManaged`), the one name that is not a plain stage name.
-pub const DEFAULT_STAGE_NAME: &str = "$default";
-
-/// The longest `StageName` the service accepts: the upper bound of
-/// `StringWithLengthBetween1And128`, the shape `CreateStage$StageName` targets — the
-/// same window an api's `Name` falls in ([`API_NAME_LEN`]).
-pub const MAX_STAGE_NAME_LEN: usize = API_NAME_LEN.1;
+/// The rules a `StageName` is held to — the name a stage is identified by within its
+/// api, the sentences a name the service does not accept is refused with, and the
+/// reserved name of the stage that serves an api's root.
+pub mod stage_name;
+pub use stage_name::*;
 
 /// The longest stage variable VALUE the service accepts: the upper bound of
 /// `StringWithLengthBetween0And2048`, the value shape of `StageVariablesMap`
 /// (`smithy_query(query="shape", shape="StageVariablesMap")`).
 pub const MAX_STAGE_VARIABLE_VALUE_LEN: usize = 2048;
-
-/// Refuse a `StageName` the service does not accept.
-///
-/// "Stage names can only contain alphanumeric characters, hyphens, and underscores.
-/// Maximum length is 128 characters" (the `CreateStage$StageName` API reference), plus
-/// [`DEFAULT_STAGE_NAME`], the reserved name of the stage that serves an api's root.
-/// The length bound of `StringWithLengthBetween1And128` carries no `@length` trait in
-/// the model, so the request walk does not enforce it and this does.
-///
-/// `Ok(())` or the message for the operation's `BadRequestException`: it names the
-/// member and the rule it broke.
-pub fn validate_stage_name(stage_name: &str) -> Result<(), String> {
-    if stage_name == DEFAULT_STAGE_NAME {
-        return Ok(());
-    }
-    validate_member_length("StageName", stage_name, API_NAME_LEN)?;
-    if !stage_name
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
-    {
-        return Err(format!(
-            "Invalid value for StageName: stage names can only contain alphanumeric \
-             characters, hyphens and underscores, or be the reserved name \
-             {DEFAULT_STAGE_NAME}, got '{stage_name}'."
-        ));
-    }
-    Ok(())
-}
 
 /// Refuse a stage variable whose name or value is not one the service accepts.
 ///
