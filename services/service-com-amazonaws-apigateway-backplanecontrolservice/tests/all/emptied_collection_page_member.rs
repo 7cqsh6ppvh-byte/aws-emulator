@@ -13,10 +13,11 @@
 //! API.
 //!
 //! The rule, asserted over a TABLE of collections rather than one listing: a collection
-//! emptied of its last element answers with its page member (`item` on the wire) PRESENT and
-//! empty, and with neither a cursor nor a page-size echo beside it ([`empty_page_body`], the
-//! one reading of an empty page, which every listing of this service answers — the base path
-//! mappings of a domain name included).
+//! emptied of its last element answers exactly the body its own listing answers an empty page
+//! with ([`empty_page_body_of`], this crate's one reading of an empty page) — the page member
+//! (`item` on the wire) PRESENT and empty for every listing of this service but one, the base
+//! path mappings of a custom domain name, whose empty page is the bare object instead — and
+//! with neither a cursor nor a page-size echo beside it in either case.
 //! The DEPLOYMENTS collection is asserted the same way by
 //! `crate::deployment_collection`, which owns it.
 //!
@@ -35,8 +36,9 @@ use crate::vpc_links::{create_vpc_link, target_arn};
 
 /// Every collection this suite empties, named by the operation that lists it. Two of
 /// them — `GetDocumentationVersions` and `GetVpcLinks` — are API-scoped and account-level
-/// respectively; `GetBasePathMappings` hangs off a domain name. The deployments collection
-/// is not among them: `crate::deployment_collection` asserts its emptied answer instead.
+/// respectively; `GetBasePathMappings` hangs off a domain name and is the row whose empty
+/// page withholds its member. The deployments collection is not among them:
+/// `crate::deployment_collection` asserts its emptied answer instead.
 const COLLECTIONS: &[&str] = &[
     "GetRestApis",
     "GetApiKeys",
@@ -178,19 +180,42 @@ async fn emptied(gateway: &Gateway, collection: &str) -> String {
     }
 }
 
-/// The whole body the listing of ANY `position`/`limit` collection of this service answers once
-/// its page holds no element: the page member PRESENT and empty — "the current page of elements
-/// from this collection" is a list a client counts, and a page of nothing is a list of nothing
-/// — and nothing beside it, no cursor and no page-size echo, because a page of nothing carries
-/// on nowhere.
+/// The whole body a `position`/`limit` listing of this service answers once its page holds no
+/// element, for the listings that report an empty page with the member PRESENT and empty —
+/// "the current page of elements from this collection" is a list a client counts, and a page of
+/// nothing is a list of nothing — and nothing beside it, no cursor and no page-size echo,
+/// because a page of nothing carries on nowhere.
 ///
-/// EVERY `position`/`limit` listing of this service answers that way, the base path mappings
-/// of one domain name included: the body does not change shape with which collection, or with
-/// how the page came to hold nothing.
+/// How the page came to hold nothing never changes the body. WHICH listing it is does, for the
+/// one listing of this service whose own answer withholds the member: read an empty page
+/// through [`empty_page_body_of`], which answers this body for every other listing.
 ///
 /// `pub(crate)` so every suite of this crate that reads an empty page reads the same spelling.
 pub(crate) fn empty_page_body() -> Value {
     json!({ "item": [] })
+}
+
+/// The listings of this service whose empty page WITHHOLDS its collection member, so that
+/// their empty answer is the bare object rather than a present empty list.
+///
+/// One listing: the base path mappings of one custom domain name, which is what API Gateway
+/// itself answers for a domain name that carries no mapping. Every other listing of this
+/// service answers [`empty_page_body`].
+pub(crate) const LISTINGS_WITHHOLDING_AN_EMPTY_PAGE: &[&str] = &["GetBasePathMappings"];
+
+/// The whole body the listing named `listing` answers once its page holds no element: the
+/// bare object for a listing whose empty page withholds its collection member
+/// ([`LISTINGS_WITHHOLDING_AN_EMPTY_PAGE`]), and [`empty_page_body`] for every other.
+///
+/// Neither carries anything beside the page member — no cursor and no page-size echo, because
+/// a page of nothing carries on nowhere. `pub(crate)` so every suite of this crate that reads
+/// an empty page reads it through the one spelling, whichever listing it is reading.
+pub(crate) fn empty_page_body_of(listing: &str) -> Value {
+    if LISTINGS_WITHHOLDING_AN_EMPTY_PAGE.contains(&listing) {
+        json!({})
+    } else {
+        empty_page_body()
+    }
 }
 
 #[tokio::test]
@@ -208,7 +233,7 @@ async fn an_emptied_collection_reports_the_page_member_its_listing_answers() {
         );
         // The envelope this collection answers an emptied page with, and nothing beside it:
         // the page holds no element, so it carries on at no cursor and echoes no page size.
-        let expected = empty_page_body();
+        let expected = empty_page_body_of(collection);
         assert_eq!(
             answer.body, expected,
             "case {case}: expected {expected:?}, got {:?}",
@@ -238,7 +263,7 @@ async fn an_emptied_collection_asked_for_a_page_size_reports_the_same_answer() {
                 "case {case}: expected 200, got {} with {:?}",
                 answer.status, answer.body
             );
-            let expected = empty_page_body();
+            let expected = empty_page_body_of(collection);
             assert_eq!(
                 answer.body, expected,
                 "case {case}: expected the same {expected:?}, got {:?}",

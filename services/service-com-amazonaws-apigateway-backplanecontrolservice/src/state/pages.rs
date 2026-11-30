@@ -119,12 +119,30 @@ impl Page {
     /// that holds no element at all, one a caller emptied, a filter that selects none, and the
     /// window a caller that walked to the end asks for.
     ///
-    /// One copy for EVERY `position`/`limit` collection of this service, so no listing of this
-    /// service reports an empty page a second way — the base path mappings of one domain name
-    /// included, which a client confirms a delete with by reading the list the emptied domain
-    /// name answers.
+    /// One copy for every `position`/`limit` collection of this service that reports an empty
+    /// page THIS way, so none of them reports one a second way. Which of the two readings a
+    /// listing takes is decided per listing by the answer that listing's own service makes —
+    /// [`Page::items_held`] is the other one.
     pub fn reported_items<Element>(&self, items: Vec<Element>) -> Option<Vec<Element>> {
         Some(items)
+    }
+
+    /// The page of elements as the answer of a listing that reports an empty page by
+    /// WITHHOLDING its collection member reports it: present wherever the page carries an
+    /// element, and ABSENT where it carries none — so that listing's empty page is the bare
+    /// object, with no collection member and (nothing following a page that ended the
+    /// collection) no cursor and no page-size echo beside it either.
+    ///
+    /// That holds however the page came to be empty: a collection that holds no element at
+    /// all, one a caller emptied, one a refused write left untouched, and the window a caller
+    /// that walked to the end asks for. A page that DOES carry an element is reported exactly
+    /// as [`Page::reported_items`] reports one, so the two readings differ in the empty page
+    /// alone.
+    ///
+    /// Takes the page by reference, as its sibling does, so a call site reads as a property of
+    /// the page being answered rather than as a free function over a list.
+    pub fn items_held<Element>(&self, items: Vec<Element>) -> Option<Vec<Element>> {
+        Some(items).filter(|held| !held.is_empty())
     }
 }
 

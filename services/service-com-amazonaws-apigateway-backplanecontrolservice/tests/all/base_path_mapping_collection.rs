@@ -20,8 +20,8 @@
 //!   naming no mapping of the collection is the modelled `BadRequestException`;
 //! * a pair that resolves to no stored domain name is that record's missing-resource
 //!   `NotFoundException` rather than an empty page, while a stored record carrying no
-//!   mapping reports an EMPTY page — the page member as the empty list, the way every
-//!   listing of this service reports a page of nothing;
+//!   mapping reports an EMPTY page — the bare object, the way THIS listing reports a page of
+//!   nothing;
 //! * the listing is computed from the stored records, so a mapping a later call patches is
 //!   reported as the store then holds it — and a delete of the REST API it names is refused
 //!   while the mapping stands, so the listing never reports a mapping whose API has gone;
@@ -96,15 +96,15 @@ async fn get_base_path_mappings_pages_through_creation_order_on_position_and_lim
     let domain_name = "collection.example.com";
     created_domain(&gateway, domain_name, json!({})).await;
 
-    // A domain name that carries no mapping is answered the page member PRESENT and empty —
-    // every listing of this service answers an empty page that way — and nothing beside it
-    // either, because nothing follows a page that ended the collection
-    // (`crate::emptied_collection_page_member::empty_page_body`).
+    // A domain name that carries no mapping is answered the bare object — this listing reports
+    // an empty page by WITHHOLDING its page member — and nothing beside it either, because
+    // nothing follows a page that ended the collection
+    // (`crate::emptied_collection_page_member::empty_page_body_of`).
     let empty = page_of(&gateway, domain_name, "", "the empty collection").await;
     assert_eq!(
         empty,
-        crate::emptied_collection_page_member::empty_page_body(),
-        "case the empty collection: expected the page member present and empty, got {empty:?}"
+        crate::emptied_collection_page_member::empty_page_body_of("GetBasePathMappings"),
+        "case the empty collection: expected the page member withheld, got {empty:?}"
     );
 
     // The creates differ along what the rule generalises over: the SPELLING of the base
@@ -501,18 +501,18 @@ async fn the_listing_reports_the_stored_mappings_as_later_calls_leave_them() {
     }
 }
 
-/// RULE: an EMPTY page of this collection is answered with its page member as the EMPTY list
-/// — "the current page of elements from this collection" is a list a client counts — and
-/// nothing beside it: no `position` (nothing follows a page that ended the collection) and no
-/// page-size echo, however the page came to hold nothing.
+/// RULE: an EMPTY page of this collection is answered with its page member WITHHELD — the bare
+/// object — and nothing beside it: no `position` (nothing follows a page that ended the
+/// collection) and no page-size echo, however the page came to hold nothing.
 ///
 /// The rows differ along what the rule generalises over — how the page came to be empty (a
 /// domain name that never held a mapping, one emptied of its only mapping, one emptied of
 /// several) crossed with the page size the request asked for (none, the smallest, the
 /// published maximum) — so no row is the specification. The last block is the contrast: the
-/// list is empty because the page holds nothing, and carries the mapping once there is one.
+/// member is absent because the page holds nothing, and is there carrying the mapping once
+/// there is one.
 #[tokio::test]
-async fn an_empty_page_of_this_collection_is_answered_with_the_empty_page_member() {
+async fn an_empty_page_of_this_collection_is_answered_with_its_page_member_withheld() {
     /// The page sizes a request may ask of the collection: none at all, the smallest, and
     /// the published maximum ("The maximum number of returned results per page. The default
     /// value is 25 and the maximum value is 500",
@@ -552,9 +552,9 @@ async fn an_empty_page_of_this_collection_is_answered_with_the_empty_page_member
             let body = page_of(&gateway, &domain_name, query, &case).await;
             assert_eq!(
                 body,
-                crate::emptied_collection_page_member::empty_page_body(),
-                "case {case}: expected the page member present and empty with nothing beside \
-                 it, got {body:?}"
+                crate::emptied_collection_page_member::empty_page_body_of("GetBasePathMappings"),
+                "case {case}: expected the page member withheld with nothing beside it, got \
+                 {body:?}"
             );
         }
 

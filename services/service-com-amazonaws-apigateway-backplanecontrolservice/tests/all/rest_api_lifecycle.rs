@@ -433,10 +433,11 @@ pub(crate) fn string_member(body: &Value, member: &str, case: &str) -> String {
         .to_owned()
 }
 
-/// The elements on one page of a paginated collection. The member's `jsonName` is
-/// `item`, and every page of every collection of this service reports it — present and
-/// empty for a page that holds no element — so this reads the page whether the collection
-/// holds elements or not.
+/// The elements on one page of a paginated collection. The member's `jsonName` is `item`,
+/// and a page that holds no element is reported either with that member present and empty or
+/// with it withheld, depending on which listing answered
+/// (`crate::emptied_collection_page_member::empty_page_body_of`), so this reads the page
+/// whichever answer it is: both are a page of no elements.
 pub(crate) fn page_items(body: &Value, case: &str) -> Vec<Value> {
     match body.get("item") {
         None | Some(Value::Null) => Vec::new(),

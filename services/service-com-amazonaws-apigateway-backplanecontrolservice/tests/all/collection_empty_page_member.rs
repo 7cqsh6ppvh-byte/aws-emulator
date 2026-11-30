@@ -10,11 +10,12 @@
 //!
 //! The rule, asserted over a SET of inputs rather than one call: a listing reports "the
 //! current page of elements from this collection" whatever that page holds — for every
-//! collection of this service, a page that holds nothing is a success carrying the page
-//! member as the EMPTY list, so a client reads "nothing is listed" off a list it can count
-//! rather than off an absent member
-//! (`crate::emptied_collection_page_member::empty_page_body`, the one reading of an empty
-//! page).
+//! collection of this service, a page that holds nothing is a success carrying exactly the
+//! body its own listing answers an empty page with
+//! (`crate::emptied_collection_page_member::empty_page_body_of`, the one reading of an empty
+//! page): the page member as the EMPTY list, so a client reads "nothing is listed" off a list
+//! it can count, for every listing but the base path mappings of a custom domain name, whose
+//! empty page is the bare object instead.
 //!
 //! The rows span the collections of this service a caller fills and empties again,
 //! crossed with the two ways a page comes to hold nothing while the listing still
@@ -429,11 +430,12 @@ async fn every_paginated_listing_of_this_service_reports_its_page_as_the_listing
     for (case, uri, held) in &rows {
         let body = listed(&gateway, uri, case).await;
         // Every listing of this service reports its page member whatever the page holds —
-        // the empty list for a page of nothing
-        // (`crate::emptied_collection_page_member::empty_page_body`).
+        // the empty list for a page of nothing, bar the one listing whose empty page is the
+        // bare object
+        // (`crate::emptied_collection_page_member::empty_page_body_of`).
         match held {
             Some(0) => {
-                let expected = crate::emptied_collection_page_member::empty_page_body();
+                let expected = crate::emptied_collection_page_member::empty_page_body_of(case);
                 assert_eq!(
                     body.get("item"),
                     expected.get("item"),
@@ -536,7 +538,7 @@ async fn an_empty_page_is_the_same_answer_whatever_the_request_asked_for() {
     ];
 
     for (collection, uri, narrowing) in &rows {
-        let expected = crate::emptied_collection_page_member::empty_page_body();
+        let expected = crate::emptied_collection_page_member::empty_page_body_of(collection);
         let mut queries: Vec<String> = PAGE_SIZES.iter().map(|size| (*size).to_string()).collect();
         if let Some(narrowing) = narrowing {
             for size in PAGE_SIZES {
