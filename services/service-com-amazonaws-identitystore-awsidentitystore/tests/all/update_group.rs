@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, PRECONDITION_ROWS,
-    STORE,
+    REVISION_MAX_LEN, STORE,
 };
 use crate::identity_store_lifecycle::{
     assert_resource_arn, by_unique_attribute, spellings, RESERVED_NAMES, RESERVED_NAME_MESSAGE,
@@ -1183,6 +1183,231 @@ async fn a_group_revision_value_means_the_same_to_the_update_and_to_the_delete()
                 "case {case:?}: expected the group to stay at revision {current}, \
                  got {reported_revision:?}"
             );
+        }
+    }
+}
+
+/// The revisions the digit table holds a precondition against: the revision a create
+/// mints, the next one, and two that need more than one digit, so a value can share
+/// digits with the stored revision without naming it.
+const DIGIT_TABLE_REVISIONS: [u64; 4] = [1, 2, 10, 11];
+
+/// The `Description` a group of the digit table carries before a row is sent to it, so
+/// a refused call has a value it can be seen to have left alone.
+const SETTLED_DESCRIPTION: &str = "the description before the precondition row";
+
+/// The `Description` a row whose precondition holds leaves behind.
+const ROW_DESCRIPTION: &str = "the description the precondition row carries";
+
+/// Create a group named `display_name` and drive it to revision `revision`: a create is
+/// revision 1 and every applied update moves the revision by one, so an unconditional
+/// update repeated is how a group reaches a revision of more than one digit.
+async fn create_at_revision(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    display_name: &str,
+    revision: u64,
+    case: &str,
+) -> Created {
+    let created = ok(
+        router,
+        "CreateGroup",
+        json!({
+            "IdentityStoreId": STORE,
+            "DisplayName": display_name,
+            "Description": SETTLED_DESCRIPTION,
+        }),
+        case,
+    )
+    .await;
+    let group_id = string(&created, "GroupId", case);
+    let group_arn = string(&created, "GroupArn", case);
+    let mut current = revision_of(&created, case);
+    while current < revision {
+        let applied = ok(
+            router,
+            "UpdateGroup",
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group_id,
+                "Operations": [
+                    { "AttributePath": "description", "AttributeValue": SETTLED_DESCRIPTION },
+                ],
+            }),
+            case,
+        )
+        .await;
+        current = revision_of(&applied, case);
+    }
+    assert_eq!(
+        current, revision,
+        "case {case:?}: expected the group to be driven to revision {revision}, \
+         got {current}"
+    );
+    Created {
+        group_id,
+        group_arn,
+        revision: current.to_string(),
+    }
+}
+
+/// The `Revision` a response reports, as the number its decimal string spells.
+fn revision_of(body: &Value, case: &str) -> u64 {
+    let reported = string(body, "Revision", case);
+    reported
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: expected a decimal revision, got {reported:?}"))
+}
+
+/// How one row of the digit table spells the `Revision` it sends against a group at
+/// revision `current`, and whether that value names that revision.
+///
+/// `ResourceRevision` is a decimal string (len 1..64, pattern `^[0-9]+$`,
+/// `smithy_query(query="shape",shape="ResourceRevision")`), so a value names the NUMBER
+/// its digits spell: every spelling of the stored revision is it, and a value whose
+/// digits merely overlap the stored revision's — its leading digits, or those digits
+/// with one more appended — is a different number and so names a revision the group is
+/// not at.
+fn digit_spellings(current: u64) -> Vec<(String, String, bool)> {
+    let digits = current.to_string();
+    let mut rows = vec![
+        (
+            format!("revision {current} spelled as reported"),
+            digits.clone(),
+            true,
+        ),
+        (
+            format!("revision {current} with one leading zero"),
+            format!("0{digits}"),
+            true,
+        ),
+        (
+            format!("revision {current} zero-padded to the longest value allowed"),
+            format!("{digits:0>width$}", width = REVISION_MAX_LEN),
+            true,
+        ),
+        (
+            format!("one revision past {current}"),
+            (current + 1).to_string(),
+            false,
+        ),
+        (
+            format!("revision {current} with a digit appended, a ten times larger number"),
+            format!("{digits}0"),
+            false,
+        ),
+        ("revision zero".to_string(), "0".to_string(), false),
+    ];
+    if current > 1 {
+        rows.push((
+            format!("the revision before {current}"),
+            (current - 1).to_string(),
+            false,
+        ));
+    }
+    if digits.len() > 1 {
+        let leading = digits[..digits.len() - 1].to_string();
+        rows.push((
+            format!("the leading digits of revision {current}"),
+            leading.clone(),
+            false,
+        ));
+        rows.push((
+            format!("the leading digits of revision {current}, zero-padded"),
+            format!("00{leading}"),
+            false,
+        ));
+    }
+    rows
+}
+
+/// A `Revision` precondition is the NUMBER its digits spell, whichever way it is
+/// spelled, and `UpdateGroup` and `DeleteGroup` — which document the member with the
+/// same meaning — give one value held against one group the same answer.
+///
+/// The rows this walks add the dimension
+/// [`a_group_revision_value_means_the_same_to_the_update_and_to_the_delete`] does not
+/// reach: a stored revision of more than one digit, held against values whose digits
+/// overlap it without naming it (its leading digits, padded or not, and those digits
+/// with one more appended), beside every spelling of the revision the group is at.
+#[tokio::test]
+async fn a_group_revision_precondition_is_the_number_its_digits_spell() {
+    let router = emulator();
+    for current in DIGIT_TABLE_REVISIONS {
+        for (row, member, holds) in digit_spellings(current) {
+            // The row's own name, which no other row of the table carries, so the two
+            // groups it creates claim `DisplayName`s no other row's do.
+            let case = format!("a group at revision {current} sent {row}");
+            let case = case.as_str();
+            // One group for the update and one for the delete, both at the same
+            // revision, so the two operations answer the same value independently.
+            let updating_name = format!("{case}, updated");
+            let deleting_name = format!("{case}, deleted");
+            let updating = create_at_revision(&router, &updating_name, current, case).await;
+            let deleting = create_at_revision(&router, &deleting_name, current, case).await;
+            let update = json!({
+                "IdentityStoreId": STORE,
+                "GroupId": updating.group_id,
+                "Revision": member,
+                "Operations": [
+                    { "AttributePath": "description", "AttributeValue": ROW_DESCRIPTION },
+                ],
+            });
+            let delete = json!({
+                "IdentityStoreId": STORE,
+                "GroupId": deleting.group_id,
+                "Revision": member,
+            });
+
+            if holds {
+                let applied = ok(&router, "UpdateGroup", update, case).await;
+                let reported = revision_of(&applied, case);
+                assert_eq!(
+                    reported,
+                    current + 1,
+                    "case {case:?}: expected the applied update to report revision {}, \
+                     got {reported}",
+                    current + 1
+                );
+                let described = describe(&router, STORE, &updating.group_id, case).await;
+                assert_attributes(
+                    &described,
+                    Some(&updating_name),
+                    Some(ROW_DESCRIPTION),
+                    case,
+                );
+
+                ok(&router, "DeleteGroup", delete, case).await;
+                refused(
+                    &router,
+                    "DescribeGroup",
+                    json!({ "IdentityStoreId": STORE, "GroupId": deleting.group_id }),
+                    NOT_FOUND,
+                    "ResourceNotFoundException",
+                    case,
+                )
+                .await;
+            } else {
+                refused(&router, "UpdateGroup", update, 409, "ConflictException", case).await;
+                refused(&router, "DeleteGroup", delete, 409, "ConflictException", case).await;
+                // Neither refusal wrote anything: both groups still hold what they
+                // held, at the revision they were at.
+                for group in [&updating, &deleting] {
+                    let described = describe(&router, STORE, &group.group_id, case).await;
+                    let reported = revision_of(&described, case);
+                    assert_eq!(
+                        reported, current,
+                        "case {case:?}: expected the group to stay at revision {current}, \
+                         got {reported}"
+                    );
+                    let description = optional(&described, "Description");
+                    assert_eq!(
+                        description.as_deref(),
+                        Some(SETTLED_DESCRIPTION),
+                        "case {case:?}: expected the refused group to keep its description, \
+                         got {description:?}"
+                    );
+                }
+            }
         }
     }
 }
