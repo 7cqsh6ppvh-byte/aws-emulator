@@ -271,7 +271,14 @@ async fn a_filter_reports_the_registered_nodes_whose_attribute_it_names_matches(
         ("ResourceType", &["ManagedInstance"], &[HYBRID]),
         ("AgentVersion", &["3.2.1234.0"], &[EC2_SHORT]),
         ("AgentVersion", &["9.9.9.9"], &[]),
+        // A key whose values this API publishes no SET for narrows the report by the value
+        // itself, however it is spelled; only the five keys the filter-key doc lists valid
+        // values for refuse one outside their set (the rows above).
+        ("AgentVersion", &["3.2"], &[]),
+        ("AgentVersion", &["1"], &[]),
+        ("AgentVersion", &["not-a-version"], &[]),
         ("IamRole", &["SSMInstanceRole"], &[EC2_SHORT]),
+        ("IamRole", &["no-such-role"], &[]),
         ("ActivationIds", &[ACTIVATION], &[HYBRID]),
         ("AssociationStatus", &["Success"], &[HYBRID]),
         ("AssociationStatus", &["Pending"], &[]),
@@ -800,11 +807,6 @@ async fn a_filter_the_operation_does_not_accept_is_refused() {
             "InvalidActivationId",
         ),
         (
-            "AgentVersion with two components",
-            json!({ "Filters": [{ "Key": "AgentVersion", "Values": ["3.2"] }] }),
-            "InvalidInstanceInformationFilterValue",
-        ),
-        (
             "legacy list with an out-of-catalog value",
             json!({
                 "InstanceInformationFilterList": [{ "key": "PingStatus", "valueSet": ["Bogus"] }]
@@ -891,7 +893,7 @@ async fn every_documented_filter_key_and_value_is_accepted() {
         ),
         ("AssociationStatus", &["Success", "Pending", "Failed"]),
         ("ActivationIds", &[ACTIVATION]),
-        ("AgentVersion", &["3.2.1234.0", "3.1.1.0", "123456.1.2"]),
+        ("AgentVersion", &["3.2.1234.0", "3.1.1.0", "123456.1.2", "3.2", "1"]),
         ("IamRole", &["any-role-name"]),
         ("SourceIds", &["thing-1"]),
         ("tag-key", &["env"]),

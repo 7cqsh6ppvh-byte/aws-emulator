@@ -7,7 +7,8 @@
 //! so the sync a request NAMES is resolved first. "The name of the supported resource data
 //! sync is AWS-QuickSetup-ManagedNode" (`ListNodesRequest$SyncName`), so any other name names
 //! no sync a node read can read and is refused `ResourceDataSyncNotFoundException` — carrying
-//! the `SyncName` the request asked for, so the client is told WHICH sync was missing —
+//! the `SyncName` the request asked for, so the client is told WHICH sync was missing, and no
+//! `Message` beside it, since those members are the whole report —
 //! whether or not the account has the experience; `UnsupportedOperationException` is left for
 //! what it is about, a request this account cannot run at all, which is one that names no
 //! sync of its own (or names the supported one) at an endpoint without the experience.
@@ -50,11 +51,6 @@ const NOT_ENABLED: &str = "This is an unsupported operation for this account. Yo
 /// `ListNodesSummary` requires an `Aggregators` list (`len 1..2`), `ListNodes` requires
 /// nothing.
 const READS: [(&str, Option<&str>); 2] = [("ListNodes", None), ("ListNodesSummary", Some("Region"))];
-
-/// How this service words a sync a request addresses that the Region holds none of.
-fn not_found(sync_name: &str) -> String {
-    format!("ResourceDataSync with name {sync_name} synctype {FROM_SOURCE} does not exists")
-}
 
 /// The body one of [`READS`] is called with for `sync_name`.
 fn body(aggregated_by: Option<&str>, sync_name: Option<&str>) -> Value {
@@ -156,10 +152,10 @@ async fn a_sync_name_naming_no_readable_sync_is_reported_as_missing() {
                     "case {case:?}: expected the sync-not-found refusal, got {response}"
                 );
                 assert_eq!(
-                    error_message(&response),
-                    not_found(sync_name),
-                    "case {case:?}: expected the refusal to name the sync asked for, got \
-                     {response}"
+                    response["Message"],
+                    Value::Null,
+                    "case {case:?}: expected no message beside the members that name the \
+                     missing sync, got {response}"
                 );
                 assert_eq!(
                     (

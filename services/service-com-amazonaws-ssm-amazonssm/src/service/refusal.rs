@@ -346,6 +346,17 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   (`ssm-maintenance-window-schedule-max-results-floor` step `task#3`, stated
 ///   `Value at 'maxResults' …`). The one maintenance-window read recorded BEFORE them is
 ///   stated the same way (`DescribeMaintenanceWindowsForTarget`, above).
+/// * The four operations below, each recorded in corpus `simparity-wire-aws-v1` and each
+///   over a member of its own: the preview a `GetExecutionPreview` reads
+///   (`ssm-get-execution-preview-id-length-bounds` step `task#4`, stated
+///   `Value at 'executionPreviewId' …` for the expression and the length alike), the keys a
+///   `RemoveTagsFromResource` removes (`ssm-remove-document-tags-unicode-and-space-keys`
+///   step `task#2`, a clause stated at the collection member with no collection quoted
+///   either), the session a `ResumeSession` reopens (`ssm-resume-session-id-length-bound`
+///   step `task#2`) and the version an `UpdateDocumentDefaultVersion` promotes
+///   (`ssm-update-document-default-version-number-grammar` step `task#6`). The sibling tag
+///   WRITE is not among them: nothing records `AddTagsToResource` withholding a value, so it
+///   keeps the quoting every other operation of this service does.
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
@@ -373,6 +384,10 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "DescribeMaintenanceWindowExecutionTaskInvocations",
     "RegisterTaskWithMaintenanceWindow",
     "DescribeMaintenanceWindowSchedule",
+    "GetExecutionPreview",
+    "RemoveTagsFromResource",
+    "ResumeSession",
+    "UpdateDocumentDefaultVersion",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of

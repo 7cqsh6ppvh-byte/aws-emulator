@@ -8,7 +8,8 @@ next refresh.
 
 What the live service enforces for some members is not what the snapshot
 declares: the `Filters` of the two Run Command history reads, and the attribute
-a node summary groups its counts by. Those shapes are declared in this crate's
+and the data type name a node summary groups its counts by. Those shapes are
+declared in this crate's
 own source instead, from the small overlay model `local-additions.json` beside
 the snapshot, so the declaration is generated the same way every modelled shape
 is — one member list, one set of constraint traits, no hand-written schema or
@@ -96,6 +97,29 @@ with the struct's own `SCHEMA`), so restating that one structure is what moves
 both halves of the member's behaviour: which values it admits, and which values
 a refusal of it states.
 
+## `NodeAggregator$TypeName` — the value set the service accepts
+
+- **What AWS does**: `ListNodesSummary` counts a node data type, and the types it
+  admits are the node itself and the EXTENSIONS a node carries. A request naming
+  a value outside the type is refused with the constraint clause
+  `Member must satisfy enum value set: [Instance, Extension]`, which is the
+  service's own statement of the two values its data-type-name type admits.
+  RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
+  `ssm-list-nodes-summary-aggregator-type-name-enum` step `task#1`, where a
+  `TypeName` outside the set is refused with that two-value set.
+- **What the snapshot declares**: `com.amazonaws.ssm#NodeTypeName` with
+  `Instance` alone, so an extension aggregator was refused as a value outside
+  the type and the refusal of any other value stated a set short of what the
+  service admits.
+- **Where it is declared**: `src/ops/types/list_nodes_summary_types.rs`, with
+  the aggregator above — one structure carries both members. The value
+  catalogue the aggregation path reads the type name from is
+  `ADMITTED_NODE_TYPE_NAMES`, beside it. WHICH data a type name counts is the
+  store's own (`src/state/node_summary.rs`'s `UNRECORDED_TYPE_NAMES`, beside the
+  attributes nothing records): no shape of this model carries a node's
+  extensions, so an extension aggregation counts nothing instead of counting
+  nodes under another type's name.
+
 ## What else is in the overlay
 
 Only the shapes those inputs' and that structure's members target, and only as
@@ -112,6 +136,6 @@ overlay against the snapshot, declaration for declaration, so a restatement that
 drops a member, a bound or a value fails and only the divergences above are
 allowed; and the wire, where every accepted value is used and a value outside
 the set is refused stating the whole set. If the snapshot is ever refreshed with
-those keys, that wider list or the three extension attributes, the suite that
-pins it fails — and the local declaration should then give way to the modelled
-shape.
+those keys, that wider list, the three extension attributes or the extension
+type name, the suite that pins it fails — and the local declaration should then
+give way to the modelled shape.

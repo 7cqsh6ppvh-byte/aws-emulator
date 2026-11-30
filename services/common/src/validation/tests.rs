@@ -4,7 +4,7 @@ use super::{
     echo_of, is_elision_of, list_of_element, named_byte_count, quoted_echo, quoted_echo_up_to,
     echo_held_to, rendered_blob, rendered_declared_structure, rendered_entries, rendered_map,
     rendered_map_in_key_order, rendered_record, rendered_sequence, rendered_structure,
-    unanchored, unanchored_grouping_alternation,
+    unanchored, unanchored_dropping_the_wrapping_group, unanchored_grouping_alternation,
     unanchored_keeping_inner_anchors, unanchored_unless_published_as_declared, Composite,
     RenderedChild, Submitted, SubmittedEcho,
     SubmittedValues, MAX_RECORDED_BYTES, MAX_RECORDED_DEPTH, MAX_RECORDED_LEAVES,
@@ -1449,6 +1449,95 @@ fn only_the_grouping_rendering_wraps_a_top_level_alternation() {
             actual, grouped,
             "case {case:?}: expected unanchored_grouping_alternation {grouped:?}, \
                  got {actual:?}"
+        );
+    }
+}
+
+/// RULE: [`super::unanchored_dropping_the_wrapping_group`] drops the pair
+/// [`super::unanchored`] drops and then the ONE plain capturing group that encloses what is
+/// left — the mirror of the rendering above, which wraps a group around it instead. Nothing
+/// else goes: a group that closes before the end, a non-capturing or look-around group, and
+/// an expression whose pair was not dropped are all stated exactly as [`super::unanchored`]
+/// states them.
+///
+/// The rows are the model patterns this rule meets in the tree plus the constructs that can
+/// look like a wrapping group without being one — two groups side by side, a group that
+/// closes early, a non-capturing group, an escaped parenthesis, a parenthesis inside a
+/// character class — and the half-anchored forms no rendering may touch.
+#[test]
+fn the_group_dropping_rendering_drops_one_wrapping_group() {
+    // (case, the model's pattern, what the rendering states)
+    let rows: [(&str, &str, &str); 15] = [
+        // The shape of `com.amazonaws.ssm#ParameterStringFilterKey`: an alternation the
+        // model wrapped in a group and that group in the whole-value pair.
+        (
+            "an alternation the model wrapped in one group",
+            "^(tag:.+|Name|Type)$",
+            "tag:.+|Name|Type",
+        ),
+        (
+            "a plain whole-value pattern with no group at all",
+            "^[0-9]{12}$",
+            "[0-9]{12}",
+        ),
+        (
+            "a group around the whole of a non-alternating expression",
+            r"^([\p{L}]*)$",
+            r"[\p{L}]*",
+        ),
+        (
+            "two groups side by side, neither wrapping the whole",
+            "^(a)|(b)$",
+            "(a)|(b)",
+        ),
+        (
+            "a group that closes before the end",
+            "^(a)b$",
+            "(a)b",
+        ),
+        (
+            "a group that opens after the start",
+            "^a(b)$",
+            "a(b)",
+        ),
+        (
+            "a non-capturing group, whose parentheses are the construct",
+            "^(?:a|b)$",
+            "(?:a|b)",
+        ),
+        (
+            "a wrapping group holding a nested one",
+            "^(a(b)c)$",
+            "a(b)c",
+        ),
+        (
+            "an escaped opening parenthesis, which is a literal",
+            r"^\(a\)$",
+            r"\(a\)",
+        ),
+        (
+            "a parenthesis inside a character class, which is a literal",
+            "^[()]+$",
+            "[()]+",
+        ),
+        (
+            "a wrapping group whose last character is an escaped parenthesis",
+            r"^(a\))$",
+            r"a\)",
+        ),
+        ("anchored at the start only", "^(a|b)", "^(a|b)"),
+        ("anchored at the end only", "(a|b)$", "(a|b)$"),
+        ("no anchors at all", "(a|b)", "(a|b)"),
+        // A body whose own groups do not balance is no wrapping group either, so the pair
+        // goes and nothing else does.
+        ("an unbalanced body", "^((a$", "((a"),
+    ];
+
+    for (case, pattern, expected) in rows {
+        let actual = unanchored_dropping_the_wrapping_group(pattern);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
         );
     }
 }

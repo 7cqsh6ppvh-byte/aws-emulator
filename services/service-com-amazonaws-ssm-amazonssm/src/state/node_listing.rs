@@ -124,7 +124,8 @@ pub fn page_size(max_results: Option<i32>) -> Result<usize, String> {
 pub enum NodeReadRefusal {
     /// The request named a sync no node read can read, reported as
     /// `ResourceDataSyncNotFoundException`: the name it asked for and the type the read
-    /// looked the sync up under, which that shape carries beside its message.
+    /// looked the sync up under, which that shape carries beside its message — and which are
+    /// the WHOLE report, since the refusal carries no message ([`Self::message`]).
     SyncNotFound {
         /// The `SyncName` the request named, echoed back on the refusal.
         sync_name: String,
@@ -138,16 +139,26 @@ pub enum NodeReadRefusal {
 
 impl NodeReadRefusal {
     /// The message the refusal is reported with, worded as the error class it is reported
-    /// as words it: the sync-not-found sentence over the name and type the read looked for
-    /// ([`super::resource_data_syncs::sync_not_found_message`]), or the wholly fixed
-    /// not-enabled sentence ([`NOT_ENABLED_MESSAGE`]).
-    pub fn message(&self) -> String {
+    /// as words it — and `None` for the class that words none.
+    ///
+    /// The sync a node read cannot find is reported through the MEMBERS
+    /// `ResourceDataSyncNotFoundException` carries for it, the name the request asked for and
+    /// the type the read looked it up under, and no message beside them: those members are
+    /// the whole report, so a client is told which sync was missing without a sentence
+    /// repeating them. RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+    /// `ssm-list-nodes-filter-count-bounds` step `task#1`): a node read naming a sync the
+    /// Region holds none of answers 400 `ResourceDataSyncNotFoundException` with no `Message`
+    /// member at all. The sync-not-found SENTENCE
+    /// ([`super::resource_data_syncs::sync_not_found_message`]) belongs to the resource data
+    /// sync operations that do word one, and is left to them.
+    ///
+    /// The account without the integrated experience keeps its wholly fixed sentence
+    /// ([`NOT_ENABLED_MESSAGE`]): that refusal is about the account rather than about a
+    /// resource the request named, so no member of it carries what went wrong.
+    pub fn message(&self) -> Option<String> {
         match self {
-            Self::SyncNotFound {
-                sync_name,
-                sync_type,
-            } => super::resource_data_syncs::sync_not_found_message(sync_name, sync_type),
-            Self::NotEnabled => NOT_ENABLED_MESSAGE.to_string(),
+            Self::SyncNotFound { .. } => None,
+            Self::NotEnabled => Some(NOT_ENABLED_MESSAGE.to_string()),
         }
     }
 }

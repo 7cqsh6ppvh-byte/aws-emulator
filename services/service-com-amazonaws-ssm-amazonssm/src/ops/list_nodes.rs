@@ -22,8 +22,9 @@
 //! * A `SyncName` other than that one names no sync a node listing can read — "the name of
 //!   the supported resource data sync is AWS-QuickSetup-ManagedNode" — so it is
 //!   `ResourceDataSyncNotFoundException`, carrying the name and the sync type the listing
-//!   looked for beside the sentence this service words a sync it cannot find with
-//!   ([`crate::state::resource_data_syncs::sync_not_found_message`]). A sync that does not
+//!   looked for and no message beside them
+//!   ([`crate::state::node_listing::NodeReadRefusal::message`]): those members are the whole
+//!   report. A sync that does not
 //!   exist is not an operation this account cannot run, so a `SyncName` the request states
 //!   is resolved BEFORE the account's experience is read.
 //! * An account that has not enabled the Systems Manager integrated experience is answered
@@ -229,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let regions = match state.lock().resolve_node_read_sync(&region, named_sync) {
             Ok(regions) => regions,
             Err(refusal) => {
-                let message = Some(refusal.message());
+                let message = refusal.message();
                 return Err(match refusal {
                     NodeReadRefusal::SyncNotFound {
                         sync_name,

@@ -4,21 +4,24 @@
 //!
 //! The `@generated` marker is absent on purpose, and this file is HAND-WRITTEN at a
 //! generated path: the published model snapshot beside it is kept EXACTLY as shipped, and
-//! the one shape whose published value set is not the one the service admits —
+//! the two shapes whose published value set is not the one the service admits —
 //! `NodeAttributeName`, which the snapshot declares with eight node attributes where the
-//! service admits three more, the ones a node's extensions are described by — is reached
+//! service admits three more, the ones a node's extensions are described by, and
+//! `NodeTypeName`, which it declares with the node data type alone where the service admits
+//! the extension type beside it — are reached
 //! through the small overlay model `smithy-model/local-additions.json` instead (see
 //! `smithy-model/LOCAL-ADDITIONS.md`). The overlay restates the one structure that carries
-//! that member against the snapshot's own target shapes, so every other part of it — the
+//! those members against the snapshot's own target shapes, so every other part of it — the
 //! member names, the required markers, the nested aggregator list and its length bound — is
-//! captured exactly as the snapshot spells it, and only the attribute set is the service's.
+//! captured exactly as the snapshot spells it, and only those two value sets are the
+//! service's.
 //! Nothing about the wire is hand-written: the member names, the shape ids and the
 //! constraints all come from a model file.
 //!
 //! Only `NodeAggregator` is declared from the overlay, and that is enough for both halves of
-//! the member's behaviour: a nested structure is validated and read against its OWN schema
+//! each member's behaviour: a nested structure is validated and read against its OWN schema
 //! (the framework's walk writes a list element with the element struct's own `SCHEMA`), so
-//! the input below keeps coming from the snapshot and still carries the attribute set the
+//! the input below keeps coming from the snapshot and still carries the value sets the
 //! overlay declares, at every nesting depth.
 //!
 //! Each structure/union is declared exactly once across this service's `types/`
@@ -40,8 +43,8 @@ pub struct ListNodesSummaryInput {
 }
 
 /// One aggregator of a node summary, declared from the overlay model — the shape whose
-/// attribute member targets the enumerated type the snapshot declares short (see the module
-/// docs).
+/// attribute and type-name members target the enumerated types the snapshot declares short
+/// (see the module docs).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.ssm#NodeAggregator",
     model = "smithy-model/local-additions.json"
@@ -84,3 +87,15 @@ pub const ADMITTED_NODE_ATTRIBUTE_NAMES: &[&str] = &[
     "ResourceType",
     "SourceType",
 ];
+
+/// The values the overlay's `NodeTypeName` enum declares, in the form every generated enum
+/// value list takes — the catalogue the aggregation path reads a data type name from
+/// ([`crate::state::node_summary::aggregator_rejection`]).
+///
+/// Written out here for the reason [`ADMITTED_NODE_ATTRIBUTE_NAMES`] is: the shape is reached
+/// through the overlay rather than through the snapshot, whose own catalogue
+/// ([`NODE_TYPE_NAME_VALUES`](super::shared_types::NODE_TYPE_NAME_VALUES)) is short of the
+/// extension type the service admits beyond it;
+/// `tests/all/node_attribute_local_addition.rs` checks this list against the overlay file
+/// itself.
+pub const ADMITTED_NODE_TYPE_NAMES: &[&str] = &["Extension", "Instance"];

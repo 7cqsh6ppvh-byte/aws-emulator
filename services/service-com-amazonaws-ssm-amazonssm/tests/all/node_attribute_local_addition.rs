@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The attribute set a node summary groups by, declared LOCALLY, checked against the
-//! published snapshot it restates and against the wire it produces.
+//! The attribute set a node summary groups by and the data type set it counts, declared
+//! LOCALLY, checked against the published snapshot they restate and against the wire they
+//! produce.
 //!
 //! RULE: the values an enumerated member admits are the values this service's own model
 //! declares for that type — the published snapshot plus the overlay beside it
@@ -43,9 +44,12 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_ssm_amazonssm::ops::types::{
-    ADMITTED_NODE_ATTRIBUTE_NAMES, NODE_ATTRIBUTE_NAME_VALUES,
+    ADMITTED_NODE_ATTRIBUTE_NAMES, ADMITTED_NODE_TYPE_NAMES, NODE_ATTRIBUTE_NAME_VALUES,
+    NODE_TYPE_NAME_VALUES,
 };
-use service_com_amazonaws_ssm_amazonssm::state::node_summary::UNRECORDED_ATTRIBUTES;
+use service_com_amazonaws_ssm_amazonssm::state::node_summary::{
+    UNRECORDED_ATTRIBUTES, UNRECORDED_TYPE_NAMES,
+};
 use service_com_amazonaws_ssm_amazonssm::state::{
     ComAmazonawsSsmAmazonssmState, ManagedNodeRecord, RESOURCE_TYPE_EC2_INSTANCE,
 };
@@ -69,13 +73,17 @@ const OVERLAY: &str = include_str!(concat!(
     "/smithy-model/local-additions.json"
 ));
 
-/// The shape the overlay restates with values of its own, and those values: the enumerated
+/// The shapes the overlay restates with values of its own, and those values: the enumerated
 /// attribute type, which the snapshot declares without the three attributes of a node's
-/// extensions.
-const RESTATED_WITH_LOCAL_VALUES: &[(&str, &[&str])] = &[(
-    "com.amazonaws.ssm#NodeAttributeName",
-    &["ExtensionId", "ExtensionStatus", "ExtensionVersion"],
-)];
+/// extensions, and the enumerated data-type-name type, which it declares without the
+/// extension type a summary may count.
+const RESTATED_WITH_LOCAL_VALUES: &[(&str, &[&str])] = &[
+    (
+        "com.amazonaws.ssm#NodeAttributeName",
+        &["ExtensionId", "ExtensionStatus", "ExtensionVersion"],
+    ),
+    ("com.amazonaws.ssm#NodeTypeName", &["Extension"]),
+];
 
 /// The shape a local type is declared from: the aggregator a summary's input carries.
 const DECLARED_FROM_OVERLAY: &str = "com.amazonaws.ssm#NodeAggregator";
@@ -112,8 +120,9 @@ const RESTATED_ELSEWHERE: &[&str] = &[
 /// shape="NodeAggregatorType")`: `Count`).
 const AGGREGATOR_TYPE: &str = "Count";
 
-/// The only `NodeTypeName` they declare (`smithy_query(query="shape", shape="NodeTypeName")`:
-/// `Instance`).
+/// The `NodeTypeName` a node summary counts the nodes of — the one value the SNAPSHOT
+/// declares (`smithy_query(query="shape", shape="NodeTypeName")`: `Instance`), which is the
+/// data type the rows below are about.
 const TYPE_NAME: &str = "Instance";
 
 /// The key a summary row carries its count under.
@@ -319,50 +328,90 @@ fn the_overlay_restates_the_snapshot_exactly_but_for_the_values_it_adds() {
     }
 }
 
+/// One row of the catalogue check: the case, the enumerated shape the overlay restates, the
+/// catalogue written out beside the local type, and the catalogue the snapshot declares.
+type CatalogueRow<'a> = (&'a str, &'a str, &'a [&'a str], &'a [&'a str]);
+
+/// One row of the unrecorded-set check: the case, what nothing here holds, the values the
+/// overlay adds, and the whole admitted set.
+type UnrecordedRow<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+
 #[test]
 fn the_value_catalogue_is_the_overlays_own_set() {
-    // The catalogue the aggregation path reads an attribute from is written out beside the
-    // type it belongs to, so it is held to the overlay's own enum values rather than to
-    // whatever the service happens to accept.
+    // The catalogues the aggregation path reads an attribute and a data type name from are
+    // written out beside the types they belong to, so each is held to the overlay's own enum
+    // values rather than to whatever the service happens to accept.
     let overlay = model_shapes(OVERLAY);
-    let (enum_shape, locals) = RESTATED_WITH_LOCAL_VALUES[0];
-    let declared = enum_values(&overlay[enum_shape]);
-    let catalogue: Vec<String> = ADMITTED_NODE_ATTRIBUTE_NAMES
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect();
-    assert_eq!(
-        catalogue, declared,
-        "case \"the attribute catalogue\": expected the overlay's value set {declared:?}, got \
-         {catalogue:?}"
-    );
-
-    // It holds every value the SNAPSHOT declares too, so the overlay only ever adds: an
-    // attribute a caller could aggregate by before is still admitted.
-    for modelled in NODE_ATTRIBUTE_NAME_VALUES {
-        assert!(
-            ADMITTED_NODE_ATTRIBUTE_NAMES.contains(modelled),
-            "case {modelled:?}: the admitted set must hold every value the snapshot declares, \
-             got {ADMITTED_NODE_ATTRIBUTE_NAMES:?}"
+    // (case, the enumerated shape, the catalogue written out beside it, the catalogue the
+    // SNAPSHOT declares)
+    let catalogues: [CatalogueRow; 2] = [
+        (
+            "the attribute catalogue",
+            "com.amazonaws.ssm#NodeAttributeName",
+            ADMITTED_NODE_ATTRIBUTE_NAMES,
+            NODE_ATTRIBUTE_NAME_VALUES,
+        ),
+        (
+            "the data type name catalogue",
+            "com.amazonaws.ssm#NodeTypeName",
+            ADMITTED_NODE_TYPE_NAMES,
+            NODE_TYPE_NAME_VALUES,
+        ),
+    ];
+    for (case, enum_shape, admitted, modelled_set) in catalogues {
+        let declared = enum_values(&overlay[enum_shape]);
+        let catalogue: Vec<String> = admitted.iter().map(|value| (*value).to_string()).collect();
+        assert_eq!(
+            catalogue, declared,
+            "case {case:?}: expected the overlay's value set {declared:?}, got {catalogue:?}"
         );
+
+        // It holds every value the SNAPSHOT declares too, so the overlay only ever adds: a
+        // value a caller could send before is still admitted.
+        for modelled in modelled_set {
+            assert!(
+                admitted.contains(modelled),
+                "case {case:?}: the admitted set must hold every value the snapshot declares, \
+                 got {admitted:?}"
+            );
+        }
     }
 
     // Every attribute nothing about a node records is one of the admitted set, and the three
     // the overlay adds are exactly those: an attribute the service admits and no shape of
-    // this model carries is grouped by nothing rather than refused.
-    let mut unrecorded: Vec<&str> = UNRECORDED_ATTRIBUTES.to_vec();
-    unrecorded.sort_unstable();
-    let mut added: Vec<&str> = locals.to_vec();
-    added.sort_unstable();
-    assert_eq!(
-        unrecorded, added,
-        "case \"the attributes nothing records\": expected {added:?}, got {unrecorded:?}"
-    );
-    for attribute in UNRECORDED_ATTRIBUTES {
-        assert!(
-            ADMITTED_NODE_ATTRIBUTE_NAMES.contains(attribute),
-            "case {attribute:?}: an attribute nothing records must still be admitted"
+    // this model carries is grouped by nothing rather than refused. The data type name the
+    // overlay adds is the same rule over the type a count is OF: nothing here holds a node's
+    // extensions, so counting them counts nothing.
+    // (case, what nothing records, the values the overlay added, the admitted set)
+    let unrecorded_sets: [UnrecordedRow; 2] = [
+        (
+            "the attributes nothing records",
+            UNRECORDED_ATTRIBUTES,
+            RESTATED_WITH_LOCAL_VALUES[0].1,
+            ADMITTED_NODE_ATTRIBUTE_NAMES,
+        ),
+        (
+            "the data types nothing holds",
+            UNRECORDED_TYPE_NAMES,
+            RESTATED_WITH_LOCAL_VALUES[1].1,
+            ADMITTED_NODE_TYPE_NAMES,
+        ),
+    ];
+    for (case, unrecorded, locals, admitted) in unrecorded_sets {
+        let mut unrecorded: Vec<&str> = unrecorded.to_vec();
+        unrecorded.sort_unstable();
+        let mut added: Vec<&str> = locals.to_vec();
+        added.sort_unstable();
+        assert_eq!(
+            unrecorded, added,
+            "case {case:?}: expected {added:?}, got {unrecorded:?}"
         );
+        for value in &unrecorded {
+            assert!(
+                admitted.contains(value),
+                "case {case:?}: {value:?} must still be admitted, got {admitted:?}"
+            );
+        }
     }
 }
 

@@ -22,13 +22,18 @@
 //!   member outside the closed enum this crate's model declares for it is refused by the
 //!   centralized request walk before this handler runs, listing that enum's values in the
 //!   order this service lists a value set in (`crate::service`'s own refusal wording). The
-//!   attribute a summary groups by is declared in full by the overlay beside the published
+//!   attribute a summary groups by and the data type name it counts are declared in full by
+//!   the overlay beside the published
 //!   snapshot (`smithy-model/LOCAL-ADDITIONS.md`), so the three attributes of a node's
-//!   extensions the snapshot predates are admitted here and listed in that refusal.
+//!   extensions and the extension type name the snapshot predates are admitted here and
+//!   listed in that refusal. Nothing here holds a node's extensions, so an aggregation of
+//!   that data type counts nothing
+//!   ([`crate::state::node_summary::UNRECORDED_TYPE_NAMES`]).
 //! * A `SyncName` other than that sync's names no sync a node summary can read — "the name of
 //!   the supported resource data sync is AWS-QuickSetup-ManagedNode" — so it is
 //!   `ResourceDataSyncNotFoundException`, carrying the name and the sync type the summary
-//!   looked for ([`crate::state::resource_data_syncs::sync_not_found_message`]). A sync that
+//!   looked for and no message beside them
+//!   ([`crate::state::node_listing::NodeReadRefusal::message`]). A sync that
 //!   does not exist is not an operation this account cannot run, so a `SyncName` the request
 //!   states is resolved BEFORE the account's experience is read.
 //! * An account that has not enabled the Systems Manager integrated experience is answered
@@ -247,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match store.resolve_node_read_sync(&region, named_sync) {
                 Ok(regions) => (regions, store.page_token_key()),
                 Err(refusal) => {
-                    let message = Some(refusal.message());
+                    let message = refusal.message();
                     return Err(match refusal {
                         NodeReadRefusal::SyncNotFound {
                             sync_name,

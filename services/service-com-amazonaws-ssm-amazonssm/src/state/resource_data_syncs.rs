@@ -127,6 +127,11 @@ pub fn sync_ceiling_message() -> String {
 /// The sentence is this error class's own, and its variable parts are the name and the
 /// type the request addressed the sync by ([`addressed_sync_type`]) — which the shape's
 /// `SyncName` and `SyncType` members carry beside it.
+///
+/// The RESOURCE DATA SYNC operations word it; the two node reads of the integrated
+/// experience report the same class through those members and no message at all
+/// ([`super::node_listing::NodeReadRefusal::message`], where the recording is cited), so
+/// this is not reached from there.
 pub fn sync_not_found_message(sync_name: &str, sync_type: &str) -> String {
     format!("ResourceDataSync with name {sync_name} synctype {sync_type} does not exists")
 }

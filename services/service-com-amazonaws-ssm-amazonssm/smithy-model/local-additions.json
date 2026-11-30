@@ -142,6 +142,10 @@
         "Instance": {
           "target": "smithy.api#Unit",
           "traits": { "smithy.api#enumValue": "Instance" }
+        },
+        "Extension": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "Extension" }
         }
       }
     },

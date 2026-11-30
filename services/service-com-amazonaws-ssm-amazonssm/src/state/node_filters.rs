@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The string filters a MANAGED-NODE read accepts: the keys
-//! `DescribeInstanceInformation`'s `Filters` publishes, the shapes an activation id and an
-//! agent version have, and why a filter value is not one the attribute it filters could
-//! hold.
+//! `DescribeInstanceInformation`'s `Filters` publishes, the shape an activation id has, and
+//! why a filter value is not one the attribute it filters could hold.
 //!
 //! The same managed nodes the property describe reaches, through the filter vocabulary
 //! `DescribeInstanceInformation`'s own `Filters` member publishes — one concern beside the
@@ -126,41 +125,33 @@ pub fn invalid_activation_ids_message(rejected: &[&str]) -> String {
     format!("Invalid Activation Ids {}", rejected.join(", "))
 }
 
-/// Whether `version` is an SSM Agent version — the modelled `Version` pattern
-/// `^[0-9]{1,6}(\.[0-9]{1,6}){2,3}$`: three or four dot-separated runs of 1..6 digits.
-pub fn is_agent_version(version: &str) -> bool {
-    let groups: Vec<&str> = version.split('.').collect();
-    (3..=4).contains(&groups.len())
-        && groups
-            .iter()
-            .all(|group| (1..=6).contains(&group.len()) && group.bytes().all(|b| b.is_ascii_digit()))
-}
-
 /// Why `value` is not a value the node attribute `key` filters could hold, or `None`
 /// when it could be one.
 ///
-/// The rule is one sentence: a filter value has to be a legal value of the member it
-/// filters, as the model constrains that member — one of its enum's values
-/// ([`node_filter_key_value_set`]), or a string matching its pattern. A key whose member
-/// the model leaves unconstrained (`IamRole`, `SourceIds`, a tag) constrains nothing
-/// here, and a node id is checked by its caller, which answers it with the operation's
-/// own `InvalidInstanceId` rather than with a filter-value error.
+/// The rule is one sentence: a filter value is refused only where the key names an attribute
+/// whose value SET this API publishes, and then only for a value outside that set
+/// ([`node_filter_key_value_set`]) — the five keys the filter-key doc lists valid values for
+/// ("Valid values for the `PingStatus` filter key: Online | ConnectionLost | Inactive
+/// (deprecated)" and its siblings, `InstanceInformationStringFilter$Key`). A caller reading
+/// that list is told which values the key takes, so a value outside it names nothing the
+/// attribute could hold.
+///
+/// Every OTHER key names an attribute whose values the API publishes no set for — the agent
+/// build a node reports, the role it assumes, the source it came from, a tag — and a value of
+/// one of those is NOT refused however it is spelled: it selects the nodes that hold it, which
+/// is no node when none does. RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-instance-information-legacy-filter-value-length-bound` step `task#2` and
+/// `ssm-instance-property-filter-value-length-bounds` step `task#1`): a managed-node describe
+/// filtering on `AgentVersion` with a value that is no agent build at all — a bare digit, and
+/// a run of digits far past any version — is SERVED, reporting the nodes that hold it. What a
+/// value has to satisfy to be CARRIED at all is the filter value's own shape, which the
+/// boundary refusal states (`crate::service::refusal`).
 ///
 /// An [`ACTIVATION_IDS_FILTER_KEY`] value is not answered here either: a value that is not
 /// an activation id has its OWN modelled error, which names the activation rather than the
 /// filter ([`malformed_activation_ids`] and [`invalid_activation_ids_message`]), so the
 /// caller checks that key before reaching this — the same way it checks a node id.
 pub fn node_filter_value_rejection(key: &str, value: &str) -> Option<String> {
-    if let Some(catalog) = node_filter_key_value_set(key) {
-        if !catalog.contains(&value) {
-            return Some(node_filter_value_set_rejection(key, catalog));
-        }
-        return None;
-    }
-    match key {
-        "AgentVersion" if !is_agent_version(value) => Some(format!(
-            "Value '{value}' for filter key '{key}' is not an SSM Agent version"
-        )),
-        _ => None,
-    }
+    let catalog = node_filter_key_value_set(key)?;
+    (!catalog.contains(&value)).then(|| node_filter_value_set_rejection(key, catalog))
 }

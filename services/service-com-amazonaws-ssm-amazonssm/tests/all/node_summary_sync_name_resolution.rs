@@ -8,7 +8,8 @@
 //! the supported resource data sync is AWS-QuickSetup-ManagedNode",
 //! `smithy_query(query="doc", shape="ListNodesSummaryRequest", member="SyncName")`) is refused
 //! `ResourceDataSyncNotFoundException` carrying that name and the sync type the read looked it
-//! up under, whatever else the request asks for and whether or not the account can run node
+//! up under and no message beside them, whatever else the request asks for and whether or not
+//! the account can run node
 //! management at all; `UnsupportedOperationException` is reserved for the account-level
 //! condition it is modelled for, a request that names no sync of its own or names the
 //! supported one at an endpoint where the integrated experience is not enabled.
@@ -30,7 +31,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::parameter_store::{call_in_region, error_code, error_message, router, REGION};
+use crate::parameter_store::{call_in_region, error_code, router, REGION};
 
 /// The one sync name a node read can read, from `ListNodesSummaryRequest$SyncName`: "the name
 /// of the supported resource data sync is AWS-QuickSetup-ManagedNode".
@@ -59,11 +60,6 @@ const READS: [(&str, Option<&str>); 2] = [
     ("ListNodes", None),
     ("ListNodesSummary", Some("Region")),
 ];
-
-/// How this service words a sync a request addresses that the Region holds none of.
-fn not_found(sync_name: &str) -> String {
-    format!("ResourceDataSync with name {sync_name} synctype {FROM_SOURCE} does not exists")
-}
 
 /// The body one of [`READS`] is called with for `sync_name`.
 fn body(aggregated_by: Option<&str>, sync_name: Option<&str>) -> Value {
@@ -132,9 +128,10 @@ async fn assert_sync_not_found(
         "case {case:?}: expected the sync-not-found refusal, got {response}"
     );
     assert_eq!(
-        error_message(&response),
-        not_found(sync_name),
-        "case {case:?}: expected the refusal to name the sync asked for, got {response}"
+        response["Message"],
+        Value::Null,
+        "case {case:?}: expected no message beside the members naming the missing sync, got \
+         {response}"
     );
     assert_eq!(
         (

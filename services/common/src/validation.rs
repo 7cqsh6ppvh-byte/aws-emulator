@@ -1880,6 +1880,56 @@ pub fn unanchored_grouping_alternation(regex: &str) -> String {
     format!("({stated})")
 }
 
+/// [`unanchored`], with the single GROUP the model wrote around the whole expression dropped
+/// too — the mirror of [`unanchored_grouping_alternation`], for the services whose refusals
+/// quote the bare expression that group encloses.
+///
+/// A model expresses a whole-value match of an alternation by writing the published
+/// expression inside a group and that group inside a `^`…`$` pair (`^(a|b)$`), so recovering
+/// what the service publishes is the textual inverse of BOTH wrappings: the pair, then the
+/// one group that encloses everything left. A service whose recordings show the group
+/// (`service-com-amazonaws-ssm-amazonssm`'s `CHOSEN_NAME_PATTERN`, quoted
+/// `([\p{L}…]*)`) states one of the renderings above instead, so which of them a service
+/// uses stays part of its validation-message dialect (the module docs above) and all of them
+/// live here.
+///
+/// The DROP of the pair is [`unanchored`]'s, called rather than restated, so the two cannot
+/// disagree on it: this drops nothing more unless the pair went, and then only a PLAIN
+/// capturing group that opens the remainder and closes at its very end — one whose own
+/// parentheses are unescaped, balanced and outside any character class
+/// ([`inside_one_wrapping_group`], the reading the other renderings here already share). A
+/// group that closes early (`(a)|(b)`), a non-capturing or look-around group (`(?:a|b)`,
+/// `(?=a)`) and an expression that keeps its pair are all quoted exactly as [`unanchored`]
+/// quotes them. The CHECK is always the model's pattern as written.
+#[must_use]
+pub fn unanchored_dropping_the_wrapping_group(regex: &str) -> String {
+    let stated = unanchored(regex);
+    if stated == regex {
+        return stated;
+    }
+    match wrapping_group_of(&stated) {
+        Some(inner) => inner.to_string(),
+        None => stated,
+    }
+}
+
+/// What a single plain capturing group wrapping the whole of `text` encloses, or `None` when
+/// `text` is not one such group.
+///
+/// The WALK is [`inside_one_wrapping_group`]'s, called rather than restated: the parenthesis
+/// `text` opens with has to be the one that closes at its very end (`(a)|(b)` opens and closes
+/// with a parenthesis and is not one group), its own groups have to be balanced, and escapes
+/// and character classes are honoured throughout. What this adds is the one case that reading
+/// passes through and this rendering must not: a group whose parentheses ARE the construct.
+fn wrapping_group_of(text: &str) -> Option<&str> {
+    let inner = inside_one_wrapping_group(text)?;
+    // `(?:…)`, `(?=…)` and the other look-arounds are not the plain group a model writes
+    // around an alternation, and dropping their parentheses would drop the construct itself.
+    // The test is on the text as written, because that reading hands back a non-capturing
+    // group's body with the `?:` already read through.
+    (!text.starts_with("(?")).then_some(inner)
+}
+
 /// [`unanchored`], declining the drop where what the pair encloses carries an anchor of
 /// its OWN — an alternation whose branches are each anchored (`^$|^arn:…$`, `^(^a$)|(^b$)$`).
 ///

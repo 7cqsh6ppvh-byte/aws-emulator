@@ -38,8 +38,8 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use crate::ops::types::{
-    NodeAggregator, NodeFilter, ADMITTED_NODE_ATTRIBUTE_NAMES, NODE_AGGREGATOR_TYPE_VALUES,
-    NODE_TYPE_NAME_VALUES,
+    NodeAggregator, NodeFilter, ADMITTED_NODE_ATTRIBUTE_NAMES, ADMITTED_NODE_TYPE_NAMES,
+    NODE_AGGREGATOR_TYPE_VALUES,
 };
 
 use super::{ComAmazonawsSsmAmazonssmState, ManagedNodeRecord};
@@ -128,10 +128,10 @@ pub fn page_cursor(key: &super::parameter_pagination::PageTokenKey, token: &str)
 /// Why `aggregators` names no aggregation this summary can make, or `None` when it does.
 ///
 /// Every rule is one the model states: `AggregatorType` is "the aggregator type for limiting a
-/// node summary. Currently, only Count is supported", `TypeName` is "the data type name to use
-/// for viewing counts of nodes. Currently, only Instance is supported" and `AttributeName` is
-/// "the name of a node attribute on which to limit the count of nodes" — each a closed enum
-/// (`crate::ops::types::NODE_AGGREGATOR_TYPE_VALUES`, `NODE_TYPE_NAME_VALUES`,
+/// node summary. Currently, only Count is supported", `TypeName` is the data type name the
+/// counts are of and `AttributeName` is "the name of a node attribute on which to limit the
+/// count of nodes" — each a closed enum
+/// (`crate::ops::types::NODE_AGGREGATOR_TYPE_VALUES`, `ADMITTED_NODE_TYPE_NAMES`,
 /// `ADMITTED_NODE_ATTRIBUTE_NAMES`) the centralized request walk refuses anything outside of
 /// before a handler runs, so those three arms are BACKSTOPS — and a row reports at most
 /// [`MAX_AGGREGATOR_DEPTH`] attributes beside its count, which is the rule left for this
@@ -158,7 +158,7 @@ fn rejection_at_depth(aggregators: &[NodeAggregator], depth: usize) -> Option<St
                 aggregator.aggregator_type.as_str(),
                 NODE_AGGREGATOR_TYPE_VALUES,
             ),
-            (aggregator.type_name.as_str(), NODE_TYPE_NAME_VALUES),
+            (aggregator.type_name.as_str(), ADMITTED_NODE_TYPE_NAMES),
             (
                 aggregator.attribute_name.as_str(),
                 ADMITTED_NODE_ATTRIBUTE_NAMES,
@@ -225,6 +225,12 @@ fn group(
     grouped_by: &[(String, String)],
     rows: &mut Vec<SummaryRow>,
 ) {
+    // A count is of the data the aggregator's type name names, and nothing here holds the
+    // data types of [`UNRECORDED_TYPE_NAMES`]: such an aggregation reports no row rather
+    // than counting the nodes of another type under its name.
+    if UNRECORDED_TYPE_NAMES.contains(&aggregator.type_name.as_str()) {
+        return;
+    }
     let mut groups: BTreeMap<&str, Vec<(&str, &ManagedNodeRecord)>> = BTreeMap::new();
     for (region, node) in selected {
         // A node that holds no value for the attribute is in no group of it (see the module
@@ -250,6 +256,17 @@ fn group(
         }
     }
 }
+
+/// The node DATA TYPES a summary may count that nothing here holds: the EXTENSIONS a node
+/// carries.
+///
+/// The service admits the extension type as a data type name to count
+/// (`crate::ops::types::ADMITTED_NODE_TYPE_NAMES`), and no shape of this model carries a
+/// node's extensions at all — no operation registers one and none reports one — so nothing
+/// here holds one to count. Stated rather than guessed, the same position
+/// [`UNRECORDED_ATTRIBUTES`] takes of the attributes nothing records: an aggregation by one of
+/// these reports no row instead of counting the NODES it was not asked about.
+pub const UNRECORDED_TYPE_NAMES: &[&str] = &["Extension"];
 
 /// The node attributes a summary may group by that nothing about a node RECORDS: the three
 /// describing a node's EXTENSIONS.

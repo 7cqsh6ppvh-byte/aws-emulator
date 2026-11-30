@@ -14,16 +14,19 @@
 //! expression inside a `^`…`$` pair, and recovering what is published is the textual inverse
 //! of that wrapping — `service_common::validation::unanchored`, the tree's one reading of
 //! that pair. For the expressions this service publishes exactly as the model declares them
-//! ([`PUBLISHED_AS_DECLARED`]) the model's text is quoted verbatim, and for the ones it
+//! ([`PUBLISHED_AS_DECLARED`]) the model's text is quoted verbatim, for the ones it
 //! publishes with the anchor they OPEN with and without the one they close with
 //! ([`PUBLISHED_UNANCHORED_AT_THE_CLOSE`]) only that closing anchor is dropped
-//! (`service_common::validation::unanchored_at_the_close`). Which of the three forms a shape
-//! is published with cannot be read off the text, because all of them are spelled `^…$` in
-//! the model, so it is reference data about the SHAPE, keyed by the expression — what is
-//! published belongs to the shape, so one row holds for every member targeting it, in any
-//! operation, and inside a constraint set stated at a collection of them. The CHECK always
-//! uses the model's pattern as written, here as in the framework's own walk; only the
-//! rendering differs.
+//! (`service_common::validation::unanchored_at_the_close`), and for the ones it publishes as
+//! the bare expression the model's own GROUP encloses
+//! ([`PUBLISHED_WITHOUT_THE_WRAPPING_GROUP`]) the pair and that group both go
+//! (`service_common::validation::unanchored_dropping_the_wrapping_group`). Which of the four
+//! forms a shape is published with cannot be read off the text, because all of them are
+//! spelled `^…$` in the model, so it is reference data about the SHAPE, keyed by the
+//! expression — what is published belongs to the shape, so one row holds for every member
+//! targeting it, in any operation, and inside a constraint set stated at a collection of
+//! them. The CHECK always uses the model's pattern as written, here as in the framework's own
+//! walk; only the rendering differs.
 //!
 //! ## 2. The set a member's clauses are stated over
 //!
@@ -65,7 +68,9 @@ use ::aws_smithy_schema::{Schema, ShapeId, TraitMap};
 use ::aws_smithy_schema_server::constraints::{
     path, LengthTrait, PatternTrait, RangeTrait, Violation, ViolationKind,
 };
-use ::service_common::validation::{quoted_echo, unanchored, unanchored_at_the_close};
+use ::service_common::validation::{
+    quoted_echo, unanchored, unanchored_at_the_close, unanchored_dropping_the_wrapping_group,
+};
 use ::service_common::validation_message::{
     element_constraint_set, element_set_requirement, hashed_enum_order, requirement,
 };
@@ -298,6 +303,32 @@ const OPS_AGGREGATOR_TYPE_PATTERN: &str = "^(range|count|sum)$";
 /// [`quoted_pattern`] for the clauses a HANDLER words about a map's KEY.
 const METADATA_KEY_PATTERN: &str = crate::state::ops_metadata::METADATA_KEY_PATTERN;
 
+/// `com.amazonaws.ssm#ExecutionPreviewId`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="ExecutionPreviewId")`: `length 36..36` with this
+/// pattern), which this service publishes without the whole-value pair the model wrote
+/// around it.
+const EXECUTION_PREVIEW_ID_PATTERN: &str =
+    "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$";
+
+/// `com.amazonaws.ssm#ParameterStringFilterKey`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="ParameterStringFilterKey")`: `length 1..132` with this
+/// pattern), which this service publishes as the bare alternation inside it — without the
+/// whole-value pair AND without the group the model wrapped that alternation in
+/// ([`PUBLISHED_WITHOUT_THE_WRAPPING_GROUP`]).
+const PARAMETER_STRING_FILTER_KEY_PATTERN: &str =
+    "^(tag:.+|Name|Type|KeyId|Path|Label|Tier|DataType)$";
+
+/// The expression a value of a MANAGED-NODE filter has to satisfy, which this service
+/// publishes with the whole-value pair the model wrote it in: any run of 1 to 100000
+/// characters.
+///
+/// The model declares it for the elements of the property describe's filter values
+/// (`smithy_query(query="shape",shape="InstancePropertyFilterValue")`: `length 1..100000`
+/// with this pattern) and declares nothing but a floor for the elements of the node
+/// describe's (`InstanceInformationFilterValue`: `length 1..`), while the live service holds
+/// both to the same set ([`NODE_FILTER_VALUE`]).
+const NODE_FILTER_VALUE_PATTERN: &str = "^.{1,100000}$";
+
 /// The expressions this service publishes exactly as the model declares them, the outer
 /// anchors included — every other expression is published without the whole-value pair the
 /// model wrote around it ([`quoted_pattern`]).
@@ -320,13 +351,28 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     MAINTENANCE_WINDOW_ID_PATTERN,
     MAINTENANCE_WINDOW_UUID_PATTERN,
     MAINTENANCE_WINDOW_NAME_PATTERN,
+    NODE_FILTER_VALUE_PATTERN,
 ];
 
+/// The expressions this service publishes as the bare expression the model's own GROUP
+/// encloses — the whole-value pair dropped, and with it the one group the model wrapped
+/// inside that pair — which is one more form of the same reference data
+/// [`PUBLISHED_AS_DECLARED`] carries, keyed by the expression for the same reason.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-get-parameters-by-path-filter-key-length` step `task#5`): a `GetParametersByPath`
+/// whose filter `Key` is empty is refused quoting
+/// `tag:.+|Name|Type|KeyId|Path|Label|Tier|DataType` — neither the pair nor the group around
+/// the alternation. A name a caller chooses is published the other way, the group included
+/// ([`CHOSEN_NAME_PATTERN`]), so which form a shape is published with is reference data about
+/// the SHAPE exactly as the two lists above are.
+const PUBLISHED_WITHOUT_THE_WRAPPING_GROUP: &[&str] = &[PARAMETER_STRING_FILTER_KEY_PATTERN];
+
 /// The expressions this service publishes with the anchor they OPEN with and without the one
-/// they close with — the third form of the same reference data [`PUBLISHED_AS_DECLARED`]
+/// they close with — one more form of the same reference data [`PUBLISHED_AS_DECLARED`]
 /// carries, keyed by the expression for the same reason.
 ///
-/// Which of the three forms a shape is published with cannot be read off the text, because
+/// Which of the four forms a shape is published with cannot be read off the text, because
 /// all of them are spelled `^…$` in the model: it is reference data about the SHAPE, so one
 /// row holds for every member targeting it, in any operation.
 const PUBLISHED_UNANCHORED_AT_THE_CLOSE: &[&str] =
@@ -718,6 +764,22 @@ const INVENTORY_ITEM_CAPTURE_TIME: &[Constraint] = &[
     Constraint::MaxLength(20),
 ];
 
+/// `com.amazonaws.ssm#ExecutionPreviewId`: the expression the service publishes for the id of
+/// an execution preview, then the fixed length the model declares beside it — the EXPRESSION
+/// FIRST, which is the order every other id of this service whose model declares both halves
+/// is stated in ([`MAINTENANCE_WINDOW_ID`], [`MAINTENANCE_WINDOW_UUID`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-get-execution-preview-id-length-bounds` step `task#4`): a `GetExecutionPreview` whose
+/// `ExecutionPreviewId` is one character past the fixed length is refused with TWO clauses
+/// about that one member, the expression first and the ceiling second. The model declares
+/// both halves, so the row only fixes the order they are stated in.
+const EXECUTION_PREVIEW_ID: &[Constraint] = &[
+    Constraint::Pattern(EXECUTION_PREVIEW_ID_PATTERN),
+    Constraint::MaxLength(36),
+    Constraint::MinLength(36),
+];
+
 /// Every SHAPE of this service whose stated constraint set is its own.
 const STATED_SHAPES: &[StatedShape] = &[
     StatedShape {
@@ -901,6 +963,23 @@ const STATED_SHAPES: &[StatedShape] = &[
         constraints: MAINTENANCE_WINDOW_NAME,
     },
     StatedShape {
+        // `IdempotencyToken` declares the same signature \u2014 the same UUID expression and the
+        // same fixed length \u2014 without being the same shape, so the row names the member whose
+        // recorded order it is about. A client token is a value the CALLER mints and this
+        // service states no order for it.
+        shapes: &["com.amazonaws.ssm#ExecutionPreviewId"],
+        declared: Declared {
+            pattern: Some(EXECUTION_PREVIEW_ID_PATTERN),
+            min_length: Some(36),
+            max_length: Some(36),
+            min_value: None,
+            max_value: None,
+        },
+        members: &["executionPreviewId"],
+        operations: &[],
+        constraints: EXECUTION_PREVIEW_ID,
+    },
+    StatedShape {
         // `OpsDataTypeName` is the same inventory type-name form under a second name \u2014 it
         // declares the same expression and the same band, so the clauses about one are
         // stated in the same order as the clauses about the other.
@@ -951,8 +1030,36 @@ const COMMAND_FILTER_VALUE: &[Constraint] = &[
 const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION: &[Constraint] =
     &[Constraint::Pattern(MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION_PATTERN)];
 
+/// `com.amazonaws.ssm#ParameterStringFilterKey`: the expression the service publishes for a
+/// parameter filter's key ([`PARAMETER_STRING_FILTER_KEY_PATTERN`]), then the band the model
+/// declares beside it — the EXPRESSION FIRST, which is the order every other member of this
+/// service whose model declares both halves is stated in ([`EXECUTION_PREVIEW_ID`],
+/// [`MAINTENANCE_WINDOW_NAME`], [`INVENTORY_ITEM_TYPE_NAME`]), the ceiling before the floor.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-get-parameters-by-path-filter-key-length` step `task#5`): a `GetParametersByPath`
+/// whose filter `Key` is empty is refused with TWO clauses about that one member, the
+/// expression first and the floor second. The model declares both halves, so the row only
+/// fixes the order they are stated in.
+const PARAMETER_STRING_FILTER_KEY: &[Constraint] = &[
+    Constraint::Pattern(PARAMETER_STRING_FILTER_KEY_PATTERN),
+    Constraint::MaxLength(132),
+    Constraint::MinLength(1),
+];
+
 /// Every NESTED member of this service whose stated constraint set is its own.
 const STATED_PATHS: &[StatedPath] = &[
+    StatedPath {
+        // The two parameter reads whose `ParameterFilters` are a `ParameterStringFilterList`
+        // (`smithy_query(query="shape",shape="ParameterStringFilter")` lists them), each of
+        // which spells this path over that filter's key. Named because a path is not a
+        // shape: the member sits inside a structure inside a list, whose target shape no
+        // schema here can read.
+        operations: &["GetParametersByPath", "DescribeParameters"],
+        member: "parameterFilters.member.key",
+        shape: "com.amazonaws.ssm#ParameterStringFilterKey",
+        constraints: PARAMETER_STRING_FILTER_KEY,
+    },
     StatedPath {
         // The one operation that WRITES inventory items, which is where a capture time is
         // carried. Named because a path is not a shape: the member sits inside a structure
@@ -1059,6 +1166,67 @@ const STATED_ELEMENTS: &[StatedElements] = &[
         shape: "com.amazonaws.ssm#AccountId",
         constraints: ACCOUNT_ID,
     },
+    StatedElements {
+        // `InstanceInformationFilter$valueSet`, the legacy managed-node filter's values: a
+        // list nested inside a structure element, so the set its elements have to satisfy is
+        // reachable from no schema here. Named for the one read whose input carries that
+        // legacy list.
+        operations: &["DescribeInstanceInformation"],
+        collection: "instanceInformationFilterList.member.valueSet",
+        shape: "com.amazonaws.ssm#InstanceInformationFilterValue",
+        constraints: NODE_FILTER_VALUE,
+    },
+    StatedElements {
+        // The other half of the same rule: `InstanceInformationStringFilter$Values` holds the
+        // same element shape (`smithy_query(query="shape",
+        // shape="InstanceInformationFilterValueSet")` is the list both members target), so
+        // the set is stated at that member too \u2014 it belongs to the element shape rather than
+        // to either filter. Named for the read whose filters carry it; the other reads of
+        // this service spell `filters.member.values` over value shapes of their own.
+        operations: &["DescribeInstanceInformation"],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#InstanceInformationFilterValue",
+        constraints: NODE_FILTER_VALUE,
+    },
+    StatedElements {
+        // `InstancePropertyFilter$valueSet`, the property describe's own filter values, whose
+        // element shape the model declares the whole set for \u2014 unreachable from a schema here
+        // all the same, because the list sits inside a structure element.
+        operations: &["DescribeInstanceProperties"],
+        collection: "instancePropertyFilterList.member.valueSet",
+        shape: "com.amazonaws.ssm#InstancePropertyFilterValue",
+        constraints: NODE_FILTER_VALUE,
+    },
+    StatedElements {
+        // And `InstancePropertyStringFilter$Values`, the same element shape under the
+        // property describe's other filter member.
+        operations: &["DescribeInstanceProperties"],
+        collection: "filtersWithOperator.member.values",
+        shape: "com.amazonaws.ssm#InstancePropertyFilterValue",
+        constraints: NODE_FILTER_VALUE,
+    },
+];
+
+/// The set a value of a MANAGED-NODE filter has to satisfy: the band the live service holds
+/// one to and the expression it publishes for it ([`NODE_FILTER_VALUE_PATTERN`]), stated at
+/// the VALUES member that holds the elements rather than at the element that broke the set.
+///
+/// ONE set for both managed-node describes, because it belongs to the element shape: the
+/// property describe's model declares all three requirements
+/// (`smithy_query(query="shape",shape="InstancePropertyFilterValue")`: `length 1..100000`
+/// with that expression) and the node describe's declares the floor alone
+/// (`InstanceInformationFilterValue`: `length 1..`), while the live service states the same
+/// three for either.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-instance-information-legacy-filter-value-length-bound` step `task#1` and
+/// `ssm-instance-property-filter-value-length-bounds` step `task#2`): a filter value one
+/// character short of the floor is refused with ONE clause, stated at the `valueSet` member
+/// that holds it with these three requirements nested inside it in this order.
+const NODE_FILTER_VALUE: &[Constraint] = &[
+    Constraint::MaxLength(100_000),
+    Constraint::MinLength(1),
+    Constraint::Pattern(NODE_FILTER_VALUE_PATTERN),
 ];
 
 /// `com.amazonaws.ssm#MaintenanceWindowFilterValue`: the band the model declares for the
@@ -1160,9 +1328,11 @@ fn satisfies(regex: &str, value: &str) -> bool {
 
 /// The expression a `@pattern` clause of this service quotes for `regex`: the model's text
 /// without the whole-value pair it wraps the published expression in, that text verbatim for
-/// the expressions this service publishes as declared, and that text without its CLOSING
+/// the expressions this service publishes as declared, that text without its CLOSING
 /// anchor alone for the expressions it publishes that way
-/// ([`PUBLISHED_UNANCHORED_AT_THE_CLOSE`]).
+/// ([`PUBLISHED_UNANCHORED_AT_THE_CLOSE`]), and the bare expression inside the model's own
+/// group for the expressions it publishes that way
+/// ([`PUBLISHED_WITHOUT_THE_WRAPPING_GROUP`]).
 ///
 /// Every DROP is a shared one (`service_common::validation`'s `unanchored` and
 /// `unanchored_at_the_close`), called rather than restated, so this service cannot read an
@@ -1176,6 +1346,9 @@ pub(crate) fn quoted_pattern(regex: &str) -> String {
     }
     if PUBLISHED_UNANCHORED_AT_THE_CLOSE.contains(&regex) {
         return unanchored_at_the_close(regex);
+    }
+    if PUBLISHED_WITHOUT_THE_WRAPPING_GROUP.contains(&regex) {
+        return unanchored_dropping_the_wrapping_group(regex);
     }
     unanchored(regex)
 }
@@ -1629,20 +1802,25 @@ mod tests {
         }
     }
 
-    /// RULE: every expression this service publishes as declared is one the MODEL declares
-    /// for a shape of this service, or one a row above states for a shape — the service's own
+    /// RULE: every expression this service publishes as declared, and every expression it
+    /// publishes as the bare text its own group encloses, is one the MODEL declares for a
+    /// shape of this service, or one a row above states for a shape — the service's own
     /// requirement, which no shape of this model carries.
     ///
-    /// So a published-as-declared entry cannot quote text no member is ever checked against,
-    /// and a model revision that rewrites one of those shapes fails here instead of silently
-    /// leaving the entry behind.
+    /// So a published entry cannot quote text no member is ever checked against, and a model
+    /// revision that rewrites one of those shapes fails here instead of silently leaving the
+    /// entry behind.
     #[test]
     fn a_published_expression_is_one_the_model_declares() {
         let model = model();
         let shapes = model["shapes"]
             .as_object()
             .expect("a Smithy model declares shapes");
-        for published in PUBLISHED_AS_DECLARED {
+        let published = PUBLISHED_AS_DECLARED
+            .iter()
+            .chain(PUBLISHED_WITHOUT_THE_WRAPPING_GROUP.iter())
+            .chain(PUBLISHED_UNANCHORED_AT_THE_CLOSE.iter());
+        for published in published {
             let stated_by_a_row = STATED_SHAPES
                 .iter()
                 .any(|row| row_pattern(row.constraints) == Some(*published))
@@ -1836,6 +2014,16 @@ mod tests {
                 CHOSEN_NAME_PATTERN,
             ),
             (
+                "a parameter filter key, published as the bare alternation its group holds",
+                PARAMETER_STRING_FILTER_KEY_PATTERN,
+                "tag:.+|Name|Type|KeyId|Path|Label|Tier|DataType",
+            ),
+            (
+                "a managed-node filter value, published as the model declares it",
+                NODE_FILTER_VALUE_PATTERN,
+                NODE_FILTER_VALUE_PATTERN,
+            ),
+            (
                 "an expression with no pair to drop",
                 r"[a-z]+",
                 r"[a-z]+",
@@ -1989,6 +2177,61 @@ mod tests {
                 );
             }
         }
+
+        // The same rule over a NESTED member, which is recognised by its path and by the
+        // operations the row holds for rather than by a schema: the filter key of a parameter
+        // read, at any position in the list, and for neither of the reads the row does not
+        // name.
+        // (case, the operation, the path the walk reports the key at, the value, the
+        // requirements the clauses state)
+        let nested: &[(&str, &str, &str, &str, &[&str])] = &[
+            (
+                "an empty filter key, read by path",
+                "GetParametersByPath",
+                "parameterFilters.1.member.key",
+                "",
+                &[
+                    "Member must satisfy regular expression pattern: tag:.+|Name|Type|KeyId|Path|Label|Tier|DataType",
+                    "Member must have length greater than or equal to 1",
+                ],
+            ),
+            (
+                "the same key in a later filter of the metadata listing",
+                "DescribeParameters",
+                "parameterFilters.7.member.key",
+                "NotAFilterKey",
+                &[
+                    "Member must satisfy regular expression pattern: tag:.+|Name|Type|KeyId|Path|Label|Tier|DataType",
+                ],
+            ),
+            (
+                "a tag key the alternation admits, past the ceiling",
+                "GetParametersByPath",
+                "parameterFilters.1.member.key",
+                "tag:0123456789",
+                &[],
+            ),
+            (
+                "the same path under an operation the row does not name",
+                "GetParameters",
+                "parameterFilters.1.member.key",
+                "",
+                &[],
+            ),
+        ];
+        for (case, operation, path, value, expected) in nested {
+            let leaves = vec![((*path).to_string(), (*value).to_string())];
+            let restated =
+                restating_the_stated_sets(Some(operation), Vec::new(), &leaves, None);
+            let stated: Vec<String> = restated
+                .iter()
+                .map(|violation| requirement(violation.kind.clone()))
+                .collect();
+            assert_eq!(
+                stated, *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 
     /// RULE 2 at a position: the set replaces the clauses the walk reported about that
@@ -2064,6 +2307,60 @@ mod tests {
                 .is_none(),
             "case another operation's filter values: a row that names its operations holds \
              for no other"
+        );
+
+        // The managed-node filter values: ONE set for both describes and for either filter
+        // member of each, read at the member path the clause is stated at and at any position
+        // in the list.
+        let node_filter_value = "Member must satisfy constraint: [Member must have length less \
+                                 than or equal to 100000, Member must have length greater than \
+                                 or equal to 1, Member must satisfy regular expression \
+                                 pattern: ^.{1,100000}$]";
+        // (case, the operation, the collection the clause is stated at)
+        let node_filters: &[(&str, &str, &str)] = &[
+            (
+                "the legacy node filter's values",
+                "DescribeInstanceInformation",
+                "instanceInformationFilterList.1.member.valueSet",
+            ),
+            (
+                "the same member at a later position",
+                "DescribeInstanceInformation",
+                "instanceInformationFilterList.4.member.valueSet",
+            ),
+            (
+                "the string filter's values on the same read",
+                "DescribeInstanceInformation",
+                "filters.1.member.values",
+            ),
+            (
+                "the property describe's own filter values",
+                "DescribeInstanceProperties",
+                "instancePropertyFilterList.1.member.valueSet",
+            ),
+            (
+                "the property describe's filters with an operator",
+                "DescribeInstanceProperties",
+                "filtersWithOperator.2.member.values",
+            ),
+        ];
+        for (case, operation, collection) in node_filters {
+            let stated = element_requirement(Some(operation), collection, None)
+                .unwrap_or_else(|| panic!("case {case:?}: the row states a set"));
+            assert_eq!(
+                stated, node_filter_value,
+                "case {case:?}: got {stated:?}"
+            );
+        }
+        assert!(
+            element_requirement(
+                Some("DescribeInstanceProperties"),
+                "instanceInformationFilterList.1.member.valueSet",
+                None
+            )
+            .is_none(),
+            "case the legacy list under the other describe: a row that names its operations \
+             holds for no other"
         );
         assert!(
             element_requirement(Some("SendCommand"), "notACollection", None).is_none(),

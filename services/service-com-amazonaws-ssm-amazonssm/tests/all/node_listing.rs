@@ -773,9 +773,10 @@ async fn a_named_sync_reports_the_nodes_of_the_regions_it_aggregates() {
             "case {case:?}: expected ResourceDataSyncNotFoundException, got {parsed}"
         );
         assert_eq!(
-            error_message(&parsed),
-            format!("ResourceDataSync with name {case} synctype SyncFromSource does not exists"),
-            "case {case:?}: expected the sync-not-found sentence naming it, got {parsed}"
+            parsed["Message"],
+            Value::Null,
+            "case {case:?}: expected no message beside the members naming the missing sync, \
+             got {parsed}"
         );
         assert_eq!(
             parsed["SyncName"],
