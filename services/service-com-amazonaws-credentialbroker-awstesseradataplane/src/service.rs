@@ -45,6 +45,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod consent_page;
+
 /// The `com-amazonaws-credentialbroker-awstesseradataplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -77,6 +79,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
+        //
+        // Every request this service serves is a call of a modelled operation, authenticated
+        // by the framework's own walk: the consent address it publishes in
+        // `authorizationUrl` ([`consent_page`]) names a step performed wherever the end user's
+        // identity provider performs it, and this emulator answers nothing there.
         match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,

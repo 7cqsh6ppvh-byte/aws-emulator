@@ -21,6 +21,14 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `service-common`: the workspace's shared addressing of a plane this emulator names at its
+# own front door, its one reading of a request target's path, its one base64url coding for the
+# JOSE segments of a minted access token, and its one deterministic mixing function for a
+# derived identifier.
+service-common = { path = "../common" }
+# `getrandom`: the operating system's entropy, which the unguessable handle of a pending
+# consent session is drawn from.
+getrandom = "0.3"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

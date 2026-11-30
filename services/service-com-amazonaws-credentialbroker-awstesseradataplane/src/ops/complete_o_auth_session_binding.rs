@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CompleteOAuthSessionBinding
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CompleteOAuthSessionBinding`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CompleteOAuthSessionBinding::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -98,6 +89,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{CachedToken, SessionState, TokenCacheKey};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -173,18 +165,159 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CompleteOAuthSessionBinding` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CompleteOAuthSessionBindingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CompleteOAuthSessionBinding"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_server_error(
+                "the credential broker store is unavailable on this engine",
+            ));
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The one write owed to nobody's request: a session that waited past its own deadline
+        // can no longer be bound, and a token past its expiry is no longer held.
+        store.settle(now);
+
+        let Some(session) = store.session(&input.session_uri) else {
+            return Err(session_not_found(&input.session_uri));
+        };
+        // "A replayed session is rejected by CompleteOAuthSessionBinding with
+        // SESSION_STATE_CONFLICT": only a session still waiting to be bound can be bound,
+        // and a session that is already bound or has expired keeps whatever it holds.
+        if !session.state.is_bindable() {
+            return Err(session_state_conflict(&input.session_uri, session.state));
+        }
+
+        // "On a match the broker obtains the token and holds it for later retrieval." The
+        // token is obtained for the grant a consent flow grants, over the scopes and
+        // audiences the start call asked for, and it represents the end user who consented —
+        // whom this emulator has only the session itself to name.
+        let provider_arn = session.credential_provider_arn.clone();
+        let scopes = session.scopes.clone();
+        let audiences = session.audiences.clone();
+        let resources = session.resources.clone();
+        let Some(provider) = store.provider(&provider_arn).cloned() else {
+            // The provider the session was started for is gone from the registry, so there is
+            // no authorization server to obtain a token from: the session names a resource
+            // that no longer exists.
+            return Err(provider_not_found(&provider_arn));
+        };
+        let sequence = store.next_sequence();
+        let expires_at = crate::state::instant_after(now, provider.cached_token_lifetime());
+        let access_token = crate::state::mint_access_token(
+            &provider,
+            &crate::state::TokenGrant {
+                grant_type: CONSENT_GRANT,
+                subject: &input.session_uri,
+                scopes: &scopes,
+                audiences: &audiences,
+                resources: &resources,
+            },
+            now,
+            expires_at,
+            sequence,
+        );
+
+        let Some(session) = store.session_mut(&input.session_uri) else {
+            // Looked up under the same key a moment ago, under one lock, so this is an
+            // emulator-side fault rather than anything the caller can fix.
+            return Err(internal_server_error(
+                "the consent session being bound is no longer in the store",
+            ));
+        };
+        session.state = SessionState::Completed;
+        session.access_token = Some(access_token.clone());
+        session.expires_at = Some(expires_at);
+        // Held for the StartOAuthSession shortcut the model documents ("when a valid token is
+        // already available, this returns it directly and no consent is needed"), under what
+        // it was obtained for. A later token request naming THIS session is answered from the
+        // session itself, so one provider's two consents never resolve to one token.
+        store.cache_token(
+            TokenCacheKey::new(&provider_arn, CONSENT_GRANT, &scopes, &audiences, &resources),
+            CachedToken {
+                access_token,
+                expires_at,
+            },
+        );
+
+        let Some(bound) = store.session(&input.session_uri) else {
+            return Err(internal_server_error(
+                "the bound consent session was not recorded",
+            ));
+        };
+        // Echoes the handle that was STORED, not the one the request spelled, so the response
+        // reports what this service holds.
+        let output = CompleteOAuthSessionBindingOutput {
+            session_uri: bound.session_uri.clone(),
+        };
+        drop(store);
+
+        // The audit record of a consent session being bound: who asked, which session, for
+        // which provider, and that it succeeded — never the token it now holds.
+        ::tracing::info!(
+            operation = Self::NAME,
+            akid = ?::engine::extract_akid(&ctx.parts().headers),
+            credential_provider_arn = ?provider_arn,
+            session_uri = ?output.session_uri,
+            outcome = "bound",
+            "bound a consent session and obtained its token"
+        );
+        Ok(output)
     }
+}
+
+/// The grant a consent session grants, which is what the token it obtains is held under.
+const CONSENT_GRANT: &str = "AUTHORIZATION_CODE";
+
+/// A `sessionUri` this emulator holds no consent session for: the modelled 404, echoing the
+/// identifier from the request.
+fn session_not_found(session_uri: &str) -> CompleteOAuthSessionBindingError {
+    CompleteOAuthSessionBindingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::session_not_found_message(session_uri),
+        resource_id: Some(session_uri.to_string()),
+        resource_type: None,
+    })
+    .into()
+}
+
+/// The provider a stored session was started for is no longer registered: the modelled 404
+/// about that provider.
+fn provider_not_found(credential_provider_arn: &str) -> CompleteOAuthSessionBindingError {
+    CompleteOAuthSessionBindingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::provider_not_found_message(credential_provider_arn),
+        resource_id: Some(credential_provider_arn.to_string()),
+        resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// A session that cannot be bound again: the modelled 409 with the `reason` the model
+/// documents for a consent session that "is already bound, has expired, or is not waiting to
+/// be bound". Nothing was changed.
+fn session_state_conflict(
+    session_uri: &str,
+    state: SessionState,
+) -> CompleteOAuthSessionBindingError {
+    CompleteOAuthSessionBindingErrorModeled::ConflictException(ConflictException {
+        message: crate::state::session_state_conflict_message(session_uri, state),
+        resource_id: Some(session_uri.to_string()),
+        resource_type: None,
+        reason: crate::state::SESSION_STATE_CONFLICT.to_string(),
+    })
+    .into()
+}
+
+/// A server-side failure this operation cannot serve through: the modelled 500.
+///
+/// `detail` says which internal step failed and goes to the log, never to the caller.
+fn internal_server_error(detail: &str) -> CompleteOAuthSessionBindingError {
+    ::tracing::error!(
+        operation = "CompleteOAuthSessionBinding",
+        detail = %detail,
+        "failed to bind a consent session"
+    );
+    CompleteOAuthSessionBindingErrorModeled::InternalServerException(InternalServerException {
+        message: "An internal server error occurred. Retry the request.".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

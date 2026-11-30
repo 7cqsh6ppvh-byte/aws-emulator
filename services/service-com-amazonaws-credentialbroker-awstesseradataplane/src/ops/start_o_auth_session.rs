@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartOAuthSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartOAuthSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartOAuthSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -122,6 +113,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::TokenCacheKey;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -196,18 +188,192 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartOAuthSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartOAuthSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartOAuthSession"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_server_error(
+                "the credential broker store is unavailable on this engine",
+            ));
+        };
+
+        let scopes = input.scopes.clone().unwrap_or_default();
+        let audiences = input.audiences.clone().unwrap_or_default();
+        let resources = input.resources.clone().unwrap_or_default();
+        let now = ::std::time::SystemTime::now();
+        // The cache key a consent flow's token is held under: this is the AUTHORIZATION_CODE
+        // grant, which is what consent grants ("the end user grants consent in a browser and
+        // the resulting authorization code is redeemed for a token"), scoped to what this
+        // request asks the authorization server for.
+        let cache_key = TokenCacheKey::new(
+            &input.credential_provider_arn,
+            CONSENT_GRANT,
+            &scopes,
+            &audiences,
+            &resources,
+        );
+
+        let mut store = state.lock();
+        // The one write owed to nobody's request: a session that waited past its own deadline
+        // can no longer be bound, and a token past its expiry is no longer held. Nothing
+        // below depends on it having run.
+        store.settle(now);
+
+        let Some(provider) = store.provider(&input.credential_provider_arn) else {
+            return Err(provider_not_found(&input.credential_provider_arn));
+        };
+        // Consent is the AUTHORIZATION_CODE grant, so a provider that does not allow that
+        // grant has no consent flow to start: "the grant type you name must be one the
+        // provider allows".
+        if !provider.allows_grant(CONSENT_GRANT) {
+            return Err(validation_exception(
+                crate::state::grant_type_not_allowed_message(
+                    &input.credential_provider_arn,
+                    CONSENT_GRANT,
+                ),
+                crate::state::GRANT_TYPE_NOT_ALLOWED,
+            ));
+        }
+        // `sessionBindingUrl` "must match one of the session-binding URLs allowed on the
+        // provider".
+        if !provider.allows_session_binding_url(&input.session_binding_url) {
+            return Err(validation_exception(
+                crate::state::session_binding_url_not_allowed_message(
+                    &input.credential_provider_arn,
+                    &input.session_binding_url,
+                ),
+                crate::state::SESSION_BINDING_URL_NOT_ALLOWED,
+            ));
+        }
+
+        // "When a valid token is already available, this returns it directly and no consent
+        // is needed" — so the held token is reported as a COMPLETED session, with neither a
+        // `sessionUri` nor an `authorizationUrl`, which the model documents as "present only
+        // when interactive consent is required".
+        if let Some(cached) = store.cached_token(&cache_key, now) {
+            let available = StartOAuthSessionOutput {
+                authorization_url: None,
+                session_uri: None,
+                session_status: Some(crate::state::SessionState::Completed.as_str().to_string()),
+                access_token: Some(cached.access_token.clone()),
+                expires_at: Some(::aws_smithy_types::DateTime::from(cached.expires_at)),
+            };
+            drop(store);
+            // The audit record of the outcome that hands a token back: who asked, for which
+            // provider, and that no consent was needed — never the token itself.
+            ::tracing::info!(
+                operation = Self::NAME,
+                akid = ?::engine::extract_akid(&ctx.parts().headers),
+                credential_provider_arn = ?input.credential_provider_arn,
+                outcome = "token_returned",
+                "returned a held token instead of starting a consent session"
+            );
+            return Ok(available);
+        }
+
+        // Nothing is held, so consent is required: mint the session, store it, and report it
+        // from the record rather than from the local values.
+        let sequence = store.next_sequence();
+        let handle = crate::state::fresh_session_handle(sequence);
+        let session_uri = crate::state::session_uri(&handle);
+        // The address the browser is sent to is THIS emulator's: `ctx.endpoint()` is the base
+        // URL a later request addresses, and the path is the one this service serves the
+        // consent page at.
+        let authorization_url =
+            crate::service::consent_page::authorization_url(ctx.endpoint().as_str(), &handle);
+        store.insert_session(
+            crate::state::OAuthSession::starting(
+                &session_uri,
+                &input.credential_provider_arn,
+                &input.session_binding_url,
+                &authorization_url,
+                now,
+            )
+            .requesting(
+                scopes,
+                resources,
+                audiences,
+                input
+                    .custom_parameters
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                input.custom_state.clone(),
+            ),
+        );
+
+        let Some(stored) = store.session(&session_uri) else {
+            // The session was just written under this key, so this is an emulator-side fault
+            // rather than anything the caller can fix.
+            return Err(internal_server_error(
+                "the consent session was not recorded under the session URI it was minted with",
+            ));
+        };
+        let started = StartOAuthSessionOutput {
+            authorization_url: Some(stored.authorization_url.clone()),
+            session_uri: Some(stored.session_uri.clone()),
+            session_status: Some(stored.state.as_str().to_string()),
+            access_token: None,
+            expires_at: None,
+        };
+        drop(store);
+
+        // The audit record of a consent flow starting: who asked, which provider consent was
+        // asked for, which session is waiting and that it succeeded. Never a token. Every
+        // request-derived value goes in with `?`, so it is quoted and cannot forge a line.
+        ::tracing::info!(
+            operation = Self::NAME,
+            akid = ?::engine::extract_akid(&ctx.parts().headers),
+            credential_provider_arn = ?input.credential_provider_arn,
+            session_uri = ?session_uri,
+            outcome = "started",
+            "started a consent session"
+        );
+        Ok(started)
     }
+}
+
+/// The grant a consent session grants: `StartOAuthSession` starts the flow whose token
+/// `GetOAuthToken` retrieves with `AUTHORIZATION_CODE` ("returns a token representing an end
+/// user who granted consent, and requires a consent session that user has already completed").
+const CONSENT_GRANT: &str = "AUTHORIZATION_CODE";
+
+/// A `credentialProviderArn` this emulator holds no provider for: the modelled 404, echoing
+/// the identifier from the request, which is what `ResourceNotFoundException$resourceId`
+/// documents.
+fn provider_not_found(credential_provider_arn: &str) -> StartOAuthSessionError {
+    StartOAuthSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::provider_not_found_message(credential_provider_arn),
+        resource_id: Some(credential_provider_arn.to_string()),
+        resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// A request this operation will not act on, as the modelled 400: the model declares its own
+/// `ValidationException` with a `reason` a client branches on, so a rule the model states but
+/// cannot express as a constraint is refused in that shape rather than through the scaffold
+/// channel.
+fn validation_exception(message: String, reason: &str) -> StartOAuthSessionError {
+    StartOAuthSessionErrorModeled::ValidationException(ValidationException {
+        message,
+        reason: reason.to_string(),
+    })
+    .into()
+}
+
+/// A server-side failure this operation cannot serve through: the modelled 500.
+///
+/// `detail` says which internal step failed and goes to the log, never to the caller: the
+/// response carries what this service's `InternalServerException` documents, which names no
+/// component of the emulator.
+fn internal_server_error(detail: &str) -> StartOAuthSessionError {
+    ::tracing::error!(
+        operation = "StartOAuthSession",
+        detail = %detail,
+        "failed to start a consent session"
+    );
+    StartOAuthSessionErrorModeled::InternalServerException(InternalServerException {
+        message: "An internal server error occurred. Retry the request.".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

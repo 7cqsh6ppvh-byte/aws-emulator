@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetApiKey
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetApiKey`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetApiKey::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +152,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetApiKey` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetApiKeyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetApiKey"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_server_error(
+                "the credential broker store is unavailable on this engine",
+            ));
+        };
+
+        // `@readonly`, and "retrieves the API key held by an API key credential provider":
+        // the key is READ out of the registry and nothing is written — not even the clock's
+        // own settling, which no value reported here depends on.
+        let store = state.lock();
+        let Some(provider) = store.provider(&input.credential_provider_arn) else {
+            return Err(provider_not_found(&input.credential_provider_arn));
+        };
+        // "The API key held by an API key credential provider": the key is read off a provider
+        // of that KIND, which is what the registry records, rather than inferred from whether
+        // some key happens to be stored.
+        let held = (provider.kind == crate::state::ProviderKind::ApiKey)
+            .then(|| provider.api_key.clone())
+            .flatten();
+        let Some(api_key) = held else {
+            // The provider exists but holds no API key — it is a provider of another kind — so
+            // there is no key to retrieve for it.
+            return Err(api_key_not_found(&input.credential_provider_arn));
+        };
+        drop(store);
+
+        // The access record for a call that vends a secret: who asked and which provider's
+        // key was read, never the key. The ARN goes in with `?`, so it is quoted and cannot
+        // forge a line.
+        ::tracing::info!(
+            operation = Self::NAME,
+            akid = ?::engine::extract_akid(&ctx.parts().headers),
+            credential_provider_arn = ?input.credential_provider_arn,
+            outcome = "retrieved",
+            "retrieved the API key held by a credential provider"
+        );
+        Ok(GetApiKeyOutput { api_key })
     }
+}
+
+/// A `credentialProviderArn` this emulator holds no provider for: the modelled 404, echoing
+/// the identifier from the request.
+fn provider_not_found(credential_provider_arn: &str) -> GetApiKeyError {
+    GetApiKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::provider_not_found_message(credential_provider_arn),
+        resource_id: Some(credential_provider_arn.to_string()),
+        resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// A provider that exists but is not an API key provider: there is no key held for it to
+/// retrieve, which is the same modelled 404 — the resource this operation addresses is the
+/// key, and no such key exists.
+fn api_key_not_found(credential_provider_arn: &str) -> GetApiKeyError {
+    GetApiKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::api_key_not_found_message(credential_provider_arn),
+        resource_id: Some(credential_provider_arn.to_string()),
+        resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// A server-side failure this operation cannot serve through: the modelled 500.
+///
+/// `detail` says which internal step failed and goes to the log, never to the caller.
+fn internal_server_error(detail: &str) -> GetApiKeyError {
+    ::tracing::error!(
+        operation = "GetApiKey",
+        detail = %detail,
+        "failed to serve an API key request"
+    );
+    GetApiKeyErrorModeled::InternalServerException(InternalServerException {
+        message: "An internal server error occurred. Retry the request.".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

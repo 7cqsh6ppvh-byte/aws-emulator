@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetOAuthToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetOAuthToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetOAuthToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -136,6 +127,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{CachedToken, SessionState, TokenCacheKey};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -211,18 +203,279 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetOAuthToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetOAuthTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetOAuthToken"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_server_error(
+                "the credential broker store is unavailable on this engine",
+            ));
+        };
+
+        // Every modelled constraint — `grantType`'s own enum value set included — is refused
+        // before this handler runs, so a grant that reaches here is one the model declares.
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The one write owed to nobody's request: an unbound session past its own deadline
+        // can no longer be bound, and a token past its expiry is no longer held.
+        store.settle(now);
+
+        let Some(provider) = store.provider(&input.credential_provider_arn).cloned() else {
+            return Err(provider_not_found(&input.credential_provider_arn));
+        };
+        // "The grant type you name must be one the provider allows… Requesting a grant the
+        // provider does not allow is rejected."
+        if !provider.allows_grant(&input.grant_type) {
+            return Err(validation_exception(
+                crate::state::grant_type_not_allowed_message(
+                    &input.credential_provider_arn,
+                    &input.grant_type,
+                ),
+                crate::state::GRANT_TYPE_NOT_ALLOWED,
+            ));
+        }
+
+        // "A call made while a cached token is still valid returns that token instead of
+        // requesting a new one; set `forceAuthentication` to bypass the cache and force a
+        // fresh request to the authorization server."
+        let forced = input.force_authentication.unwrap_or(false);
+
+        // The AUTHORIZATION_CODE grant "requires a consent session that user has already
+        // completed, named in `sessionUri`", so the token is the one THAT session holds and
+        // its status is what the caller is told. Every other grant has no consent session, and
+        // so no session status to report: `sessionStatus` is the status "of the session".
+        let (what_it_was_obtained_for, status) = if input.grant_type == CONSENT_GRANT {
+            let Some(session_uri) = input.session_uri.clone() else {
+                return Err(validation_exception(
+                    crate::state::missing_member_message(
+                        "sessionUri",
+                        "grantType is AUTHORIZATION_CODE",
+                    ),
+                    crate::state::MISSING_REQUIRED_FIELD,
+                ));
+            };
+            let Some(session) = store
+                .session(&session_uri)
+                // A session of ANOTHER provider is no session of this request: the token the
+                // consent granted is the named provider's, so the two have to agree.
+                .filter(|session| session.credential_provider_arn == provider.arn)
+            else {
+                return Err(session_not_found(&session_uri));
+            };
+            match session.state {
+                // Consent has not been answered yet, or can no longer be: no token, and the
+                // session's own status is the signal a client acts on ("call
+                // StartOAuthSession when GetOAuthToken returns no token for a provider that
+                // requires user consent").
+                SessionState::InProgress | SessionState::Failed => {
+                    return Ok(GetOAuthTokenOutput {
+                        access_token: None,
+                        expires_at: None,
+                        session_status: Some(session.state.as_str().to_string()),
+                    });
+                }
+                SessionState::Completed => {}
+            }
+            // The token this session holds, while it is still valid: a call made before it
+            // expires is answered with it rather than obtaining another, and the token is the
+            // one THAT consent produced, never another session's.
+            if !forced {
+                if let Some((token, expires_at)) = session.valid_token_at(now) {
+                    return Ok(GetOAuthTokenOutput {
+                        access_token: Some(token.to_string()),
+                        expires_at: Some(::aws_smithy_types::DateTime::from(expires_at)),
+                        session_status: Some(session.state.as_str().to_string()),
+                    });
+                }
+            }
+            // Nothing valid is held for the session (or the caller asked to bypass what is),
+            // so a token is obtained against the consent that session carries.
+            (
+                ObtainedFor {
+                    subject: session_uri.clone(),
+                    scopes: session.scopes.clone(),
+                    audiences: session.audiences.clone(),
+                    resources: session.resources.clone(),
+                    session_uri: Some(session_uri),
+                },
+                Some(SessionState::Completed.as_str().to_string()),
+            )
+        } else {
+            (
+                ObtainedFor {
+                    // Every other grant's token represents the workload itself, which the
+                    // provider the broker authenticates as is what names.
+                    subject: provider.arn.clone(),
+                    scopes: input.scopes.clone().unwrap_or_default(),
+                    audiences: input.audiences.clone().unwrap_or_default(),
+                    resources: input.resources.clone().unwrap_or_default(),
+                    session_uri: None,
+                },
+                None,
+            )
+        };
+
+        // `customParameters` shapes the request made to the authorization server ("added to
+        // the standard OAuth parameters; they never override them") rather than the token that
+        // comes back, so it is not part of what a token is obtained for and does not separate
+        // one held token from another.
+        let cache_key = TokenCacheKey::new(
+            &provider.arn,
+            &input.grant_type,
+            &what_it_was_obtained_for.scopes,
+            &what_it_was_obtained_for.audiences,
+            &what_it_was_obtained_for.resources,
+        );
+        if !forced && what_it_was_obtained_for.session_uri.is_none() {
+            if let Some(cached) = store.cached_token(&cache_key, now) {
+                return Ok(GetOAuthTokenOutput {
+                    access_token: Some(cached.access_token.clone()),
+                    expires_at: Some(::aws_smithy_types::DateTime::from(cached.expires_at)),
+                    session_status: status,
+                });
+            }
+        }
+
+        // Nothing valid is held (or the caller asked to bypass what is), so a token is
+        // obtained and then held until it expires.
+        let sequence = store.next_sequence();
+        let expires_at = crate::state::instant_after(now, provider.cached_token_lifetime());
+        let access_token = crate::state::mint_access_token(
+            &provider,
+            &crate::state::TokenGrant {
+                grant_type: &input.grant_type,
+                subject: &what_it_was_obtained_for.subject,
+                scopes: &what_it_was_obtained_for.scopes,
+                audiences: &what_it_was_obtained_for.audiences,
+                resources: &what_it_was_obtained_for.resources,
+            },
+            now,
+            expires_at,
+            sequence,
+        );
+        store.cache_token(
+            cache_key.clone(),
+            CachedToken {
+                access_token: access_token.clone(),
+                expires_at,
+            },
+        );
+
+        // A token obtained against a consent session is held ON that session, so the next call
+        // naming it is answered with the token that session's own consent produced.
+        let output = if let Some(session_uri) = what_it_was_obtained_for.session_uri.as_deref() {
+            let Some(session) = store.session_mut(session_uri) else {
+                return Err(internal_server_error(
+                    "the consent session the token was obtained for is no longer in the store",
+                ));
+            };
+            session.access_token = Some(access_token);
+            session.expires_at = Some(expires_at);
+            // Reported FROM the session, not from the local value.
+            let Some((token, expires_at)) = store
+                .session(session_uri)
+                .and_then(|session| session.valid_token_at(now))
+            else {
+                return Err(internal_server_error(
+                    "the obtained token was not held on the consent session",
+                ));
+            };
+            GetOAuthTokenOutput {
+                access_token: Some(token.to_string()),
+                expires_at: Some(::aws_smithy_types::DateTime::from(expires_at)),
+                session_status: status,
+            }
+        } else {
+            // Reported FROM the cache, not from the local value: what the caller is told is
+            // what this service holds, so the next call returns the same token.
+            let Some(held) = store.cached_token(&cache_key, now) else {
+                return Err(internal_server_error(
+                    "the obtained token was not held in the token cache",
+                ));
+            };
+            GetOAuthTokenOutput {
+                access_token: Some(held.access_token.clone()),
+                expires_at: Some(::aws_smithy_types::DateTime::from(held.expires_at)),
+                session_status: status,
+            }
+        };
+        drop(store);
+
+        // The audit record of a token being vended: who asked, which provider, which grant,
+        // whether the cache was bypassed and that it succeeded — never the token itself.
+        ::tracing::info!(
+            operation = Self::NAME,
+            akid = ?::engine::extract_akid(&ctx.parts().headers),
+            credential_provider_arn = ?input.credential_provider_arn,
+            grant_type = ?input.grant_type,
+            force_authentication = forced,
+            outcome = "obtained",
+            "obtained an access token from a credential provider"
+        );
+        Ok(output)
     }
+}
+
+/// The grant that represents an end user who granted consent, and the one that reads a
+/// consent session ("requires a consent session that user has already completed, named in
+/// `sessionUri`").
+const CONSENT_GRANT: &str = "AUTHORIZATION_CODE";
+
+/// What the token this call obtains is obtained FOR: whom it represents, what it is scoped to,
+/// and the consent session it belongs to when a consent session is what granted it.
+///
+/// Held together so the token that is minted, the entry it is held under and the record it is
+/// written onto cannot disagree about any of them.
+struct ObtainedFor {
+    subject: String,
+    scopes: Vec<String>,
+    audiences: Vec<String>,
+    resources: Vec<String>,
+    /// The consent session the token belongs to, for the grant an end user's consent grants.
+    session_uri: Option<String>,
+}
+
+/// A `credentialProviderArn` this emulator holds no provider for: the modelled 404, echoing
+/// the identifier from the request.
+fn provider_not_found(credential_provider_arn: &str) -> GetOAuthTokenError {
+    GetOAuthTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::provider_not_found_message(credential_provider_arn),
+        resource_id: Some(credential_provider_arn.to_string()),
+        resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// A `sessionUri` naming no consent session of the provider the request named: the modelled
+/// 404, echoing the identifier from the request.
+fn session_not_found(session_uri: &str) -> GetOAuthTokenError {
+    GetOAuthTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::session_not_found_message(session_uri),
+        resource_id: Some(session_uri.to_string()),
+        resource_type: None,
+    })
+    .into()
+}
+
+/// A request this operation will not act on, as the modelled 400 with the `reason` a client
+/// branches on.
+fn validation_exception(message: String, reason: &str) -> GetOAuthTokenError {
+    GetOAuthTokenErrorModeled::ValidationException(ValidationException {
+        message,
+        reason: reason.to_string(),
+    })
+    .into()
+}
+
+/// A server-side failure this operation cannot serve through: the modelled 500.
+///
+/// `detail` says which internal step failed and goes to the log, never to the caller.
+fn internal_server_error(detail: &str) -> GetOAuthTokenError {
+    ::tracing::error!(
+        operation = "GetOAuthToken",
+        detail = %detail,
+        "failed to serve an access token request"
+    );
+    GetOAuthTokenErrorModeled::InternalServerException(InternalServerException {
+        message: "An internal server error occurred. Retry the request.".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
 }
