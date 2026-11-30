@@ -7,7 +7,10 @@
 //! `ChannelDescription` ([`crate::state::Channel::to_description`]) — so what
 //! `CreateChannel` accepted is what this reports, including the status the clock owes the
 //! channel: "Use this operation to verify that a channel reached the ACTIVE state after
-//! creation". A pure read: it answers from the stored record and writes nothing.
+//! creation". A pure read: it answers from the stored record and writes nothing. An ARN that
+//! is no channel ARN at all is refused by its FORMAT (`ValidationException`,
+//! [`crate::state::channel_arn_format_refusal`]) ahead of the lookup, so the refusal names no
+//! channel.
 //!
 //! ## Shape of an operation
 //!
@@ -174,6 +177,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = ::std::time::SystemTime::now();
+        // The member's modelled `@pattern` admits strings that address no channel — its `\S+`
+        // tail carries further `/` separators — so an identifier that is no channel ARN is
+        // refused by its FORMAT before the store is read at all.
+        if let Some(refusal) = crate::state::channel_arn_format_refusal(&input.channel_arn) {
+            return Err(DescribeChannelError::from(
+                DescribeChannelErrorModeled::ValidationException(ValidationException {
+                    message: Some(refusal),
+                }),
+            ));
+        }
+
         let store = state.lock();
         let channel = store
             .channel_by_arn(&region, &input.channel_arn)

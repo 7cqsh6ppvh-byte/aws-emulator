@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! How this service WORDS the refusals its handlers answer, end to end over the wire: a dry
-//! run, a stream or a shard that is not there, a `StreamName` / `StreamARN` pair whose halves
-//! disagree, an on-demand create that names a shard count, and an `ExplicitHashKey` outside
-//! the key space.
+//! run, a stream or a shard that is not there, an identifier that is no ARN of the kind the
+//! member addresses, a `StreamName` / `StreamARN` pair whose halves disagree, an on-demand
+//! create that names a shard count, and an `ExplicitHashKey` outside the key space.
 //!
 //! RULE: an error code and an error message are part of the contract, so each of these
 //! refusals is worded the way the service words that error CLASS — fixed text, with every
@@ -18,6 +18,10 @@
 //!   listing narrowed by a creation instant names that instant too;
 //! * a pair of identifiers that disagree names BOTH halves, since either one may be the
 //!   wrong one, and the pair is reconciled from the request before any lookup;
+//! * an ARN member whose model fixes the resource KIND it addresses is refused by its FORMAT
+//!   when the value is no well-formed ARN of that kind — one fixed sentence naming the kind
+//!   and nothing else, answered ahead of every lookup, so a caller that built a bad ARN is
+//!   never told the resource is merely gone;
 //! * a shard count named beside the on-demand capacity mode is refused with one fixed
 //!   sentence, as is a PROVISIONED create that names none;
 //! * a hash key past the 128-bit key space is a RANGE violation of the member that carried
@@ -38,9 +42,28 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     STREAM_MODE_PROVISIONED,
 };
 
+use crate::channel_lifecycle::{
+    description, member, on_demand_stream, role_arn, storage_configuration, stream_configuration,
+};
 use crate::stream_tags::{
     error_code, error_message, past_activation, poll_until_active, stream_arn, Emulator, REGION,
 };
+
+/// AWS's sentence for a `ChannelARN` that is no channel ARN: ENTIRELY fixed text, naming the
+/// resource kind the member addresses and nothing else — no ARN, no channel name, no account.
+const CHANNEL_ARN_FORMAT_INVALID: &str = "The format of the channel ARN is invalid.";
+
+/// The same sentence for a `ConsumerARN` that is no consumer ARN.
+const CONSUMER_ARN_FORMAT_INVALID: &str = "The format of the consumer ARN is invalid.";
+
+/// The `@length` maximum every name a resource of this service is addressed by carries
+/// (`smithy_query(query="shape",shape="ChannelName,StreamName,ConsumerName")` -> len 1..128).
+const MAX_RESOURCE_NAME_LENGTH: usize = 128;
+
+/// The `@length` maximum of the ARN members themselves (the same call for `ChannelARN` and
+/// `ConsumerARN` -> len 1..2048): a value this long still satisfies the member's own
+/// constraints, which is what the recorded length-bounds probes send.
+const MAX_ARN_LENGTH: usize = 2048;
 
 /// The largest hash key a stream's shard map covers: `2^128 - 1`, the last 128-bit integer.
 const LAST_HASH_KEY: &str = "340282366920938463463374607431768211455";
@@ -740,5 +763,418 @@ async fn an_explicit_hash_key_past_the_key_space_is_a_range_refusal() {
         written["ShardId"],
         json!(shard_id(0)),
         "the last key inside the key space lands in the shard that covers it, got {written}"
+    );
+}
+
+/// Every request that addresses a channel by `ChannelARN`, each carrying the identifier `arn`
+/// and, where the operation needs more, the smallest valid change beside it — so what a case
+/// built around these pins is the identifier and nothing else.
+fn channel_requests(arn: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("DeleteChannel", json!({ "ChannelARN": arn })),
+        ("DescribeChannel", json!({ "ChannelARN": arn })),
+        (
+            "UpdateChannel",
+            json!({
+                "ChannelARN": arn,
+                "S3DestinationConfiguration": { "DataFreshnessInSeconds": 420 },
+            }),
+        ),
+    ]
+}
+
+/// Every request that addresses a consumer by `ConsumerARN`, the same way.
+fn consumer_requests(arn: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("DeregisterStreamConsumer", json!({ "ConsumerARN": arn })),
+        ("DescribeStreamConsumer", json!({ "ConsumerARN": arn })),
+        (
+            "SubscribeToShard",
+            json!({
+                "ConsumerARN": arn,
+                "ShardId": shard_id(0),
+                "StartingPosition": { "Type": SHARD_ITERATOR_TYPE_TRIM_HORIZON },
+            }),
+        ),
+    ]
+}
+
+/// What an identifier earns: the FORMAT refusal, or the lookup miss it is still worth because
+/// it is a well-formed ARN of the right kind.
+enum Earns {
+    /// The ARN's format is at fault, so the refusal is the fixed sentence for that kind.
+    FormatRefusal,
+    /// The ARN is well formed and names no resource this account and region hold, so the
+    /// refusal is the lookup miss, worded at the resource.
+    LookupMiss(String),
+}
+
+/// A `ChannelARN` that satisfies the member's own modelled constraints but is no well-formed
+/// channel ARN is refused by its FORMAT — `ValidationException` with one fixed sentence that
+/// names no channel and no account — by every operation that addresses a channel by ARN, and
+/// nothing is looked up under it. A well-formed ARN this account and region hold no channel
+/// under is still the lookup miss it was, and a channel they do hold is served.
+#[tokio::test]
+async fn a_channel_arn_that_is_no_channel_arn_is_refused_by_its_format() {
+    let emulator = Emulator::new();
+    let source = on_demand_stream(&emulator, "arn-format-source").await;
+    let account = engine::EMULATOR_ACCOUNT_ID;
+
+    // One channel this account really holds, so the well-formed path is driven beside every
+    // malformed one. Its own ARN is read off the create's answer rather than composed here.
+    let held = "held-channel";
+    let created = description(
+        held,
+        &emulator
+            .ok(
+                held,
+                "CreateChannel",
+                &json!({
+                    "ChannelName": held,
+                    "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+                    "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+                    "S3DestinationConfiguration": {
+                        "StorageConfiguration": storage_configuration("arn-format-bucket"),
+                    },
+                }),
+            )
+            .await,
+    );
+    let held_arn = member(held, &created, "ChannelARN");
+
+    // A well-formed channel ARN of this account and region, which the malformed rows below
+    // each vary ONE part of.
+    let well_formed = format!("arn:aws:kinesis:{REGION}:{account}:channel/{held}");
+    // The shape the recorded length-bounds probe sends: an identifier padded out to the
+    // member's own `@length` maximum, which makes the name inside it longer than any name a
+    // channel of this service is held under.
+    let padded = {
+        let prefix = format!("arn:aws:kinesis:{REGION}:{account}:channel/");
+        let padding = MAX_ARN_LENGTH - prefix.len();
+        format!("{prefix}{}", "a".repeat(padding))
+    };
+    let longest_name = "a".repeat(MAX_RESOURCE_NAME_LENGTH);
+    let one_name_too_long = "a".repeat(MAX_RESOURCE_NAME_LENGTH + 1);
+    let miss = |channel: &str| {
+        Earns::LookupMiss(format!("Channel {channel} under account {account} not found."))
+    };
+
+    // (case, the identifier, what it earns). Every row satisfies the member's modelled
+    // `@length` and `@pattern` (`smithy_query(query="shape",shape="ChannelARN")` -> len
+    // 1..2048, pattern ^arn:aws.*:kinesis:.*:\d{12}:channel/\S+$), so what decides each one is
+    // the ARN GRAMMAR and never the model. The malformed rows differ along which part of that
+    // grammar they break — the resource path, the name's charset, the name's length, and the
+    // region token — and the well-formed ones along which part of a held channel's ARN they
+    // differ in.
+    let rows: Vec<(&str, String, Earns)> = vec![
+        (
+            "an extra path segment",
+            format!("{well_formed}/x"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "two extra path segments",
+            format!("{well_formed}/x/y"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a trailing separator",
+            format!("{well_formed}/"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a name carrying a colon",
+            format!("{well_formed}:1"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a name carrying an escaped separator",
+            format!("arn:aws:kinesis:{REGION}:{account}:channel/{held}%2Fx"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a name one character past its modelled maximum",
+            format!("arn:aws:kinesis:{REGION}:{account}:channel/{one_name_too_long}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "an identifier padded out to the member's length bound",
+            padded,
+            Earns::FormatRefusal,
+        ),
+        (
+            "no region at all",
+            format!("arn:aws:kinesis::{account}:channel/{held}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a region that is no region token",
+            format!("arn:aws:kinesis:US-EAST-1:{account}:channel/{held}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a name nothing created",
+            format!("arn:aws:kinesis:{REGION}:{account}:channel/no-such-channel"),
+            miss("no-such-channel"),
+        ),
+        (
+            "a well-formed ARN of another partition",
+            format!("arn:aws-cn:kinesis:{REGION}:{account}:channel/{held}"),
+            miss(held),
+        ),
+        (
+            "a well-formed ARN of another account",
+            format!("arn:aws:kinesis:{REGION}:123456789012:channel/{held}"),
+            miss(held),
+        ),
+        (
+            "a name at its modelled maximum",
+            format!("arn:aws:kinesis:{REGION}:{account}:channel/{longest_name}"),
+            miss(&longest_name),
+        ),
+    ];
+
+    for (case, identifier, earns) in &rows {
+        for (operation, body) in channel_requests(identifier) {
+            let case = format!("{case} on {operation}");
+            let (code, message) = refusal(&emulator, &case, operation, &body).await;
+            match earns {
+                Earns::FormatRefusal => assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("ValidationException", CHANNEL_ARN_FORMAT_INVALID),
+                    "case {case:?}: expected the ARN's format to be refused with the fixed \
+                     sentence, got {code} with {message:?}"
+                ),
+                Earns::LookupMiss(sentence) => assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("ResourceNotFoundException", sentence.as_str()),
+                    "case {case:?}: expected a well-formed ARN to be answered as the lookup \
+                     miss it is, got {code} with {message:?}"
+                ),
+            }
+        }
+    }
+
+    // The channel this account holds is reached by its own ARN throughout: read back, then
+    // removed, and only then read as gone.
+    let read_back = description(
+        held,
+        &emulator
+            .ok(held, "DescribeChannel", &json!({ "ChannelARN": held_arn }))
+            .await,
+    );
+    assert_eq!(
+        member(held, &read_back, "ChannelARN"),
+        held_arn,
+        "case {held:?}: expected the held channel to be read back by its own ARN, got \
+         {read_back}"
+    );
+    emulator
+        .ok(held, "DeleteChannel", &json!({ "ChannelARN": held_arn }))
+        .await;
+    let (code, message) = refusal(
+        &emulator,
+        held,
+        "DescribeChannel",
+        &json!({ "ChannelARN": held_arn }),
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "ResourceNotFoundException",
+            format!("Channel {held} under account {account} not found.").as_str()
+        ),
+        "case {held:?}: expected the removed channel to be answered as a lookup miss, got \
+         {code} with {message:?}"
+    );
+}
+
+/// A `ConsumerARN` that satisfies the member's own modelled constraints but is no well-formed
+/// consumer ARN is refused by its FORMAT by every operation that addresses a consumer by ARN.
+/// The code is `InvalidArgumentException`, because none of those operations models
+/// `ValidationException` at all (`smithy_query(query="digest")`), and the sentence names the
+/// resource kind alone — no slice of the submitted value is reported as a consumer name. A
+/// well-formed ARN no consumer answers to is still the lookup miss it was.
+#[tokio::test]
+async fn a_consumer_arn_that_is_no_consumer_arn_is_refused_by_its_format() {
+    let emulator = Emulator::new();
+    let stream = "consumer-arn-format";
+    emulator
+        .ok(
+            stream,
+            "CreateStream",
+            &json!({ "StreamName": stream, "ShardCount": 1 }),
+        )
+        .await;
+    poll_until_active(&emulator, stream, stream).await;
+    let stream_identifier = stream_arn(REGION, stream);
+    let account = engine::EMULATOR_ACCOUNT_ID;
+
+    // One consumer this stream really carries, read off the registration's answer.
+    let reader = "reader";
+    let registered = emulator
+        .ok(
+            reader,
+            "RegisterStreamConsumer",
+            &json!({ "StreamARN": stream_identifier, "ConsumerName": reader }),
+        )
+        .await;
+    let held_arn = registered["Consumer"]["ConsumerARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the registration answers a ConsumerARN, got {registered}"))
+        .to_string();
+
+    // A registration instant, as the last segment of a consumer's ARN carries one: whole
+    // seconds since the epoch.
+    let registered_at = "1700000000";
+    let padded = {
+        let unpadded = format!("{stream_identifier}/consumer/c:{registered_at}");
+        let padding = MAX_ARN_LENGTH - unpadded.len();
+        format!(
+            "{stream_identifier}/consumer/c{}:{registered_at}",
+            "a".repeat(padding)
+        )
+    };
+    let longest_name = "a".repeat(MAX_RESOURCE_NAME_LENGTH);
+    let one_name_too_long = "a".repeat(MAX_RESOURCE_NAME_LENGTH + 1);
+    let miss = |consumer: &str| {
+        Earns::LookupMiss(format!(
+            "Consumer {consumer} with creation timestamp {registered_at} under stream: \
+             {stream}, account {account} not found."
+        ))
+    };
+
+    // (case, the identifier, what it earns). Every row satisfies the member's modelled
+    // `@length` and `@pattern` (`smithy_query(query="shape",shape="ConsumerARN")` -> len
+    // 1..2048, pattern
+    // ^(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+$),
+    // whose leading `.*` admits anything ahead of the resource type, so what decides each row
+    // is the ARN grammar. They differ along which part of it they break: what precedes the
+    // stream resource, the names' lengths, and the region token.
+    let rows: Vec<(&str, String, Earns)> = vec![
+        (
+            "a segment ahead of the stream resource",
+            format!("arn:aws:kinesis:{REGION}:{account}:x/stream/{stream}/consumer/{reader}:{registered_at}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "another resource kind ahead of the stream resource",
+            format!("arn:aws:kinesis:{REGION}:{account}:channel/stream/{stream}/consumer/{reader}:{registered_at}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a consumer name one character past its modelled maximum",
+            format!("{stream_identifier}/consumer/{one_name_too_long}:{registered_at}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a stream name one character past its modelled maximum",
+            format!(
+                "arn:aws:kinesis:{REGION}:{account}:stream/{one_name_too_long}/consumer/\
+                 {reader}:{registered_at}"
+            ),
+            Earns::FormatRefusal,
+        ),
+        (
+            "an identifier padded out to the member's length bound",
+            padded,
+            Earns::FormatRefusal,
+        ),
+        (
+            "no region at all",
+            format!("arn:aws:kinesis::{account}:stream/{stream}/consumer/{reader}:{registered_at}"),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a region that is no region token",
+            format!(
+                "arn:aws:kinesis:US-EAST-1:{account}:stream/{stream}/consumer/\
+                 {reader}:{registered_at}"
+            ),
+            Earns::FormatRefusal,
+        ),
+        (
+            "a consumer nothing registered",
+            format!("{stream_identifier}/consumer/never-registered:{registered_at}"),
+            miss("never-registered"),
+        ),
+        (
+            // A consumer's ARN is resolved as the stream it extends plus the consumer
+            // registered with it, so an ARN naming a stream no endpoint of this account holds
+            // is answered as the missing STREAM and never as a missing consumer.
+            "a well-formed ARN of another partition",
+            format!(
+                "arn:aws-cn:kinesis:{REGION}:{account}:stream/{stream}/consumer/\
+                 {reader}:{registered_at}"
+            ),
+            Earns::LookupMiss(format!(
+                "Stream {stream} under account {account} not found."
+            )),
+        ),
+        (
+            "a consumer name at its modelled maximum",
+            format!("{stream_identifier}/consumer/{longest_name}:{registered_at}"),
+            miss(&longest_name),
+        ),
+    ];
+
+    for (case, identifier, earns) in &rows {
+        for (operation, body) in consumer_requests(identifier) {
+            let case = format!("{case} on {operation}");
+            let (code, message) = refusal(&emulator, &case, operation, &body).await;
+            match earns {
+                Earns::FormatRefusal => assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("InvalidArgumentException", CONSUMER_ARN_FORMAT_INVALID),
+                    "case {case:?}: expected the ARN's format to be refused with the fixed \
+                     sentence, got {code} with {message:?}"
+                ),
+                Earns::LookupMiss(sentence) => {
+                    assert_eq!(
+                        (code.as_str(), message.as_str()),
+                        ("ResourceNotFoundException", sentence.as_str()),
+                        "case {case:?}: expected a well-formed ARN to be answered as the lookup \
+                         miss it is, worded at the resource that is missing, got {code} with \
+                         {message:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // The consumer the stream really carries is reached by its own ARN throughout: read back,
+    // then deregistered, and only then read as gone.
+    let read_back = emulator
+        .ok(
+            reader,
+            "DescribeStreamConsumer",
+            &json!({ "ConsumerARN": held_arn }),
+        )
+        .await;
+    assert_eq!(
+        read_back["ConsumerDescription"]["ConsumerARN"],
+        json!(held_arn),
+        "case {reader:?}: expected the registered consumer to be read back by its own ARN, got \
+         {read_back}"
+    );
+    emulator
+        .ok(
+            reader,
+            "DeregisterStreamConsumer",
+            &json!({ "ConsumerARN": held_arn }),
+        )
+        .await;
+    let (code, message) = refusal(
+        &emulator,
+        reader,
+        "DescribeStreamConsumer",
+        &json!({ "ConsumerARN": held_arn }),
+    )
+    .await;
+    assert_eq!(
+        code, "ResourceNotFoundException",
+        "case {reader:?}: expected the deregistered consumer to be answered as a lookup miss, \
+         got {code} with {message:?}"
     );
 }

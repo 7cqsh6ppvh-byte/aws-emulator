@@ -9,7 +9,10 @@
 //! `ListChannels` reports it gone and its name is free for another create. The delete is
 //! served whatever lifecycle status the channel is in — the model declares this operation no
 //! "the resource must be in the ACTIVE state" error at all — and an ARN this account and
-//! region hold no channel under is refused with `ResourceNotFoundException`.
+//! region hold no channel under is refused with `ResourceNotFoundException`. An ARN that is
+//! no channel ARN at all is refused earlier, by its FORMAT
+//! (`ValidationException`, [`crate::state::channel_arn_format_refusal`]): nothing is looked
+//! up under it, so the refusal names no channel.
 //!
 //! ## Shape of an operation
 //!
@@ -168,6 +171,18 @@ fn audit(akid: &str, region: &str, outcome: &str) {
     );
 }
 
+/// Refuse the request because the `ChannelARN` it names is no channel ARN at all: the
+/// modelled `ValidationException` ("The request failed validation. For example, a parameter
+/// value is not valid"), which this operation declares, stating the FORMAT of the identifier
+/// is at fault and naming nothing of the request or the store
+/// ([`crate::state::channel_arn_format_refusal`]).
+fn invalid_format(message: String) -> DeleteChannelError {
+    DeleteChannelErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// Refuse the request because the `ChannelARN` it names is one this account and region do
 /// not hold, worded exactly as the reads word it: one rule, one phrasing, for every
 /// operation that addresses a channel.
@@ -194,6 +209,15 @@ fn delete_channel(
     // "is unique within your Amazon Web Services account and Amazon Web Services Region", so
     // the region the request was signed for is the one whose channels it addresses.
     let identifier = input.channel_arn.as_str();
+
+    // The member's modelled `@pattern` admits strings that address no channel — its `\S+`
+    // tail carries further `/` separators — so the identifier is resolved only once it is a
+    // well-formed channel ARN, and anything else is refused by its FORMAT ahead of every
+    // lookup rather than taken apart for a name to miss on.
+    if let Some(refusal) = crate::state::channel_arn_format_refusal(identifier) {
+        return Err(invalid_format(refusal));
+    }
+
     let channel = store
         .channel_by_arn(region, identifier)
         .ok_or_else(|| not_found(crate::state::channel_not_found_message(identifier)))?;

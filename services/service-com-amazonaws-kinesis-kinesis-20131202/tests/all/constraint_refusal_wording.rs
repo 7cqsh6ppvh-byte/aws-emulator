@@ -11,7 +11,9 @@
 //! WITHOUT the `^`/`$` pair a model writes a whole-value match with and with every
 //! alternative the front door admits, an enumerated type's value set is listed in the order
 //! the front door walks its own hash table of those values (neither the model's declaration
-//! order nor lexicographic), and the channel-name member's clause states no value at all. A
+//! order nor lexicographic), and the channel members' clauses — the channel's NAME and the
+//! channel's ARN — state no value at all, while every other member's clause, a `ConsumerARN`
+//! included, echoes what was submitted. A
 //! collection is quoted where it has elements to render, so a collection the request carried
 //! NONE in states the member and the requirement alone.
 //!
@@ -142,11 +144,25 @@ async fn a_pattern_requirement_is_quoted_without_the_models_anchors() {
                 .to_string(),
         ),
         (
+            // The channel's ARN is withheld the same way the channel's name is: the clause
+            // names the member and the requirement, and never the submitted identifier.
             "a channel ARN that is no ARN at all",
             "DeleteChannel",
             json!({ "ChannelARN": "channel-one" }),
-            "Value 'channel-one' at 'channelARN' failed to satisfy constraint: Member must \
+            "Value at 'channelARN' failed to satisfy constraint: Member must \
              satisfy regular expression pattern: arn:aws.*:kinesis:.*:\\d{12}:channel/\\S+"
+                .to_string(),
+        ),
+        (
+            // The consumer's ARN is the contrast: an ARN member outside the withheld set is
+            // echoed like any other value.
+            "a consumer ARN that is no ARN at all",
+            "DeregisterStreamConsumer",
+            json!({ "ConsumerARN": "consumer-one" }),
+            "Value 'consumer-one' at 'consumerARN' failed to satisfy constraint: Member must \
+             satisfy regular expression pattern: \
+             (arn):aws.*:kinesis:.*:\\d{12}:.*stream\\/[a-zA-Z0-9_.-]+\\/consumer\\/\
+             [a-zA-Z0-9_.-]+:[0-9]+"
                 .to_string(),
         ),
         (

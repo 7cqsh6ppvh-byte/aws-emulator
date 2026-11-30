@@ -202,18 +202,20 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// named, and neither the submitted bytes nor the `null` an absent member is stated with
 /// appears.
 ///
-/// A channel's name is the one such member of this service: a refusal of a `ChannelName`
-/// outside its expression names the member and the expression alone. Every other member —
-/// the resource ARN a tagging call carries, a partition key, a stream mode — is quoted back
-/// with the value that was submitted.
+/// A channel's name and a channel's ARN are the two such members of this service: a refusal of
+/// a `ChannelName` or a `ChannelARN` outside its expression — or past its length — names the
+/// member and the requirement alone. Every other member, the `ConsumerARN` of a consumer
+/// operation and the resource ARN a tagging call carries included, is quoted back with the
+/// value that was submitted, so the set is a property of the MEMBER and not of the constraint
+/// class or of the request.
 ///
 /// The usual source for this set is the model, which marks a member whose value is not to be
 /// disclosed `@sensitive` — `service_common::sensitive_members::WithheldMembers::from_model`
 /// answers that for a service, and is what to reach for the moment this model marks one. It
-/// cannot answer this row: this model marks no member `@sensitive`, so the set is this
+/// cannot answer these rows: this model marks no member `@sensitive`, so the set is this
 /// service's recorded behaviour and lives here. The path rule below is the shared one's, so
 /// the two cannot disagree about which clause a member's name decides.
-const WITHHELD_VALUE_MEMBERS: &[&str] = &["channelName"];
+const WITHHELD_VALUE_MEMBERS: &[&str] = &["channelARN", "channelName"];
 
 /// Whether the clause for the member at `path` states no value ([`WITHHELD_VALUE_MEMBERS`]).
 ///
@@ -440,13 +442,13 @@ mod tests {
         }
     }
 
-    /// The value half of a clause: quoted for every member but the channel's name, which
-    /// states the member and the requirement alone — whatever the constraint class, and
-    /// whatever the request carried.
+    /// The value half of a clause: quoted for every member but the channel's name and the
+    /// channel's ARN, which state the member and the requirement alone — whatever the
+    /// constraint class, and whatever the request carried.
     #[test]
     fn the_value_half_is_quoted_except_for_the_withheld_member() {
         // (case, member path, the value the walk recorded, the clause's subject half)
-        let rows: [(&str, &str, Option<&str>, &str); 5] = [
+        let rows: [(&str, &str, Option<&str>, &str); 8] = [
             ("a stream name", "streamName", Some("bad name"), "Value 'bad name' at 'streamName'"),
             (
                 "a partition key",
@@ -471,6 +473,26 @@ mod tests {
                 "channelName",
                 None,
                 "Value at 'channelName'",
+            ),
+            (
+                "the channel ARN, present",
+                "channelARN",
+                Some("arn:aws:kinesis:us-east-1:000000000000:channel/one/x"),
+                "Value at 'channelARN'",
+            ),
+            (
+                "the channel ARN, absent",
+                "channelARN",
+                None,
+                "Value at 'channelARN'",
+            ),
+            (
+                // The consumer's ARN is the contrast: an ARN member outside the withheld set
+                // is echoed like any other value.
+                "a consumer ARN",
+                "consumerARN",
+                Some("not-a-consumer-arn"),
+                "Value 'not-a-consumer-arn' at 'consumerARN'",
             ),
         ];
 

@@ -262,6 +262,14 @@ fn update_channel(
     now: ::std::time::SystemTime,
     input: &UpdateChannelInput,
 ) -> Result<ChannelDescription, UpdateChannelError> {
+    // What the request says on its own first, and the identifier it addresses a channel by
+    // before anything else: the member's modelled `@pattern` admits strings that address no
+    // channel — its `\S+` tail carries further `/` separators — so an identifier that is no
+    // channel ARN is refused by its FORMAT, ahead of every lookup.
+    if let Some(refusal) = crate::state::channel_arn_format_refusal(&input.channel_arn) {
+        return Err(validation(refusal));
+    }
+
     // What the request says on its own first: an update "Updates the data freshness interval
     // or the Amazon CloudWatch Logs configuration of an existing channel" (`UpdateChannel`),
     // so a request naming none of the three updatable members asks for nothing and is

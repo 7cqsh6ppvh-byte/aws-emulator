@@ -34,7 +34,8 @@
 //! itself ([`stream_metrics`]), and the resolution every instant it reports and every
 //! instant a request hands it are taken at ([`reported_instants`]), and the data-freshness
 //! window every channel destination delivers on ([`data_freshness`]), and how many streams a
-//! listing's stream filter may name ([`stream_filter`]).
+//! listing's stream filter may name ([`stream_filter`]), and the ARN grammar an identifier
+//! that addresses a resource of one kind is resolved against ([`arn_format`]).
 //!
 //! It owns the queue records the same way ([`queues`]): the stream a queue delivers from, the
 //! position delivery begins at, the visibility timeout and dead-letter configuration every
@@ -42,6 +43,7 @@
 //! tracking, and the `CREATING` -> `ACTIVE`, `UPDATING` -> `ACTIVE` and `DELETING` -> gone
 //! transitions the clock owes it ([`Queue::status`], [`Queue::is_held`]).
 
+mod arn_format;
 pub mod channel_delivery;
 mod channel_key_access;
 mod channel_key_kind;
@@ -62,6 +64,7 @@ mod write_quota;
 mod subscriptions;
 pub use subscriptions::*;
 
+pub use arn_format::*;
 pub use channel_key_access::*;
 pub use channel_key_kind::*;
 pub use channels::*;
@@ -2100,15 +2103,19 @@ impl ComAmazonawsKinesisKinesis20131202State {
     ) -> Result<(&Stream, &ConsumerRecord), ConsumerLookupFailure> {
         match (consumer_arn, stream_arn) {
             (Some(consumer_arn), _) => {
-                let (stream, consumer) = self
-                    .streams
-                    .values()
-                    .filter(|stream| stream.region == region && stream.is_held(now))
-                    .find_map(|stream| {
-                        stream
-                            .consumer_by_arn(consumer_arn)
-                            .map(|consumer| (stream, consumer))
-                    })
+                // A consumer's ARN is its stream's ARN extended ([`consumer_arn`] builds it),
+                // so the STREAM it names is resolved first and the consumer inside it: an ARN
+                // naming a stream this account and region do not hold names no consumer
+                // because the stream is not there, which is what the refusal states, and only
+                // a stream that IS held and carries no such consumer is a missing consumer.
+                // The push reader resolves a `ConsumerARN` the same way
+                // (`crate::ops::subscribe_to_shard`), so one ARN earns one answer whichever
+                // operation it reached.
+                let stream = self
+                    .stream_by_arn(now, region, stream_arn_of_consumer(consumer_arn))
+                    .ok_or(ConsumerLookupFailure::StreamNotFound)?;
+                let consumer = stream
+                    .consumer_by_arn(consumer_arn)
                     .ok_or(ConsumerLookupFailure::ConsumerNotFound)?;
                 // The members a request names beside the consumer's ARN must not conflict
                 // with the consumer that ARN resolves to.

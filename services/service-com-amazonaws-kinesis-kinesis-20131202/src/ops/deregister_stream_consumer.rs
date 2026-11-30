@@ -13,7 +13,14 @@
 //!
 //! A request naming no consumer at all, or whose members name different consumers, is
 //! refused with the modelled `InvalidArgumentException`; one naming a stream or a consumer
-//! this account and region do not hold is `ResourceNotFoundException`.
+//! this account and region do not hold is `ResourceNotFoundException`, worded at whichever of
+//! the two is missing — a `ConsumerARN` is resolved as the stream it extends plus the
+//! consumer registered with it, so an ARN whose stream this endpoint does not hold is
+//! answered as the missing STREAM. A `ConsumerARN` that
+//! is no consumer ARN at all is refused by its FORMAT — the same
+//! `InvalidArgumentException`, since this operation models no `ValidationException` — ahead
+//! of the lookup ([`crate::state::consumer_arn_format_refusal`]), so no slice of the
+//! submitted value is reported as a consumer name.
 //!
 //! ## Shape of an operation
 //!
@@ -178,6 +185,23 @@ fn audit(akid: &str, region: &str, outcome: &str) {
     );
 }
 
+/// The STREAM a request addresses: the `StreamARN` it names, or \u2014 for a request that resolves
+/// by `ConsumerARN` alone \u2014 the stream that ARN extends, since a consumer's ARN is its
+/// stream's ARN continued ([`crate::state::stream_arn_of_consumer`]). So a refusal about the
+/// stream names the stream the request really addressed, whichever member carried it.
+fn stream_identifier(input: &DeregisterStreamConsumerInput) -> &str {
+    input
+        .stream_arn
+        .as_deref()
+        .or_else(|| {
+            input
+                .consumer_arn
+                .as_deref()
+                .map(crate::state::stream_arn_of_consumer)
+        })
+        .unwrap_or_default()
+}
+
 /// The modelled refusal for a request whose consumer identifiers name no consumer of this
 /// account and region. Built FROM the request, so the identifier at fault is what names it.
 fn lookup_refusal(
@@ -207,7 +231,7 @@ fn lookup_refusal(
             DeregisterStreamConsumerErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::stream_not_found_message(
-                        input.stream_arn.as_deref().unwrap_or_default(),
+                        stream_identifier(input),
                     )),
                 },
             )
@@ -274,6 +298,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = ::std::time::SystemTime::now();
+        // The member's modelled `@pattern` admits strings that address no consumer — its
+        // leading `.*` carries anything at all ahead of the resource type — so an identifier
+        // that is no consumer ARN is refused by its FORMAT before the store is read, rather
+        // than taken apart for a consumer name to miss on.
+        if let Some(refusal) = input
+            .consumer_arn
+            .as_deref()
+            .and_then(crate::state::consumer_arn_format_refusal)
+        {
+            audit(&akid, &region, "refused");
+            return Err(DeregisterStreamConsumerErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         // `StreamId` is documented "Not Implemented. Reserved for future use", so no stream
         // carries one and a request naming only that member names no consumer.
         let deregistered = {

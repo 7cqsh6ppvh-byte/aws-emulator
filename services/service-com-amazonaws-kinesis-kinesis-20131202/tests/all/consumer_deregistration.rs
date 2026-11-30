@@ -509,13 +509,15 @@ async fn a_deregistration_naming_no_one_consumer_is_refused_and_changes_nothing(
             consumer_not_found_message(&format!("{stream_arn}/consumer/{absent}:1"), ""),
         ),
         (
-            // A consumer is addressed inside the region its stream lives in, so the same
-            // ARN names no consumer of another region's endpoint.
+            // A consumer is addressed inside the region its stream lives in, and a
+            // `ConsumerARN` is resolved as the STREAM it extends plus the consumer registered
+            // with it, so against another region's endpoint the same ARN names a stream that
+            // endpoint does not hold — which is what the refusal states.
             "another-region",
             OTHER_REGION,
             json!({ "ConsumerARN": consumer_arn }),
             "ResourceNotFoundException",
-            consumer_not_found_message(&consumer_arn, ""),
+            stream_not_found_message(&stream_arn),
         ),
     ];
     for (row, region, body, expected_code, expected_message) in &rows {

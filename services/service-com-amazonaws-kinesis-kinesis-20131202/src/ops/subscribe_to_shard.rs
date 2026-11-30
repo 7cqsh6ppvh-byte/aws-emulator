@@ -837,6 +837,14 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
             );
         }
 
+        // The identifier the request addresses a consumer by, before anything is read under
+        // it: the member's modelled `@pattern` admits strings that address no consumer — its
+        // leading `.*` carries anything at all ahead of the resource type — so one that is no
+        // consumer ARN is refused by its FORMAT, ahead of every lookup.
+        if let Some(refusal) = crate::state::consumer_arn_format_refusal(&input.consumer_arn) {
+            return error_response(svc.definition().protocol(), &invalid_argument(refusal));
+        }
+
         // The stream's own CMK decides whether its data plane serves this read at all, so the
         // key is resolved against KMS first — exactly as the pull reader resolves it
         // (`crate::ops::get_records`). The store guard is taken only to read which key the
