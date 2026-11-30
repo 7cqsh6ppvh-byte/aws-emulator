@@ -162,19 +162,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            ListGroupsErrorModeled::InternalServerException(crate::state::store_unavailable())
-        })?;
-        // The store has to be one this account HAS; one with no record yet reports the
-        // nothing it holds.
-        let store_key =
-            crate::state::addressed_store_key(&*self.engine, &input.identity_store_id)
-                .map_err(ListGroupsErrorModeled::ResourceNotFoundException)?;
-        // `@readonly`: the store is RESOLVED and nothing is written, so listing groups
-        // can never change what a later caller sees.
-        let state = state.lock();
-        let store = state.resolve_store(&store_key);
-
         // The (deprecated) `Filters` member carries at most one filter — the modelled
         // `Filters` list is `length 0..1` — which restricts the listing to the groups
         // whose named attribute equals the filter's value exactly. `DisplayName` is the
@@ -182,7 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a syntax error in the request rather than a listing of nothing. SCIM
         // attribute names are case-insensitive (RFC 7643 §2.1, "Attribute names are
         // case insensitive"), as `GetGroupId` already reads its `UniqueAttribute` path,
-        // so `displayname` names the same attribute as `DisplayName`.
+        // so `displayname` names the same attribute as `DisplayName`. Resolved from the
+        // request ALONE, before any state is touched, so the refusal the filter earns is
+        // the answer whether or not the identifier beside it names a store this emulator
+        // holds.
         let filter = input.filters.as_deref().unwrap_or_default().first();
         if let Some(filter) = filter {
             if !filter
@@ -200,6 +190,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListGroupsErrorModeled::InternalServerException(crate::state::store_unavailable())
+        })?;
+        // The store has to be one this account HAS; one with no record yet reports the
+        // nothing it holds.
+        let store_key =
+            crate::state::addressed_store_key(&*self.engine, &input.identity_store_id)
+                .map_err(ListGroupsErrorModeled::ResourceNotFoundException)?;
+        // `@readonly`: the store is RESOLVED and nothing is written, so listing groups
+        // can never change what a later caller sees.
+        let state = state.lock();
+        let store = state.resolve_store(&store_key);
 
         // Filtering happens before paging, so a page is `MaxResults` MATCHING groups
         // rather than a page of the store sliced down to the matches.

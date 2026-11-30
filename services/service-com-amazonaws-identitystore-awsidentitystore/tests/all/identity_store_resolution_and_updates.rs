@@ -1108,7 +1108,11 @@ async fn an_update_honours_the_revision_precondition_and_the_uniqueness_claim() 
         "case {case:?}: expected a distinct user to claim the released name"
     );
 
-    // An update of a user that does not exist is not found, whatever it asks for.
+    // An update of a user that does not exist is not found. The operation it carries is
+    // one this service CAN apply, so the only thing wrong with the request is the user it
+    // names: an operation invalid on the request's own face is refused as a syntax error
+    // before any identifier is resolved (see
+    // [`crate::update_user_attributes::an_operation_this_service_cannot_apply_is_refused_before_any_identifier_resolves`]).
     refused_as(
         &router,
         "AKIDREV",
@@ -1116,7 +1120,7 @@ async fn an_update_honours_the_revision_precondition_and_the_uniqueness_claim() 
         json!({
             "IdentityStoreId": STORE,
             "UserId": MISSING_RESOURCE,
-            "Operations": [{ "AttributePath": "userId", "AttributeValue": user }],
+            "Operations": [{ "AttributePath": "displayName", "AttributeValue": user }],
         }),
         NOT_FOUND,
         "ResourceNotFoundException",

@@ -423,18 +423,28 @@ async fn an_attribute_path_other_than_user_name_is_refused() {
         ("a list member", "Emails.Value"),
         ("a different attribute entirely", "Title"),
     ] {
-        refused(
-            &router,
-            "ListUsers",
-            json!({
-                "IdentityStoreId": STORE,
-                "Filters": [{ "AttributePath": path, "AttributeValue": "alice" }],
-            }),
-            400,
-            "ValidationException",
-            row_case,
-        )
-        .await;
+        // The filter is a fault of the REQUEST, so it is refused before the identity
+        // store the same request names is resolved: the second row below names a store
+        // this emulator does not serve, which on its own answers
+        // `ResourceNotFoundException`, and the filter's refusal is still the answer.
+        for (store_case, store) in [
+            ("the seeded store", STORE),
+            ("a store this emulator does not serve", MISSING_STORE),
+        ] {
+            let case = format!("{row_case}, against {store_case}");
+            refused(
+                &router,
+                "ListUsers",
+                json!({
+                    "IdentityStoreId": store,
+                    "Filters": [{ "AttributePath": path, "AttributeValue": "alice" }],
+                }),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+        }
     }
 }
 

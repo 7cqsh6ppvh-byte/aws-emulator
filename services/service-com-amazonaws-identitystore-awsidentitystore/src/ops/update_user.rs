@@ -36,8 +36,13 @@
 //! is an untyped document the request boundary checks nothing about, so a value a create
 //! of that member refuses an update of it refuses too.
 //!
-//! Nothing is written until EVERY operation has been decoded, so a request refused
-//! half-way leaves the stored user exactly as it was.
+//! EVERY operation is decoded from the request ALONE — its path resolved to an
+//! attribute, its value read through the modelled shape of the member it writes —
+//! before any state is read, so an operation this service cannot apply is answered as
+//! the syntax error it is whether or not the store, the user and the `Revision`
+//! precondition the same request names resolve. Nothing is written until every
+//! operation has been decoded, so a request refused half-way leaves the stored user
+//! exactly as it was.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -199,6 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Who is making the change: recorded as the user's `UpdatedBy`.
         let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        // Resolved FIRST, from the request alone: an operation this service cannot
+        // apply refuses the whole request as the syntax error it is, before any
+        // identifier of the same request is resolved against state, so nothing below it
+        // is ever half-written. The list itself is never empty — `AttributeOperations`
+        // is modelled `@length(1..100)`, so the request boundary refuses one that is.
+        let changes = planned_changes(&input.operations)
+            .map_err(UpdateUserErrorModeled::ValidationException)?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateUserErrorModeled::InternalServerException(crate::state::store_unavailable())
         })?;
@@ -239,17 +251,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The operations are applied to a COPY and committed only once every one of
-        // them held, so a request that names an attribute path this service does not
-        // update leaves the stored user exactly as it was.
+        // The changes the request asked for, applied to a COPY in request order and
+        // committed only once every one of them held, so a request refused anywhere —
+        // here or above — leaves the stored user exactly as it was.
         let mut updated = stored.clone();
-        for operation in &input.operations {
-            apply_attribute_operation(
-                &mut updated,
-                &operation.attribute_path,
-                operation.attribute_value.as_ref(),
-            )
-            .map_err(UpdateUserErrorModeled::ValidationException)?;
+        for change in changes {
+            change.apply(&mut updated);
         }
 
         // `UserName` is a uniqueness claim within the identity store, so an update
@@ -355,7 +362,45 @@ const NAME_MEMBERS: &[&str] = &[
     "HonorificSuffix",
 ];
 
-/// Apply one `AttributeOperation` to `user`, or say why the request is invalid.
+/// One decoded `AttributeOperation`: the change it makes to a stored user, carrying the
+/// value the request was already read for.
+///
+/// Decoding is pure request inspection, so the change is described before the user it
+/// is made to is in hand and applied once it is.
+struct PlannedChange(Box<dyn FnOnce(&mut crate::state::User) + Send>);
+
+impl PlannedChange {
+    /// The change `apply` makes to the user it is handed.
+    fn new(apply: impl FnOnce(&mut crate::state::User) + Send + 'static) -> Self {
+        Self(Box::new(apply))
+    }
+
+    /// Make this change to `user`.
+    fn apply(self, user: &mut crate::state::User) {
+        (self.0)(user)
+    }
+}
+
+/// Every change `operations` asks for, in request order, with each one's path resolved
+/// to the attribute it names and each one's value accepted.
+///
+/// Nothing here reads anything but the request, so the whole list is resolved BEFORE any
+/// state is: a request carrying an operation this service cannot apply is refused as the
+/// syntax error it is however the request's other identifiers would have resolved, and
+/// the stored user is never left half-updated.
+fn planned_changes(
+    operations: &[AttributeOperation],
+) -> Result<Vec<PlannedChange>, ValidationException> {
+    operations
+        .iter()
+        .map(|operation| {
+            plan(&operation.attribute_path, operation.attribute_value.as_ref())
+                .map_err(crate::state::validation)
+        })
+        .collect()
+}
+
+/// The change one `AttributeOperation` makes, or why the request is invalid.
 ///
 /// `value` is `None` for an operation that carries no `AttributeValue`, which removes
 /// the attribute; an explicit JSON `null` means the same thing.
@@ -366,25 +411,15 @@ const NAME_MEMBERS: &[&str] = &[
 /// which AWS resolves with JMESPath over the stored entries and this slice does not
 /// evaluate — is refused with the message AWS builds from the requested path, and
 /// nothing is applied.
-fn apply_attribute_operation(
-    user: &mut crate::state::User,
+fn plan(
     path: &str,
     value: Option<&::aws_smithy_types::Document>,
-) -> Result<(), ValidationException> {
-    apply(user, path, value).map_err(crate::state::validation)
-}
-
-/// [`apply_attribute_operation`]'s body, whose `Err` is the message the caller gets.
-fn apply(
-    user: &mut crate::state::User,
-    path: &str,
-    value: Option<&::aws_smithy_types::Document>,
-) -> Result<(), String> {
+) -> Result<PlannedChange, String> {
     // SCIM attribute names are case-insensitive, and the modelled `AttributePath`
     // pattern admits only letters and dots, so folding the path is enough to normalise
     // it.
     let key = path.to_ascii_lowercase();
-    match key.as_str() {
+    Ok(match key.as_str() {
         "username" => {
             let user_name = optional_text(value, path, USER_NAME)?;
             // `UserName` NAMES the user, so an update that would give it a name this API
@@ -396,58 +431,72 @@ fn apply(
             {
                 return Err(crate::state::reserved_identity_name_message());
             }
-            user.user_name = user_name;
+            PlannedChange::new(move |user| user.user_name = user_name)
         }
-        "displayname" => user.display_name = optional_text(value, path, TEXT)?,
-        "nickname" => user.nick_name = optional_text(value, path, TEXT)?,
-        "profileurl" => user.profile_url = optional_text(value, path, TEXT)?,
-        "usertype" => user.user_type = optional_text(value, path, TEXT)?,
-        "title" => user.title = optional_text(value, path, TEXT)?,
-        "preferredlanguage" => user.preferred_language = optional_text(value, path, TEXT)?,
-        "locale" => user.locale = optional_text(value, path, TEXT)?,
-        "timezone" => user.timezone = optional_text(value, path, TEXT)?,
-        "website" => user.website = optional_text(value, path, TEXT)?,
-        "birthdate" => user.birthdate = optional_text(value, path, TEXT)?,
-        "userstatus" => user.user_status = user_status(value, path)?,
-        "name" => user.name = optional_name(value, path)?,
-        "name.formatted" => set_name_part(user, |name| &mut name.formatted, value, path)?,
-        "name.familyname" => set_name_part(user, |name| &mut name.family_name, value, path)?,
-        "name.givenname" => set_name_part(user, |name| &mut name.given_name, value, path)?,
-        "name.middlename" => set_name_part(user, |name| &mut name.middle_name, value, path)?,
+        "displayname" => text_change(|user| &mut user.display_name, value, path, TEXT)?,
+        "nickname" => text_change(|user| &mut user.nick_name, value, path, TEXT)?,
+        "profileurl" => text_change(|user| &mut user.profile_url, value, path, TEXT)?,
+        "usertype" => text_change(|user| &mut user.user_type, value, path, TEXT)?,
+        "title" => text_change(|user| &mut user.title, value, path, TEXT)?,
+        "preferredlanguage" => {
+            text_change(|user| &mut user.preferred_language, value, path, TEXT)?
+        }
+        "locale" => text_change(|user| &mut user.locale, value, path, TEXT)?,
+        "timezone" => text_change(|user| &mut user.timezone, value, path, TEXT)?,
+        "website" => text_change(|user| &mut user.website, value, path, TEXT)?,
+        "birthdate" => text_change(|user| &mut user.birthdate, value, path, TEXT)?,
+        "userstatus" => {
+            let status = user_status(value, path)?;
+            PlannedChange::new(move |user| user.user_status = status)
+        }
+        "name" => {
+            let name = optional_name(value, path)?;
+            PlannedChange::new(move |user| user.name = name)
+        }
+        "name.formatted" => name_part_change(|name| &mut name.formatted, value, path)?,
+        "name.familyname" => name_part_change(|name| &mut name.family_name, value, path)?,
+        "name.givenname" => name_part_change(|name| &mut name.given_name, value, path)?,
+        "name.middlename" => name_part_change(|name| &mut name.middle_name, value, path)?,
         "name.honorificprefix" => {
-            set_name_part(user, |name| &mut name.honorific_prefix, value, path)?
+            name_part_change(|name| &mut name.honorific_prefix, value, path)?
         }
         "name.honorificsuffix" => {
-            set_name_part(user, |name| &mut name.honorific_suffix, value, path)?
+            name_part_change(|name| &mut name.honorific_suffix, value, path)?
         }
         "emails" => {
-            user.emails = entries(value, path, SINGLE_ENTRY_MAX, "Email", CONTACT_MEMBERS, email)?
+            let emails =
+                entries(value, path, SINGLE_ENTRY_MAX, "Email", CONTACT_MEMBERS, email)?;
+            PlannedChange::new(move |user| user.emails = emails)
         }
         "phonenumbers" => {
-            user.phone_numbers = entries(
+            let phone_numbers = entries(
                 value,
                 path,
                 SINGLE_ENTRY_MAX,
                 "PhoneNumber",
                 CONTACT_MEMBERS,
                 phone,
-            )?
+            )?;
+            PlannedChange::new(move |user| user.phone_numbers = phone_numbers)
         }
         "addresses" => {
-            user.addresses = entries(
+            let addresses = entries(
                 value,
                 path,
                 SINGLE_ENTRY_MAX,
                 "Address",
                 ADDRESS_MEMBERS,
                 address,
-            )?
+            )?;
+            PlannedChange::new(move |user| user.addresses = addresses)
         }
         "roles" => {
-            user.roles = entries(value, path, SINGLE_ENTRY_MAX, "Role", CONTACT_MEMBERS, role)?
+            let roles = entries(value, path, SINGLE_ENTRY_MAX, "Role", CONTACT_MEMBERS, role)?;
+            PlannedChange::new(move |user| user.roles = roles)
         }
         "photos" => {
-            user.photos = entries(value, path, PHOTOS_MAX, "Photo", PHOTO_MEMBERS, photo)?
+            let photos = entries(value, path, PHOTOS_MAX, "Photo", PHOTO_MEMBERS, photo)?;
+            PlannedChange::new(move |user| user.photos = photos)
         }
         // Every other path is one an update does not own: the attributes the service
         // mints or an identity provider owns, a path into a multi-valued attribute, and
@@ -455,8 +504,33 @@ fn apply(
         // message built from the path it was given, which `crate::state` states once
         // for both update operations.
         _ => return Err(crate::state::unsupported_attribute_path_message(path)),
-    }
-    Ok(())
+    })
+}
+
+/// The change setting one string attribute of a user to the value `value` carries, read
+/// through `shape` — the modelled string shape of the member being written, so its
+/// `@length` and its `@pattern` are the ones a create of that member is held to.
+fn text_change(
+    part: fn(&mut crate::state::User) -> &mut Option<String>,
+    value: Option<&::aws_smithy_types::Document>,
+    path: &str,
+    shape: AttributeTextShape,
+) -> Result<PlannedChange, String> {
+    let text = optional_text(value, path, shape)?;
+    Ok(PlannedChange::new(move |user| *part(user) = text))
+}
+
+/// The change setting one sub-attribute of the user's `Name`, leaving its siblings
+/// alone.
+fn name_part_change(
+    part: fn(&mut Name) -> &mut Option<String>,
+    value: Option<&::aws_smithy_types::Document>,
+    path: &str,
+) -> Result<PlannedChange, String> {
+    let text = optional_text(value, path, TEXT)?;
+    Ok(PlannedChange::new(move |user| {
+        set_name_part(user, part, text)
+    }))
 }
 
 /// A required string member of an entry inside a multi-valued attribute.
@@ -594,26 +668,24 @@ fn empty_name(name: &Name) -> bool {
     .all(|member| member.is_none())
 }
 
-/// Set one sub-attribute of the user's `Name`, leaving its siblings alone.
+/// Set one sub-attribute of the user's `Name` to the already-decoded `text`, leaving its
+/// siblings alone.
 ///
 /// The `Name` object springs into being when a sub-attribute is set on a user that has
 /// none, and goes away again once its last member is removed.
 fn set_name_part(
     user: &mut crate::state::User,
     part: fn(&mut Name) -> &mut Option<String>,
-    value: Option<&::aws_smithy_types::Document>,
-    path: &str,
-) -> Result<(), String> {
-    let text = optional_text(value, path, TEXT)?;
+    text: Option<String>,
+) {
     if text.is_none() && user.name.is_none() {
-        return Ok(());
+        return;
     }
     let name = user.name.get_or_insert_with(Name::default);
     *part(name) = text;
     if empty_name(name) {
         user.name = None;
     }
-    Ok(())
 }
 
 /// The entries of a multi-valued attribute: a full replacement, since the modelled

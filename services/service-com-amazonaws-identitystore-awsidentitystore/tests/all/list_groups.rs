@@ -506,20 +506,28 @@ async fn a_filter_selects_by_display_name() {
         "case {case:?}: expected an empty Filters list to select every group, got {listed:?}"
     );
 
-    // An attribute path `ListGroups` does not search is a syntax error in the request.
+    // An attribute path `ListGroups` does not search is a syntax error in the request,
+    // so it is refused before the identity store the same request names is resolved: the
+    // second row below names a store this emulator does not serve, which on its own
+    // answers `ResourceNotFoundException`, and the filter's refusal is still the answer.
     for path in ["Description", "UserName", "GroupId", "ExternalId.Id", "display.Name"] {
-        refused(
-            &router,
-            "ListGroups",
-            json!({
-                "IdentityStoreId": STORE,
-                "Filters": [{ "AttributePath": path, "AttributeValue": "alpha" }],
-            }),
-            400,
-            "ValidationException",
-            &format!("{case}: unsupported path {path}"),
-        )
-        .await;
+        for (store_case, store) in [
+            ("the seeded store", STORE),
+            ("a store this emulator does not serve", MISSING_STORE),
+        ] {
+            refused(
+                &router,
+                "ListGroups",
+                json!({
+                    "IdentityStoreId": store,
+                    "Filters": [{ "AttributePath": path, "AttributeValue": "alpha" }],
+                }),
+                400,
+                "ValidationException",
+                &format!("{case}: unsupported path {path} against {store_case}"),
+            )
+            .await;
+        }
     }
 }
 

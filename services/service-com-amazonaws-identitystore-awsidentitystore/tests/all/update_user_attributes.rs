@@ -1940,3 +1940,336 @@ async fn a_released_user_name_claim_is_only_ever_this_users_own() {
         }
     }
 }
+
+/// A well-formed `ResourceId` no create minted: the modelled pattern demands a
+/// hexadecimal UUID (`smithy_query(query="shape",shape="ResourceId")`), so a request
+/// carrying this one reaches the handler and names no resource once it is there.
+const ABSENT_RESOURCE_ID: &str = "a1b2c3d4-5678-90ab-cdef-eeeeeeee1111";
+
+/// What the refusal of one operation this service cannot apply must say.
+///
+/// The sentence belongs to the reason the operation was refused, so a cell of the table
+/// below is only passing if the answer is the OPERATION's refusal rather than some other
+/// 400 the request could have earned.
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    /// The sentence AWS builds from an `AttributePath` an update does not own
+    /// (`identitystore::state::unsupported_attribute_path_message`).
+    UnsupportedPath(&'static str),
+    /// A value-level refusal, which names the attribute path whose value it read.
+    PathIsNamed(&'static str),
+    /// The reserved-name rule, which states the rule and echoes nothing a caller sent
+    /// (`identitystore::state::reserved_identity_name_message`).
+    ReservedName,
+}
+
+impl Expected {
+    /// Assert `message` is the sentence this refusal is worded with.
+    fn assert(self, message: &str, case: &str) {
+        match self {
+            Self::UnsupportedPath(path) => {
+                let sentence = identitystore::state::unsupported_attribute_path_message(path);
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected the refusal of the path {path:?}, got {message:?}"
+                );
+            }
+            Self::PathIsNamed(path) => assert!(
+                message.contains(path),
+                "case {case:?}: expected a refusal naming {path:?}, got {message:?}"
+            ),
+            Self::ReservedName => {
+                let sentence = identitystore::state::reserved_identity_name_message();
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected the reserved-name rule, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Every `Operations` list that is invalid on the request's own face, with the sentence
+/// each is refused with.
+///
+/// Rows differ along WHY the list cannot be applied: a path no user attribute has, a path
+/// into a multi-valued attribute, a path the service mints rather than the caller, the
+/// wrong JSON type for the member, a value outside the member's modelled `@length`, a
+/// value outside its modelled enum, a name the API reserves, more entries than the
+/// member admits, and an invalid operation standing after a valid one.
+fn request_only_invalid_operations() -> Vec<(&'static str, Value, Expected)> {
+    vec![
+        (
+            "a path no user attribute has",
+            set("nosuchattribute", json!("x")),
+            Expected::UnsupportedPath("nosuchattribute"),
+        ),
+        (
+            "a path into a multi-valued attribute",
+            set("emails.value", json!("x")),
+            Expected::UnsupportedPath("emails.value"),
+        ),
+        (
+            "a path the service mints",
+            set("revision", json!("7")),
+            Expected::UnsupportedPath("revision"),
+        ),
+        (
+            "a number where a string belongs",
+            set("displayName", json!(7)),
+            Expected::PathIsNamed("displayName"),
+        ),
+        (
+            "an object where a list belongs",
+            set("emails", json!({ "Value": "ada@example.invalid" })),
+            Expected::PathIsNamed("emails"),
+        ),
+        (
+            "a string below the modelled minimum length",
+            set("displayName", json!("")),
+            Expected::PathIsNamed("displayName"),
+        ),
+        (
+            "a string one past the modelled maximum length",
+            set("displayName", json!(text('a', TEXT_MAX_LEN + 1))),
+            Expected::PathIsNamed("displayName"),
+        ),
+        (
+            "a user status outside the modelled enum",
+            set("userStatus", json!("ACTIVE")),
+            Expected::PathIsNamed("userStatus"),
+        ),
+        (
+            "four photos where the model admits three",
+            set(
+                "photos",
+                json!([
+                    { "Value": "https://example.invalid/1.png" },
+                    { "Value": "https://example.invalid/2.png" },
+                    { "Value": "https://example.invalid/3.png" },
+                    { "Value": "https://example.invalid/4.png" },
+                ]),
+            ),
+            Expected::PathIsNamed("photos"),
+        ),
+        (
+            "a user name this API reserves",
+            set("userName", json!(identitystore::state::RESERVED_IDENTITY_NAMES[0])),
+            Expected::ReservedName,
+        ),
+        (
+            "an invalid operation after a valid one",
+            json!([
+                { "AttributePath": "nickName", "AttributeValue": "Ada" },
+                { "AttributePath": "whatever", "AttributeValue": "x" },
+            ]),
+            Expected::UnsupportedPath("whatever"),
+        ),
+    ]
+}
+
+/// An operation this service CAN apply, for the rows that ask what a request answers
+/// when only its identifiers are at fault.
+fn a_valid_operation() -> Value {
+    set("nickName", json!("Ada"))
+}
+
+/// One row of the identifier axis: what an `UpdateUser` request names BESIDE its
+/// `Operations`.
+#[derive(Debug)]
+struct IdentifierContext<'a> {
+    /// What the row is called in an assertion.
+    case: &'a str,
+    /// The `IdentityStoreId` the request is addressed to.
+    identity_store_id: &'a str,
+    /// The `UserId` it names, in either of the forms the modelled pattern admits.
+    user_id: &'a str,
+    /// The `Revision` precondition it carries, if any.
+    precondition: Option<Precondition>,
+    /// The status and error code this request answers when its `Operations` are ones the
+    /// service CAN apply — `None` for the request that is then applied.
+    own_refusal: Option<(u16, &'a str)>,
+}
+
+impl IdentifierContext<'_> {
+    /// This row's request, carrying `operations`, against a user at revision `current`.
+    fn request(&self, operations: &Value, current: u64) -> Value {
+        let mut body = json!({
+            "IdentityStoreId": self.identity_store_id,
+            "UserId": self.user_id,
+            "Operations": operations,
+        });
+        if let Some(value) = self.precondition.and_then(|row| row.member(current)) {
+            body["Revision"] = json!(value);
+        }
+        body
+    }
+}
+
+/// An operation list this service cannot apply is refused from the REQUEST ALONE, before
+/// any identifier of that request is resolved against state.
+///
+/// The rule: a refusal that follows from the request by itself — an `AttributePath` this
+/// service does not own, or an `AttributeValue` the written member's modelled shape does
+/// not admit — is resolved before any state is read, so it is answered as the
+/// `ValidationException` it earns whether or not the identity store, the user and the
+/// `Revision` precondition the same request names resolve.
+///
+/// The table's two axes are WHY the operation cannot be applied
+/// ([`request_only_invalid_operations`]) and WHAT the rest of the request names: the
+/// stored user, a user id the store does not hold, that id in ARN form, a store of
+/// another account, a `Revision` the user is not at and the longest one the model admits,
+/// and a request wrong in every one of those ways at once. Each identifier axis is first
+/// shown to earn its OWN refusal when the operations are valid, so no cell passes because
+/// everything answers the same error.
+#[tokio::test]
+async fn an_operation_this_service_cannot_apply_is_refused_before_any_identifier_resolves() {
+    let router = emulator();
+    let case = "request-only refusals";
+    let user = create_user(&router, json!({ "UserName": user_name(case, 0) }), case).await;
+    // One applied update, so the user has a revision it is no longer at for the stale
+    // precondition rows to name.
+    let (revision, _) = update(&router, &user, set("displayName", json!("Ada Lovelace")), case).await;
+    let current: u64 = revision
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: expected a decimal revision, got {revision:?}"));
+    let before = describe(&router, &user, case).await;
+    let absent_arn = format!("arn:aws:identitystore:::user/{ABSENT_RESOURCE_ID}");
+
+    // What the rest of the request names beside its `Operations`.
+    let contexts: Vec<IdentifierContext> = vec![
+        IdentifierContext {
+            case: "the stored user and no precondition",
+            identity_store_id: STORE,
+            user_id: &user,
+            precondition: None,
+            own_refusal: None,
+        },
+        IdentifierContext {
+            case: "a user id the store does not hold",
+            identity_store_id: STORE,
+            user_id: ABSENT_RESOURCE_ID,
+            precondition: None,
+            own_refusal: Some((NOT_FOUND, "ResourceNotFoundException")),
+        },
+        IdentifierContext {
+            case: "that user id in ARN form",
+            identity_store_id: STORE,
+            user_id: &absent_arn,
+            precondition: None,
+            own_refusal: Some((NOT_FOUND, "ResourceNotFoundException")),
+        },
+        IdentifierContext {
+            case: "a store of another account",
+            identity_store_id: MISSING_STORE,
+            user_id: &user,
+            precondition: None,
+            own_refusal: Some((NOT_FOUND, "ResourceNotFoundException")),
+        },
+        IdentifierContext {
+            case: "a revision the user is not at",
+            identity_store_id: STORE,
+            user_id: &user,
+            precondition: Some(Precondition::Stale),
+            own_refusal: Some((409, "ConflictException")),
+        },
+        IdentifierContext {
+            case: "the longest revision the model admits",
+            identity_store_id: STORE,
+            user_id: &user,
+            precondition: Some(Precondition::LongestAllowed),
+            own_refusal: Some((409, "ConflictException")),
+        },
+        IdentifierContext {
+            case: "a missing store, a missing user and a stale revision at once",
+            identity_store_id: MISSING_STORE,
+            user_id: ABSENT_RESOURCE_ID,
+            precondition: Some(Precondition::Stale),
+            own_refusal: Some((NOT_FOUND, "ResourceNotFoundException")),
+        },
+    ];
+
+    // Each identifier axis earns its own refusal when the operations are valid: that is
+    // the answer the rule REPLACES when the request is invalid on its own face.
+    for context in &contexts {
+        let Some((status, error)) = context.own_refusal else {
+            continue;
+        };
+        let case = format!("{}, with an operation the service can apply", context.case);
+        refused(
+            &router,
+            "UpdateUser",
+            context.request(&a_valid_operation(), current),
+            status,
+            error,
+            &case,
+        )
+        .await;
+    }
+
+    // The rule: whatever the identifiers name, the operation's own refusal is the answer.
+    for context in &contexts {
+        for (operations_case, operations, expected) in request_only_invalid_operations() {
+            let case = format!("{operations_case}, against {}", context.case);
+            let refusal = refused(
+                &router,
+                "UpdateUser",
+                context.request(&operations, current),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            expected.assert(&error_message(&refusal), &case);
+        }
+    }
+
+    // Nothing was written by any of it: neither the attributes nor the revision moved.
+    let after = describe(&router, &user, case).await;
+    assert_eq!(
+        after, before,
+        "case {case:?}: expected every refused update to leave the user unchanged"
+    );
+}
+
+/// The two operations that take the IDENTICAL `AttributeOperation` input answer one
+/// request-only refusal the same way.
+///
+/// The rule: the refusal an `AttributePath` neither resource owns earns is resolved from
+/// the request alone, so `UpdateUser` and `UpdateGroup` both answer it — with the one
+/// sentence AWS builds from the requested path — against an id no create minted.
+#[tokio::test]
+async fn both_update_operations_refuse_an_unowned_path_against_an_id_no_create_minted() {
+    let router = emulator();
+    // Paths NEITHER a user nor a group has: an attribute of no resource, a path into a
+    // multi-valued attribute, the service-minted revision and the provider-issued
+    // external ids.
+    for path in [
+        "nosuchattribute",
+        "emails.value",
+        "revision",
+        "externalIds",
+    ] {
+        let mut messages = Vec::new();
+        for (operation, identifier_member) in
+            [("UpdateUser", "UserId"), ("UpdateGroup", "GroupId")]
+        {
+            let case = format!("{path} against {operation}");
+            let mut body = json!({
+                "IdentityStoreId": STORE,
+                "Operations": [{ "AttributePath": path, "AttributeValue": "x" }],
+            });
+            body[identifier_member] = json!(ABSENT_RESOURCE_ID);
+            let refusal =
+                refused(&router, operation, body, 400, "ValidationException", &case).await;
+            messages.push(error_message(&refusal));
+        }
+        let sentence = identitystore::state::unsupported_attribute_path_message(path);
+        for message in &messages {
+            assert_eq!(
+                *message, sentence,
+                "case {path:?}: expected both updates to refuse the path alike, got {message:?}"
+            );
+        }
+    }
+}
