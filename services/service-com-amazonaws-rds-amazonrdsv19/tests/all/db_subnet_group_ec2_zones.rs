@@ -49,6 +49,11 @@ const VPC_CIDR: &str = "10.52.0.0/16";
 pub(crate) struct Account {
     pub(crate) router: MultiServiceRouter,
     pub(crate) ec2: ::aws_sdk_ec2::Client,
+    /// The ONE engine both services are mounted on, kept so a suite can read what this
+    /// emulator itself recorded beside the modelled answer — the register of the data-plane
+    /// addresses it has opened, say (`service_common::dialable_data_planes`), which no
+    /// modelled member names.
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Account {
@@ -80,6 +85,7 @@ impl Account {
         Self {
             router,
             ec2: ::aws_sdk_ec2::Client::from_conf(config),
+            engine,
         }
     }
 
