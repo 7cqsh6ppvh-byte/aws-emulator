@@ -195,6 +195,80 @@ pub(crate) async fn reported_states(
     tag_values(&body, "LifecycleState")
 }
 
+/// What the group reports for each instance it holds, as `(instance id, LifecycleState)`
+/// pairs, read inside the group's own `Instances` list so each state is paired with the
+/// instance it belongs to.
+///
+/// Part of the hold harness this suite owns, because a row about WHICH instance a hook is
+/// holding needs the two together rather than two lists in reported order.
+pub(crate) async fn instance_states(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+) -> Vec<(String, String)> {
+    let (status, body) = query(
+        router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", group)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the group {group:?} must be readable, got {status} with {body:?}"
+    );
+    crate::support::list_members(&body, "Instances")
+        .into_iter()
+        .map(|member| {
+            (
+                crate::support::tag_value(member, "InstanceId"),
+                crate::support::tag_value(member, "LifecycleState"),
+            )
+        })
+        .collect()
+}
+
+/// The state the group reports for ONE instance, or `None` for an instance it no longer
+/// holds.
+pub(crate) async fn state_of(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    instance_id: &str,
+) -> Option<String> {
+    instance_states(router, case, group)
+        .await
+        .into_iter()
+        .find(|(id, _)| id == instance_id)
+        .map(|(_, state)| state)
+}
+
+/// Look at the group until it reports `expected` for `instance_id` — `None` meaning it no
+/// longer holds that instance at all — or [`DEADLINE`] passes.
+///
+/// Waits for the CONDITION rather than for a span: every instant this service owes is a
+/// stored due instant nothing sleeps for, so a loaded or a fast host changes nothing but how
+/// many looks it takes.
+pub(crate) async fn poll_until_state_of(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    instance_id: &str,
+    expected: Option<&str>,
+) {
+    let deadline = std::time::Instant::now() + DEADLINE;
+    loop {
+        let seen = state_of(router, case, group, instance_id).await;
+        if seen.as_deref() == expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the group must report {instance_id} as {expected:?}, got {seen:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// The instance ids the group reports, in the order it reports them.
 pub(crate) async fn reported_instances(
     router: &MultiServiceRouter,

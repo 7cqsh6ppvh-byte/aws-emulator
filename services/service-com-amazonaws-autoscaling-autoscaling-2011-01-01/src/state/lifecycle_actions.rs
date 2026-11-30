@@ -90,6 +90,38 @@ pub const LAUNCH_LIFECYCLE_ACTION: &str = "EC2 Instance-launch Lifecycle Action"
 /// The `detail-type` the event announcing a held TERMINATION carries.
 pub const TERMINATE_LIFECYCLE_ACTION: &str = "EC2 Instance-terminate Lifecycle Action";
 
+/// How long after a launch a hook stored for the LAUNCHING transition is still in front of
+/// it.
+///
+/// On Amazon EC2 Auto Scaling a launch is not an instant but WORK: the group reports the
+/// instance `Pending` while Amazon EC2 provisions it, which takes tens of seconds, and the
+/// documented order of the lifecycle-hook sequence puts the hook INSIDE that work — "Create a
+/// launch template or launch configuration with a user data script that runs while an
+/// instance is in a wait state due to a lifecycle hook. … If you need more time, record the
+/// lifecycle action heartbeat to keep the instance in a wait state"
+/// (`smithy_query(query="operation",operation="PutLifecycleHook")`) is written for a client
+/// that asks for the capacity and THEN stores the hook. This emulator does the whole of that
+/// work inside the call that asks for it, so what the group reports leaves no window for the
+/// hook to arrive inside ([`super::LAUNCH_TRANSITION`] is no span at all, which is what keeps
+/// every read of the group settled).
+///
+/// So the window is kept here, as a property of the LAUNCH rather than of the state the group
+/// reports: a hook stored for the launching transition acts on every launch the group made
+/// inside it ([`AutoScalingState::hold_launches_in_flight`]) — the launches the real service
+/// would still be provisioning when the hook arrived — and on no launch older than that,
+/// which is what keeps a hook stored for the group's FUTURE scale-outs from taking a member
+/// that has been serving out of service.
+///
+/// How LONG it is comes from the model rather than from a figure of this emulator's own: the
+/// shortest `HeartbeatTimeout` the service accepts ("The range is from 30 to 7200 seconds",
+/// `smithy_query(query="operation",operation="PutLifecycleHook")`,
+/// [`super::lifecycle_hooks::MIN_HEARTBEAT_TIMEOUT`]) is the shortest span AWS itself publishes
+/// for a wait around a launch, so it is the shortest window a client's hook can be expected to
+/// arrive inside — and it is short enough that nothing which has been in service for minutes is
+/// ever taken back out of it.
+pub const LAUNCH_HOOK_CATCH: Duration =
+    Duration::from_secs(super::lifecycle_hooks::MIN_HEARTBEAT_TIMEOUT.unsigned_abs() as u64);
+
 // The `LifecycleState` values a held transition moves an instance through, spelled
 // exactly as the model's `com.amazonaws.autoscaling#LifecycleState` enum does
 // (smithy_query(query="shape",shape="LifecycleState")).
@@ -233,23 +265,37 @@ impl HeldTransition {
         }
     }
 
-    /// Whether `instance` is one this transition's hooks can still be put in front of.
+    /// Whether `instance` is one this transition's hooks can still be put in front of at
+    /// `now`.
     ///
-    /// A launch is held while the instance is still coming into service, and a termination
-    /// while the instance has not started leaving — an instance already held, or already on
-    /// its way out, is not held a second time.
+    /// A launch is held while the group's launch of that instance is still one a hook can be
+    /// in front of, and a termination while the instance has not started leaving — an
+    /// instance already held, or already on its way out, is not held a second time.
+    ///
+    /// For a LAUNCH that is the instance the group still reports [`LIFECYCLE_PENDING`] — one
+    /// that has not passed the launching transition yet — and the instance the group admitted
+    /// to service inside [`LAUNCH_HOOK_CATCH`] of `now`, because the work the real service is
+    /// still doing for such a launch is work a hook stored now would be in front of, and this
+    /// emulator did all of it inside the call.
     ///
     /// A RETAINED instance is the exception on the terminating side: the termination its hook
     /// abandoned did not happen, so it is a member standing still rather than one leaving —
     /// "retained instances … remain until you call `TerminateInstanceInAutoScalingGroup`"
     /// (`RetentionTriggers$TerminateHookAbandon`) — and the termination that call starts is a
     /// termination of the group like any other, which its termination hooks hold.
-    fn holdable(self, instance: &StoredInstance) -> bool {
+    fn holdable(self, instance: &StoredInstance, now: SystemTime) -> bool {
         if instance.is_held_by_lifecycle_hook() {
             return false;
         }
         match self {
-            Self::Launching => instance.lifecycle_state == LIFECYCLE_PENDING,
+            Self::Launching => {
+                instance.lifecycle_state == LIFECYCLE_PENDING
+                    || (instance.lifecycle_state == super::LIFECYCLE_IN_SERVICE
+                        && instance
+                            .launched_at
+                            .checked_add(LAUNCH_HOOK_CATCH)
+                            .is_none_or(|until| now < until))
+            }
             Self::Terminating => !instance.is_leaving_group() || instance.is_retained(),
         }
     }
@@ -674,7 +720,7 @@ impl AutoScalingState {
             .instances
             .iter()
             .filter(|instance| {
-                instance_ids.contains(&instance.instance_id) && transition.holdable(instance)
+                instance_ids.contains(&instance.instance_id) && transition.holdable(instance, now)
             })
             .map(|instance| instance.instance_id.clone())
             .collect();
@@ -749,19 +795,20 @@ impl AutoScalingState {
         holding
     }
 
-    /// Hold the launches of `group_name` that are STILL IN FLIGHT behind the hooks the group
-    /// holds now, and answer whether any instance was taken.
+    /// Hold the launches of `group_name` that a hook stored NOW is still in front of, behind
+    /// the hooks the group holds now, and answer whether any instance was taken.
     ///
-    /// What a hook stored while a launch is in flight has to act on: an instance the group
-    /// still reports [`LIFECYCLE_PENDING`] has not passed the launching transition, so a hook
-    /// for that transition takes it exactly as one stored before the launch does.
+    /// What a hook stored after a capacity change has to act on, which is the order the
+    /// lifecycle-hook sequence is documented in: the launches that change made that are still
+    /// the real service's own provisioning work ([`HeldTransition::holdable`], which reads
+    /// that off the instance — one the group still reports [`LIFECYCLE_PENDING`], and one it
+    /// admitted to service inside [`LAUNCH_HOOK_CATCH`]). Each is taken into the wait state
+    /// exactly as a hook stored before the launch takes one, under its own token.
     ///
-    /// Only the LAUNCHING transition has such a point to catch. A launch is complete when the
-    /// group admits the instance to service, at the END of the span it reports it `Pending`
-    /// for, so a hook arriving inside that span is still in front of it. A termination is
-    /// carried out when the instance is shut down, which this service does at the START of
-    /// the span it reports `Terminating` for ([`AutoScalingState::terminate_group_instances`]
-    /// hands the instance back to Amazon EC2 there) — so by the time an instance is reported
+    /// Only the LAUNCHING transition has such a point to catch. A termination is carried out
+    /// when the instance is shut down, which this service does at the START of the span it
+    /// reports `Terminating` for ([`AutoScalingState::terminate_group_instances`] hands the
+    /// instance back to Amazon EC2 there) — so by the time an instance is reported
     /// `Terminating` there is no termination left to hold, and a termination hook stored then
     /// acts on the group's next scale-in instead.
     pub(crate) fn hold_launches_in_flight<Eng: Send + Sync + 'static>(
@@ -776,7 +823,7 @@ impl AutoScalingState {
         let in_flight: Vec<String> = group
             .instances
             .iter()
-            .filter(|instance| instance.lifecycle_state == LIFECYCLE_PENDING)
+            .filter(|instance| HeldTransition::Launching.holdable(instance, now))
             .map(|instance| instance.instance_id.clone())
             .collect();
         if in_flight.is_empty() {
