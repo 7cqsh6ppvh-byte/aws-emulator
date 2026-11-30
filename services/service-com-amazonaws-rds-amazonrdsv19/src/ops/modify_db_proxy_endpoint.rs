@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyDBProxyEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyDBProxyEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Changes the settings of an endpoint a caller ADDED to an RDS proxy: the settings the
+//! request states are the ones that change, and every setting it leaves out keeps the value
+//! the endpoint already holds. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyDBProxyEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! `VpcSecurityGroupIds` is documented as "the VPC security group IDs for the DB proxy
+//! endpoint", so a request stating it REPLACES the groups the endpoint belonged to, and
+//! `NewDBProxyEndpointName` renames the endpoint — which its ARN is computed from, so the ARN
+//! follows the name, while the listener the endpoint published stays as it is, so a client
+//! connected to it keeps being served. The checks and the projection this operation shares
+//! with the create that first sets these settings live beside the endpoint record in
+//! `crate::state`, so the two cannot drift.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +156,201 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyDBProxyEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyDBProxyEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let region =
+            crate::state::request_region(ctx).map_err(ModifyDBProxyEndpointError::validation)?;
+        // The one caller-sized value this modification carries is held to the same store
+        // bound `CreateDBProxyEndpoint` holds the endpoint's groups to, so neither can take a
+        // list the other refuses. The two endpoint names need no bound of ours:
+        // `DBProxyEndpointName` publishes a length and a pattern the model refuses outside of
+        // before this handler runs. A request that is not a well-formed modification is
+        // refused as such whether or not an endpoint of that name exists.
+        if let Some(security_groups) = &input.vpc_security_group_ids {
+            crate::state::check_security_group_memberships("VpcSecurityGroupIds", security_groups)
+                .map_err(ModifyDBProxyEndpointError::invalid_parameter_value)?;
+        }
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a fabricated modification.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // The transitions the clock already made due — owed at this instant whether or not
+        // anybody called — so the state this modification is judged against is the current
+        // one.
+        store.settle_due_transitions(&region);
+
+        // The endpoint this call ADDRESSES, resolved first: RDS is regional, so only the
+        // region the request was signed for is in scope.
+        let named = input.db_proxy_endpoint_name.clone();
+        let key = (region.clone(), named.clone());
+        let Some(endpoint) = store.db_proxy_custom_endpoints.get(&key) else {
+            // "RDS automatically creates one endpoint for each DB proxy" and that endpoint
+            // carries the proxy's own name, so a name that resolves a PROXY names an endpoint
+            // that does exist — the default one. Every member it reports is a function of the
+            // proxy, so there is nothing of it to change here: the settings it publishes are
+            // changed by changing the PROXY, which is what `ModifyDBProxy` does.
+            if let Some(proxy) = store.db_proxies.get(&key) {
+                return Err(
+                    ModifyDBProxyEndpointErrorModeled::InvalidDBProxyEndpointStateFault(
+                        InvalidDBProxyEndpointStateFault {
+                            message: Some(
+                                crate::state::db_proxy_default_endpoint_unmodifiable_message(
+                                    &named,
+                                    &proxy.name,
+                                ),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // "The DB proxy endpoint doesn't exist": a name that resolves neither an added
+            // endpoint nor a proxy's default one has nothing to modify.
+            return Err(
+                ModifyDBProxyEndpointErrorModeled::DBProxyEndpointNotFoundFault(
+                    DBProxyEndpointNotFoundFault {
+                        message: Some(crate::state::db_proxy_endpoint_not_found_message(&named)),
+                    },
+                )
+                .into(),
+            );
+        };
+        let proxy_key = (region.clone(), endpoint.db_proxy_name.clone());
+        // An endpoint is another address of ONE proxy, so a proxy that is on its way out of
+        // this service takes its endpoints with it and there is nothing left for a change to
+        // be applied to: "the requested operation can't be performed while the proxy is in
+        // this state", in the words Amazon RDS reports it with.
+        let leaving_proxy = store
+            .db_proxies
+            .get(&proxy_key)
+            .filter(|proxy| proxy.is_deleting())
+            .map(|proxy| (proxy.name.clone(), proxy.status.clone()));
+        if let Some((proxy_name, proxy_status)) = leaving_proxy {
+            return Err(
+                ModifyDBProxyEndpointErrorModeled::InvalidDBProxyStateFault(
+                    InvalidDBProxyStateFault {
+                        message: Some(crate::state::db_proxy_unsupported_state_message(
+                            &proxy_name,
+                            &proxy_status,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "You can't perform this operation while the DB proxy endpoint is in a particular
+        // state": an endpoint whose own delete has been accepted has nothing left to change,
+        // and one that is still being brought up has no settled endpoint for a change to be
+        // applied to — "other values indicate that you must wait for the endpoint to be
+        // ready" (`DBProxyEndpoint$Status`).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyDBProxyEndpoint"))
+        // Every OTHER status takes the modification, the endpoint already applying one
+        // included, as `ModifyDBProxy` takes a further change to a proxy that is `modifying`:
+        // the new change is accepted while the last one goes into force. An endpoint that
+        // came up unusable (`incompatible-network`, `insufficient-resource-limits`) takes one
+        // too — replacing the groups or the name it carries is how a caller would resolve
+        // that, so refusing it would leave the endpoint unusable for good.
+        let endpoint_status = endpoint.status.clone();
+        if endpoint.is_deleting(store.db_proxies.get(&proxy_key)) {
+            return Err(
+                ModifyDBProxyEndpointErrorModeled::InvalidDBProxyEndpointStateFault(
+                    InvalidDBProxyEndpointStateFault {
+                        message: Some(
+                            crate::state::db_proxy_endpoint_already_deleting_message(
+                                &named,
+                                crate::state::DB_PROXY_ENDPOINT_STATUS_DELETING,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        if endpoint.is_creating() {
+            return Err(
+                ModifyDBProxyEndpointErrorModeled::InvalidDBProxyEndpointStateFault(
+                    InvalidDBProxyEndpointStateFault {
+                        message: Some(
+                            crate::state::db_proxy_endpoint_unsupported_state_message(
+                                &named,
+                                &endpoint_status,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "The new identifier for the DBProxyEndpoint": a rename onto a name this region
+        // already holds an endpoint under — one a caller added, or the default endpoint a
+        // proxy carries under its own name — would put two endpoints under one name, which is
+        // the fault this operation shares with the create. A request restating the name the
+        // endpoint already has renames nothing.
+        let renamed_to = input
+            .new_db_proxy_endpoint_name
+            .filter(|new_name| *new_name != named);
+        if let Some(new_name) = &renamed_to {
+            let taken = (region.clone(), new_name.clone());
+            if store.db_proxy_custom_endpoints.contains_key(&taken)
+                || store.db_proxies.contains_key(&taken)
+            {
+                return Err(
+                    ModifyDBProxyEndpointErrorModeled::DBProxyEndpointAlreadyExistsFault(
+                        DBProxyEndpointAlreadyExistsFault {
+                            message: Some(
+                                crate::state::db_proxy_endpoint_already_exists_message(new_name),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // Every check has passed, so the change is applied to the record the store holds. The
+        // record is taken OUT of the map because the endpoint's name is half its key: a rename
+        // stores it under the new name, and leaves nothing behind under the old one. A key this
+        // handler resolved and a removal under it can only disagree if the record is not where
+        // the resolve said it was, which answers the modelled not-found fault rather than a
+        // panic in a request path.
+        let Some(mut record) = store.db_proxy_custom_endpoints.remove(&key) else {
+            return Err(
+                ModifyDBProxyEndpointErrorModeled::DBProxyEndpointNotFoundFault(
+                    DBProxyEndpointNotFoundFault {
+                        message: Some(crate::state::db_proxy_endpoint_not_found_message(&named)),
+                    },
+                )
+                .into(),
+            );
+        };
+        if let Some(new_name) = renamed_to {
+            record.name = new_name;
+        }
+        // "The VPC security group IDs for the DB proxy endpoint": a request stating them
+        // REPLACES the groups the endpoint belonged to rather than adding to them. A request
+        // stating none leaves the groups as they are, because this modification changes what
+        // it states and nothing else.
+        if let Some(security_groups) = input.vpc_security_group_ids {
+            record.vpc_security_group_ids = security_groups;
+        }
+        // The endpoint reports `modifying` until this service has the change in force, so a
+        // caller polling it sees the transient state, and the session it would have served is
+        // refused while it does.
+        record.begin_modifying();
+        // Projected from the record that is being STORED and the proxy beside it, so what this
+        // modification answers is what a later read of the same endpoint reports.
+        let modified = record.to_wire(store.db_proxies.get(&proxy_key));
+        let moved_to = (region, record.name.clone());
+        store
+            .db_proxy_custom_endpoints
+            .insert(moved_to.clone(), record);
+        // A rename moves the listener the endpoint published with it, so a client connected to
+        // the endpoint keeps being served at the address the control plane published for it.
+        store.move_proxy_custom_endpoint_plane(&key, &moved_to);
+        Ok(ModifyDBProxyEndpointOutput {
+            db_proxy_endpoint: Some(modified),
+        })
     }
 }

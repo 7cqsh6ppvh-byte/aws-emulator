@@ -87,6 +87,41 @@ pub const DB_PROXY_ENDPOINT_STATUS_CREATING: &str = "creating";
 /// same published list.
 pub const DB_PROXY_ENDPOINT_STATUS_DELETING: &str = "deleting";
 
+/// `DBProxyEndpointStatus` — the status an endpoint reports while this service puts a change
+/// a modification asked for into force, from the same published list.
+pub const DB_PROXY_ENDPOINT_STATUS_MODIFYING: &str = "modifying";
+
+/// The name the RDS proxy API gives the state an endpoint must be in for a call that needs
+/// it usable: "a status of `available` means the endpoint is ready to handle requests"
+/// (`DBProxyEndpoint$Status`), named in the upper case a refusal's required-state list
+/// spells a state in ([`db_proxy_state_name`]).
+pub const DB_PROXY_ENDPOINT_READY_STATE_NAME: &str = "AVAILABLE";
+
+/// The name a refusal gives a `DBProxyEndpointStatus`: the status in upper case, with the
+/// hyphen of a two-word status written as the underscore that vocabulary separates words
+/// with — the spelling the proxy API's own state names use ([`db_proxy_state_name`]).
+pub fn db_proxy_endpoint_state_name(status: &str) -> String {
+    status.to_ascii_uppercase().replace('-', "_")
+}
+
+/// The message an `InvalidDBProxyEndpointStateFault` carries where a call needs the endpoint
+/// usable and the endpoint is in another state — "you can't perform this operation while the
+/// DB proxy endpoint is in a particular state".
+///
+/// It is the sentence the proxy API words the same refusal about a PROXY with
+/// ([`db_proxy_unsupported_state_message`]), about the endpoint instead: the fixed text names
+/// the resource and states both what it is doing and what it has to reach, and the variable
+/// parts are the `DBProxyEndpointName` the REQUEST carried and the status the endpoint
+/// reports ([`db_proxy_endpoint_state_name`]), so a caller sees what to wait for and what it
+/// is waiting on.
+pub fn db_proxy_endpoint_unsupported_state_message(named: &str, status: &str) -> String {
+    format!(
+        "DB Proxy Endpoint {named} is in an unsupported state - {}, needs to be in \
+         [{DB_PROXY_ENDPOINT_READY_STATE_NAME}]",
+        db_proxy_endpoint_state_name(status)
+    )
+}
+
 /// `DBProxyEndpointTargetRole` — "`READ_ONLY`", the role of an endpoint that "can be used
 /// for ... only read operations".
 pub const DB_PROXY_ENDPOINT_TARGET_ROLE_READ_ONLY: &str = "READ_ONLY";
@@ -133,9 +168,25 @@ pub fn db_proxy_endpoint_already_deleting_message(named: &str, status: &str) -> 
 /// REQUEST carried and the name of the proxy whose default endpoint it is, read off the stored
 /// proxy.
 pub fn db_proxy_default_endpoint_message(named: &str, proxy_name: &str) -> String {
+    default_endpoint_refusal(named, proxy_name, "deleted")
+}
+
+/// The same sentence for a MODIFICATION of the default endpoint: that endpoint is a function
+/// of the proxy it belongs to rather than a record a caller created — its name is the proxy's
+/// name and its network is the proxy's network — so there is nothing of it for a caller to
+/// change, which is the modelled `InvalidDBProxyEndpointStateFault`. The settings it reports
+/// are changed by changing the PROXY, which is what `ModifyDBProxy` does.
+pub fn db_proxy_default_endpoint_unmodifiable_message(named: &str, proxy_name: &str) -> String {
+    default_endpoint_refusal(named, proxy_name, "modified")
+}
+
+/// The one sentence both refusals above are worded with, so the operation a caller is
+/// refused cannot drift from the operation it asked for: the fixed text states the cause and
+/// ends with what cannot be done to the default endpoint.
+fn default_endpoint_refusal(named: &str, proxy_name: &str, refused: &str) -> String {
     format!(
         "DB proxy endpoint {named} is the default endpoint of DB proxy {proxy_name} and cannot \
-         be deleted"
+         be {refused}"
     )
 }
 
@@ -265,6 +316,29 @@ impl DbProxyCustomEndpointRecord {
         self.pending_status = Some(PendingStatus::removal_in_a_moment());
     }
 
+    /// Accept a modification: the change is already applied to the record, and the endpoint
+    /// reports [`DB_PROXY_ENDPOINT_STATUS_MODIFYING`] until this service has finished putting
+    /// it in force [`crate::state::STATUS_TRANSITION_DELAY`] from now, after which it is
+    /// `available` again — the same progression [`DbProxyRecord::begin_modifying`] gives the
+    /// proxy. Nothing sleeps: the due instant is stored and materialised by
+    /// [`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions`], so a caller reading the
+    /// endpoint straight afterwards still sees it applying the change, and a session opened
+    /// against it while it does is refused exactly as against an endpoint that is not ready.
+    pub fn begin_modifying(&mut self) {
+        self.status = DB_PROXY_ENDPOINT_STATUS_MODIFYING.to_string();
+        self.pending_status = Some(PendingStatus::in_a_moment(
+            DB_PROXY_ENDPOINT_STATUS_AVAILABLE,
+        ));
+    }
+
+    /// Whether this endpoint is still being brought up, so there is no settled endpoint for a
+    /// change to be applied to: "a status of `available` means the endpoint is ready to handle
+    /// requests. Other values indicate that you must wait for the endpoint to be ready"
+    /// (`DBProxyEndpoint$Status`).
+    pub fn is_creating(&self) -> bool {
+        self.status == DB_PROXY_ENDPOINT_STATUS_CREATING
+    }
+
     /// `DBProxyEndpointArn`, from the stored region and name.
     pub fn arn(&self) -> String {
         db_proxy_endpoint_arn(&self.region, &self.name)
@@ -342,6 +416,26 @@ impl DbProxyCustomEndpointRecord {
             target_role: Some(self.target_role.clone()),
             is_default: Some(false),
             endpoint_network_type: Some(self.endpoint_network_type.clone()),
+        }
+    }
+}
+
+impl ComAmazonawsRdsAmazonrdsv19State {
+    /// Move the LISTENER an added endpoint published to the name `ModifyDBProxyEndpoint`
+    /// renamed that endpoint to.
+    ///
+    /// The listener is held under the endpoint's own `(region, DBProxyEndpointName)` key
+    /// (`db_proxy_custom_endpoint_planes`), the same key as the record itself, so a rename
+    /// that moved only the record would leave the listener under a name nothing resolves —
+    /// and dropping it would close the port a client is connected to. The address the endpoint
+    /// publishes is a function of that listener, so moving it is what keeps a renamed endpoint
+    /// answering at the address it was reached on before the rename.
+    pub fn move_proxy_custom_endpoint_plane(&mut self, from: &RegionalKey, to: &RegionalKey) {
+        if from == to {
+            return;
+        }
+        if let Some(plane) = self.db_proxy_custom_endpoint_planes.remove(from) {
+            self.db_proxy_custom_endpoint_planes.insert(to.clone(), plane);
         }
     }
 }
