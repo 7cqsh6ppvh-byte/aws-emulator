@@ -154,7 +154,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         description: "AWS Launch Wizard for SAP guides you through sizing, configuration, \
                       and deployment of SAP applications on EC2.",
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-sap-landing.html",
+                            launch-wizard-sap.html",
         owner_display_name: "AWS Launch Wizard",
         version: "1.0.27",
         patterns: &[
@@ -212,6 +212,10 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         description: "AWS Launch Wizard for SQL Server guides you through sizing, \
                       configuration, and deployment of Microsoft SQL Server workloads on \
                       EC2.",
+        // UNVERIFIED, pending a recording of this entry's published metadata: a page name
+        // of the Launch Wizard user guide for this application, which no recording has
+        // confirmed (see the row's comment in `state::CATALOGUE`). The row is here so the
+        // whole catalogue is asserted, not because this address is a recorded one.
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
                             launch-wizard-sql-server-landing.html",
         owner_display_name: "AWS Launch Wizard",

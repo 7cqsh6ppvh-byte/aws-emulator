@@ -2587,9 +2587,13 @@ struct SeededWorkload {
     /// What `documentationUrl` points at: the document published for THIS entry — a page
     /// of the Launch Wizard user guide for an application Launch Wizard deploys itself,
     /// and the solution's own implementation guide for a solution entry, which is
-    /// documented by the team that publishes the solution. Stated per entry as an
-    /// absolute URL rather than built out of the entry's name, because the page an entry
-    /// is documented on is published with the entry.
+    /// documented by the team that publishes the solution. Stated per entry as the
+    /// absolute URL published WITH that entry, never built out of the entry's name or out
+    /// of the slug of another row: the addresses follow no one template (one application
+    /// entry is documented at `launch-wizard-sap.html`, another at
+    /// `launch-wizard-active-directory-landing.html`, a solution at its own guide's
+    /// `solution-overview.html`), so a document derived from an entry's name addresses a
+    /// page the publisher does not serve.
     documentation_url: &'static str,
     /// `WorkloadDataSummary$workloadOwnerDisplayName`: the team that publishes this entry.
     owner_display_name: &'static str,
@@ -2760,12 +2764,14 @@ static CATALOGUE: &[SeededWorkload] = &[
         display_name: "SAP",
         description: "AWS Launch Wizard for SAP guides you through sizing, configuration, \
                       and deployment of SAP applications on EC2.",
-        // The page of the Launch Wizard user guide that documents this entry: the guide
-        // publishes a landing page per workload it deploys, named for the application
-        // (the Active Directory entry's `launch-wizard-active-directory-landing` is the
-        // recorded one), which is the convention this slug follows.
+        // The page of the Launch Wizard user guide this entry is published with
+        // (recorded, like the version line and the pattern names below). The guide's
+        // page names follow no one convention across its applications — this entry's is
+        // `launch-wizard-sap`, the Active Directory entry's
+        // `launch-wizard-active-directory-landing` — so a row's document is the address
+        // published WITH that entry and never a slug built from another row's.
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-sap-landing.html",
+                            launch-wizard-sap.html",
         owner_display_name: LAUNCH_WIZARD_OWNER,
         // The first entry is the version Launch Wizard's own catalogue publishes for its
         // SAP deployment patterns (recorded, like the pattern names and text below); the
@@ -2867,7 +2873,13 @@ static CATALOGUE: &[SeededWorkload] = &[
         description: "AWS Launch Wizard for SQL Server guides you through sizing, \
                       configuration, and deployment of Microsoft SQL Server workloads on \
                       EC2.",
-        // See the SAP row: the user guide's landing page for this application.
+        // UNVERIFIED: a page name of the Launch Wizard user guide for this application,
+        // which no recording of this entry has confirmed — unlike the SAP and Active
+        // Directory rows, whose addresses are the recorded ones. The page names of the
+        // guide share no template (see the SAP row), so this row's address cannot be
+        // settled from theirs: it stands until the recorded listing of this entry's
+        // published metadata, which the open catalogue-content report covers along with
+        // this entry's description and owner, says what the publisher serves.
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
                             launch-wizard-sql-server-landing.html",
         owner_display_name: LAUNCH_WIZARD_OWNER,
