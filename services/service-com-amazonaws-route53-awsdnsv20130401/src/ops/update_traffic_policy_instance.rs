@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTrafficPolicyInstance
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTrafficPolicyInstance`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTrafficPolicyInstance::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -103,6 +94,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::Instant;
+
+use crate::state::{
+    conflicting_types, no_such_traffic_policy, no_such_traffic_policy_instance,
+    no_such_traffic_policy_version, RecordKey, TRAFFIC_POLICY_INSTANCE_PROPAGATION,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -175,18 +173,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTrafficPolicyInstance` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTrafficPolicyInstanceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTrafficPolicyInstance"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable under the router, which always mounts this service on
+            // the shared `InMemoryEngine`; `InvalidInput` is the only error this
+            // operation models that can carry the reason at all.
+            UpdateTrafficPolicyInstanceErrorModeled::InvalidInput(InvalidInput {
+                message: Some("the Route 53 emulator's state store is unavailable".to_string()),
+            })
+        })?;
+
+        // `PriorRequestNotComplete` reports that the service "can't process a
+        // request before the next request arrives" for the same hosted zone — a
+        // concurrency condition of the real service's change pipeline. The store
+        // below is taken for the whole of this update, so no update it accepts
+        // overlaps another one and that condition never arises.
+        let mut store = state.lock();
+
+        // An instance is addressed by the bare id the create minted, which is the
+        // id the store is keyed by; an id the account holds no instance for is the
+        // modelled 404. Taken as a copy, so the record sets the instance owns can
+        // be rewritten in the zone under the same lock.
+        let instance = store
+            .traffic_policy_instances
+            .get(&input.id)
+            .cloned()
+            .ok_or_else(|| {
+                UpdateTrafficPolicyInstanceErrorModeled::NoSuchTrafficPolicyInstance(
+                    no_such_traffic_policy_instance(),
+                )
+            })?;
+
+        // The record sets are regenerated from ONE VERSION of a policy, and that
+        // version's document is what fixes the `RRType` they carry, so the type is
+        // read off the stored policy version rather than taken from the request,
+        // which carries no type at all. Each half of `(Id, Version)` names nothing
+        // in its own way, exactly as the instance create is held to: an `Id` the
+        // account holds no policy under is the refusal's identity alone, while a
+        // policy that IS held, at a version it does not hold (a version a delete
+        // has flagged among them), states that the policy does not exist.
+        let policy = store
+            .traffic_policies
+            .get(&input.traffic_policy_id)
+            .ok_or_else(|| {
+                UpdateTrafficPolicyInstanceErrorModeled::NoSuchTrafficPolicy(
+                    no_such_traffic_policy(),
+                )
+            })?;
+        let traffic_policy_type = policy
+            .live_version(input.traffic_policy_version)
+            .map(|version| version.record_type.clone())
+            .ok_or_else(|| {
+                UpdateTrafficPolicyInstanceErrorModeled::NoSuchTrafficPolicy(
+                    no_such_traffic_policy_version(),
+                )
+            })?;
+
+        // An instance's record sets are identified by the name AND the type they
+        // answer for, so a policy version of another type does not describe the
+        // record sets this instance owns: that is the request `ConflictingTypes`
+        // refuses, and refusing it leaves the instance exactly as it was.
+        if traffic_policy_type != instance.traffic_policy_type {
+            return Err(
+                UpdateTrafficPolicyInstanceErrorModeled::ConflictingTypes(conflicting_types())
+                    .into(),
+            );
+        }
+
+        // "Route 53 creates a new group of resource record sets based on the
+        // specified traffic policy … Route 53 deletes the old group of resource
+        // record sets that are associated with the root resource record set name."
+        // The old group is found by the OWNERSHIP the create recorded
+        // (`ResourceRecordSet$TrafficPolicyInstanceId`), the same way the delete
+        // finds it, so no record set another writer owns at the same name is
+        // touched; the new group is the single record set at the instance's name
+        // and type, cached for the TTL THIS request carries —
+        // `UpdateTrafficPolicyInstance$TTL` is "the TTL that you want Amazon Route
+        // 53 to assign to all of the updated resource record sets" — and carrying
+        // the id of the instance it still belongs to. The record DATA stays absent
+        // rather than being invented: the endpoints the policy document routes to
+        // are chosen by its rule graph, which this emulator does not evaluate. The
+        // zone always resolves while the instance exists: a zone holding a record
+        // set the instance generated is not one `DeleteHostedZone` will delete, so
+        // the zone outlives every instance created in it.
+        if let Some(zone) = store.zones.get_mut(&instance.hosted_zone_id) {
+            zone.records.retain(|_, record| {
+                record.traffic_policy_instance_id.as_deref() != Some(instance.id.as_str())
+            });
+            zone.records.insert(
+                RecordKey::of(&instance.name, &traffic_policy_type, None),
+                ResourceRecordSet {
+                    name: instance.name.clone(),
+                    r#type: traffic_policy_type.clone(),
+                    ttl: Some(input.ttl),
+                    traffic_policy_instance_id: Some(instance.id.clone()),
+                    ..ResourceRecordSet::default()
+                },
+            );
+        }
+
+        // The instance itself now answers for the policy version this request
+        // named, at this request's TTL. Its id, hosted zone and name are its
+        // IDENTITY, and no member of this request can move them. The record was
+        // read under this same lock, so it is still there; a lookup that somehow
+        // found nothing is refused like any other id that names no instance
+        // rather than taken as a reason to panic under the shared store.
+        let stored = store
+            .traffic_policy_instances
+            .get_mut(&input.id)
+            .ok_or_else(|| {
+                UpdateTrafficPolicyInstanceErrorModeled::NoSuchTrafficPolicyInstance(
+                    no_such_traffic_policy_instance(),
+                )
+            })?;
+        stored.ttl = input.ttl;
+        stored.traffic_policy_id = input.traffic_policy_id;
+        stored.traffic_policy_version = input.traffic_policy_version;
+        // The transition this update owes: "there's a brief delay while Route 53
+        // creates the resource record sets that are specified in the traffic policy
+        // definition. Use GetTrafficPolicyInstance with the id of updated traffic
+        // policy instance [to] confirm that the UpdateTrafficPolicyInstance request
+        // completed successfully" — so a caller reading the instance straight back
+        // still sees it `Creating`.
+        stored.applied_at = Instant::now() + TRAFFIC_POLICY_INSTANCE_PROPAGATION;
+
+        // Read the response back out of the store, so what the caller is told is
+        // what a later GetTrafficPolicyInstance will tell it.
+        let traffic_policy_instance = stored.to_traffic_policy_instance();
+        Ok(UpdateTrafficPolicyInstanceOutput {
+            traffic_policy_instance,
+        })
     }
 }

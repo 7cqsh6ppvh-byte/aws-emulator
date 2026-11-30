@@ -114,6 +114,7 @@ use crate::ops::types::change_cidr_collection_types::{
 use crate::ops::types::create_cidr_collection_types::CidrCollection;
 use crate::ops::types::list_cidr_blocks_types::CidrBlockSummary;
 use crate::ops::types::create_reusable_delegation_set_types::HostedZoneNotFound;
+use crate::ops::types::update_traffic_policy_instance_types::ConflictingTypes;
 use crate::ops::types::delete_vpc_association_authorization_types::VPCAssociationAuthorizationNotFound;
 use crate::ops::types::shared_types::{
     ChangeGuardrail, ChangeInfo, CloudWatchAlarmConfiguration, ConflictingDomainExists,
@@ -3852,6 +3853,30 @@ pub fn no_such_traffic_policy_version() -> NoSuchTrafficPolicy {
 /// asked about from its own request.
 pub fn no_such_traffic_policy_instance() -> NoSuchTrafficPolicyInstance {
     NoSuchTrafficPolicyInstance { message: None }
+}
+
+/// The fixed sentence Route 53 refuses an instance update whose policy version
+/// carries a DNS type other than the one the instance already answers for with.
+///
+/// The model states the class in exactly these terms: `ConflictingTypes` is "you
+/// tried to update a traffic policy instance by using a traffic policy version
+/// that has a different DNS type than the current type for the instance".
+/// Wholly fixed text with no variable part: it names neither the instance, nor
+/// either type, so nothing of the request reaches it.
+pub const CONFLICTING_TYPES_MESSAGE: &str =
+    "You tried to update a traffic policy instance by using a traffic policy version that has \
+     a different DNS type than the current type for the instance.";
+
+/// The modelled `ConflictingTypes` (HTTP 400) for an update whose traffic policy
+/// version names a different `RRType` than the instance's record sets carry.
+///
+/// The ONE place this service words that refusal: an instance's record sets are
+/// identified by the name AND the type they answer for, so a version of another
+/// type describes record sets the instance does not own.
+pub fn conflicting_types() -> ConflictingTypes {
+    ConflictingTypes {
+        message: Some(CONFLICTING_TYPES_MESSAGE.to_string()),
+    }
 }
 
 /// The one sentence this service refuses a DNS name that the hosted zone the

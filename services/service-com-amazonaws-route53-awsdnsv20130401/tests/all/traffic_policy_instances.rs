@@ -151,19 +151,25 @@ pub(crate) async fn instance_count(router: &MultiServiceRouter) -> String {
 /// One `TrafficPolicyInstance` as the wire reports it, apart from its `State`:
 /// the state follows the clock, so it is asserted on its own rather than being
 /// compared for equality with a recorded value.
+///
+/// `pub(crate)` so the suite driving `UpdateTrafficPolicyInstance` compares the
+/// instance an update answers against the SAME projection this one compares a
+/// create against, rather than growing a second copy of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct InstanceView {
-    id: String,
-    hosted_zone_id: String,
-    name: String,
-    ttl: String,
-    traffic_policy_id: String,
-    traffic_policy_version: String,
-    traffic_policy_type: String,
+pub(crate) struct InstanceView {
+    pub(crate) id: String,
+    pub(crate) hosted_zone_id: String,
+    pub(crate) name: String,
+    pub(crate) ttl: String,
+    pub(crate) traffic_policy_id: String,
+    pub(crate) traffic_policy_version: String,
+    pub(crate) traffic_policy_type: String,
 }
 
 /// The instance a reply carrying a `TrafficPolicyInstance` reports.
-fn instance_of(reply: &Reply, case: &str) -> InstanceView {
+///
+/// `pub(crate)` for the same reason [`InstanceView`] is.
+pub(crate) fn instance_of(reply: &Reply, case: &str) -> InstanceView {
     let pick = |path: &str| {
         reply.first(path).unwrap_or_else(|| {
             panic!(
@@ -184,7 +190,10 @@ fn instance_of(reply: &Reply, case: &str) -> InstanceView {
 }
 
 /// The `State` a reply reports for the instance it carries.
-fn state_of(reply: &Reply, case: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`InstanceView`] is: the state an update owes
+/// is read off the wire through this one accessor.
+pub(crate) fn state_of(reply: &Reply, case: &str) -> String {
     reply
         .first("TrafficPolicyInstance/State")
         .unwrap_or_else(|| {
@@ -202,7 +211,9 @@ fn state_of(reply: &Reply, case: &str) -> String {
 /// missing `Message` and an empty one are the same answer: no explanation. That
 /// is what `TrafficPolicyInstance$Message` requires of an instance that did not
 /// fail.
-fn message_of(reply: &Reply) -> String {
+///
+/// `pub(crate)` for the same reason [`InstanceView`] is.
+pub(crate) fn message_of(reply: &Reply) -> String {
     reply
         .first("TrafficPolicyInstance/Message")
         .unwrap_or_default()
