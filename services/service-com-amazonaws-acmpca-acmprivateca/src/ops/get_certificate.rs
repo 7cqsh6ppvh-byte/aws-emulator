@@ -82,15 +82,19 @@
 //!
 //! ## Which refusal a certificate this CA cannot serve earns
 //!
-//! A certificate the CA HOLDS is served whatever status the authority rests in: serving one
-//! needs no signing key, which is how a root CA's own self-signed certificate is read back
-//! while that CA is still waiting to be given one. So the CERTIFICATE the request names is
-//! resolved BEFORE the authority's lifecycle status is judged, and an ARN the CA holds no
-//! record of is the absence of that certificate (`ResourceNotFoundException`), which is
-//! terminal, whatever status the CA rests in. The one status that displaces it is the one
-//! that serves no certificate at all: a CA a deletion withdrew from service is answered
-//! about the AUTHORITY (`InvalidStateException`), a state a caller waits out by restoring
-//! it. This is the same precedence `RevokeCertificate` reads a serial with.
+//! A certificate the CA HOLDS is served in every status the authority still serves what it
+//! holds in: serving one needs no signing key, which is how a root CA's own self-signed
+//! certificate is read back while that CA is still waiting to be given one. In those
+//! statuses the CERTIFICATE the request names is resolved BEFORE the authority's lifecycle
+//! status is judged, and an ARN the CA holds no record of is the absence of that certificate
+//! (`ResourceNotFoundException`), which is terminal.
+//!
+//! What displaces that answer is a status in which the authority reaches NONE of the
+//! certificates it could hold (`crate::state::STATUSES_SERVING_NO_CERTIFICATE`): a CA whose
+//! creation has not completed, and one a deletion withdrew from service. There the question
+//! can only be about the AUTHORITY, so it is answered about it (`InvalidStateException`) — a
+//! state a caller waits out, by waiting the creation out or by restoring the CA. This is the
+//! same precedence `RevokeCertificate` reads a serial with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -202,11 +206,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE.to_string()));
         };
 
-        // A CA that was deleted is withdrawn from service: until it is restored nothing it
-        // holds is reached through it, which is why every operation of this service that
-        // reaches into a deleted CA refuses for its state before it touches what the
-        // request named.
-        if record.is_deleted() {
+        // An authority that reaches none of the certificates it could hold answers for its
+        // own status, before anything the request named is looked for: a CA whose creation
+        // has not completed holds nothing yet and has signed nothing, and a CA a deletion
+        // withdrew from service reaches nothing it holds until it is restored. Both are
+        // statuses a caller waits out, which is what the refusal says.
+        if record.serves_no_certificate() {
             return Err(invalid_state(
                 crate::state::not_in_state_to_have_issued_message(&ca_arn),
             ));
@@ -214,8 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A CA that still serves its certificates answers ABOUT the certificate the
         // request names, so that certificate is resolved on the CA: a certificate the CA
-        // HOLDS is served whatever status the authority rests in, because serving one needs
-        // no signing key — which is how a root CA's own self-signed certificate is read back
+        // HOLDS is served in every one of those statuses, because serving one needs no
+        // signing key — which is how a root CA's own self-signed certificate is read back
         // while that CA is still waiting to be given one.
         //
         // A certificate ARN carries the ARN of the CA that issued it as its prefix, so one
@@ -228,10 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(certificate) = held else {
             // The certificate the request named is one this CA holds no record of, which is
             // the absence of that CERTIFICATE and is terminal: reading one back needs no
-            // signing key, so no lifecycle status of the authority turns the question into
-            // one about the authority. The one status that does is the deletion refused
-            // above, which withdraws the CA from service altogether — the same precedence
-            // `RevokeCertificate` resolves a serial with.
+            // signing key, so none of the statuses this CA serves its certificates in turns
+            // the question into one about the authority. The statuses that do are the ones
+            // refused above, where the CA reaches no certificate at all — the same
+            // precedence `RevokeCertificate` resolves a serial with.
             return Err(not_found(
                 crate::state::CERTIFICATE_NOT_FOUND_MESSAGE.to_string(),
             ));

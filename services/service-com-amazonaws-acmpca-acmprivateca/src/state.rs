@@ -255,18 +255,35 @@ pub const ISSUANCE_INVALID_STATE_MESSAGE: &str =
 /// `FAILED`), or is waiting to be restored (`DELETED`).
 pub const REVOCABLE_STATUSES: &[&str] = &[STATUS_ACTIVE, STATUS_DISABLED];
 
+/// The `CertificateAuthorityStatus` members in which a private CA reaches NONE of the
+/// certificates it could hold, so a request that names one of them is answered about the
+/// AUTHORITY before the certificate it named is resolved at all.
+///
+/// A CA whose creation has not completed is not in service yet: its certification request is
+/// not available (`CREATING` — "Private CA is being created"), so no key of it has signed
+/// anything and no certificate has been imported into it, and the status is one a caller waits
+/// out. A CA a deletion withdrew from service reaches nothing it holds either, until a restore
+/// puts it back — "the CA won't be permanently deleted until the restoration period has
+/// passed" (`DeleteCertificateAuthority` docs).
+///
+/// Every OTHER status serves the certificates the CA holds, the one still waiting for its own
+/// certificate included: such a CA holds the root certificate it signed for itself, and
+/// serving a stored certificate needs no signing key at all.
+pub const STATUSES_SERVING_NO_CERTIFICATE: &[&str] = &[STATUS_CREATING, STATUS_DELETED];
+
 /// What Amazon Web Services Private CA answers when the private CA a request names is not
 /// in a status it could have issued the certificates the request is about from (for a
 /// revocation, [`REVOCABLE_STATUSES`]): one sentence about the CA, fixed text around the
 /// `CertificateAuthorityArn` the request carried, which is the only value in it.
 ///
 /// It is about the AUTHORITY, so it answers a request that names one of a CA's certificates
-/// only where the authority's status is what stands in the way of the action asked for: a
-/// revocation signs and publishes with the CA's key ([`REVOCABLE_STATUSES`]), and a CA a
-/// deletion withdrew from service reaches none of what it holds until it is restored. A read
-/// needs no key, so the certificate the request names is resolved first whatever status the
-/// CA rests in: one the CA HOLDS is served, and an ARN it holds no record of is the absence
-/// of that certificate ([`CERTIFICATE_NOT_FOUND_MESSAGE`]), which is terminal.
+/// where the authority's status is what stands in the way of the action asked for: a
+/// revocation signs and publishes with the CA's key ([`REVOCABLE_STATUSES`]), and a CA that
+/// reaches none of its certificates at all ([`STATUSES_SERVING_NO_CERTIFICATE`]) is answered
+/// for its own status before the certificate the request names is looked for. In every status
+/// in which the CA does serve what it holds, that certificate is resolved first — serving one
+/// needs no key — so one the CA HOLDS is served and an ARN it holds no record of is the
+/// absence of that certificate ([`CERTIFICATE_NOT_FOUND_MESSAGE`]), which is terminal.
 ///
 /// Named after the SENTENCE rather than after one operation, because it is the answer
 /// every operation of this service that reaches for a certificate of a CA in such a status
@@ -1293,6 +1310,13 @@ impl CertificateAuthorityRecord {
     /// refused with the modelled `InvalidStateException`.
     pub fn is_deleted(&self) -> bool {
         self.status == STATUS_DELETED
+    }
+
+    /// Whether this CA reaches none of the certificates it could hold
+    /// ([`STATUSES_SERVING_NO_CERTIFICATE`]), so a request that names one of them is
+    /// refused for the authority's status before that certificate is resolved.
+    pub fn serves_no_certificate(&self) -> bool {
+        STATUSES_SERVING_NO_CERTIFICATE.contains(&self.status.as_str())
     }
 
     /// Whether this CA's status allows `UpdateCertificateAuthority`

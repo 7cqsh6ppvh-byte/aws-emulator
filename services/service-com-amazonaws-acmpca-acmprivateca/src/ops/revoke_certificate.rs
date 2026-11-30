@@ -232,11 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // A revocation is signed with the CA's own private key and published in the
             // CA's revocation information, so only a CA that holds its certificate and can
-            // still sign with it revokes one. For a CA that is still IN service that is a
-            // precondition judged once the certificate the request NAMES has been resolved
-            // on it, so it is read here and answered below: a serial such a CA carries no
-            // certificate for names no certificate whatever status it rests in, and the
-            // absence reported is the one of the resource the request asked about.
+            // still sign with it revokes one. For a CA that still serves the certificates it
+            // holds that is a precondition judged once the certificate the request NAMES has
+            // been resolved on it, so it is read here and answered below: a serial such a CA
+            // carries no certificate for names no certificate in any of those statuses, and
+            // the absence reported is the one of the resource the request asked about.
             let revocable = crate::state::REVOCABLE_STATUSES.contains(&record.status.as_str());
 
             // "You cannot revoke a root CA self-signed certificate." (this operation's
@@ -254,13 +254,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
-            // A CA that was deleted is withdrawn from service: it is waiting to be restored
-            // or permanently deleted, and until it is restored nothing it holds is reached
-            // through it — which is why every other operation of this service that reaches
-            // into a deleted CA refuses for its state before it touches what the request
-            // named. So the authority is judged FIRST here, and the serial is never
-            // resolved against a CA that serves none of its certificates.
-            if record.is_deleted() {
+            // An authority that reaches none of the certificates it could hold is judged
+            // FIRST, and the serial is never resolved against it: a CA whose creation has
+            // not completed holds nothing yet and has signed nothing, and one a deletion
+            // withdrew from service is waiting to be restored or permanently deleted, so
+            // until it is restored nothing it holds is reached through it. Both are statuses
+            // a caller waits out, and this is the precedence `GetCertificate` resolves a
+            // certificate ARN with.
+            if record.serves_no_certificate() {
                 return Err(invalid_state(
                     crate::state::not_in_state_to_have_issued_message(&ca_arn),
                 ));

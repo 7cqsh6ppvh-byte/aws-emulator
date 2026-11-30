@@ -3,16 +3,17 @@
 //! Which refusal `GetCertificate` answers for a certificate it cannot serve.
 //!
 //! The rule under test: a read resolves the CERTIFICATE the request names on the private CA
-//! it names BEFORE the authority's lifecycle status is judged. A certificate the CA HOLDS is
-//! served whatever status that CA rests in — serving one needs no signing key, which is how a
-//! root CA's own self-signed certificate is read back while the CA still waits to be given
-//! one — and an ARN the CA holds no record of is the absence of that CERTIFICATE (HTTP 400
-//! `ResourceNotFoundException` with the service's one fixed sentence, which names no ARN),
-//! which is terminal in every status the authority serves reads in. The one status that
-//! displaces that answer is the one that serves no certificate at all: a CA a deletion
-//! withdrew from service is answered about the AUTHORITY (HTTP 400 `InvalidStateException`
-//! with the service's one sentence about the authority, built out of the
-//! `CertificateAuthorityArn` the request carried), which a caller clears by restoring it.
+//! it names BEFORE the authority's lifecycle status is judged, in every status that CA still
+//! serves the certificates it holds in. A certificate the CA HOLDS is served there — serving
+//! one needs no signing key, which is how a root CA's own self-signed certificate is read
+//! back while the CA still waits to be given one — and an ARN the CA holds no record of is
+//! the absence of that CERTIFICATE (HTTP 400 `ResourceNotFoundException` with the service's
+//! one fixed sentence, which names no ARN), which is terminal. What displaces that answer is
+//! a status in which the authority reaches NONE of the certificates it could hold: a CA whose
+//! creation has not completed, and a CA a deletion withdrew from service. Both are answered
+//! about the AUTHORITY (HTTP 400 `InvalidStateException` with the service's one sentence
+//! about the authority, built out of the `CertificateAuthorityArn` the request carried),
+//! which a caller clears by waiting the creation out or by restoring the CA.
 //! `RevokeCertificate` reads the serial a request names with that same precedence, so the two
 //! operations cannot disagree about what is absent and what is a state — which the last test
 //! here asserts side by side, over each status the CA's key could not have signed in.
@@ -25,6 +26,8 @@
 //! after its key has signed anything, and the way a certificate ARN fails to resolve on it
 //! (a serial it never allocated, a shorter one, another spelling of one, a serial another
 //! authority allocated, and another authority's certificate ARN).
+
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use service_com_amazonaws_acmpca_acmprivateca::ops::types::CERTIFICATE_AUTHORITY_STATUS_VALUES;
@@ -62,15 +65,17 @@ fn not_ready_sentence(ca_arn: &str) -> String {
 /// still SERVES the certificates it holds — which is also what decides the refusal an ARN it
 /// holds no record of earns.
 ///
-/// A deletion withdraws a private CA from service until it is restored — "the CA won't be
-/// permanently deleted until the restoration period has passed"
-/// (`DeleteCertificateAuthority` docs) — so nothing it holds is reached through it, and every
-/// read on it is answered for the AUTHORITY's state. A CA in any other status serves what it
-/// holds and answers about the certificate the request named, whether or not that status is
-/// one the CA's key could already have signed in: reading a stored certificate back uses no
-/// key at all.
+/// Two statuses reach none of the certificates a CA could hold. A CA whose creation has not
+/// completed has published no certification request and taken no certificate, so nothing has
+/// been signed under it. A deletion withdraws a private CA from service until it is restored
+/// — "the CA won't be permanently deleted until the restoration period has passed"
+/// (`DeleteCertificateAuthority` docs) — so nothing it holds is reached through it either. In
+/// both, every read is answered for the AUTHORITY's state. A CA in any other status serves
+/// what it holds and answers about the certificate the request named, whether or not that
+/// status is one the CA's key could already have signed in: reading a stored certificate back
+/// uses no key at all.
 const READS_BY_STATUS: &[(&str, bool)] = &[
-    (STATUS_CREATING, true),
+    (STATUS_CREATING, false),
     (STATUS_PENDING_CERTIFICATE, true),
     (STATUS_ACTIVE, true),
     (STATUS_DISABLED, true),
@@ -240,9 +245,9 @@ fn the_status_table_spans_the_status_enum() {
 
 /// Every status a private CA can rest in, crossed with every way a certificate ARN fails to
 /// resolve on it: the answer names the CERTIFICATE in every status the authority serves reads
-/// in, and names the AUTHORITY's state only in the status that serves none of its
-/// certificates at all, where it is answered for the certificate the CA does hold as much as
-/// for one it does not.
+/// in, and names the AUTHORITY's state in the statuses that serve none of its certificates at
+/// all, where it is answered for the certificate the CA does hold as much as for one it does
+/// not.
 #[tokio::test]
 async fn which_refusal_a_read_answers_follows_the_status_the_authority_rests_in() {
     let emulator = Emulator::new();
@@ -277,8 +282,8 @@ async fn which_refusal_a_read_answers_follows_the_status_the_authority_rests_in(
         rows.push(("another authority's certificate ARN", foreign.clone()));
 
         // The read resolves the certificate first, so an unresolvable ARN is the absence of
-        // that certificate in every status the CA serves reads in; the status withdrawn from
-        // service answers for the authority instead.
+        // that certificate in every status the CA serves reads in; a status that reaches
+        // none of its certificates answers for the authority instead.
         for (named, certificate_arn) in &rows {
             let case = format!("{row} naming {named}");
             if *serves {
@@ -291,7 +296,7 @@ async fn which_refusal_a_read_answers_follows_the_status_the_authority_rests_in(
         }
 
         // The certificate the CA did issue is served in every status it still serves its
-        // certificates in, and is refused for the AUTHORITY in the one status that serves
+        // certificates in, and is refused for the AUTHORITY in the statuses that serve
         // none.
         let case = format!("{row}: the certificate the CA holds");
         if *serves {
@@ -309,12 +314,14 @@ async fn which_refusal_a_read_answers_follows_the_status_the_authority_rests_in(
     }
 }
 
-/// A CA whose key has signed nothing — still being created, or settled and waiting for its
-/// certificate — holds no certificate for any ARN a request can name, and that is what a
-/// caller is told: the certificate it asked for is absent, which is terminal, rather than a
-/// state of the authority that would have it wait for a certificate that was never issued.
+/// A CA whose key has signed nothing holds no certificate for any ARN a request can name, and
+/// which refusal that earns is the stage the authority rests in. While its creation has not
+/// completed it reaches none of the certificates it could hold, so the answer is about the
+/// AUTHORITY — a state a caller waits out. Once creation has settled, the CA serves what it
+/// holds, so the answer is the terminal absence of the certificate the request asked for
+/// rather than a state that would have the caller wait for a certificate nobody ever issued.
 #[tokio::test]
-async fn a_ca_that_has_issued_nothing_reports_the_certificate_as_absent() {
+async fn a_ca_that_has_issued_nothing_answers_for_the_stage_it_rests_in() {
     let emulator = Emulator::new();
     // Two authorities: one read while creation has not settled yet, one read after it has.
     let creating = created_ca(&emulator, "creating-root").await;
@@ -337,21 +344,32 @@ async fn a_ca_that_has_issued_nothing_reports_the_certificate_as_absent() {
         .await;
     let leaf = string(&issued, "CertificateArn", case);
 
-    // (the stage, the CA it is read on, whether the clock-owed CREATING ->
-    // PENDING_CERTIFICATE transition has come due by then)
+    // (the stage, the CA it is read on, whether that CA still serves the certificates it
+    // could hold — which the CREATING -> PENDING_CERTIFICATE transition the clock owes is
+    // what settles). Each stage's status is written into the store, so that transition cannot
+    // settle a row out from under the test.
     let stages: &[(&str, &str, bool)] = &[
         ("a CA still being created", creating.as_str(), false),
         ("a CA waiting for its certificate", pending.as_str(), true),
     ];
-    for (stage, ca_arn, settled) in stages {
-        if *settled {
-            wait_for_the_clock();
-        }
+    for (stage, ca_arn, serves) in stages {
+        let status = if *serves {
+            STATUS_PENDING_CERTIFICATE
+        } else {
+            STATUS_CREATING
+        };
+        force_status(&emulator, ca_arn, status, stage);
         let mut rows = unresolvable_certificate_arns(ca_arn);
         rows.push(("a certificate another authority issued", leaf.clone()));
         for (row, certificate_arn) in rows {
             let case = format!("{stage}: {row}");
-            reports_the_certificate_as_absent(&emulator, &case, ca_arn, &certificate_arn).await;
+            if *serves {
+                reports_the_certificate_as_absent(&emulator, &case, ca_arn, &certificate_arn)
+                    .await;
+            } else {
+                reports_the_authority_as_not_in_state(&emulator, &case, ca_arn, &certificate_arn)
+                    .await;
+            }
         }
     }
 }
@@ -621,15 +639,16 @@ async fn revocation_reports_the_authority_as_not_in_state(
 /// The two operations that name one of a CA's certificates resolve that identity before they
 /// judge the authority, so they agree on what is ABSENT: in every status the CA still serves
 /// its certificates in, an identity it holds no record of — a certificate ARN for the read, a
-/// serial for the revocation — is the terminal absent certificate, and only the status a
-/// deletion withdrew from service answers for the authority instead. Where the two differ is
+/// serial for the revocation — is the terminal absent certificate, and the statuses that reach
+/// none of the CA's certificates answer for the authority instead. Where the two differ is
 /// the certificate the CA DOES hold: serving it needs no key, so the read answers it, while
 /// the revocation that has to sign and publish is refused for the authority in each of these
 /// statuses.
 ///
 /// The rows differ along the status the authority rests in (every status its key could not
-/// have signed in, plus the one withdrawn from service), the identity asked about (one the CA
-/// holds and three spellings it does not), and the operation asking.
+/// have signed in, the one whose creation has not completed and the one withdrawn from service
+/// included), the identity asked about (one the CA holds and three spellings it does not), and
+/// the operation asking.
 #[tokio::test]
 async fn the_read_and_the_revocation_agree_on_which_identity_is_absent() {
     let emulator = Emulator::new();
@@ -644,7 +663,7 @@ async fn the_read_and_the_revocation_agree_on_which_identity_is_absent() {
     // (the status, whether the CA still serves its certificates in it): every status the CA's
     // key could not have signed a revocation in, plus the one a deletion withdrew.
     let rows: &[(&str, bool)] = &[
-        (STATUS_CREATING, true),
+        (STATUS_CREATING, false),
         (STATUS_PENDING_CERTIFICATE, true),
         (STATUS_EXPIRED, true),
         (STATUS_FAILED, true),
@@ -715,5 +734,215 @@ async fn the_read_and_the_revocation_agree_on_which_identity_is_absent() {
             &held_serial,
         )
         .await;
+    }
+}
+
+/// How long a poll for a due instant keeps looking. Generous on purpose: it bounds nothing
+/// any case asserts, it only stops a wedged emulator from hanging the suite.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits before it looks again.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// The status `DescribeCertificateAuthority` reports for a CA.
+async fn described_status(emulator: &Emulator, ca_arn: &str, case: &str) -> String {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeCertificateAuthority",
+            &json!({"CertificateAuthorityArn": ca_arn}),
+        )
+        .await;
+    string(&described["CertificateAuthority"], "Status", case)
+}
+
+/// Read `certificate_arn` back until the issuance the clock owes has come due, which is what a
+/// caller of this API does: `GetCertificate` answers `RequestInProgressException` until the
+/// certificate the CA minted is retrievable.
+async fn served_certificate(
+    emulator: &Emulator,
+    case: &str,
+    ca_arn: &str,
+    certificate_arn: &str,
+) -> String {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, body) = emulator
+            .call("GetCertificate", &read(ca_arn, certificate_arn))
+            .await;
+        if status == 200 {
+            return string(&body, "Certificate", case);
+        }
+        let reported = body
+            .get("__type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            reported.contains("RequestInProgressException"),
+            "case {case:?}: expected the certificate to be served or still being issued, got \
+             {status} {body:?}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the certificate the CA issued was never served"
+        );
+        // Looking again for the condition, rather than waiting a fixed time for it.
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// While a private CA's creation has not completed, the authority reaches none of the
+/// certificates it could hold, so both operations that name one of them are answered about the
+/// AUTHORITY: the sentence built out of the `CertificateAuthorityArn` the request carried,
+/// which reads differently for two authorities and the same however the identity was spelled.
+///
+/// The rows differ along the operation asking (the read by certificate ARN, the revocation by
+/// serial), the authority named, and the way the identity names no certificate of it (serials
+/// of different lengths and spellings it never allocated, and another authority's certificate
+/// ARN). None of those refusals changes anything, which the status read back after them says.
+#[tokio::test]
+async fn a_creation_that_has_not_completed_is_answered_about_the_authority() {
+    let emulator = Emulator::new();
+    let first = created_ca(&emulator, "unsettled-first-root").await;
+    let second = created_ca(&emulator, "unsettled-second-root").await;
+    // The status each CA rests in is written into the store, so the CREATING ->
+    // PENDING_CERTIFICATE transition the clock owes cannot settle a row out from under the
+    // test.
+    force_status(&emulator, &first, STATUS_CREATING, "the first authority");
+    force_status(&emulator, &second, STATUS_CREATING, "the second authority");
+    assert_ne!(
+        not_in_state_to_have_issued_message(&first),
+        not_in_state_to_have_issued_message(&second),
+        "the sentence carries the CA ARN of the request it answers"
+    );
+
+    for (authority, ca_arn, neighbour) in [
+        ("the first authority", &first, &second),
+        ("the second authority", &second, &first),
+    ] {
+        let mut rows = unresolvable_certificate_arns(ca_arn);
+        rows.push((
+            "a certificate ARN under another authority",
+            format!("{neighbour}/certificate/0a1b2c3d4e5f60718293a4b5c6d7e8f9"),
+        ));
+        for (named, certificate_arn) in &rows {
+            let case = format!("{authority} still being created, asked about {named}");
+            reports_the_authority_as_not_in_state(&emulator, &case, ca_arn, certificate_arn).await;
+            revocation_reports_the_authority_as_not_in_state(
+                &emulator,
+                &case,
+                ca_arn,
+                &serial_in(certificate_arn, &case),
+            )
+            .await;
+        }
+
+        // None of those refusals moved the authority anywhere.
+        let status = described_status(&emulator, ca_arn, authority).await;
+        assert_eq!(
+            status, STATUS_CREATING,
+            "case {authority:?}: a refusal must leave the CA's status alone, got {status:?}"
+        );
+    }
+}
+
+/// Creation completing is what turns the authority's refusal into the certificate's: the same
+/// requests that were answered about the AUTHORITY while the CA was still being created are
+/// answered about the CERTIFICATE once the CA serves what it holds, and that is the terminal
+/// absent-certificate answer in the status that waits for the CA's own certificate as much as
+/// in the one that holds it.
+///
+/// In between is the documented root-CA bring-up, every step of it on a CA that is still
+/// waiting for its certificate: the CA signs the certification request it published, the
+/// certificate it minted is read back through `GetCertificate`, and importing that certificate
+/// is what makes the CA `ACTIVE`.
+#[tokio::test]
+async fn creation_completing_turns_the_authority_refusal_into_the_absent_certificate() {
+    let emulator = Emulator::new();
+    let case = "a settling authority";
+    let arn = created_ca(&emulator, "settling-root").await;
+    force_status(&emulator, &arn, STATUS_CREATING, case);
+
+    let rows = unresolvable_certificate_arns(&arn);
+    for (named, certificate_arn) in &rows {
+        let row = format!("{case} still being created, asked about {named}");
+        reports_the_authority_as_not_in_state(&emulator, &row, &arn, certificate_arn).await;
+    }
+
+    // The transition the clock owes, as the store records it: the CA now waits for its own
+    // certificate, and serves what it holds.
+    force_status(&emulator, &arn, STATUS_PENDING_CERTIFICATE, case);
+    for (named, certificate_arn) in &rows {
+        let row = format!("{case} waiting for its own certificate, asked about {named}");
+        reports_the_certificate_as_absent(&emulator, &row, &arn, certificate_arn).await;
+        revocation_reports_the_certificate_as_absent(
+            &emulator,
+            &row,
+            &arn,
+            &serial_in(certificate_arn, &row),
+        )
+        .await;
+    }
+
+    // The documented bring-up, on a CA that still waits for its own certificate.
+    let own = own_ca_certificate(&emulator, case, &arn).await;
+    let published = emulator
+        .ok(
+            case,
+            "GetCertificateAuthorityCsr",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    let issued = emulator
+        .ok(
+            case,
+            "IssueCertificate",
+            &json!({
+                "CertificateAuthorityArn": arn,
+                "Csr": blob(&string(&published, "Csr", case)),
+                "SigningAlgorithm": "SHA256WITHRSA",
+                "TemplateArn": ROOT_CA_TEMPLATE,
+                "Validity": {"Type": "YEARS", "Value": 3},
+            }),
+        )
+        .await;
+    let root_arn = string(&issued, "CertificateArn", case);
+    let served = served_certificate(&emulator, case, &arn, &root_arn).await;
+    assert!(
+        served.contains("-----BEGIN CERTIFICATE-----"),
+        "case {case:?}: a certificate the CA did issue is served while it still waits for its \
+         own, got {served:?}"
+    );
+    let still_waiting = described_status(&emulator, &arn, case).await;
+    assert_eq!(
+        still_waiting, STATUS_PENDING_CERTIFICATE,
+        "case {case:?}: reading a certificate back must not activate the CA, got \
+         {still_waiting:?}"
+    );
+
+    // Taking its own certificate makes the CA ACTIVE and changes neither answer: the
+    // certificate it issued is served as it was stored, and an ARN it holds no record of is
+    // still the absent certificate.
+    emulator
+        .ok(
+            case,
+            "ImportCertificateAuthorityCertificate",
+            &json!({"CertificateAuthorityArn": arn, "Certificate": blob(&own)}),
+        )
+        .await;
+    let activated = described_status(&emulator, &arn, case).await;
+    assert_eq!(
+        activated, STATUS_ACTIVE,
+        "case {case:?}: expected the imported certificate to activate the CA, got {activated:?}"
+    );
+    let again = served_certificate(&emulator, case, &arn, &root_arn).await;
+    assert_eq!(
+        again, served,
+        "case {case:?}: expected the stored certificate, served as it was stored, got {again:?}"
+    );
+    for (named, certificate_arn) in &rows {
+        let row = format!("{case} holding its own certificate, asked about {named}");
+        reports_the_certificate_as_absent(&emulator, &row, &arn, certificate_arn).await;
     }
 }

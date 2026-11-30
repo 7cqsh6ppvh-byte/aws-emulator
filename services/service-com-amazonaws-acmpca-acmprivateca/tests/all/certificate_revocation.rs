@@ -439,16 +439,17 @@ async fn the_cas_arn_resolves_before_the_serial() {
 ///
 /// The second flag is whether a CA resting in that status still SERVES the certificates it
 /// holds, which is what decides whether a revocation's serial is resolved before the CA's
-/// status is judged: a deleted CA is withdrawn from service until it is restored, so it
-/// reaches none of its certificates, while a CA in any other status resolves the serial
-/// first and is judged on its status only for a certificate it does hold.
+/// status is judged: a CA whose creation has not completed holds nothing yet, and a deleted
+/// CA is withdrawn from service until it is restored, so neither reaches any of its
+/// certificates, while a CA in any other status resolves the serial first and is judged on
+/// its status only for a certificate it does hold.
 ///
 /// One table, read by every suite below that drives a status, so the two cannot drift when
 /// the model gains a member.
 const REVOCATION_BY_STATUS: &[(&str, bool, bool)] = &[
     (STATUS_ACTIVE, true, true),
     (STATUS_DISABLED, true, true),
-    (STATUS_CREATING, false, true),
+    (STATUS_CREATING, false, false),
     (STATUS_PENDING_CERTIFICATE, false, true),
     (STATUS_EXPIRED, false, true),
     (STATUS_FAILED, false, true),
@@ -534,10 +535,11 @@ async fn revocation_is_allowed_only_from_the_statuses_a_ca_can_still_sign_in() {
 
 /// The serial a revocation names is resolved on the CA BEFORE the CA's own lifecycle
 /// status is judged, for as long as the CA still serves its certificates: a serial such a
-/// CA carries no certificate for is the certificate's not-found refusal in every status it
-/// can rest in, and the state refusal is reserved for a revocation of a certificate the CA
-/// does hold. A CA that was DELETED serves none of its certificates until it is restored,
-/// so there the state refusal naming the CA comes first and no serial is resolved at all.
+/// CA carries no certificate for is the certificate's not-found refusal in every one of
+/// those statuses, and the state refusal is reserved for a revocation of a certificate the
+/// CA does hold. A CA whose creation has not completed, and one that was DELETED and not yet
+/// restored, reach none of their certificates, so there the state refusal naming the CA comes
+/// first and no serial is resolved at all.
 ///
 /// The rows differ along both of the things the rule generalises over: the status the CA
 /// rests in (every member `CertificateAuthorityStatus` declares) and the way the serial
@@ -587,8 +589,9 @@ async fn an_unknown_serial_is_not_found_while_the_ca_still_serves_its_certificat
 
         for (named, serial) in &unknown {
             let case = format!("{row} naming {named}");
-            // A CA still in service answers for the certificate the request named; one
-            // withdrawn from service answers for itself, before any serial is resolved.
+            // A CA that still serves its certificates answers for the certificate the
+            // request named; one that reaches none of them answers for itself, before any
+            // serial is resolved.
             let (code, expected) = if *serves {
                 (
                     "ResourceNotFoundException",
