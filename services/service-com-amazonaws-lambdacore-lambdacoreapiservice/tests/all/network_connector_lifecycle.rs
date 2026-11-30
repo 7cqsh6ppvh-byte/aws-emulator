@@ -283,8 +283,8 @@ where
 /// The connector `identifier` names once its provisioning has finished — the convergence
 /// `CreateNetworkConnector` documents, "use `GetNetworkConnector` to poll the connector
 /// state until it reaches `ACTIVE`". A case that needs a connector an update or a delete
-/// accepts polls for it here, because the create leaves the connector `PENDING` for as long
-/// as the provisioning it started is in flight.
+/// accepts reaches it here: the loop looks for the CONDITION, so it holds whether the
+/// clock owes the provisioning at the instant of the look or has already reached it.
 pub(crate) async fn provisioned(router: &MultiServiceRouter, identifier: &str) -> Answer {
     poll_until(
         &format!("the connector {identifier:?} reaches ACTIVE"),
@@ -569,11 +569,11 @@ async fn a_created_connector_is_reported_from_what_was_stored() {
 }
 
 /// The create's own answer carries the transient `PENDING` the model documents for it, the
-/// read taken straight after it still reports `PENDING` while the provisioning the create
-/// started is in flight, and once it falls due every operation that reports the connector
-/// reports `ACTIVE` — the read, the listing and the version listing alike.
+/// read taken straight after it already reports the state the provisioning reached, and
+/// every operation that reports the connector reports the same `ACTIVE` — the read, the
+/// listing and the version listing alike.
 #[tokio::test]
-async fn a_new_connector_reports_pending_until_provisioning_falls_due_then_active() {
+async fn a_new_connector_answers_pending_and_is_active_to_the_first_read() {
     let router = emulator();
     let created = create(&router, minimal_create("provisioning")).await;
     assert_eq!(
@@ -586,9 +586,9 @@ async fn a_new_connector_reports_pending_until_provisioning_falls_due_then_activ
     let immediately = get(&router, "provisioning").await;
     assert_eq!(
         at(&immediately.body, "/State"),
-        json!("PENDING"),
-        "the read taken straight after the create reports the connector as still \
-         provisioning, got {:?}",
+        json!("ACTIVE"),
+        "the read taken straight after the create reports the state the provisioning \
+         reached, got {:?}",
         at(&immediately.body, "/State")
     );
 

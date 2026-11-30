@@ -431,8 +431,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let version_arn = connector.version_arn(version);
         // The update's own answer carries the transient (`LastUpdateStatus`
         // `InProgress`, and the appended version still `PENDING`); the outcome
-        // falls due a span past the call that started the work, so every report
-        // taken while it is in flight still carries the update in flight.
+        // is owed from the call that started the work
+        // ([`crate::state::settles_at`]), so the first report of the record
+        // after this answer carries the status the update reached.
         let settles_at = crate::state::settles_at(now);
         connector.versions.insert(
             version,

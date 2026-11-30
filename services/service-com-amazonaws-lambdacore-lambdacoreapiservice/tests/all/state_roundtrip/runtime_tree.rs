@@ -21,13 +21,56 @@
 //! identifier form, which release state, which recovery window, how many items a page
 //! carries — rather than repeating one example.
 
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::service_state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::network_connector_lifecycle::{
-    at, call, emulator, poll_until, signed_for, text, Answer, REGION,
+    at, call, emulator, emulator_with_engine, poll_until, signed_for, text, Answer, REGION,
 };
+
+/// How far in the future a case puts a due instant it wants NOT reached: long enough that
+/// no call of a case can arrive after it.
+const NOT_YET_DUE: Duration = Duration::from_secs(3_600);
+
+/// Move the instant at which everything the clock owes the runtime `name` falls due — the
+/// runtime itself, every version and every alias it parents — so a case can ask what a call
+/// answers while a transition is still owed instead of racing the span the service chose.
+///
+/// Only the due INSTANT is touched: the state each record is in, and what the clock owes it,
+/// stay exactly what the service itself wrote.
+fn owed_changes_fall_due_at(
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    case: &str,
+    due: SystemTime,
+) {
+    let store = service_state(&**engine).expect("the shared engine holds this service's store");
+    let mut store = store.lock();
+    let runtime = store
+        .runtimes
+        .get_mut(name)
+        .unwrap_or_else(|| panic!("the service stored a runtime named {name:?}"));
+    let mut moved = 0;
+    for pending in std::iter::once(&mut runtime.pending)
+        .chain(runtime.versions.values_mut().map(|version| &mut version.pending))
+        .chain(runtime.aliases.values_mut().map(|alias| &mut alias.pending))
+    {
+        if let Some(pending) = pending.as_mut() {
+            pending.due = due;
+            moved += 1;
+        }
+    }
+    assert!(
+        moved > 0,
+        "case {case:?}: the call under test must leave the clock a change to owe {name:?}, \
+         but no record carries one"
+    );
+}
 
 /// The URI prefix every customer-managed runtime operation is bound under.
 const PREFIX: &str = "/2026-10-01/runtimes";
@@ -723,6 +766,92 @@ async fn a_scheduled_deletion_is_restorable_until_it_executes() {
     );
 }
 
+/// RULE over the runtime tree, with NOTHING arranged and exactly ONE look per transition:
+/// the asynchronous half of a create or an update is owed from the call that started it, so
+/// that call's own answer carries the transient state the model documents (`CREATING`,
+/// "being created"; `UPDATING` for an alias "being updated to point to a new runtime
+/// version") and the FIRST read of the record reports `ACTIVE` — the same rule the sibling
+/// connector suite ([`crate::lifecycle_convergence`]) pins for a connector's provisioning.
+///
+/// The rows span which resource the transition belongs to (a version, an alias) and which
+/// call started it (a create, the update that moves an alias). Nothing here polls: a row
+/// whose transition needed a second look fails.
+#[tokio::test]
+async fn the_first_read_after_a_create_or_an_update_reports_the_reached_state() {
+    let router = emulator();
+    runtime(&router, "settling").await;
+
+    for (case, version, image) in [
+        ("the first version", "v1", "registry/image:v1"),
+        ("a second version", "v2_0", "registry/image:v2"),
+    ] {
+        let created = create_version(&router, "settling", version, image, json!({})).await;
+        assert_eq!(
+            text(&created.body, "/State"),
+            "CREATING",
+            "case {case:?}: the create that starts the work carries the transient state \
+             itself, got {:?}",
+            created.body
+        );
+        let read = call(
+            &router,
+            "GET",
+            &format!("{PREFIX}/settling/versions/{version}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            text(&read.body, "/State"),
+            "ACTIVE",
+            "case {case:?}: one read after the create must report the state the creation \
+             reached, got {:?}",
+            read.body
+        );
+    }
+
+    let created = create_alias(&router, "settling", "live", "v1", json!({})).await;
+    assert_eq!(
+        text(&created.body, "/State"),
+        "CREATING",
+        "an alias's create carries the transient state itself, got {:?}",
+        created.body
+    );
+    let read = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
+    assert_eq!(
+        text(&read.body, "/State"),
+        "ACTIVE",
+        "one read after the create must report the state the alias reached, got {:?}",
+        read.body
+    );
+
+    let moved = call(
+        &router,
+        "PUT",
+        &format!("{PREFIX}/settling/aliases/live"),
+        Some(json!({ "RuntimeVersion": "v2_0" })),
+    )
+    .await;
+    assert_eq!(
+        text(&moved.body, "/State"),
+        "UPDATING",
+        "the update that moves an alias carries the transient state itself, got {:?}",
+        moved.body
+    );
+    let after_move = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
+    assert_eq!(
+        text(&after_move.body, "/State"),
+        "ACTIVE",
+        "one read after the move must report the state the update reached, got {:?}",
+        after_move.body
+    );
+    assert_eq!(
+        text(&after_move.body, "/RuntimeVersion"),
+        "v2_0",
+        "the moved alias points at the version the update named, got {:?}",
+        after_move.body
+    );
+}
+
 /// RULE: a resource's state decides which calls it permits — "runtime versions and aliases
 /// must be deleted or scheduled for deletion before deleting the runtime", a runtime version
 /// "must be in the ACTIVE state" to be updated, a resource scheduled for deletion cannot be
@@ -730,7 +859,7 @@ async fn a_scheduled_deletion_is_restorable_until_it_executes() {
 /// PENDING_DELETION".
 #[tokio::test]
 async fn a_state_that_does_not_permit_the_call_refuses_it() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     runtime(&router, "gated").await;
     assert_eq!(
         create_version(&router, "gated", "v1", "registry/image:v1", json!({}))
@@ -740,8 +869,15 @@ async fn a_state_that_does_not_permit_the_call_refuses_it() {
         "setup: the version must be created"
     );
 
-    // A version still being created is not in the ACTIVE state the update requires, and is
-    // in no state to be restored either.
+    // A version the clock still owes its creation is not in the ACTIVE state the update
+    // requires, and is in no state to be restored either. The creation is owed from the call
+    // that started it, so the case holds the instant it falls due open.
+    owed_changes_fall_due_at(
+        &engine,
+        "gated",
+        "a version still being created",
+        SystemTime::now() + NOT_YET_DUE,
+    );
     let too_early = call(
         &router,
         "PATCH",
@@ -773,6 +909,14 @@ async fn a_state_that_does_not_permit_the_call_refuses_it() {
          runtime versions can be restored.",
     );
 
+    // Let the clock reach what it owes the tree again: from here the cases are about the
+    // states a call puts a resource in, not about one the clock still owes.
+    owed_changes_fall_due_at(
+        &engine,
+        "gated",
+        "the creation of the version",
+        SystemTime::now() - NOT_YET_DUE,
+    );
     active_version(&router, "gated", "v1").await;
 
     // The runtime still parents a live version.

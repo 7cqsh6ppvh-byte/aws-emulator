@@ -25,8 +25,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use super::{
-    invalid_parameter, state_in_words, PendingChange, PendingTransition,
-    DELETION_COMPLETES_AFTER, WORK_COMPLETES_AFTER,
+    invalid_parameter, settles_at, state_in_words, PendingChange, PendingTransition,
+    DELETION_COMPLETES_AFTER,
 };
 use crate::ops::types::{
     Compatibility, InvalidParameterValueException, ResourceConflictException,
@@ -670,19 +670,18 @@ pub fn scheduled_deletion(executes_at: SystemTime) -> PendingTransition {
 }
 
 /// The transition the asynchronous half of a create or an update owes: the resource reaches
-/// `ACTIVE` once the work the call started finishes, [`WORK_COMPLETES_AFTER`] past it.
+/// `ACTIVE` once the work the call started finishes, which is owed from the instant that
+/// call answers ([`settles_at`]).
 ///
 /// `RuntimeVersionState$CREATING` is "being created" and `RuntimeAliasState$CREATING` "not
 /// yet available for use", with `UPDATING` for an alias "being updated to point to a new
-/// runtime version": each is a state the service ANSWERS reads with while the work is in
-/// flight, so the window has to be long enough for the calls a client makes right after the
-/// one that started it to land inside it. No documented duration says how long AWS takes, so
-/// the span is this emulator's own — the same one its connectors provision over.
+/// runtime version": each is the state the call that starts the work reports in its own
+/// answer, and the work it stands for is done by that call, so the clock owes the outcome
+/// from then on and the first report of the record after it carries `ACTIVE` — the same
+/// rule the connectors in [`super`] provision under.
 pub fn becomes_active(started: SystemTime) -> PendingTransition {
     PendingTransition {
-        due: started
-            .checked_add(WORK_COMPLETES_AFTER)
-            .unwrap_or(started),
+        due: settles_at(started),
         change: PendingChange::State(STATE_ACTIVE.to_string()),
         reason: None,
     }

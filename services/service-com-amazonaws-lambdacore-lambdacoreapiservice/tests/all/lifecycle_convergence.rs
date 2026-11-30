@@ -14,16 +14,17 @@
 //! converges, and a client that polls nothing finds the change already made on its
 //! next call.
 //!
-//! WHEN each change falls due follows from that. Provisioning and an update stay IN FLIGHT
-//! for a window past the call that started them, because `CreateNetworkConnector` tells a
-//! client to "use `GetNetworkConnector` to poll the connector state until it reaches
-//! `ACTIVE`" and an update's status "transitions through `InProgress` to `Successful`": a
-//! transient a client is told to poll FOR is one every report of the record carries while
-//! the work is in flight, not a value only the starting call's own answer ever shows.
-//! Nothing withholds it and nothing brings it forward, and the window is short enough that
-//! the documented poll loop converges — which is what the end-to-end cases here look for. A
-//! deletion keeps a window of its own, because the model states a behaviour over it —
-//! `DeleteNetworkConnector` is idempotent, "calling delete on a connector that is
+//! WHEN each change falls due follows from that. Provisioning and an update are owed from
+//! the call that starts them: everything their outcome depends on — the subnets, the groups
+//! and the operator role a connector names, the configuration an update carries — is
+//! resolved and persisted by that call, so nothing is left for the clock to wait for. That
+//! is what the documented convergence needs: `CreateNetworkConnector` tells a client to
+//! "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`" and an
+//! update's status "transitions through `InProgress` to `Successful`", so the loop a client
+//! is told to run reaches the reached value on its FIRST look rather than charging it a
+//! span of wall clock for every lifecycle step it takes. A deletion keeps a window of its
+//! own, because the model states a behaviour over it that no instantaneous removal could
+//! serve — `DeleteNetworkConnector` is idempotent, "calling delete on a connector that is
 //! already deleting ... succeeds without error", while a delete of an identifier
 //! this account holds no connector for is the modelled `ResourceNotFoundException`.
 //!
@@ -31,10 +32,7 @@
 //! state to accept updates" and `DeleteNetworkConnector`'s "you can delete
 //! connectors in `ACTIVE` or `FAILED` states") are stated over a connector whose
 //! provisioning the clock still owes, which is a record carrying a due instant it
-//! has not reached — whatever put it there. Because the window has a length, the calls a
-//! client makes straight after a create land inside it: that is what
-//! [`a_connector_is_pending_to_the_calls_that_follow_the_create`] drives, with nothing
-//! arranged.
+//! has not reached — whatever put it there and whenever that instant is.
 //!
 //! The cases below put a transition on either side of its due instant by moving the
 //! instant the record itself carries, so each assertion is decided by the rule
@@ -636,40 +634,42 @@ async fn start_provisioning(
     }
 }
 
-/// RULE, end to end with NOTHING arranged: a connector `CreateNetworkConnector` has just
-/// minted is `PENDING` to the calls that follow the create, so both refusals the model
-/// states over that window are reachable — the update is refused with the modelled 409
-/// naming the connector's `Id` and the state spelled as a word, the delete with the one
-/// stating the state's wire value — and neither refusal changes the record. Once the
-/// provisioning falls due, the very same update and the very same delete are served.
+/// RULE, end to end: a connector whose provisioning the clock still owes is `PENDING` to
+/// every call that reports it, so both refusals the model states over that window are
+/// reachable — the update is refused with the modelled 409 naming the connector's `Id` and
+/// the state spelled as a word, the delete with the one stating the state's wire value —
+/// and neither refusal changes the record. Once the provisioning falls due, the very same
+/// update and the very same delete are served.
 ///
-/// This is a client's own experience of the window: no due instant is moved here, so what
-/// the rows prove is that the window a create opens has a LENGTH, and that it closes on its
-/// own. The rows span the configuration and `Name` the connector was created from
-/// ([`converging_rows`]) and the configuration the update asks for (the next row's, so no
-/// row's request shape is the one that is refused or the one that is served). The SENTENCE
-/// of each refusal over the whole state class is the `state_gate_refusal_wording` suite's.
+/// The provisioning a create starts is owed from the create itself, so a row holds it open
+/// by moving the due instant the record carries ([`reschedule`]) instead of racing a span:
+/// what the rows prove is that the refusals are stated over the record the clock still owes
+/// something, not over how long ago the create was. The rows span the configuration and
+/// `Name` the connector was created from ([`converging_rows`]) and the configuration the
+/// update asks for (the next row's, so no row's request shape is the one that is refused or
+/// the one that is served). The SENTENCE of each refusal over the whole state class is the
+/// `state_gate_refusal_wording` suite's.
 #[tokio::test]
-async fn a_connector_is_pending_to_the_calls_that_follow_the_create() {
+async fn the_calls_a_provisioning_connector_refuses_are_served_once_it_falls_due() {
     let rows = converging_rows();
     for (index, (row, name, configuration)) in rows.iter().enumerate() {
         let case = format!("a connector created as {row}");
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let connector = start_provisioning(&router, &case, name, configuration.clone()).await;
         // What the update asks for: another row's configuration, never the stored one.
         let requested = rows[(index + 1) % rows.len()].2.clone();
         let stored_subnets = at(configuration, "/VpcEgressConfiguration/SubnetIds");
         let asked_subnets = at(&requested, "/VpcEgressConfiguration/SubnetIds");
 
-        // The read a client takes straight after the create: the ENIs are notionally still
-        // being provisioned, so the connector is still reported in the state the create's
-        // own answer carried.
+        // The ENIs are notionally still being provisioned, so the connector is reported in
+        // the state the create's own answer carried.
+        reschedule(&engine, &connector.name, &case, SystemTime::now() + NOT_YET_DUE);
         let while_pending = get(&router, &connector.id).await;
         assert_eq!(
             text(&while_pending.body, "/State"),
             "PENDING",
-            "case {case:?}: the read that follows the create reports the connector as still \
-             provisioning, got {:?}",
+            "case {case:?}: a read taken while the provisioning is still owed reports the \
+             connector as provisioning, got {:?}",
             at(&while_pending.body, "/State")
         );
 
@@ -731,8 +731,9 @@ async fn a_connector_is_pending_to_the_calls_that_follow_the_create() {
             at(&after_delete.body, "/State")
         );
 
-        // The positive controls: the window closes on its own, and then the same two calls
-        // are the ones AWS serves.
+        // The positive controls: once the provisioning falls due, the same two calls are the
+        // ones AWS serves.
+        reschedule(&engine, &connector.name, &case, SystemTime::now() - ALREADY_DUE);
         let settled = poll_get(&router, &connector.id, "reaches ACTIVE", |answer| {
             answer.status == 200 && text(&answer.body, "/State") == "ACTIVE"
         })
@@ -804,19 +805,19 @@ async fn a_connector_is_pending_to_the_calls_that_follow_the_create() {
     }
 }
 
-/// CONVERGENCE as the documented client experiences it: the call taken straight after the
-/// create reports the connector still provisioning, and the poll
-/// `CreateNetworkConnector` prescribes — over the emulator's own clock, with nothing
-/// arranged — reaches `ACTIVE` and stays there.
+/// CONVERGENCE as the documented client experiences it, with NOTHING arranged: the create's
+/// own answer carries the transient, the FIRST call a client takes after it already reports
+/// the state the provisioning reached, and the connector stays there — so the loop
+/// `CreateNetworkConnector` prescribes converges on its first look however long its poll
+/// interval is.
 ///
 /// The rows span the configuration and `Name` the connector was created from
 /// ([`converging_rows`]), each paired with a different operation to report it through.
 /// WHICH operation reports a still-provisioning or a settled connector is spanned over every
-/// form, without waiting for a window, by
-/// [`the_first_call_after_provisioning_falls_due_reports_active`] and
+/// form by [`the_first_call_after_provisioning_falls_due_reports_active`] and
 /// [`no_number_of_reads_brings_provisioning_forward`].
 #[tokio::test]
-async fn a_client_that_polls_after_the_create_converges_on_active() {
+async fn the_first_call_a_client_takes_after_the_create_reports_active() {
     for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
         let report = EVERY_REPORT[index % EVERY_REPORT.len()];
         let case = format!("{row}, reported through {report:?}");
@@ -825,9 +826,9 @@ async fn a_client_that_polls_after_the_create_converges_on_active() {
 
         let first = reported_state(&router, report, &connector).await;
         assert_eq!(
-            first, "PENDING",
-            "case {case:?}: the call a client takes straight after the create reports the \
-             connector as still provisioning, got {first:?}"
+            first, "ACTIVE",
+            "case {case:?}: the FIRST call a client takes after the create reports the state \
+             the provisioning reached, got {first:?}"
         );
 
         poll_report_until_active(&router, report, &connector, &case).await;
@@ -840,9 +841,10 @@ async fn a_client_that_polls_after_the_create_converges_on_active() {
 }
 
 /// The same for the other work a call of this control plane starts: an accepted
-/// `UpdateNetworkConnector` carries `InProgress` in its own answer and in the report taken
-/// straight after it, and the poll converges on `LastUpdateStatus` `Successful` with the
-/// version the update appended `ACTIVE`.
+/// `UpdateNetworkConnector` carries `InProgress` in its own answer, carries it in every
+/// report taken while the clock still owes the update, and the first report once it falls
+/// due carries `LastUpdateStatus` `Successful` with the version the update appended
+/// `ACTIVE`.
 ///
 /// The rows span the configuration the update asks for ([`converging_rows`], whose
 /// configurations all differ from the one the create stored), each paired with one of the
@@ -853,7 +855,7 @@ async fn a_client_that_polls_after_an_update_converges_on_the_settled_status() {
     for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
         let probe = probes[index % probes.len()];
         let case = format!("{row}, probed through {probe}");
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let connector = start_provisioning(
             &router,
             &case,
@@ -884,20 +886,23 @@ async fn a_client_that_polls_after_an_update_converges_on_the_settled_status() {
         );
 
         // What the probe reports while the update is in flight, and what it reports once it
-        // has settled.
+        // has settled. The in-flight half holds the due instant the record carries open,
+        // because the update is owed from the call that started it.
         let (pointer, in_flight, settled) = match probe {
             "the version listing" => ("/NetworkConnectorVersions/1/State", "PENDING", "ACTIVE"),
             _ => ("/LastUpdateStatus", "InProgress", "Successful"),
         };
+        reschedule(&engine, &connector.name, &case, SystemTime::now() + NOT_YET_DUE);
         let during = probed(&router, probe, &connector).await;
         assert_eq!(
             text(&during.body, pointer),
             in_flight,
-            "case {case:?}: the report taken straight after the update must carry the work in \
-             flight at {pointer}, got {:?}",
+            "case {case:?}: a report taken while the update is still owed must carry the work \
+             in flight at {pointer}, got {:?}",
             at(&during.body, pointer)
         );
 
+        reschedule(&engine, &connector.name, &case, SystemTime::now() - ALREADY_DUE);
         let router_ref = &router;
         let connector_ref = &connector;
         let converged = poll_until(
@@ -911,6 +916,78 @@ async fn a_client_that_polls_after_an_update_converges_on_the_settled_status() {
             settled,
             "case {case:?}: the poll must converge on {pointer} being {settled:?}, got {:?}",
             at(&converged.body, pointer)
+        );
+    }
+}
+
+/// RULE, with NOTHING arranged and exactly ONE look per transition: the outcome of the
+/// asynchronous work a call of this control plane starts is owed from that call, so the
+/// FIRST report of the record after it already carries the state the work reached. This is
+/// what the documented convergence rests on — `CreateNetworkConnector` tells a client to
+/// "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`", and a
+/// loop whose first look reports `ACTIVE` converges whatever its poll interval is, instead
+/// of charging the client that interval for every lifecycle step it takes.
+///
+/// The rows span what the rule generalises over: WHICH transition (provisioning a new
+/// connector, and the update whose `LastUpdateStatus` "transitions through `InProgress` to
+/// `Successful`" with the version it appends provisioning in turn), WHICH operation reports
+/// it, and the configuration and `Name` the connector was created from
+/// ([`converging_rows`]). Nothing here polls: a row whose transition needed a second look
+/// fails.
+#[tokio::test]
+async fn one_look_after_the_call_that_starts_the_work_reports_the_reached_state() {
+    for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
+        let report = EVERY_REPORT[index % EVERY_REPORT.len()];
+        let case = format!("{row}, reported through {report:?}");
+        let router = emulator();
+        let connector = start_provisioning(&router, &case, name, configuration).await;
+
+        // Provisioning: the create's own answer carried PENDING, and this one look reports
+        // the state the provisioning reached.
+        let first = reported_state(&router, report, &connector).await;
+        assert_eq!(
+            first, "ACTIVE",
+            "case {case:?}: one look after the create must report the state the provisioning \
+             reached, got {first:?}"
+        );
+
+        // An update: its own answer carries the transient status, and the first report after
+        // it carries both the status the update reached and the reached state of the version
+        // it appended.
+        let updated = update(
+            &router,
+            &connector.id,
+            json!({ "Configuration": vpc_egress(&[UPDATED_SUBNET], &[], None, None) }),
+        )
+        .await;
+        assert_eq!(
+            updated.status, 202,
+            "case {case:?}: the settled connector accepts the update, got {} with {:?}",
+            updated.status, updated.body
+        );
+        assert_eq!(
+            text(&updated.body, "/LastUpdateStatus"),
+            "InProgress",
+            "case {case:?}: the update that starts the work carries the transient status \
+             itself, got {:?}",
+            at(&updated.body, "/LastUpdateStatus")
+        );
+
+        let after_update = get(&router, &connector.name).await;
+        assert_eq!(
+            text(&after_update.body, "/LastUpdateStatus"),
+            "Successful",
+            "case {case:?}: one look after the update must report the status it reached, got \
+             {:?}",
+            at(&after_update.body, "/LastUpdateStatus")
+        );
+        let versions = list_versions(&router, &connector.name, "").await;
+        assert_eq!(
+            at(&versions.body, "/NetworkConnectorVersions/1/State"),
+            json!("ACTIVE"),
+            "case {case:?}: one look after the update must report the appended version in the \
+             state its provisioning reached, got {:?}",
+            versions.body
         );
     }
 }

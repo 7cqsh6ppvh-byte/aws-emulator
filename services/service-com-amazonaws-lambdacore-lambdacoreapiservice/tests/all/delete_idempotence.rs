@@ -23,12 +23,12 @@
 //!    own.
 //!
 //! 2. Every operation reports the state the resource has REACHED: the outcome of
-//!    asynchronous work falls due a window past the call that started it, so a report taken
-//!    inside that window still carries the transient (`PENDING`, `InProgress`, `DELETING`)
-//!    the starting call's own answer carried, the FIRST call at or after the due instant
-//!    reports the outcome, and nothing is withheld from a caller that polls the documented
-//!    way — however often, or seldom, it looks. The window a deletion keeps open is the one
-//!    the model's idempotent repeat is stated over.
+//!    asynchronous work is owed from the call that started it, so that call's own answer is
+//!    where the transient (`PENDING`, `InProgress`, `DELETING`) is reported, the FIRST call
+//!    at or after the due instant reports the outcome, and nothing is withheld from a
+//!    caller that polls the documented way — however often, or seldom, it looks. The one
+//!    window with a length of its own is the deletion's, which the model's idempotent
+//!    repeat is stated over.
 //!
 //! The harness (router, request helpers) is the lifecycle suite's; it is `pub(crate)` there
 //! so every suite drives the emulator the same way. A case that needs a transition NOT to
@@ -55,8 +55,8 @@ use super::timestamp_and_state_reason_wire::NamedBy;
 const DELETING: &str = "DELETING";
 
 /// Create `name` and answer the connector's id, once its provisioning has fallen due: the
-/// create leaves the connector `PENDING`, and an update or a delete needs it `ACTIVE`, so
-/// the helper polls for that state rather than racing the transition.
+/// create's own answer carries `PENDING`, and an update or a delete needs the connector
+/// `ACTIVE`, so the helper looks for that state rather than assuming when it is reached.
 async fn active_connector(router: &MultiServiceRouter, name: &str, subnets: &[&str]) -> String {
     let created = create(
         router,
@@ -465,13 +465,8 @@ async fn a_freed_name_rebinds_while_the_old_id_names_nothing() {
 
     // Deleting by NAME now addresses the live connector, which is the one that goes — and
     // it answers under its OWN ARN, whose resource segment is its own Id. A delete needs it
-    // ACTIVE, which is what the clock owes the re-created connector.
-    reschedule(
-        &engine,
-        name,
-        "the provisioning of the re-created connector",
-        SystemTime::now() - ALREADY_DUE,
-    );
+    // ACTIVE, which is what the clock owed the re-created connector from the create that
+    // started its provisioning, so the calls above already report it there.
     let live = delete(&router, name).await;
     assert_accepted(
         "the live connector by name",
@@ -487,8 +482,8 @@ async fn a_freed_name_rebinds_while_the_old_id_names_nothing() {
 /// value the work reached, and nothing is withheld for a later call.
 #[tokio::test]
 async fn the_first_read_after_a_transition_falls_due_reports_the_reached_state() {
-    // Provisioning: the create answers PENDING, a read inside the window still reports
-    // PENDING, and the first call once it has fallen due reports ACTIVE.
+    // Provisioning: the create answers PENDING, a read taken while the clock still owes the
+    // provisioning reports PENDING, and the first call once it has fallen due reports ACTIVE.
     let (router, engine) = emulator_with_engine();
     let created = create(&router, minimal_create("settling")).await;
     assert_eq!(
@@ -496,6 +491,12 @@ async fn the_first_read_after_a_transition_falls_due_reports_the_reached_state()
         "PENDING",
         "the create itself carries the transient state, got {:?}",
         at(&created.body, "/State")
+    );
+    reschedule(
+        &engine,
+        "settling",
+        "provisioning the clock does not owe yet",
+        SystemTime::now() + NOT_YET_DUE,
     );
     let while_provisioning = get(&router, "settling").await;
     assert_eq!(
@@ -548,6 +549,12 @@ async fn the_first_read_after_a_transition_falls_due_reports_the_reached_state()
         "InProgress",
         "the update itself carries the transient status, got {:?}",
         at(&updated.body, "/LastUpdateStatus")
+    );
+    reschedule(
+        &engine,
+        "settling",
+        "an update the clock does not owe yet",
+        SystemTime::now() + NOT_YET_DUE,
     );
     let during_update = get(&router, "settling").await;
     assert_eq!(
