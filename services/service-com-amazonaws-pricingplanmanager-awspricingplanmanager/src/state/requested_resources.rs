@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the `resourceArns` a request names has to be, before anything is looked up or
-//! written.
+//! What the `resourceArns` a request names has to be, before anything is written — and,
+//! on a request that only MINTS, before anything is looked up.
 //!
 //! The member is "the ARNs of the resources to include in the subscription. Specify one or
 //! more supported resources"
@@ -31,6 +31,15 @@
 //! take resources to INCLUDE in a subscription — `CreateSubscription` and
 //! `AssociateResourcesToSubscription` — gate their `resourceArns` through it, so neither can
 //! admit a list the other refuses.
+//!
+//! "Before anything is looked up" is the whole of what the two say about a request that
+//! only MINTS. An operation that TARGETS a subscription already in service states these
+//! rules one step later: the subscription its `arn` names is resolved first, so a call aimed
+//! at a subscription the account does not hold is answered as the missing subscription it is
+//! (`ResourceNotFoundException`, HTTP 404) whatever its other members carry — the order
+//! `UpdateSubscription` already weighs its new tier in, and the one AWS was recorded
+//! answering a mutation of an absent subscription with. Both gates still run before any
+//! WRITE, so a refused call changes nothing either way.
 //!
 //! `DisassociateResourcesFromSubscription` carries the same member for the opposite purpose
 //! — the resources to take OFF a subscription — and is not gated here: a name that
