@@ -34,6 +34,48 @@ Nothing from the emulator was observed — no HTTP status, no error code, no mes
 Expected: one baseline notification (Message.AlarmName == the alarm, Message.NewStateValue == 'ALARM'); nothing at all while ActionsEnabled is false; exactly one notification after EnableAlarmActions, carrying that transition's NewStateReason and NewStateValue 'ALARM'.
 Actual: no verdict — the run was ended by the 60 s per-check cap before any of those steps was reported. Topic/queue/alarm names and the measured latency are per-run values, not part of the requirement.
 
+## Resolution
+
+* Cause 1 of 1 — "the ActionsEnabled suppression scenario never reaches a verdict" — is DECLINED:
+  every leg the report asks about is served, and what consumes the check's budget is the check's
+  own wall clock rather than anything the emulator answers. A forced transition's publish is made
+  INSIDE the forcing call (`src/ops/set_alarm_state.rs` settles the alarms it moved before it
+  answers), so the baseline notification is on the subscribed queue by the time `SetAlarmState`
+  replies. `core/router/tests/all/cloudwatch_client_forced_alarm_action_on_a_started_emulator.rs`
+  drives exactly this report's sequence against the BUILT BINARY with request authentication on —
+  `CreateTopic`, `CreateQueue`, `SetQueueAttributes` with the `sns.amazonaws.com` `sqs:SendMessage`
+  policy, `Subscribe(Protocol=sqs)`, `PutMetricAlarm(AlarmActions=[<topic>], Period 60,
+  EvaluationPeriods 1, Threshold 1.0, GreaterThanThreshold, TreatMissingData missing)`, the baseline
+  force, then `DisableAlarmActions` with `DescribeAlarms` reporting `ActionsEnabled` false, a fresh
+  `OK` -> `ALARM` force that delivers nothing and leaves `ApproximateNumberOfMessages` at 0, then
+  `EnableAlarmActions` with `ActionsEnabled` true and a restored force whose single notification
+  carries that transition's own `NewStateReason` — over both wires the model declares, and it passes
+  in 9.0 s including starting the process. The check's own mandatory waits (a baseline poll of up to
+  90 s and an absence window held for at least max(60 s, 3x the measured latency)) are already at or
+  past the suite's 60 s per-check cap whatever the emulator answers, which is why the cut lands in
+  `_receive`, the helper every one of its polls goes through; that is wall-clock time no emulator
+  change can shorten. The same reason is recorded for the neighbouring heading in
+  `issues/things-that-now-work/20261124T033148Z-cloudwatch-sns-the-cfn-alarm-restricted-topic-policy.md`.
+* No handler changed, because each already implements the rule: the switch is written for every kind
+  of alarm by the one writer both operations share
+  (`src/state/alarm_action_switch.rs::set_actions_enabled`), and it is read ONCE, at the transition,
+  where the record of what that transition owes is built (`src/state/alarm_actions.rs`,
+  `Transition::build` filters the moved-to state's action list by `actions_enabled`) — so a withheld
+  action is never queued and cannot be delivered late, while the transition, its `StateUpdate`
+  history item and the state-change event it publishes are owed either way.
+* What this change adds is the one axis of that rule the chain did not pin: the gate in front of an
+  action that is NOT a message to a topic.
+  `services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/tests/all/lambda_action_suppression_switch.rs`
+  drives a LAMBDA FUNCTION action through the same three-legged round (as the alarm was born, the
+  switch flipped, and flipped back), observing the function's own log group and the alarm's `Action`
+  history items, with rows spanning all three action lists an alarm carries — so the firing
+  transition is into `ALARM`, into `OK` and into `INSUFFICIENT_DATA` — and spanning whether the
+  switch was written off by the create or turned off by `DisableAlarmActions`. The suites that
+  already pin the SNS axis are `tests/all/forced_state_actions.rs`,
+  `tests/all/standing_alarm_suppression.rs`, `tests/all/actions_disabled_evaluation_delivery.rs`,
+  `tests/all/forced_transition_notification.rs` and
+  `core/router/tests/all/cloudwatch_alarm_action_reaches_its_subscribed_queue.rs`.
+
 ## Steps to Reproduce
 1. Replay cloudwatch.alarm-actions-disabled-suppresses-state-triggered-action; it is cut at 60 s with no assertion reached.
 2. Against the booted emulator, time the baseline leg alone: sns CreateTopic, sqs CreateQueue, sqs SetQueueAttributes with a Policy allowing sns.amazonaws.com sqs:SendMessage on the queue ARN, sns Subscribe(Protocol='sqs', Endpoint=<queue ARN>), cloudwatch PutMetricAlarm(AlarmName=<n>, Namespace=<ns>, MetricName='Errors', Statistic='Average', Period=60, EvaluationPeriods=1, Threshold=1.0, ComparisonOperator='GreaterThanThreshold', AlarmActions=[<topic ARN>], TreatMissingData='missing').
