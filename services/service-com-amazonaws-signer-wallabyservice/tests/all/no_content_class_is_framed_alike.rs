@@ -40,6 +40,16 @@
 //! call of the class is read back through the reporting operation that reports its
 //! effect, and those reads answer a document under a status the class does NOT
 //! share.
+//!
+//! [`the_framing_a_client_reads_states_the_absent_body_length`] drives the same
+//! class through the response conversion a client's HTTP stack reads
+//! (`emulator_server::http_connector_call`), rather than reading the headers the
+//! buffered router hands its caller: that conversion is the one both the
+//! in-process client and the network listeners put every reply through, and it is
+//! where a stated length either survives or is replaced by the body's own. The
+//! same rows are asserted there, beside answers that DO carry a document, whose
+//! stated length is their document's — so the zero is the length of this body
+//! rather than a constant.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -152,6 +162,17 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
     let bytes = response.into_body().to_vec();
+    answered(method, uri, status, content_length, bytes)
+}
+
+/// The answer `method uri` produced, with the body read as JSON when there is one.
+fn answered(
+    method: &str,
+    uri: &str,
+    status: u16,
+    content_length: Option<String>,
+    bytes: Vec<u8>,
+) -> Answer {
     let body = if bytes.is_empty() {
         Value::Null
     } else {
@@ -168,6 +189,57 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
         body,
         content_length,
     }
+}
+
+/// One call driven through the response conversion a client's HTTP stack reads.
+///
+/// [`call`] reads the reply the router hands its caller directly; this path adds
+/// the one conversion every reply of this emulator passes through on its way to a
+/// client — the in-process connector and the network listeners share it — so what
+/// it answers is the framing a client actually sees.
+async fn call_as_a_client_reads_it(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> Answer {
+    let payload = body.map(|value| value.to_string()).unwrap_or_default();
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={ACCESS_KEY_ID}/20260101/{REGION}/signer/aws4_request, \
+         SignedHeaders=host, Signature=abc"
+    );
+    let mut builder = ::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", format!("signer.{REGION}.amazonaws.com"))
+        .header("authorization", authorization);
+    if !payload.is_empty() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let request = builder
+        .body(::emulator_server::aws_smithy_types::body::SdkBody::from(
+            payload,
+        ))
+        .expect("the test request is well formed");
+    let request =
+        ::emulator_server::aws_smithy_runtime_api::client::orchestrator::HttpRequest::try_from(
+            request,
+        )
+        .expect("the request is one the connector carries");
+    let response = ::emulator_server::http_connector_call(router, request)
+        .await
+        .expect("the emulator answers the request");
+    let status = response.status().as_u16();
+    let content_length = response
+        .headers()
+        .get("content-length")
+        .map(str::to_string);
+    let bytes = response
+        .into_body()
+        .bytes()
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default();
+    answered(method, uri, status, content_length, bytes)
 }
 
 /// A profile of `name`; answers the ARN and the profile version this service
@@ -496,3 +568,205 @@ async fn a_bodyless_answer_still_recorded_what_the_call_did() {
          from the status of an answer that reports a document"
     );
 }
+
+/// The framing a client's HTTP stack reads: every answer of the class states the
+/// length of the body it does not carry, and an answer that carries a document
+/// states that document's length.
+///
+/// Where [`every_answer_with_nothing_to_report_shares_one_envelope`] reads the
+/// reply the router hands its caller, this drives the same class through
+/// [`call_as_a_client_reads_it`] — the response conversion the in-process client
+/// and the network listeners share, and the one place a stated length is either
+/// kept or replaced by the body's own. A client (or an intermediary) that frames a
+/// reply by its stated length rather than by the status has nothing to read
+/// without it, so the header is part of the envelope rather than an accident of
+/// how the reply was read.
+///
+/// The rows differ along what the rule generalises over: the operation, the method
+/// it is bound to, the sub-class its output belongs to (`smithy.api#Unit` and a
+/// structure declaring no members), the size of the value the request carries
+/// (`RevocationReasonString`'s shortest and longest admitted reason), which
+/// optional members it carries (`jobOwner` supplied and absent), and whether the
+/// call changed anything (a first write, a repeat of the same write, a repeated
+/// revocation, a removal of a key the resource never held).
+#[tokio::test]
+async fn the_framing_a_client_reads_states_the_absent_body_length() {
+    let router = emulator();
+
+    let (tagged, _) = seed_profile(&router, "Client_Framed_Tagged").await;
+    let (_, revocable_version) = seed_profile(&router, "Client_Framed_Revoke").await;
+    seed_profile(&router, "Client_Framed_Cancel").await;
+    seed_profile(&router, "Client_Framed_Signature").await;
+    let first_job = seed_job(&router, "Client_Framed_Signature", "tok-client-framed-1").await;
+    let second_job = seed_job(&router, "Client_Framed_Signature", "tok-client-framed-2").await;
+    let reason = "key compromise: cert rotated";
+
+    let rows = vec![
+        Row {
+            case: "RevokeSignature with the shortest reason the model admits".to_string(),
+            method: "PUT",
+            uri: format!("/signing-jobs/{first_job}/revoke"),
+            body: Some(json!({ "reason": "x" })),
+        },
+        Row {
+            case: "RevokeSignature repeated on an already revoked signature".to_string(),
+            method: "PUT",
+            uri: format!("/signing-jobs/{first_job}/revoke"),
+            body: Some(json!({ "reason": "x" })),
+        },
+        Row {
+            case: "RevokeSignature with the longest reason and jobOwner supplied".to_string(),
+            method: "PUT",
+            uri: format!("/signing-jobs/{second_job}/revoke"),
+            body: Some(json!({
+                "reason": "r".repeat(LONGEST_REASON),
+                "jobOwner": ACCOUNT_ID,
+            })),
+        },
+        Row {
+            case: "RevokeSigningProfile".to_string(),
+            method: "PUT",
+            uri: "/signing-profiles/Client_Framed_Revoke/revoke".to_string(),
+            body: Some(json!({
+                "profileVersion": revocable_version,
+                "reason": reason,
+                "effectiveTime": EFFECTIVE_TIME,
+            })),
+        },
+        Row {
+            case: "CancelSigningProfile".to_string(),
+            method: "DELETE",
+            uri: "/signing-profiles/Client_Framed_Cancel".to_string(),
+            body: None,
+        },
+        Row {
+            case: "TagResource writing a key the profile does not hold".to_string(),
+            method: "POST",
+            uri: format!("/tags/{}", encode(&tagged)),
+            body: Some(tags_body(&[("env", "prod")])),
+        },
+        Row {
+            case: "TagResource writing the same pair again (a no-op write)".to_string(),
+            method: "POST",
+            uri: format!("/tags/{}", encode(&tagged)),
+            body: Some(tags_body(&[("env", "prod")])),
+        },
+        Row {
+            case: "TagResource writing several keys at once".to_string(),
+            method: "POST",
+            uri: format!("/tags/{}", encode(&tagged)),
+            body: Some(tags_body(&[("team", "signing"), ("owner", "platform")])),
+        },
+        Row {
+            case: "UntagResource removing a key the profile holds".to_string(),
+            method: "DELETE",
+            uri: format!("/tags/{}?tagKeys=env", encode(&tagged)),
+            body: None,
+        },
+        Row {
+            case: "UntagResource naming a key the profile never held".to_string(),
+            method: "DELETE",
+            uri: format!("/tags/{}?tagKeys=never-written", encode(&tagged)),
+            body: None,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case.clone();
+        let answer = call_as_a_client_reads_it(&router, row.method, &row.uri, row.body).await;
+        assert_eq!(
+            answer.status, NO_CONTENT_STATUS,
+            "case {case:?}: expected HTTP {NO_CONTENT_STATUS}, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert!(
+            answer.raw_body.is_empty(),
+            "case {case:?}: expected no body at all, got {:?}",
+            String::from_utf8_lossy(&answer.raw_body)
+        );
+        assert_eq!(
+            answer.content_length.as_deref(),
+            Some(NO_CONTENT_LENGTH),
+            "case {case:?}: expected the answer to state the length {NO_CONTENT_LENGTH}, got {:?}",
+            answer.content_length
+        );
+    }
+
+    // The other side of the rule, read through the same conversion: an answer that
+    // DOES carry a document states its document's length, so the zero above is the
+    // length of this body rather than a constant every answer carries.
+    let documents = vec![
+        Row {
+            case: "DescribeSigningJob on the revoked signature".to_string(),
+            method: "GET",
+            uri: format!("/signing-jobs/{first_job}"),
+            body: None,
+        },
+        Row {
+            case: "GetSigningProfile on the revoked profile".to_string(),
+            method: "GET",
+            uri: "/signing-profiles/Client_Framed_Revoke".to_string(),
+            body: None,
+        },
+        Row {
+            case: "ListTagsForResource after the tagging rows".to_string(),
+            method: "GET",
+            uri: format!("/tags/{}", encode(&tagged)),
+            body: None,
+        },
+        Row {
+            case: "ListSigningJobs".to_string(),
+            method: "GET",
+            uri: "/signing-jobs".to_string(),
+            body: None,
+        },
+    ];
+
+    for row in documents {
+        let case = row.case.clone();
+        let answer = call_as_a_client_reads_it(&router, row.method, &row.uri, row.body).await;
+        assert_eq!(
+            answer.status, DOCUMENT_STATUS,
+            "case {case:?}: expected HTTP {DOCUMENT_STATUS}, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.content_length.as_deref(),
+            Some(answer.raw_body.len().to_string().as_str()),
+            "case {case:?}: expected the stated length to be the document's {} bytes, got {:?}",
+            answer.raw_body.len(),
+            answer.content_length
+        );
+    }
+
+    // And the bodyless answers are backed by state rather than shallow: the job
+    // the first rows revoked reports that revocation, and the key the untagging
+    // row removed is gone while the keys the tagging rows wrote are there.
+    let described = call_as_a_client_reads_it(
+        &router,
+        "GET",
+        &format!("/signing-jobs/{first_job}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        described.body["revocationRecord"]["reason"],
+        json!("x"),
+        "case RevokeSignature: expected the revocation to carry the request's reason, got {:?}",
+        described.body["revocationRecord"]
+    );
+    let listed =
+        call_as_a_client_reads_it(&router, "GET", &format!("/tags/{}", encode(&tagged)), None)
+            .await;
+    assert_eq!(
+        (
+            listed.body["tags"]["env"].clone(),
+            listed.body["tags"]["team"].clone()
+        ),
+        (Value::Null, json!("signing")),
+        "case TagResource/UntagResource: expected the removed key to be gone and the written \
+         keys to be readable, got {:?}",
+        listed.body["tags"]
+    );
+}
+
