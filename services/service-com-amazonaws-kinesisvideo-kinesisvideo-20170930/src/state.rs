@@ -376,6 +376,20 @@ pub struct EdgeConfiguration {
 }
 
 impl Stream {
+    /// Whether this record is in the ONE status in which a mutation of the stream is
+    /// served: [`STATUS_ACTIVE`].
+    ///
+    /// Every other status a stream record carries is transient — the creation whose
+    /// move to `ACTIVE` the clock still owes, or the deletion whose removal of the
+    /// record it owes — and that is the condition `ResourceInUseException` is modeled
+    /// for ("if the provided input StreamARN or ChannelARN is not in Active status …
+    /// The DescribeStream … API to determine the status of the resource"), reported
+    /// with [`STREAM_NOT_ACTIVE_MESSAGE`]. Stated once here so every stream mutation
+    /// reads the status one way.
+    pub fn is_active(&self) -> bool {
+        self.status == STATUS_ACTIVE
+    }
+
     /// This record as the modeled `StreamInfo` every reader returns.
     pub fn to_stream_info(&self) -> StreamInfo {
         StreamInfo {

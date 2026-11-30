@@ -175,6 +175,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?;
 
+        // The state gate, ahead of the write, as on the sibling configuration writers:
+        // a stream in a TRANSIENT status is not one a configuration can be stored on,
+        // which is the condition `ResourceInUseException` is modeled for ("if the
+        // provided input StreamARN or ChannelARN is not in Active status … The
+        // DescribeStream … API to determine the status of the resource"), reported with
+        // that class's one fixed sentence.
+        if !stream.is_active() {
+            return Err(
+                UpdateImageGenerationConfigurationErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If null, the configuration will be deleted from the
         // stream" (`ImageGenerationConfiguration` docs).

@@ -212,6 +212,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?;
 
+        // The state gate, ahead of every other condition and ahead of the write: a
+        // stream in a TRANSIENT status is not one an edge configuration can be submitted
+        // for — the status is either on its way to `ACTIVE` or on its way out of the
+        // store with the record, so a configuration accepted here would be reported
+        // stored and then lost with the stream. That is the condition
+        // `ResourceInUseException` is modeled for ("if the provided input StreamARN or
+        // ChannelARN is not in Active status … The DescribeStream … API to determine the
+        // status of the resource"), reported with this service's one fixed sentence for
+        // a stream that is not active, which names no request value.
+        if !stream.is_active() {
+            return Err(
+                StartEdgeConfigurationUpdateErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "You will have to wait for the sync status to reach a terminal state such as:
         // IN_SYNC, or SYNC_FAILED, before using this API again. If you invoke this API
         // during the syncing process, a ResourceInUseException will be thrown."

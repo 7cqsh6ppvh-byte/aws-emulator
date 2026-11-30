@@ -22,6 +22,7 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::stream_configuration::poll_until_active;
 use crate::stream_data_retention::{call, create_stream, harness, retention, stream_info, version};
 
 /// How a case addresses the stream it updates. Either identifier form names the
@@ -255,6 +256,9 @@ async fn a_moved_retention_survives_later_reads_and_unrelated_updates() {
     let router = harness();
     let name = "retention-survivor";
     create_stream(&router, name, 0).await;
+    // One of the later calls below is a configuration write, which is served only
+    // while the stream is `ACTIVE`, so the case starts from that status.
+    poll_until_active(&router, name).await;
 
     let current = version(&router, name).await;
     let (status, answered) = call(

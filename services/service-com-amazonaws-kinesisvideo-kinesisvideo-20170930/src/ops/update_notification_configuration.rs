@@ -174,6 +174,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
             .map_err(lookup_error)?;
 
+        // The state gate, ahead of the write: a stream this service holds in a
+        // TRANSIENT status is not one a configuration can be stored on — the status is
+        // either on its way to `ACTIVE` or on its way out of the store with the record,
+        // so a write accepted here would be reported stored and then lost. That is the
+        // condition `ResourceInUseException` is modeled for ("if the provided input
+        // StreamARN or ChannelARN is not in Active status … The DescribeStream … API to
+        // determine the status of the resource"), and it carries that class's one fixed
+        // sentence, which names no request value.
+        if !stream.is_active() {
+            return Err(
+                UpdateNotificationConfigurationErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If the structure is null, the configuration will be
         // deleted from the stream" (`NotificationConfiguration` on this input).

@@ -21,6 +21,10 @@
 //! BACK IN through an input member carrying that same pattern (`StreamARN`,
 //! `ChannelARN`, `NextToken`). The boundary validator is then the oracle for the
 //! pattern, instead of this file re-implementing one.
+//!
+//! The STATE gate the configuration writers apply — a write is served only while the
+//! stream it addresses is `ACTIVE`, and is the modeled `ResourceInUseException` in
+//! every other status — is pinned by the cases at the end of this file.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +84,15 @@ impl Answer {
     /// caller branching on an unconfigured stream reads.
     fn reports_null(&self, name: &str) -> bool {
         self.body.get(name).is_some_and(serde_json::Value::is_null)
+    }
+
+    /// The `Message` of a failure body, which is part of the refusal a caller reads.
+    fn message(&self) -> String {
+        self.body
+            .get("Message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
     }
 }
 
@@ -200,6 +213,52 @@ fn absent_stream_arn(real: &str) -> String {
 fn wait_for_activation() {
     let span = kvs::state::STREAM_ACTIVATION_SPAN.max(kvs::state::CHANNEL_ACTIVATION_SPAN);
     std::thread::sleep(span + Duration::from_millis(150));
+}
+
+/// The `Status` a stream has to be in for a configuration WRITE to be served, from
+/// [`kvs::state::STATUS_ACTIVE`] via `smithy_query(query="shape", shape="Status")`.
+const ACTIVE: &str = "ACTIVE";
+
+/// How often [`poll_until_active`] looks again. Short enough that a case does not sit
+/// on a settled stream, and nothing is asserted about it.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How long [`poll_until_active`] keeps looking before it gives up. Generous on
+/// purpose: it is not the span under test, only a bound that a hung store trips.
+const ACTIVATION_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Look at `DescribeStream` until `name` reports [`ACTIVE`]. Shared with the sibling
+/// suites of this test target, whose own writes are served in that status only.
+///
+/// The CONDITION is what a case waits on, not a stretch of the clock, so a loaded host
+/// only takes longer rather than failing; the deadline is a hung-store bound, not a
+/// timing assertion.
+pub(crate) async fn poll_until_active(router: &MultiServiceRouter, name: &str) {
+    let deadline = std::time::Instant::now() + ACTIVATION_DEADLINE;
+    loop {
+        let answer = call(
+            router,
+            "/describeStream",
+            serde_json::json!({ "StreamName": name }),
+        )
+        .await;
+        let status = answer
+            .body
+            .get("StreamInfo")
+            .and_then(|info| info.get("Status"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if status == ACTIVE {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "stream {name:?} never reached {ACTIVE}: last status {status:?} in {:?}",
+            answer.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The five configuration reads this suite covers, as request paths.
@@ -591,7 +650,11 @@ async fn a_written_configuration_reads_back_and_a_cleared_one_reads_absent() {
         serde_json::json!({ "DataRetentionInHours": 24 }),
     )
     .await;
-
+    // A configuration write is served only while the stream is `ACTIVE`, so the rows
+    // below start from the status a freshly created stream reaches once the clock owes
+    // it (the refusal in every other status is
+    // `a_configuration_write_to_a_stream_that_is_not_active_is_refused_as_in_use`).
+    poll_until_active(&router, name).await;
     struct Case {
         case: &'static str,
         update_path: &'static str,
@@ -1089,6 +1152,438 @@ async fn an_edge_configuration_round_trips_and_reaches_its_terminal_sync_status(
         answer.error_code(),
         "StreamEdgeConfigurationNotFoundException",
         "case \"a stream with no edge configuration\": got {:?}",
+        answer.body
+    );
+}
+
+/// One configuration write, as the state gate below drives it.
+struct Write {
+    case: &'static str,
+    update_path: &'static str,
+    read_path: &'static str,
+    member: &'static str,
+    /// The configuration the stream is given while it is still `ACTIVE`, so a refusal
+    /// is shown to leave a STORED value alone.
+    stored: serde_json::Value,
+    /// The structure the refused write carries, or `None` for the form that carries no
+    /// structure — the one that would DELETE the stored configuration.
+    written: Option<serde_json::Value>,
+    /// Whether the refused write addresses the stream by `StreamARN` rather than
+    /// `StreamName`: the rule is about the stream's status, not about how it is named.
+    by_arn: bool,
+}
+
+/// The configuration writes the state gate is driven over. Each row's `stored` and
+/// `written` structures satisfy their member's modeled shape, so the boundary validator
+/// passes them through to the rule under test.
+fn gated_writes() -> Vec<Write> {
+    vec![
+        Write {
+            case: "a notification configuration replaced by another",
+            update_path: "/updateNotificationConfiguration",
+            read_path: "/describeNotificationConfiguration",
+            member: "NotificationConfiguration",
+            stored: serde_json::json!({
+                "Status": "ENABLED",
+                "DestinationConfig": {
+                    "Uri": "arn:aws:sns:us-east-1:000000000000:kvs-fragment-notifications"
+                }
+            }),
+            written: Some(serde_json::json!({
+                "Status": "DISABLED",
+                "DestinationConfig": { "Uri": "https://example.test/fragments" }
+            })),
+            by_arn: false,
+        },
+        Write {
+            case: "a notification configuration deleted by a write carrying no structure",
+            update_path: "/updateNotificationConfiguration",
+            read_path: "/describeNotificationConfiguration",
+            member: "NotificationConfiguration",
+            stored: serde_json::json!({
+                "Status": "DISABLED",
+                "DestinationConfig": { "Uri": "https://example.test/second" }
+            }),
+            written: None,
+            by_arn: true,
+        },
+        Write {
+            case: "an image generation configuration replaced by another",
+            update_path: "/updateImageGenerationConfiguration",
+            read_path: "/describeImageGenerationConfiguration",
+            member: "ImageGenerationConfiguration",
+            stored: serde_json::json!({
+                "Status": "ENABLED",
+                "ImageSelectorType": "SERVER_TIMESTAMP",
+                "DestinationConfig": {
+                    "Uri": "s3://kvs-images/stream",
+                    "DestinationRegion": "us-east-1"
+                },
+                "SamplingInterval": 3000,
+                "Format": "JPEG",
+                "FormatConfig": { "JPEGQuality": "80" },
+                "WidthPixels": 1920,
+                "HeightPixels": 1080
+            }),
+            written: Some(serde_json::json!({
+                "Status": "DISABLED",
+                "ImageSelectorType": "PRODUCER_TIMESTAMP",
+                "DestinationConfig": {
+                    "Uri": "s3://kvs-images-west/stream",
+                    "DestinationRegion": "us-west-2"
+                },
+                "SamplingInterval": 200,
+                "Format": "PNG"
+            })),
+            by_arn: true,
+        },
+        Write {
+            case: "an image generation configuration deleted by a write carrying no structure",
+            update_path: "/updateImageGenerationConfiguration",
+            read_path: "/describeImageGenerationConfiguration",
+            member: "ImageGenerationConfiguration",
+            stored: serde_json::json!({
+                "Status": "ENABLED",
+                "ImageSelectorType": "PRODUCER_TIMESTAMP",
+                "DestinationConfig": {
+                    "Uri": "s3://kvs-images-second/stream",
+                    "DestinationRegion": "eu-west-1"
+                },
+                "SamplingInterval": 1000,
+                "Format": "JPEG"
+            }),
+            written: None,
+            by_arn: false,
+        },
+    ]
+}
+
+/// The request one row sends, addressed as the row says.
+fn write_request(write: &Write, name: &str, arn: &str) -> serde_json::Value {
+    let mut request = if write.by_arn {
+        serde_json::json!({ "StreamARN": arn })
+    } else {
+        serde_json::json!({ "StreamName": name })
+    };
+    if let Some(configuration) = &write.written {
+        request[write.member] = configuration.clone();
+    }
+    request
+}
+
+/// RULE: a configuration WRITE addressed to a stream the store holds in any status
+/// other than `ACTIVE` is the modeled `ResourceInUseException` (HTTP 400) carrying this
+/// service's one non-active sentence, and the configuration the stream carries does not
+/// move — the status is exactly what the model documents that error for ("if the
+/// provided input StreamARN or ChannelARN is not in Active status … The DescribeStream
+/// … API to determine the status of the resource").
+///
+/// The rows differ along which configuration is written (notification,
+/// image-generation), the FORM of the write (a structure that would replace the stored
+/// one, and the request carrying no structure, which would delete it) and how the
+/// stream is addressed (`StreamName`, `StreamARN`). Every row is driven in the one
+/// non-terminal status a created stream reports before the clock owes it `ACTIVE`.
+#[tokio::test]
+async fn a_configuration_write_to_a_creating_stream_is_refused_as_in_use() {
+    let router = harness();
+
+    for (index, write) in gated_writes().into_iter().enumerate() {
+        let name = format!("creating-{index}-{}", write.member);
+        // The stream is addressed in the window its creation leaves it in: "an
+        // asynchronous operation", so the record reports `CREATING` until the clock
+        // owes it `ACTIVE`.
+        let arn = create_stream(
+            &router,
+            &name,
+            serde_json::json!({ "DataRetentionInHours": 24 }),
+        )
+        .await;
+
+        let answer = call(
+            &router,
+            write.update_path,
+            write_request(&write, &name, &arn),
+        )
+        .await;
+        assert_refused_as_in_use(&answer, write.case, "CREATING");
+
+        // Nothing was written: once the stream settles, the configuration the refused
+        // write carried is not there.
+        poll_until_active(&router, &name).await;
+        let answer = call(
+            &router,
+            write.read_path,
+            serde_json::json!({ "StreamName": &name }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: the read of the settled stream: got {} {:?}",
+            write.case, answer.status, answer.body
+        );
+        assert_eq!(
+            answer.member(write.member),
+            None,
+            "case {:?}: a refused write must store no {}, got {:?}",
+            write.case,
+            write.member,
+            answer.body
+        );
+        assert!(
+            answer.reports_null(write.member),
+            "case {:?}: expected {} to reach the wire as null, got {:?}",
+            write.case,
+            write.member,
+            answer.body
+        );
+    }
+}
+
+/// RULE: the same refusal for the other non-terminal status a stream record carries —
+/// `DELETING`, the status `DeleteStream` leaves it in while its removal is owed. The
+/// configuration the stream already carries is reported unchanged afterwards, so the
+/// refused write (including the form that would have deleted it) stored nothing.
+///
+/// The rows are [`gated_writes`]: the same four writes, each now landing on a stream
+/// that HAS a configuration.
+#[tokio::test]
+async fn a_configuration_write_to_a_deleting_stream_is_refused_as_in_use() {
+    let router = harness();
+
+    for (index, write) in gated_writes().into_iter().enumerate() {
+        let name = format!("deleting-{index}-{}", write.member);
+        let arn = create_stream(
+            &router,
+            &name,
+            serde_json::json!({ "DataRetentionInHours": 24 }),
+        )
+        .await;
+        poll_until_active(&router, &name).await;
+
+        // The configuration the stream really carries, written while it is `ACTIVE`.
+        let mut seed = serde_json::json!({ "StreamName": &name });
+        seed[write.member] = write.stored.clone();
+        let answer = call(&router, write.update_path, seed).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: the seeding write of an ACTIVE stream: got {} {:?}",
+            write.case, answer.status, answer.body
+        );
+
+        // "This method marks the stream for deletion": the record stays readable,
+        // reporting `DELETING`, while the clock owes its removal.
+        let answer = call(
+            &router,
+            "/deleteStream",
+            serde_json::json!({ "StreamARN": &arn }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: DeleteStream of the ACTIVE stream: got {} {:?}",
+            write.case, answer.status, answer.body
+        );
+
+        let answer = call(
+            &router,
+            write.update_path,
+            write_request(&write, &name, &arn),
+        )
+        .await;
+        assert_refused_as_in_use(&answer, write.case, "DELETING");
+
+        // The refused write left the stored configuration exactly as it was.
+        let answer = call(
+            &router,
+            write.read_path,
+            serde_json::json!({ "StreamName": &name }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: the read of the marked stream: got {} {:?}",
+            write.case, answer.status, answer.body
+        );
+        assert_eq!(
+            answer.member(write.member),
+            Some(&write.stored),
+            "case {:?}: expected {} to stay {:?}, got {:?}",
+            write.case,
+            write.member,
+            write.stored,
+            answer.body
+        );
+    }
+}
+
+/// RULE: the same state gate on the edge-configuration submission, which is a WRITE to
+/// the same stream record: a submission addressed to a stream that is not `ACTIVE` is
+/// the modeled `ResourceInUseException` (HTTP 400) with the non-active sentence, and the
+/// configuration the stream carries does not move. The gate is read BEFORE the
+/// sync-status condition this operation also refuses on, so a stream whose removal is
+/// under way is answered about its own status.
+///
+/// The two cases are the two non-terminal statuses a stream record carries, and the
+/// submissions differ along which optional members of `EdgeConfig` they carry.
+#[tokio::test]
+async fn an_edge_configuration_submitted_to_a_stream_that_is_not_active_is_refused_as_in_use() {
+    let router = harness();
+
+    // Both configurations satisfy the modeled constraints of their members, so the
+    // boundary validator passes them through to the rule under test.
+    let minimal = serde_json::json!({
+        "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/gate-hub",
+        "RecorderConfig": {
+            "MediaSourceConfig": {
+                "MediaUriSecretArn":
+                    "arn:aws:secretsmanager:us-east-1:000000000000:secret:camera-credentials",
+                "MediaUriType": "RTSP_URI"
+            }
+        }
+    });
+    let full = serde_json::json!({
+        "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/gate-hub-2",
+        "RecorderConfig": {
+            "MediaSourceConfig": {
+                "MediaUriSecretArn":
+                    "arn:aws:secretsmanager:us-east-1:000000000000:secret:camera-credentials",
+                "MediaUriType": "FILE_URI"
+            },
+            "ScheduleConfig": { "ScheduleExpression": "0 0 12 * * ?", "DurationInSeconds": 120 }
+        },
+        "DeletionConfig": { "EdgeRetentionInHours": 24, "LocalSizeConfig": { "MaxLocalMediaSizeInMB": 128 } }
+    });
+
+    // The CREATING window: the record is addressable the moment `CreateStream` answers,
+    // and reports `CREATING` until the clock owes it `ACTIVE`.
+    create_stream(
+        &router,
+        "edge-gate-creating",
+        serde_json::json!({ "DataRetentionInHours": 24 }),
+    )
+    .await;
+    let answer = call(
+        &router,
+        "/startEdgeConfigurationUpdate",
+        serde_json::json!({ "StreamName": "edge-gate-creating", "EdgeConfig": &minimal }),
+    )
+    .await;
+    assert_refused_as_in_use(
+        &answer,
+        "an edge configuration submitted for a stream still being created",
+        "CREATING",
+    );
+    // Nothing was stored: the settled stream still has no edge configuration at all,
+    // which is what makes its read the modeled 404.
+    poll_until_active(&router, "edge-gate-creating").await;
+    let answer = call(
+        &router,
+        "/describeEdgeConfiguration",
+        serde_json::json!({ "StreamName": "edge-gate-creating" }),
+    )
+    .await;
+    assert_eq!(
+        (answer.status, answer.error_code().as_str()),
+        (404, "StreamEdgeConfigurationNotFoundException"),
+        "case \"a refused submission stores no edge configuration\": got {} {:?}",
+        answer.status,
+        answer.body
+    );
+
+    // The DELETING window: the record stays readable, carrying the configuration an
+    // accepted submission stored, while the clock owes its removal.
+    let arn = create_stream(
+        &router,
+        "edge-gate-deleting",
+        serde_json::json!({ "DataRetentionInHours": 24 }),
+    )
+    .await;
+    poll_until_active(&router, "edge-gate-deleting").await;
+    let answer = call(
+        &router,
+        "/startEdgeConfigurationUpdate",
+        serde_json::json!({ "StreamName": "edge-gate-deleting", "EdgeConfig": &minimal }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"the seeding submission of an ACTIVE stream\": got {} {:?}",
+        answer.status, answer.body
+    );
+    let answer = call(
+        &router,
+        "/deleteStream",
+        serde_json::json!({ "StreamARN": &arn }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"DeleteStream of the ACTIVE stream\": got {} {:?}",
+        answer.status, answer.body
+    );
+    let answer = call(
+        &router,
+        "/startEdgeConfigurationUpdate",
+        serde_json::json!({ "StreamARN": &arn, "EdgeConfig": &full }),
+    )
+    .await;
+    assert_refused_as_in_use(
+        &answer,
+        "an edge configuration submitted for a stream marked for deletion",
+        "DELETING",
+    );
+    let answer = call(
+        &router,
+        "/describeEdgeConfiguration",
+        serde_json::json!({ "StreamName": "edge-gate-deleting" }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"the read of the marked stream\": got {} {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.member("EdgeConfig"),
+        Some(&minimal),
+        "case \"a refused submission leaves the stored EdgeConfig\": expected {minimal:?}, \
+         got {:?}",
+        answer.body
+    );
+}
+
+/// Assert `answer` is the refusal every stream mutation of a non-`ACTIVE` stream gets:
+/// HTTP 400, `ResourceInUseException`, and this service's one fixed sentence for the
+/// class — which names neither the stream nor its status, so it discloses nothing of
+/// the store.
+fn assert_refused_as_in_use(answer: &Answer, case: &str, status_when_written: &str) {
+    /// What this service says when the stream a mutation names is not `ACTIVE`, from
+    /// [`kvs::state::STREAM_NOT_ACTIVE_MESSAGE`].
+    const NOT_ACTIVE: &str = "The requested stream is not active.";
+
+    assert_eq!(
+        answer.status, 400,
+        "case {case:?} on a {status_when_written} stream: expected HTTP 400, got {} {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        "ResourceInUseException",
+        "case {case:?} on a {status_when_written} stream: got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        NOT_ACTIVE,
+        "case {case:?} on a {status_when_written} stream: expected Message \
+         {NOT_ACTIVE:?}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        (answer.content_type.as_str(), answer.error_type.as_str()),
+        (JSON_CONTENT_TYPE, "ResourceInUseException"),
+        "case {case:?} on a {status_when_written} stream: the restJson1 error envelope, \
+         got {:?}",
         answer.body
     );
 }
