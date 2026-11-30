@@ -188,12 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ceiling ("The maximum value of maxResults is 20000") is enforced here. It is
         // a bound on an input member, so a request past it is `InvalidRequestException`
         // (400) — the same status the runtime's own constraint check answers with — and
-        // the message names the member and the constraint it broke.
+        // the report is the one this service states a documented parameter bound in
+        // (`crate::state::parameter_at_most_message`): the parameter and its ceiling,
+        // and nothing of the value the request carried.
         let page_size = match input.max_results {
             Some(requested) if requested > MAX_RESULTS => {
-                return Err(invalid_request(format!(
-                    "maxResults must be at most {MAX_RESULTS}, but this request asks for \
-                     {requested}."
+                return Err(invalid_request(crate::state::parameter_at_most_message(
+                    crate::state::MAX_RESULTS_PARAMETER,
+                    MAX_RESULTS,
                 )))
             }
             // The runtime refuses `maxResults < 1` before this handler runs, so `max(1)`
@@ -254,10 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // associated with it or not: a disassociated series keeps the samples it
             // carried and its alias is what addresses them.
             (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-                not_found(crate::state::not_found_message(
-                    crate::state::RESOURCE_TIME_SERIES,
-                    alias,
-                ))
+                not_found(crate::state::property_alias_not_found_message(alias))
             })?,
             _ => {
                 return Err(invalid_request(

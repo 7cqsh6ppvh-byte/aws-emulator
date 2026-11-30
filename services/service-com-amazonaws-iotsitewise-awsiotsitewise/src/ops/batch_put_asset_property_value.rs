@@ -195,16 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // It is a bound on the INPUT SHAPE, so it is a request-validation failure —
         // `InvalidRequestException` (400), the same status the runtime's own
         // constraint check answers with for a modelled `@length` — not the quota
-        // error a per-entry overflow reports.
+        // error a per-entry overflow reports. A batch over the cap is refused WHOLE —
+        // nothing is stored — in the one sentence every batch of this service states
+        // its cap in (`crate::state::batch_entry_limit_message`), which names the cap
+        // and nothing of the request.
         if input.entries.len() > MAX_ENTRIES {
             return Err(BatchPutAssetPropertyValueError::Modeled(
                 BatchPutAssetPropertyValueErrorModeled::InvalidRequestException(
                     InvalidRequestException {
-                        message: format!(
-                            "A request carries at most {MAX_ENTRIES} entries, but this one \
-                             carries {}.",
-                            input.entries.len()
-                        ),
+                        message: crate::state::batch_entry_limit_message(MAX_ENTRIES),
                     },
                 ),
             ));

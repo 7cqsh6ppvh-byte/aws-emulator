@@ -245,13 +245,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The modelled `maxResults` range carries only a minimum, so the documented
-        // ceiling ("The maximum value of maxResults is 2500") is enforced here, as a
-        // refusal naming the member and its bound.
+        // ceiling ("The maximum value of maxResults is 2500") is enforced here, in the
+        // one report this service states a documented parameter bound in
+        // (`crate::state::parameter_at_most_message`): the parameter and its ceiling,
+        // and nothing of the value the request carried.
         let max_results = match input.max_results {
             Some(requested) if requested > MAX_RESULTS_CEILING => {
-                return Err(invalid_request(format!(
-                    "maxResults is at most {MAX_RESULTS_CEILING}, but this request asks \
-                     for {requested}."
+                return Err(invalid_request(crate::state::parameter_at_most_message(
+                    crate::state::MAX_RESULTS_PARAMETER,
+                    MAX_RESULTS_CEILING,
                 )))
             }
             // `maxResults` carries the modelled range minimum of 1, which the runtime
@@ -342,10 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // with it or not: the shared resolver reaches the property's stream, or
             // the disassociated one standing under that alias.
             (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-                not_found(crate::state::not_found_message(
-                    crate::state::RESOURCE_TIME_SERIES,
-                    alias,
-                ))
+                not_found(crate::state::property_alias_not_found_message(alias))
             })?,
             _ => {
                 return Err(invalid_request(

@@ -17,11 +17,13 @@
 //!    resource), an ASSET
 //!    addressed by the `externalId:` selector (reported as an external id that
 //!    does not exist, by the bare external id), a COMPOSITE MODEL of an asset
-//!    model (which names the asset model it was looked for in), a PROPERTY
-//!    addressed by the `(assetId, propertyId)` pair at the service's DATA
-//!    endpoint (resolved there as ONE property lookup, so the absence is stated
-//!    as a property that was not found and names both ids), a time series
-//!    addressed by its `alias` (reported as a `dataAlias` absent from the
+//!    model (which names the asset model it was looked for in), a PROPERTY at the
+//!    service's DATA endpoint — addressed either by the `(assetId, propertyId)`
+//!    pair or by the `propertyAlias`, each resolved there as ONE property lookup,
+//!    so the absence is stated as a property that was not found and names the
+//!    dimension the request addressed it by (both ids, or the alias) — a time
+//!    series addressed by its `alias` on the CONTROL plane, where the stream is a
+//!    resource of its own (reported as a `dataAlias` absent from the
 //!    account the lookup ran in) and a GATEWAY (whose read and whose update are
 //!    worded differently) — the families the companion suite next door drives
 //!    through every operation that addresses one.
@@ -39,8 +41,19 @@
 //!    express (which identifiers name one time series) is stated in the service's
 //!    own fixed sentence; a statement the query language cannot be read as is
 //!    diagnosed by that language, with none of the reader's own diagnostic text,
-//!    token names or line/column scheme; and a claim held by an EXTERNALLY owned
-//!    thing names that thing rather than the request member that carried its name.
+//!    token names or line/column scheme; a claim held by an EXTERNALLY owned
+//!    thing names that thing rather than the request member that carried its
+//!    name; a BATCH handed more entries than its documented per-request cap
+//!    states the limit it reached and nothing of the request, so the submitted
+//!    count never appears, and each batch states the cap that is its own; and a
+//!    request-level requirement a filter carries (an asset model, when every
+//!    asset is listed) is stated in the service's own fixed sentence, the
+//!    service's spelling of the member included; and a request PARAMETER over a
+//!    ceiling the service documents but the shape does not carry is reported as
+//!    that parameter failing that requirement, naming the ceiling and quoting
+//!    nothing of the value sent; and a batch read handed an `entries` list that
+//!    names NOTHING states one clause about that collection, naming the member
+//!    and the requirement, in every reader of the family.
 //!
 //! The expected strings below are written out BY HAND from those rules, as an
 //! independent oracle: the suite never calls the crate's message helpers, so a
@@ -67,6 +80,9 @@ use super::hierarchies_etags_and_refusals::{create_asset, create_model, error_me
 use super::execute_query::query;
 use super::resource_tags::{create_resource, generated_pairs, tag_resource, tags_json};
 use super::workspace_queries::{create_workspace, start_in};
+// The clock helper the data-plane suites share, for the `timestamp` a batch write
+// entry carries.
+use super::support::now_seconds;
 
 /// A well-formed `ID` / `CustomID` UUID nothing in this suite is ever stored
 /// under.
@@ -107,6 +123,14 @@ fn data_alias_absence(alias: &str) -> String {
 /// reported as a missing asset.
 fn property_absence(asset_id: &str, property_id: &str) -> String {
     format!("Property not found (Property Id = {property_id}, Asset Id = {asset_id})")
+}
+
+/// The sentence a property addressed by its `propertyAlias` is reported absent
+/// with at the DATA endpoint, written out by hand as the oracle: the same family
+/// as the pair form above, naming the dimension the request addressed the
+/// property by — the alias, echoed exactly as sent.
+fn alias_property_absence(alias: &str) -> String {
+    format!("Property not found (Property Alias = {alias})")
 }
 
 #[tokio::test]
@@ -270,14 +294,14 @@ async fn an_absent_resource_is_stated_as_its_kind_and_the_requested_identifier()
             "GET",
             format!("/properties/latest?propertyAlias={UNKNOWN_ALIAS}"),
             None,
-            format!("Time Series with ID {UNKNOWN_ALIAS} not found"),
+            alias_property_absence(UNKNOWN_ALIAS),
         ),
         (
             "GetAssetPropertyValueHistory, an alias",
             "GET",
             format!("/properties/history?propertyAlias={UNKNOWN_ALIAS}"),
             None,
-            format!("Time Series with ID {UNKNOWN_ALIAS} not found"),
+            alias_property_absence(UNKNOWN_ALIAS),
         ),
         (
             "GetAssetPropertyValueHistory, an asset id",
@@ -304,7 +328,7 @@ async fn an_absent_resource_is_stated_as_its_kind_and_the_requested_identifier()
                  &aggregateTypes=COUNT&resolution=1m&{WINDOW}"
             ),
             None,
-            format!("Time Series with ID {UNKNOWN_ALIAS} not found"),
+            alias_property_absence(UNKNOWN_ALIAS),
         ),
         (
             "GetInterpolatedAssetPropertyValues, an asset id",
@@ -326,7 +350,7 @@ async fn an_absent_resource_is_stated_as_its_kind_and_the_requested_identifier()
                  &quality=GOOD&type=LINEAR_INTERPOLATION"
             ),
             None,
-            format!("Time Series with ID {UNKNOWN_ALIAS} not found"),
+            alias_property_absence(UNKNOWN_ALIAS),
         ),
         (
             "ListTimeSeries, a workspace name",
@@ -422,7 +446,7 @@ async fn the_batch_readers_word_an_absent_resource_the_same_way_per_entry() {
                 "startDate": 1_767_225_600,
                 "endDate": 1_767_312_000
             }),
-            format!("Time Series with ID {UNKNOWN_ALIAS} not found"),
+            alias_property_absence(UNKNOWN_ALIAS),
         ),
     ];
 
@@ -820,6 +844,11 @@ const INVALID_REQUEST: &str = "InvalidRequestException";
 /// The code a quota refusal of this service carries
 /// (`smithy_query(query="operation", operation="TagResource")`: `httpError` 410).
 const LIMIT_EXCEEDED: &str = "LimitExceededException";
+
+/// The code an absent resource is answered with
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException")`:
+/// `httpError` 404).
+const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// How this service answers `method uri body`: the status, the error code and the
 /// message, so one row asserts all three.
@@ -1232,4 +1261,539 @@ async fn a_claimed_gateway_device_refusal_names_the_device_that_holds_the_claim(
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
+}
+
+/// One batch operation of the data endpoint: its name, where the model binds it,
+/// the per-request entry cap its `entries` member documents, and how to build the
+/// n-th entry of a request to it.
+struct Batch {
+    operation: &'static str,
+    uri: &'static str,
+    /// Source: the `entries` member's documentation —
+    /// `smithy_query(query="operation", operation="<operation>")`: "up to 128
+    /// entries per request" for the latest-value read, "up to 16" for the history
+    /// and the aggregate read, "up to 10" for the write.
+    cap: usize,
+    entry: fn(usize) -> Value,
+}
+
+/// The four batch operations of the data endpoint, each with a cap of its own, so
+/// no row can pass by matching a single hard-coded limit.
+fn batches() -> Vec<Batch> {
+    vec![
+        Batch {
+            operation: "BatchGetAssetPropertyValue",
+            uri: "/properties/batch/latest",
+            cap: 128,
+            entry: |at| json!({ "entryId": format!("e{at}"), "propertyAlias": absent_alias(at) }),
+        },
+        Batch {
+            operation: "BatchGetAssetPropertyValueHistory",
+            uri: "/properties/batch/history",
+            cap: 16,
+            entry: |at| json!({ "entryId": format!("e{at}"), "propertyAlias": absent_alias(at) }),
+        },
+        Batch {
+            operation: "BatchGetAssetPropertyAggregates",
+            uri: "/properties/batch/aggregates",
+            cap: 16,
+            entry: |at| {
+                json!({
+                    "entryId": format!("e{at}"),
+                    "propertyAlias": absent_alias(at),
+                    "aggregateTypes": ["COUNT"],
+                    "resolution": "1m",
+                    "startDate": 1_767_225_600_i64,
+                    "endDate": 1_767_312_000_i64,
+                })
+            },
+        },
+        Batch {
+            operation: "BatchPutAssetPropertyValue",
+            uri: "/properties",
+            cap: 10,
+            entry: |at| {
+                json!({
+                    "entryId": format!("e{at}"),
+                    "propertyAlias": absent_alias(at),
+                    "propertyValues": [{
+                        "value": { "doubleValue": 1.5 },
+                        "timestamp": { "timeInSeconds": now_seconds(), "offsetInNanos": 0 },
+                    }],
+                })
+            },
+        },
+    ]
+}
+
+/// An alias nothing stands under, one per entry position of a batch.
+fn absent_alias(at: usize) -> String {
+    format!("/suite/absent/stream-{at}")
+}
+
+/// The sentence a batch over its entry cap is refused with, written out by hand
+/// as the oracle: fixed text apart from the cap, which is the operation's own
+/// documented per-request entry limit — never a count taken from the request.
+fn limit_sentence(cap: usize) -> String {
+    format!("Limit has been reached. Maximum allowed limit is {cap} entries per request.")
+}
+
+#[tokio::test]
+async fn a_batch_over_its_entry_cap_states_the_services_limit_sentence() {
+    let router = router();
+
+    for batch in batches() {
+        let expected = limit_sentence(batch.cap);
+        // One past the cap, and well past it: the sentence is the same, and
+        // neither count reaches the caller.
+        for count in [batch.cap + 1, batch.cap * 2] {
+            let entries: Vec<Value> = (0..count).map(batch.entry).collect();
+            let case = format!("{} with {count} entries", batch.operation);
+            let (status, refusal) = call(
+                &router,
+                "POST",
+                batch.uri,
+                Some(json!({ "entries": entries })),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&refusal)),
+                (400, INVALID_REQUEST),
+                "case {case:?}: a batch over its cap is refused whole with a 400 \
+                 {INVALID_REQUEST}, got {status} {refusal}"
+            );
+            assert_eq!(
+                error_message(&refusal),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                error_message(&refusal)
+            );
+            assert!(
+                !error_message(&refusal).contains(&count.to_string()),
+                "case {case:?}: the sentence states the cap, not the submitted count, got {:?}",
+                error_message(&refusal)
+            );
+            // Refused WHOLE: no entry of the request is reported in any form.
+            for member in ["errorEntries", "successEntries", "skippedEntries"] {
+                assert!(
+                    refusal.get(member).is_none(),
+                    "case {case:?}: a whole-batch refusal reports no {member}, got {refusal}"
+                );
+            }
+        }
+
+        // Exactly AT the cap is not that refusal: the request is answered, each of
+        // its entries reported as what it resolves to.
+        let entries: Vec<Value> = (0..batch.cap).map(batch.entry).collect();
+        let case = format!("{} with {} entries", batch.operation, batch.cap);
+        let (status, answer) = call(
+            &router,
+            "POST",
+            batch.uri,
+            Some(json!({ "entries": entries })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a batch AT its cap is answered, got {status} {answer}"
+        );
+    }
+}
+
+/// The clause a batch read refuses an `entries` list naming NOTHING with, written
+/// out by hand as the oracle: a clause about a collection, so it names the member
+/// and the requirement and quotes no value. A different refusal from the cap
+/// sentence — a batch that asks for nothing has reached no limit — and one clause
+/// for every batch read, so the family cannot answer an empty batch three ways.
+const EMPTY_BATCH_REFUSAL: &str = "entries must not be empty.";
+
+#[tokio::test]
+async fn a_batch_read_naming_no_entry_states_one_clause_about_the_collection() {
+    let router = router();
+
+    // The READS of the family: the write's entries are what it stores, so it is
+    // not one of these rows.
+    for batch in batches()
+        .into_iter()
+        .filter(|batch| batch.operation != "BatchPutAssetPropertyValue")
+    {
+        let case = format!("{} with no entry", batch.operation);
+        let (status, code, message) =
+            answered(&router, "POST", batch.uri, Some(json!({ "entries": [] }))).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: a batch naming no entry is a 400 {INVALID_REQUEST}, \
+             got {status} {code} {message:?}"
+        );
+        assert_eq!(
+            message, EMPTY_BATCH_REFUSAL,
+            "case {case:?}: expected {EMPTY_BATCH_REFUSAL:?}, got {message:?}"
+        );
+        assert_ne!(
+            message,
+            limit_sentence(batch.cap),
+            "case {case:?}: an empty batch has reached no limit, got {message:?}"
+        );
+    }
+}
+
+/// The aliases the rows below drive, spanning the FORMS the modelled
+/// `PropertyAlias` admits (`smithy_query(query="shape", shape="PropertyAlias")`
+/// bounds its length and nothing else): a slash-separated data-stream path, a
+/// path carrying a dot, and the OPC-UA node form.
+fn absent_aliases() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("a slash-separated path", "/plant/line-4/press/temp"),
+        ("a path carrying a dot", "/plant/line-4/press.temp"),
+        ("an opc-ua node form", "nsu=http://example.com;s=Missing"),
+    ]
+}
+
+#[tokio::test]
+async fn the_single_reads_word_an_unresolvable_alias_as_an_absent_property() {
+    let router = router();
+
+    for (form, alias) in absent_aliases() {
+        let expected = alias_property_absence(alias);
+        // Every read of the data endpoint that addresses a property by its alias.
+        let reads: Vec<(&str, String)> = vec![
+            (
+                "GetAssetPropertyValue",
+                format!("/properties/latest?propertyAlias={alias}"),
+            ),
+            (
+                "GetAssetPropertyValueHistory",
+                format!("/properties/history?propertyAlias={alias}"),
+            ),
+            (
+                "GetAssetPropertyAggregates",
+                format!(
+                    "/properties/aggregates?propertyAlias={alias}\
+                     &aggregateTypes=COUNT&resolution=1m&{WINDOW}"
+                ),
+            ),
+            (
+                "GetInterpolatedAssetPropertyValues",
+                format!(
+                    "/properties/interpolated?propertyAlias={alias}\
+                     &startTimeInSeconds=1000&endTimeInSeconds=1100&intervalInSeconds=10\
+                     &quality=GOOD&type=LINEAR_INTERPOLATION"
+                ),
+            ),
+        ];
+        for (operation, uri) in reads {
+            let case = format!("{operation}, {form}");
+            let (status, code, message) = answered(&router, "GET", &uri, None).await;
+            assert_eq!(
+                (status, code.as_str()),
+                (404, NOT_FOUND),
+                "case {case:?}: an alias that names no property is a 404 {NOT_FOUND}, \
+                 got {status} {code} {message:?}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_batch_read_entry_words_an_unresolvable_alias_as_an_absent_property() {
+    let router = router();
+
+    for (form, alias) in absent_aliases() {
+        let expected = alias_property_absence(alias);
+        // The three batch READS, each with the one entry its shape requires, under
+        // an entry id the answer has to echo back.
+        let reads: Vec<(&str, &str, Value)> = vec![
+            (
+                "BatchGetAssetPropertyValue",
+                "/properties/batch/latest",
+                json!({ "entryId": "only-entry", "propertyAlias": alias }),
+            ),
+            (
+                "BatchGetAssetPropertyValueHistory",
+                "/properties/batch/history",
+                json!({ "entryId": "only-entry", "propertyAlias": alias }),
+            ),
+            (
+                "BatchGetAssetPropertyAggregates",
+                "/properties/batch/aggregates",
+                json!({
+                    "entryId": "only-entry",
+                    "propertyAlias": alias,
+                    "aggregateTypes": ["COUNT"],
+                    "resolution": "1m",
+                    "startDate": 1_767_225_600_i64,
+                    "endDate": 1_767_312_000_i64,
+                }),
+            ),
+        ];
+        for (operation, uri, entry) in reads {
+            let case = format!("{operation}, {form}");
+            let (status, answer) =
+                call(&router, "POST", uri, Some(json!({ "entries": [entry] }))).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a per-entry failure is reported in the body, \
+                 got {status} {answer}"
+            );
+            let reported = answer["errorEntries"]
+                .as_array()
+                .and_then(|entries| entries.first().cloned())
+                .unwrap_or_else(|| panic!("case {case:?}: no error entry in {answer}"));
+            assert_eq!(
+                reported["entryId"].as_str().unwrap_or(""),
+                "only-entry",
+                "case {case:?}: the entry's own id is echoed, got {reported}"
+            );
+            assert_eq!(
+                reported["errorCode"].as_str().unwrap_or(""),
+                NOT_FOUND,
+                "case {case:?}: expected {NOT_FOUND}, got {reported}"
+            );
+            assert_eq!(
+                reported["errorMessage"].as_str().unwrap_or(""),
+                expected,
+                "case {case:?}: expected {expected:?}, got {reported}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_control_plane_keeps_its_own_sentence_for_the_same_alias() {
+    let router = router();
+
+    // The data endpoint's sentence is about the PROPERTY an alias stands for; the
+    // control plane addresses the stream itself, as a `dataAlias` of the account
+    // the lookup ran in, and goes on saying so.
+    for (form, alias) in absent_aliases() {
+        let expected = data_alias_absence(alias);
+        let (status, code, message) = answered(
+            &router,
+            "GET",
+            &format!("/timeseries/describe?alias={alias}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (404, NOT_FOUND),
+            "case DescribeTimeSeries, {form}: got {status} {code} {message:?}"
+        );
+        assert_eq!(
+            message, expected,
+            "case DescribeTimeSeries, {form}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// The sentence a listing of ALL assets that names no asset model is refused
+/// with, written out by hand as the oracle: entirely fixed text, with the
+/// service's own spelling of the member and nothing of the request.
+const ASSET_MODEL_ID_REQUIRED_REFUSAL: &str = "AssetModelID is required when listing ALL assets.";
+
+/// The report a request parameter over a ceiling the SERVICE documents is refused
+/// with, written out by hand as the oracle: the parameter, the requirement, and
+/// the ceiling as the decimal a numeric bound is stated in. Nothing of the value
+/// the request carried appears — unlike the data endpoint's clause over a
+/// MODELLED constraint, which quotes it (the `data_endpoint_refusals` suite next
+/// door pins that one).
+fn parameter_at_most(parameter: &str, maximum: i32) -> String {
+    let maximum = f64::from(maximum);
+    format!("Input parameter {parameter} failed to satisfy constraint: Must be at most {maximum:.1}.")
+}
+
+#[tokio::test]
+async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
+    let router = router();
+
+    // Every read that documents a `maxResults` ceiling of its own, and the
+    // ceiling it documents. Source: each operation's `maxResults` member
+    // (`smithy_query(query="operation", operation="<operation>")`) — "The maximum
+    // value of maxResults is 20000" for the two history reads, 4000 for the batch
+    // aggregate read and 2500 for the single one; the model carries only the
+    // minimum, so the ceiling is the handler's to enforce.
+    let readers: Vec<(&str, &str, &str, Option<Value>, i32)> = vec![
+        (
+            "BatchGetAssetPropertyValueHistory",
+            "POST",
+            "/properties/batch/history",
+            Some(json!({
+                "entries": [{ "entryId": "e0", "propertyAlias": absent_alias(0) }],
+            })),
+            20_000,
+        ),
+        (
+            "BatchGetAssetPropertyAggregates",
+            "POST",
+            "/properties/batch/aggregates",
+            Some(json!({
+                "entries": [{
+                    "entryId": "e0",
+                    "propertyAlias": absent_alias(0),
+                    "aggregateTypes": ["COUNT"],
+                    "resolution": "1m",
+                    "startDate": 1_767_225_600_i64,
+                    "endDate": 1_767_312_000_i64,
+                }],
+            })),
+            4_000,
+        ),
+        (
+            "GetAssetPropertyValueHistory",
+            "GET",
+            "/properties/history",
+            None,
+            20_000,
+        ),
+        (
+            "GetAssetPropertyAggregates",
+            "GET",
+            "/properties/aggregates",
+            None,
+            2_500,
+        ),
+    ];
+
+    for (operation, method, path, body, ceiling) in readers {
+        let expected = parameter_at_most("maxResults", ceiling);
+        // The published bound, and one past it: at the ceiling the read is
+        // answered, past it the report states the ceiling and not the value sent.
+        for (case, asked, refused) in [
+            ("at the ceiling", ceiling, false),
+            ("one past the ceiling", ceiling + 1, true),
+            ("far past the ceiling", ceiling * 3, true),
+        ] {
+            let case = format!("{operation}, {case}");
+            // The single reads bind `maxResults` as a query member beside the alias
+            // and the window; the batch reads carry it in the body beside their
+            // entry, so only where it rides differs.
+            let (uri, body) = match method {
+                "GET" => (
+                    format!(
+                        "{path}?propertyAlias={}&aggregateTypes=COUNT&resolution=1m&{WINDOW}\
+                         &maxResults={asked}",
+                        absent_alias(0)
+                    ),
+                    None,
+                ),
+                _ => {
+                    let mut asking = body.clone().expect("a batch body");
+                    asking["maxResults"] = json!(asked);
+                    (path.to_string(), Some(asking))
+                }
+            };
+            let (status, code, message) = answered(&router, method, &uri, body).await;
+            if refused {
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, INVALID_REQUEST),
+                    "case {case:?}: a maxResults past the ceiling is a 400 \
+                     {INVALID_REQUEST}, got {status} {code} {message:?}"
+                );
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected {expected:?}, got {message:?}"
+                );
+                assert!(
+                    !message.contains(&asked.to_string()),
+                    "case {case:?}: the report states the ceiling, not the value sent, \
+                     got {message:?}"
+                );
+            } else {
+                // At the ceiling nothing is refused for `maxResults`: the only
+                // failure left is the absent stream the row addresses, which the
+                // single reads answer as a 404 and the batch reads report per entry.
+                assert_ne!(
+                    message, expected,
+                    "case {case:?}: the ceiling itself is accepted, got {status} \
+                     {code} {message:?}"
+                );
+                assert!(
+                    status == 200 || (status == 404 && code == NOT_FOUND),
+                    "case {case:?}: expected the read to be served or the stream to be \
+                     absent, got {status} {code} {message:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn listing_all_assets_without_an_asset_model_states_the_services_sentence() {
+    let router = router();
+    let model_id = create_model(
+        &router,
+        json!({
+            "assetModelName": "Feeder",
+            "assetModelProperties": [
+                {"name": "Voltage", "dataType": "DOUBLE", "type": {"measurement": {}}}
+            ]
+        }),
+    )
+    .await;
+
+    // The rows differ along HOW the request asks for ALL: by letting the default
+    // stand, by naming the filter, and with a paging member beside either form.
+    // Source for the filter values: `smithy_query(query="shape",
+    // shape="ListAssetsFilter")` — ALL | TOP_LEVEL.
+    for (case, uri) in [
+        ("no query at all", "/assets".to_string()),
+        ("the filter named", "/assets?filter=ALL".to_string()),
+        (
+            "the filter named beside maxResults",
+            "/assets?filter=ALL&maxResults=10".to_string(),
+        ),
+        (
+            "maxResults and the default filter",
+            "/assets?maxResults=5".to_string(),
+        ),
+    ] {
+        let (status, code, message) = answered(&router, "GET", &uri, None).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: listing ALL with no asset model is a 400 {INVALID_REQUEST}, \
+             got {status} {code} {message:?}"
+        );
+        assert_eq!(
+            message, ASSET_MODEL_ID_REQUIRED_REFUSAL,
+            "case {case:?}: expected {ASSET_MODEL_ID_REQUIRED_REFUSAL:?}, got {message:?}"
+        );
+    }
+
+    // The requirement is the ALL filter's: the other filter asks for no model, and
+    // a request that does name one is answered.
+    for (case, uri) in [
+        ("the other filter", "/assets?filter=TOP_LEVEL".to_string()),
+        (
+            "ALL with a model named",
+            format!("/assets?filter=ALL&assetModelId={model_id}"),
+        ),
+    ] {
+        let (status, answer) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the listing to be answered, got {status} {answer}"
+        );
+    }
+
+    // A model named but absent is the OTHER refusal: the requirement was met, the
+    // lookup is what failed.
+    let (status, code, message) = answered(
+        &router,
+        "GET",
+        &format!("/assets?filter=ALL&assetModelId={UNKNOWN_ID}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (status, code.as_str()),
+        (404, NOT_FOUND),
+        "an absent asset model: expected a 404 {NOT_FOUND}, got {status} {code} {message:?}"
+    );
 }

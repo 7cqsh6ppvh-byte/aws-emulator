@@ -178,22 +178,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entry at all asks for nothing, so both ends of the range are refused. The
         // model carries no `@length` for `entries`, so the bound is enforced here; it
         // is a bound on the input shape, hence the 400 the runtime's own constraint
-        // checks answer with rather than a quota error.
-        if input.entries.is_empty() || input.entries.len() > MAX_ENTRIES {
-            return Err(invalid_request(format!(
-                "A request carries 1 to {MAX_ENTRIES} entries, but this one carries {}.",
-                input.entries.len()
+        // checks answer with rather than a quota error. A batch over the cap is refused
+        // WHOLE — no entry is read and no partial result is returned — in the one
+        // sentence every batch of this service states its cap in
+        // (`crate::state::batch_entry_limit_message`), which names the cap and nothing
+        // of the request.
+        if input.entries.len() > MAX_ENTRIES {
+            return Err(invalid_request(crate::state::batch_entry_limit_message(
+                MAX_ENTRIES,
             )));
+        }
+        if input.entries.is_empty() {
+            return Err(invalid_request(
+                crate::state::EMPTY_BATCH_MESSAGE.to_string(),
+            ));
         }
         // "The number of data points in the result set is equal to the value of
         // maxResults. The maximum value of maxResults is 20000." The modelled range is
         // 1.., which the runtime checks before this handler runs, so only the
         // documented ceiling is left to enforce. With no `maxResults` the result set is
-        // bounded only by that ceiling.
+        // bounded only by that ceiling. The refusal is the one report this service
+        // states a documented parameter bound in
+        // (`crate::state::parameter_at_most_message`): the parameter and its ceiling,
+        // and nothing of the value the request carried.
         let max_results = match input.max_results {
             Some(requested) if requested > MAX_RESULTS => {
-                return Err(invalid_request(format!(
-                    "maxResults is at most {MAX_RESULTS}, but this request asks for {requested}."
+                return Err(invalid_request(crate::state::parameter_at_most_message(
+                    crate::state::MAX_RESULTS_PARAMETER,
+                    MAX_RESULTS,
                 )))
             }
             Some(requested) => requested as usize,
@@ -402,7 +414,7 @@ fn resolve_entry<'a>(
         (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
             (
                 ERROR_NOT_FOUND,
-                crate::state::not_found_message(crate::state::RESOURCE_TIME_SERIES, alias),
+                crate::state::property_alias_not_found_message(alias),
             )
         })?,
         _ => {

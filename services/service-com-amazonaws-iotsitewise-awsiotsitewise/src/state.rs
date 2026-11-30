@@ -2408,7 +2408,7 @@ pub const RESOURCE_ACTION_DEFINITION: &str = "Action Definition";
 /// wording the service uses instead each have one function of their own beside
 /// this one ([`asset_not_found_message`],
 /// [`composite_model_not_found_message`], [`property_not_found_message`],
-/// [`alias_not_found_message`],
+/// [`property_alias_not_found_message`], [`alias_not_found_message`],
 /// [`gateway_not_found_message`], [`gateway_not_found_for_update_message`],
 /// [`hierarchy_not_found_message`], [`not_found_arn_message`]).
 pub fn not_found_message(resource: &str, requested: &str) -> String {
@@ -2468,6 +2468,78 @@ pub fn composite_model_not_found_message(asset_model: &str, composite_model: &st
 pub fn property_not_found_message(asset_id: &str, property_id: &str) -> String {
     format!("Property not found (Property Id = {property_id}, Asset Id = {asset_id})")
 }
+
+/// The message a refusal carries when the `propertyAlias` a DATA-plane call
+/// addressed a property by resolves to no property at all.
+///
+/// The same family as the pair form above ([`property_not_found_message`]): the
+/// data endpoint resolves an alias as ONE property lookup, so the absence is
+/// stated as a property that was not found, naming the DIMENSION the request
+/// addressed it by — the alias, echoed exactly as sent.
+///
+/// The control plane addresses a data stream as a resource of its own, by the
+/// same alias, and states ITS absence as a `dataAlias` of the account the lookup
+/// ran in ([`alias_not_found_message`]); the two stay the two sentences they are,
+/// because what a data read failed to find is the PROPERTY the alias stands for.
+///
+/// One place, so the single data-plane reads and the per-entry refusals of the
+/// batch reads cannot word the same absence seven ways.
+pub fn property_alias_not_found_message(alias: &str) -> String {
+    format!("Property not found (Property Alias = {alias})")
+}
+
+/// The message a BATCH operation refuses a request carrying more than `limit`
+/// entries with: the service states the limit that was reached, and nothing of
+/// the request that reached it.
+///
+/// The sentence is fixed apart from `limit`, which is the operation's own
+/// DOCUMENTED per-request entry cap (16 for the aggregate and history reads, 128
+/// for the latest-value read, 10 for the write), not a count taken from the
+/// request: how many entries the caller sent is per-request detail the service
+/// keeps out of this message.
+///
+/// One place, so the four batch data-plane operations cannot each word the same
+/// refusal differently.
+pub fn batch_entry_limit_message(limit: usize) -> String {
+    format!("Limit has been reached. Maximum allowed limit is {limit} entries per request.")
+}
+
+/// The message a BATCH read refuses a request whose `entries` list names nothing
+/// with: a clause about a COLLECTION, so it names the member and the requirement
+/// and quotes no value — a list has no scalar rendering for a clause to quote.
+///
+/// A different refusal from the cap above ([`batch_entry_limit_message`]), which
+/// is the service's sentence for a request OVER its documented entry cap: a batch
+/// that asks for nothing has reached no limit. No AWS text is recorded for this
+/// one — the model carries no `@length` on `entries`, so the boundary validator
+/// states nothing for it either — so the crate's refusal-wording suite pins it
+/// over every batch read, and it is stated in ONE place so a reword cannot reach
+/// one reader and not another.
+pub const EMPTY_BATCH_MESSAGE: &str = "entries must not be empty.";
+
+/// The message a refusal carries when a request PARAMETER exceeds a ceiling the
+/// service documents and the shape does not carry: the service names the
+/// parameter and the requirement it broke, rendering the ceiling as the decimal a
+/// numeric bound is stated in, and quotes nothing of the value the request sent.
+///
+/// A different envelope from the request validator's clause over a MODELLED
+/// constraint (`Value '<value>' at '<member>' failed to satisfy constraint: …`,
+/// which quotes the rejected value): this one is about an input parameter whose
+/// bound only the operation's documentation states.
+///
+/// One place, so the paginated data-plane reads that each document a `maxResults`
+/// ceiling of their own cannot word the same refusal four ways.
+pub fn parameter_at_most_message(parameter: &str, maximum: i32) -> String {
+    let as_decimal = f64::from(maximum);
+    format!(
+        "Input parameter {parameter} failed to satisfy constraint: \
+         Must be at most {as_decimal:.1}."
+    )
+}
+
+/// The input parameter every paginated read bounds its page by, as
+/// [`parameter_at_most_message`] names it.
+pub const MAX_RESULTS_PARAMETER: &str = "maxResults";
 
 /// The message a not-found refusal for a data stream addressed by its ALIAS
 /// carries: an alias is resolved as a `dataAlias` within ONE account, so the

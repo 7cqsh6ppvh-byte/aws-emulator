@@ -248,10 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             (None, None, Some(alias)) => {
                 store.resolve_alias_series(alias).ok_or_else(|| {
-                    not_found(crate::state::not_found_message(
-                        crate::state::RESOURCE_TIME_SERIES,
-                        alias,
-                    ))
+                    not_found(crate::state::property_alias_not_found_message(alias))
                 })?
             }
             _ => {
@@ -270,9 +267,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let data_type = store
             .series_data_type(&stream)
             .ok_or_else(|| match &stream {
-                crate::state::SeriesKey::Disassociated(alias) => not_found(
-                    crate::state::not_found_message(crate::state::RESOURCE_TIME_SERIES, alias),
-                ),
+                crate::state::SeriesKey::Disassociated(alias) => {
+                    not_found(crate::state::property_alias_not_found_message(alias))
+                }
                 crate::state::SeriesKey::Property(asset_id, property_id) => not_found(
                     crate::state::property_not_found_message(asset_id, property_id),
                 ),

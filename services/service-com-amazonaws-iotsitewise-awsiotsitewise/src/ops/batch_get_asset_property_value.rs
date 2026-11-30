@@ -163,12 +163,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@length` for the list, so the documented bound is enforced here; it is a
         // bound on the INPUT SHAPE, so it is a request-validation failure
         // (`InvalidRequestException`, 400), the same status the runtime's own
-        // constraint check answers with for a modelled `@length`.
+        // constraint check answers with for a modelled `@length`. A batch over the
+        // cap is refused WHOLE — no entry is read — in the one sentence every batch
+        // of this service states its cap in
+        // (`crate::state::batch_entry_limit_message`), which names the cap and
+        // nothing of the request.
         if input.entries.len() > MAX_ENTRIES {
-            return Err(invalid_request(format!(
-                "A request carries at most {MAX_ENTRIES} entries, but this one carries {}.",
-                input.entries.len()
+            return Err(invalid_request(crate::state::batch_entry_limit_message(
+                MAX_ENTRIES,
             )));
+        }
+        // A batch that names no entry at all asks for nothing, which is the other
+        // end of the same bound — refused in the one clause every batch read of
+        // this service states it in, so the three readers answer an empty batch
+        // alike.
+        if input.entries.is_empty() {
+            return Err(invalid_request(
+                crate::state::EMPTY_BATCH_MESSAGE.to_string(),
+            ));
         }
 
         // A `nextToken` resumes THIS request's entry list at the entry the previous
@@ -342,7 +354,7 @@ fn resolve_entry(
         (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
             (
                 ERROR_NOT_FOUND,
-                crate::state::not_found_message(crate::state::RESOURCE_TIME_SERIES, alias),
+                crate::state::property_alias_not_found_message(alias),
             )
         })?,
         _ => {

@@ -170,12 +170,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // `filter` defaults to ALL, and "the assetModelId parameter is required if you
-        // filter by ALL".
+        // filter by ALL". The sentence is the service's own fixed text for that
+        // requirement — its spelling of the member included — and names nothing of the
+        // request.
         let filter = input.filter.as_deref().unwrap_or("ALL");
         if filter == "ALL" && input.asset_model_id.is_none() {
             return Err(ListAssetsError::Modeled(
                 ListAssetsErrorModeled::InvalidRequestException(InvalidRequestException {
-                    message: "assetModelId is required when filtering by ALL.".to_string(),
+                    message: ASSET_MODEL_ID_REQUIRED_MESSAGE.to_string(),
                 }),
             ));
         }
@@ -253,6 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The page size AWS documents for this operation when the caller gives no
 /// `maxResults`.
 const DEFAULT_MAX_RESULTS: i32 = 50;
+
+/// The sentence a listing of ALL assets that names no asset model is refused
+/// with: the service's own fixed text for the rule its `assetModelId` member
+/// documents ("the assetModelId parameter is required if you filter by ALL"),
+/// naming nothing of the request — so a caller keying on the message reads the
+/// same sentence whether it filtered explicitly or let the default stand.
+const ASSET_MODEL_ID_REQUIRED_MESSAGE: &str = "AssetModelID is required when listing ALL assets.";
 
 /// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never issued.
 fn invalid_token() -> ListAssetsError {
