@@ -27,6 +27,12 @@
 //!
 //! The parts the script writes differ along what the rule generalises over: how many bytes each
 //! one holds, and whether those bytes are text at all.
+//!
+//! A bucket's notifications are published asynchronously, each delivery on a task of its own, so
+//! the records of several writes reach the queue in ANY order and in any grouping of receives.
+//! Every look below therefore waits for the records it needs to be THERE and identifies each one
+//! by what it carries — the key it names, the event it came of, its sequencer — rather than by
+//! which receive brought it; nothing here depends on how fast this host runs.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -442,6 +448,7 @@ async fn the_objects_a_guest_job_writes_reach_the_bucket_and_the_notified_queue(
         );
     }
 
+    // Each part was written once, so the key alone names the write a record came of.
     let records = drained(&emulator, case, &url, PARTS.len()).await;
     for part in PARTS {
         let key = format!("{WRITTEN_PREFIX}{}", part.name);
@@ -522,6 +529,16 @@ async fn the_objects_a_guest_job_writes_reach_the_bucket_and_the_notified_queue(
     // event it is published under rather than by the order or the batch the queue handed them
     // over in.
     let second_pass = drained_records(&emulator, case, &url, 2).await;
+    // The drain that completed the wait handed over no THIRD record for that key: what it
+    // brought is the pass's two changes and nothing else, so the two picked out below are the
+    // whole of what the queue held for the key when it was last asked. (A record is bound by
+    // what it carries, never by a span waited out, so this says nothing about a later poll.)
+    assert_eq!(
+        second_pass.len(),
+        2,
+        "case {case:?}: the overwrite and the removal owe one record each and no more, got \
+         {second_pass:?}"
+    );
     let record = record_of(case, &second_pass, &key, OBJECT_PUT);
     let overwrote = record["s3"]["object"]["sequencer"]
         .as_str()
