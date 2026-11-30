@@ -35,13 +35,13 @@
 //! reported over HTTP by `PutComplianceInquiryFeedback`, and its end-to-end row lives in
 //! `implemented_inquiry_operations.rs`, beside that operation's other rows.
 //!
-//! The date-time is rendered in the CANONICAL form of the instant it names: RFC 3339 with
-//! a fractional-seconds component only where the instant has one, so an instant on the
-//! second closes straight at `Z` (`2024-11-01T00:00:00Z`, as a recorded catalog entry
-//! shows) while an instant off it reports the fraction it holds. That is a property of the
-//! service's rendering, not of any one member, so every row below asserts it, and
-//! [`a_date_time_carries_a_fraction_only_where_the_instant_has_one`] asserts it over a
-//! table of instants spanning both.
+//! The date-time is rendered at the precision this service answers: RFC 3339 with a
+//! THREE-DIGIT fractional-seconds component, whatever sub-second part the instant holds, so
+//! an instant on the second closes `.000Z` (`2024-11-01T00:00:00.000Z`, as a recorded
+//! catalog entry shows) and a finer instant is reported to its millisecond. That is a
+//! property of the service's rendering, not of any one member, so every row below asserts
+//! it, and [`a_date_time_carries_a_three_digit_fractional_second`] asserts it over a table
+//! of instants spanning both.
 
 use std::sync::Arc;
 
@@ -57,7 +57,7 @@ use service_com_amazonaws_artifact_artifact::ops::types::{
     QuerySummary, ReportDetail, ReportSummary, ResponseVersion,
 };
 use service_com_amazonaws_artifact_artifact::EmulatedService;
-use service_common::date_time_json::{date_time_text, DateTimeRestJson};
+use service_common::date_time_json::{date_time_text_with, DateTimeRestJson, FractionalSeconds};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{assert_rendered_date_time, settled_inquiry_status};
@@ -153,8 +153,8 @@ fn at(body: &Value, pointer: &str) -> Value {
 }
 
 /// Assert one `TimestampAttribute` member's wire form — the harness's one rule, an RFC
-/// 3339 UTC string in the canonical rendering of the instant it names — and, beyond it,
-/// that the member names a real instant.
+/// 3339 UTC string in this service's rendering of the instant it names (three
+/// fractional-second digits) — and, beyond it, that the member names a real instant.
 ///
 /// Parsed rather than matched against a literal: the instant itself is
 /// environment-specific (a created inquiry's `createdAt` is the clock's), so what is under
@@ -395,7 +395,7 @@ fn codec_body(case: &str, protocol: &DateTimeRestJson, value: &dyn SerializableS
 /// `@required` or optional-and-set, and whether the instant falls on the second.
 #[test]
 fn the_served_codec_writes_every_timestamp_member_as_a_date_time_string() {
-    let protocol = DateTimeRestJson::new();
+    let protocol = DateTimeRestJson::milliseconds();
     let on_second = DateTime::from_secs(CODEC_INSTANT);
     let off_second = DateTime::from_secs_f64(CODEC_INSTANT as f64 + 0.25);
 
@@ -694,60 +694,77 @@ async fn an_inquiry_completes_cleanly_when_no_query_of_it_failed() {
 /// `com.amazonaws.artifact#TimestampAttribute`, which the model marks
 /// `@timestampFormat("date-time")`
 /// (`smithy_query(query="shape",shape="TimestampAttribute")`). A `date-time` is RFC 3339,
-/// whose fractional-seconds component is OPTIONAL and reports the precision the instant
-/// has — so an instant on the second is rendered without one, which is the form the
-/// recorded catalog entries of this service carry (`2024-11-01T00:00:00Z`).
+/// whose fractional-seconds component is optional and whose width is the writer's — and this
+/// service writes three digits on every date-time, so an instant on the second is rendered
+/// with a zero millisecond fraction, which is the form the recorded catalog entries of this
+/// service carry (`2024-11-01T00:00:00.000Z`).
 ///
 /// Each row names its instant as text, which is parsed to the instant under test, so no row
 /// carries an epoch arithmetic of its own. The rows differ along what the rule generalises
-/// over: how wide a fraction the instant was WRITTEN with (a zero fraction is a whole second
-/// written long, and renders short), the second within the minute, the date, and how far
-/// from the epoch the instant lies.
+/// over: how wide a fraction the instant was WRITTEN with (none, three digits, nine), the
+/// second within the minute, the date, and how far from the epoch the instant lies.
 const WHOLE_SECONDS: &[(&str, &str, &str)] = &[
     (
         "the Unix epoch",
         "1970-01-01T00:00:00Z",
-        "1970-01-01T00:00:00Z",
+        "1970-01-01T00:00:00.000Z",
     ),
     (
         "a recorded catalog period start",
         "2024-11-01T00:00:00Z",
-        "2024-11-01T00:00:00Z",
+        "2024-11-01T00:00:00.000Z",
     ),
     (
         "the same instant written with a zero millisecond fraction",
         "2024-11-01T00:00:00.000Z",
-        "2024-11-01T00:00:00Z",
+        "2024-11-01T00:00:00.000Z",
     ),
     (
         "a recorded catalog period end",
         "2025-10-31T00:00:00Z",
-        "2025-10-31T00:00:00Z",
+        "2025-10-31T00:00:00.000Z",
     ),
     (
         "a second inside the minute",
         "2026-03-04T05:06:07Z",
-        "2026-03-04T05:06:07Z",
+        "2026-03-04T05:06:07.000Z",
     ),
     (
         "the same instant written with a nine-digit zero fraction",
         "2026-03-04T05:06:07.000000000Z",
-        "2026-03-04T05:06:07Z",
+        "2026-03-04T05:06:07.000Z",
     ),
     (
         "the last second of a leap day",
         "2024-02-29T23:59:59Z",
-        "2024-02-29T23:59:59Z",
+        "2024-02-29T23:59:59.000Z",
     ),
 ];
 
-/// Instants that fall OFF the second, as text: the rendering reports the precision they
-/// hold, so each is asserted by round trip rather than against a fraction width this
-/// service would be free to choose.
-const SUB_SECOND_INSTANTS: &[(&str, &str)] = &[
-    ("a millisecond part", "2026-03-04T05:06:07.120Z"),
-    ("a single millisecond", "2026-03-04T05:06:07.001Z"),
-    ("a microsecond part", "2026-03-04T05:06:07.123456Z"),
+/// Instants that fall OFF the second, as text, and the `date-time` this service renders each
+/// as: the three digits report the instant's milliseconds, and a finer instant is truncated
+/// to them rather than rounded or widened.
+const SUB_SECOND_INSTANTS: &[(&str, &str, &str)] = &[
+    (
+        "a millisecond part",
+        "2026-03-04T05:06:07.120Z",
+        "2026-03-04T05:06:07.120Z",
+    ),
+    (
+        "a single millisecond",
+        "2026-03-04T05:06:07.001Z",
+        "2026-03-04T05:06:07.001Z",
+    ),
+    (
+        "a microsecond part",
+        "2026-03-04T05:06:07.123456Z",
+        "2026-03-04T05:06:07.123Z",
+    ),
+    (
+        "a sub-millisecond part alone",
+        "2026-03-04T05:06:07.000999Z",
+        "2026-03-04T05:06:07.000Z",
+    ),
 ];
 
 /// The instant `text` names.
@@ -757,44 +774,40 @@ fn instant(case: &str, text: &str) -> DateTime {
     })
 }
 
-/// The one date-time renderer of this service, over a table of instants: a fraction is
-/// reported exactly where the instant has one.
+/// The one date-time renderer of this service, over a table of instants: three
+/// fractional-second digits, whatever the instant holds.
 #[test]
-fn a_date_time_carries_a_fraction_only_where_the_instant_has_one() {
-    for (case, written, expected) in WHOLE_SECONDS {
-        let rendered = date_time_text(&instant(case, written))
-            .unwrap_or_else(|| panic!("case {case:?}: {written:?} must render as a date-time"));
+fn a_date_time_carries_a_three_digit_fractional_second() {
+    for (case, written, expected) in WHOLE_SECONDS.iter().chain(SUB_SECOND_INSTANTS) {
+        let named = instant(case, written);
+        let rendered = rendering(case, &named);
         assert_eq!(
             &rendered, expected,
-            "case {case:?}: an instant on the second is rendered without a fractional-seconds \
-             component, expected {expected:?}, got {rendered:?}"
-        );
-    }
-
-    for (case, written) in SUB_SECOND_INSTANTS {
-        let named = instant(case, written);
-        let rendered = date_time_text(&named)
-            .unwrap_or_else(|| panic!("case {case:?}: {written:?} must render as a date-time"));
-        assert!(
-            rendered.contains('.'),
-            "case {case:?}: this instant has a sub-second part, so the rendering reports one, \
-             got {rendered:?}"
+            "case {case:?}: this service renders a date-time with a three-digit \
+             fractional-second component, expected {expected:?}, got {rendered:?}"
         );
         assert_eq!(
-            instant(case, &rendered),
-            named,
-            "case {case:?}: the rendering must name the same instant, got {rendered:?}"
+            instant(case, &rendered).secs(),
+            named.secs(),
+            "case {case:?}: the rendering must name the same second, got {rendered:?}"
         );
     }
+}
+
+/// This service's rendering of one instant, through the renderer its responses are written
+/// by.
+fn rendering(case: &str, named: &DateTime) -> String {
+    date_time_text_with(named, FractionalSeconds::Milliseconds)
+        .unwrap_or_else(|| panic!("case {case:?}: the instant must render as a date-time"))
 }
 
 /// The same rule end to end, over every operation of this service that reports an instant
 /// the stored record holds ON the second: the published catalog's reporting periods and
 /// publication instants, and the account's customer-agreement effective dates. Each of
 /// those is a calendar instant (see this service's period constants in `src/state.rs`), so
-/// none of them is reported with a fractional-seconds component.
+/// each is reported with the zero millisecond fraction this service's rendering writes.
 #[tokio::test]
-async fn a_catalog_instant_is_reported_without_a_fractional_component() {
+async fn a_catalog_instant_is_reported_with_a_zero_millisecond_fraction() {
     let router = emulator();
 
     let reports = get(&router, "/v1/report/list").await;
@@ -854,9 +867,10 @@ async fn a_catalog_instant_is_reported_without_a_fractional_component() {
                 assert_rendered_date_time(&row, member, value);
                 let text = value.as_str().unwrap_or_default();
                 assert!(
-                    !text.contains('.'),
+                    text.ends_with(".000Z"),
                     "case {row:?}: {member} names a stored calendar instant, so it is reported \
-                     without a fractional-seconds component, got {text:?}"
+                     with the zero millisecond fraction of this service's rendering, got \
+                     {text:?}"
                 );
                 asserted += 1;
             }
@@ -872,9 +886,9 @@ async fn a_catalog_instant_is_reported_without_a_fractional_component() {
         assert_rendered_date_time(&row, member, &value);
         let text = value.as_str().unwrap_or_default().to_string();
         assert!(
-            !text.contains('.'),
-            "case {row:?}: {member} names a stored calendar instant, so it is reported without \
-             a fractional-seconds component, got {text:?}"
+            text.ends_with(".000Z"),
+            "case {row:?}: {member} names a stored calendar instant, so it is reported with the \
+             zero millisecond fraction of this service's rendering, got {text:?}"
         );
         asserted += 1;
     }

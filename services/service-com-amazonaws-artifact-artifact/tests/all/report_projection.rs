@@ -182,7 +182,8 @@ fn instant(case: &str, member: &str, value: &Value) -> i64 {
 }
 
 /// Assert `value` is the date-time form this service renders: the harness's one wire-form
-/// rule (an ISO-8601 UTC string in the canonical rendering of the instant it names).
+/// rule (an ISO-8601 UTC string in this service's rendering of the instant it names, which
+/// carries three fractional-second digits).
 fn assert_date_time(case: &str, member: &str, value: &Value) {
     assert_rendered_date_time(case, member, value);
 }

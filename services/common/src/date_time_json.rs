@@ -56,6 +56,17 @@
 //! declares. The naming is a transcription of the model, so the service that passes one
 //! re-derives it from its own model file in a test rather than trusting the list.
 //!
+//! # Which rendering a service answers
+//!
+//! RFC 3339 leaves the fractional-seconds component optional and its width to the writer, so
+//! the format alone does not settle a member's text. A service whose answers carry three
+//! fractional digits on every date-time, an instant on the second included, is built with
+//! the `milliseconds` constructor ([`FractionalSeconds::Milliseconds`]); one whose answers
+//! carry digits only where the instant has them keeps the default
+//! ([`FractionalSeconds::Canonical`]). The choice belongs to the service, is read off what
+//! that service serves, and applies to every date-time member it writes — reading is
+//! unaffected either way, since a date-time is parsed at whatever precision it was sent with.
+//!
 //! Nothing else about either walk changes: a member's wire name, its order and its schema
 //! stay the ones the model gave it, and no other member kind is touched. The wrappers add
 //! one stack frame per nesting level and nothing else — no buffer, no copy of the document
@@ -112,6 +123,47 @@ static DATE_TIME_TIMESTAMP: Schema = Schema::new(
 #[must_use]
 pub fn date_time_text(value: &DateTime) -> Option<String> {
     value.fmt(Format::DateTime).ok()
+}
+
+/// How wide a fractional-seconds component a service's date-time rendering carries.
+///
+/// RFC 3339 makes the component OPTIONAL and leaves its width to the writer, so a
+/// `date-time` member's text is not settled by the format alone: two services that agree
+/// about the instant can still disagree about the digits after the second. Which of these a
+/// service answers is therefore a property of that service, read off what it serves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FractionalSeconds {
+    /// Exactly the digits the instant holds, and none at all for an instant that falls on
+    /// the second: the canonical rendering [`Format::DateTime`] produces.
+    #[default]
+    Canonical,
+    /// Always three digits — millisecond precision — whatever the instant holds: an instant
+    /// on the second closes `.000Z`, and a finer one is truncated to its milliseconds.
+    Milliseconds,
+}
+
+/// The date-time text an instant is reported as, at `fraction`'s precision.
+///
+/// Public for the same reason [`date_time_text`] is: a service rendering an instant outside
+/// a modelled member renders it the way its members are rendered, and that is one call.
+#[must_use]
+pub fn date_time_text_with(value: &DateTime, fraction: FractionalSeconds) -> Option<String> {
+    match fraction {
+        FractionalSeconds::Canonical => date_time_text(value),
+        FractionalSeconds::Milliseconds => millisecond_text(value),
+    }
+}
+
+/// One instant as a date-time carrying exactly three fractional-second digits.
+///
+/// Rendered from the instant TRUNCATED to the second — which has no fractional component of
+/// its own — so the three digits are the whole component rather than being appended to
+/// whatever width the formatter chose for the instant's own sub-second part.
+fn millisecond_text(value: &DateTime) -> Option<String> {
+    let stem = date_time_text(&DateTime::from_secs(value.secs()))?;
+    let stem = stem.strip_suffix('Z')?;
+    let millis = value.subsec_nanos() / 1_000_000;
+    Some(format!("{stem}.{millis:03}Z"))
 }
 
 /// Which of a model's format-less timestamp members the declared `date-time` form is
@@ -300,14 +352,15 @@ impl<D: InnerDeserializer> ShapeDeserializer for DateTimeReader<D> {
 // =================================================================================
 
 /// One shape, serialized with each format-less timestamp this selection covers rendered as
-/// date-time text.
-struct DateTimes<'a>(&'a dyn SerializableStruct, DateTimeMembers);
+/// date-time text, at the service's own fractional-second precision.
+struct DateTimes<'a>(&'a dyn SerializableStruct, DateTimeMembers, FractionalSeconds);
 
 impl SerializableStruct for DateTimes<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         self.0.serialize_members(&mut DateTimeWriter {
             inner: s,
             members: self.1,
+            fraction: self.2,
         })
     }
 }
@@ -320,6 +373,9 @@ struct DateTimeWriter<'a> {
     inner: &'a mut dyn ShapeSerializer,
     /// The members the rewrite applies to; carried down every nesting level.
     members: DateTimeMembers,
+    /// How wide a fractional-seconds component the rendering carries; carried down every
+    /// nesting level beside `members`, so one service renders every level alike.
+    fraction: FractionalSeconds,
 }
 
 impl ShapeSerializer for DateTimeWriter<'_> {
@@ -329,7 +385,7 @@ impl ShapeSerializer for DateTimeWriter<'_> {
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
         self.inner
-            .write_struct(schema, &DateTimes(value, self.members))
+            .write_struct(schema, &DateTimes(value, self.members, self.fraction))
     }
 
     fn write_list(
@@ -338,8 +394,13 @@ impl ShapeSerializer for DateTimeWriter<'_> {
         write_elements: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
         let members = self.members;
+        let fraction = self.fraction;
         self.inner.write_list(schema, &|inner| {
-            write_elements(&mut DateTimeWriter { inner, members })
+            write_elements(&mut DateTimeWriter {
+                inner,
+                members,
+                fraction,
+            })
         })
     }
 
@@ -349,8 +410,13 @@ impl ShapeSerializer for DateTimeWriter<'_> {
         write_entries: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
         let members = self.members;
+        let fraction = self.fraction;
         self.inner.write_map(schema, &|inner| {
-            write_entries(&mut DateTimeWriter { inner, members })
+            write_entries(&mut DateTimeWriter {
+                inner,
+                members,
+                fraction,
+            })
         })
     }
 
@@ -399,14 +465,14 @@ impl ShapeSerializer for DateTimeWriter<'_> {
     }
 
     /// The one rewrite on the way out: the member's own schema, carrying the date-time text
-    /// of its instant. A member that declares a format, one outside this selection, or an
-    /// instant the formatter cannot express, falls through to the codec's own rendering, so a
-    /// member is never dropped.
+    /// of its instant, at this service's fractional-second precision. A member that declares
+    /// a format, one outside this selection, or an instant the formatter cannot express,
+    /// falls through to the codec's own rendering, so a member is never dropped.
     fn write_timestamp(&mut self, schema: &Schema, value: &DateTime) -> Result<(), SerdeError> {
         if schema.timestamp_format().is_some() || !self.members.covers(schema) {
             return self.inner.write_timestamp(schema, value);
         }
-        match date_time_text(value) {
+        match date_time_text_with(value, self.fraction) {
             Some(text) => self.inner.write_string(schema, &text),
             None => self.inner.write_timestamp(schema, value),
         }
@@ -431,6 +497,7 @@ impl ShapeSerializer for DateTimeWriter<'_> {
 pub struct DateTimeRestJson {
     inner: RestJsonServerProtocol,
     members: DateTimeMembers,
+    fraction: FractionalSeconds,
 }
 
 impl DateTimeRestJson {
@@ -460,10 +527,24 @@ impl DateTimeRestJson {
         Self::with_members(DateTimeMembers::Only(members))
     }
 
+    /// The same protocol, rendering every date-time it writes at MILLISECOND precision —
+    /// three fractional-second digits, whatever the instant holds
+    /// ([`FractionalSeconds::Milliseconds`]) — which is what a service that answers that form
+    /// wants. Reading is unchanged: a date-time is parsed at whatever precision it was sent
+    /// with.
+    #[must_use]
+    pub fn milliseconds() -> Self {
+        Self {
+            fraction: FractionalSeconds::Milliseconds,
+            ..Self::with_members(DateTimeMembers::Every)
+        }
+    }
+
     fn with_members(members: DateTimeMembers) -> Self {
         Self {
             inner: RestJsonServerProtocol::new(&[]),
             members,
+            fraction: FractionalSeconds::Canonical,
         }
     }
 }
@@ -503,7 +584,7 @@ impl ServerProtocol for DateTimeRestJson {
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         self.inner.serialize_output(
-            &DateTimes(output, self.members),
+            &DateTimes(output, self.members, self.fraction),
             output_schema,
             operation_name,
             success_status,
@@ -521,7 +602,7 @@ impl ServerProtocol for DateTimeRestJson {
         // timestamp member an error shape carries cannot silently go out in the protocol's
         // default form. The wrapper is a no-op for a shape that holds no timestamp.
         self.inner.serialize_error(
-            &DateTimes(error, self.members),
+            &DateTimes(error, self.members, self.fraction),
             error_schema,
             error_code,
             http_status,
@@ -538,7 +619,7 @@ impl ServerProtocol for DateTimeRestJson {
         self.inner.serialize_event_stream_message(
             event_type,
             is_exception,
-            &DateTimes(event, self.members),
+            &DateTimes(event, self.members, self.fraction),
             event_schema,
         )
     }
@@ -561,6 +642,7 @@ impl ServerProtocol for DateTimeRestJson {
 pub struct DateTimeAwsJson {
     inner: HttpRpcServerProtocol<JsonCodec>,
     members: DateTimeMembers,
+    fraction: FractionalSeconds,
 }
 
 impl DateTimeAwsJson {
@@ -580,6 +662,16 @@ impl DateTimeAwsJson {
     #[must_use]
     pub fn for_members(members: &'static [&'static str]) -> Self {
         Self::with_members(DateTimeMembers::Only(members))
+    }
+
+    /// The same protocol, rendering every date-time it writes at MILLISECOND precision — the
+    /// form [`DateTimeRestJson::milliseconds`] documents, over the RPC protocol.
+    #[must_use]
+    pub fn milliseconds() -> Self {
+        Self {
+            fraction: FractionalSeconds::Milliseconds,
+            ..Self::with_members(DateTimeMembers::Every)
+        }
     }
 
     /// The correction over the framework's own `awsJson1_1`
@@ -610,7 +702,11 @@ impl DateTimeAwsJson {
     }
 
     fn with_inner(inner: HttpRpcServerProtocol<JsonCodec>, members: DateTimeMembers) -> Self {
-        Self { inner, members }
+        Self {
+            inner,
+            members,
+            fraction: FractionalSeconds::Canonical,
+        }
     }
 }
 
@@ -649,7 +745,7 @@ impl ServerProtocol for DateTimeAwsJson {
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         self.inner.serialize_output(
-            &DateTimes(output, self.members),
+            &DateTimes(output, self.members, self.fraction),
             output_schema,
             operation_name,
             success_status,
@@ -664,7 +760,7 @@ impl ServerProtocol for DateTimeAwsJson {
         http_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         self.inner.serialize_error(
-            &DateTimes(error, self.members),
+            &DateTimes(error, self.members, self.fraction),
             error_schema,
             error_code,
             http_status,
@@ -681,7 +777,7 @@ impl ServerProtocol for DateTimeAwsJson {
         self.inner.serialize_event_stream_message(
             event_type,
             is_exception,
-            &DateTimes(event, self.members),
+            &DateTimes(event, self.members, self.fraction),
             event_schema,
         )
     }
@@ -689,7 +785,7 @@ impl ServerProtocol for DateTimeAwsJson {
 
 #[cfg(test)]
 mod tests {
-    use super::{date_time_text, DateTimeMembers};
+    use super::{date_time_text, date_time_text_with, DateTimeMembers, FractionalSeconds};
     use aws_smithy_schema::{Schema, ShapeId, ShapeType};
     use aws_smithy_types::DateTime;
 
@@ -760,5 +856,68 @@ mod tests {
                 "case {seconds}: expected {expected:?}, got {rendered:?}"
             );
         }
+    }
+
+    /// RULE: at millisecond precision an instant is reported with exactly three
+    /// fractional-second digits, whatever sub-second part it holds. The rows span what the
+    /// rendering generalises over: an instant on the second, one carrying milliseconds, a
+    /// single millisecond, and one before the epoch. Each row names its instant as a whole
+    /// second and a fraction of one, so no row depends on a decimal literal's precision.
+    #[test]
+    fn a_millisecond_rendering_always_carries_three_fraction_digits() {
+        let rows: [(&str, i64, f64, &str); 5] = [
+            ("the Unix epoch", 0, 0.0, "1970-01-01T00:00:00.000Z"),
+            (
+                "a whole second",
+                1_704_067_200,
+                0.0,
+                "2024-01-01T00:00:00.000Z",
+            ),
+            (
+                "a quarter of a second",
+                1_704_067_200,
+                0.25,
+                "2024-01-01T00:00:00.250Z",
+            ),
+            (
+                "a single millisecond",
+                1_704_067_200,
+                0.001,
+                "2024-01-01T00:00:00.001Z",
+            ),
+            ("before the epoch", -1, 0.0, "1969-12-31T23:59:59.000Z"),
+        ];
+        for (case, seconds, fraction, expected) in rows {
+            let rendered = date_time_text_with(
+                &DateTime::from_fractional_secs(seconds, fraction),
+                FractionalSeconds::Milliseconds,
+            );
+            assert_eq!(
+                rendered.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a finer instant is truncated to its milliseconds rather than rounded, and the
+    /// canonical selection renders exactly what the canonical renderer does — the two
+    /// precisions are selectable and do not interfere.
+    #[test]
+    fn a_sub_millisecond_instant_is_truncated_to_its_milliseconds() {
+        let instant = DateTime::from_fractional_secs(1_704_067_200, 0.123_456_789);
+        let millis = date_time_text_with(&instant, FractionalSeconds::Milliseconds);
+        assert_eq!(
+            millis.as_deref(),
+            Some("2024-01-01T00:00:00.123Z"),
+            "case \"a microsecond instant\": expected the milliseconds alone, got {millis:?}"
+        );
+        let canonical = date_time_text_with(&instant, FractionalSeconds::Canonical);
+        assert_eq!(
+            canonical.as_deref(),
+            date_time_text(&instant).as_deref(),
+            "case \"a microsecond instant\": the canonical selection renders what the canonical \
+             renderer does, got {canonical:?}"
+        );
     }
 }

@@ -73,7 +73,8 @@ struct Expected {
     agreement_type: &'static str,
     /// `effectiveStart`, as the wire carries it: `TimestampAttribute` is
     /// `@timestampFormat("date-time")`, so an RFC 3339 date-time STRING — never the
-    /// restJson1 default of epoch seconds.
+    /// restJson1 default of epoch seconds — in this service's rendering, which carries a
+    /// three-digit fractional-second component on every instant.
     effective_start: &'static str,
     acceptance_terms: usize,
     terminate_terms: usize,
@@ -87,9 +88,9 @@ const ACTIVE: &[Expected] = &[
         name: "AWS Business Associate Addendum",
         agreement: "AWS-BAA",
         agreement_type: "DEFAULT",
-        // An instant on the second, so the date-time carries no fractional-seconds
-        // component.
-        effective_start: "2024-01-01T00:00:00Z",
+        // An instant on the second, so the date-time carries the zero millisecond fraction
+        // of this service's rendering.
+        effective_start: "2024-01-01T00:00:00.000Z",
         acceptance_terms: 2,
         terminate_terms: 1,
     },
@@ -98,7 +99,7 @@ const ACTIVE: &[Expected] = &[
         name: "AWS GDPR Data Processing Addendum",
         agreement: "AWS-GDPR-DPA",
         agreement_type: "MODIFIED",
-        effective_start: "2024-07-01T00:00:00Z",
+        effective_start: "2024-07-01T00:00:00.000Z",
         acceptance_terms: 3,
         terminate_terms: 2,
     },
@@ -107,7 +108,7 @@ const ACTIVE: &[Expected] = &[
         name: "AWS Nondisclosure Agreement",
         agreement: "AWS-NDA",
         agreement_type: "CUSTOM",
-        effective_start: "2025-01-01T00:00:00Z",
+        effective_start: "2025-01-01T00:00:00.000Z",
         acceptance_terms: 1,
         terminate_terms: 1,
     },

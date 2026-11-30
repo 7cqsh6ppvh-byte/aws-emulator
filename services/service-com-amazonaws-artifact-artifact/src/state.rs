@@ -1396,15 +1396,19 @@ impl ComplianceInquiry {
 }
 
 /// One timestamp as the service renders every `TimestampAttribute` on the wire — RFC 3339
-/// date-time, which is the `@timestampFormat` the model declares for them, carrying a
-/// fractional-seconds component only when the instant itself has one.
+/// date-time, which is the `@timestampFormat` the model declares for them, at the
+/// MILLISECOND precision this service answers: three fractional-second digits, an instant
+/// on the second included.
 ///
 /// The ONE renderer, shared with the codec this service's responses are written by
 /// ([`service_common::date_time_json`]), so a document this service renders an instant into
 /// and the response member reporting the same instant cannot disagree about its form.
 pub fn rendered_timestamp(value: SystemTime) -> String {
-    ::service_common::date_time_json::date_time_text(&::aws_smithy_types::DateTime::from(value))
-        .unwrap_or_default()
+    ::service_common::date_time_json::date_time_text_with(
+        &::aws_smithy_types::DateTime::from(value),
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
+    .unwrap_or_default()
 }
 
 /// What one remembered `CreateComplianceInquiry` `clientToken` replays: the inquiry the

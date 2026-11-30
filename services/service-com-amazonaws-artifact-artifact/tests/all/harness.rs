@@ -25,6 +25,7 @@ use aws_smithy_types::DateTime;
 use bytes::Bytes;
 use serde_json::Value;
 use service_com_amazonaws_artifact_artifact::EmulatedService;
+use service_common::date_time_json::{date_time_text_with, FractionalSeconds};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// Assert one `TimestampAttribute` member's wire form and answer the instant it names.
@@ -32,11 +33,11 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The ONE date-time form assertion of this crate's suites — the form is one service-wide
 /// rule, so a suite checking a member's wire form builds on this rather than on a copy of
 /// it: a JSON STRING (never restJson1's default epoch-seconds number) closed by `Z` that
-/// the `date-time` format parses, and in the CANONICAL rendering of the instant it names —
-/// the text the protocol's own `date-time` writer produces for that instant, which carries
-/// a fractional-seconds component only when the instant has one. So a whole second is
-/// reported as `2024-11-01T00:00:00Z`, the form the recorded catalog entries of this
-/// service carry, and no fraction is padded onto it.
+/// the `date-time` format parses, and in this service's own rendering of the instant it
+/// names — RFC 3339 at MILLISECOND precision, three fractional-second digits whatever
+/// sub-second part the instant holds. So a whole second is reported as
+/// `2024-11-01T00:00:00.000Z`, the form this service's responses carry, and the three
+/// digits are never dropped.
 ///
 /// A suite's own extra expectations about the instant are asserted by the suite, over the
 /// value this hands back.
@@ -60,13 +61,14 @@ pub fn assert_rendered_date_time(case: &str, member: &str, value: &Value) -> Dat
         text.ends_with('Z'),
         "case {case:?}: {member} must be a UTC date-time closed by Z, got {text:?}"
     );
-    let canonical = parsed.fmt(Format::DateTime).unwrap_or_else(|error| {
-        panic!("case {case:?}: {member} must name a renderable instant ({error}), got {text:?}")
-    });
+    let rendered = date_time_text_with(&parsed, FractionalSeconds::Milliseconds)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {member} must name a renderable instant, got {text:?}")
+        });
     assert_eq!(
-        text, canonical,
-        "case {case:?}: {member} must be the canonical date-time rendering of the instant it \
-         names (a fraction only where the instant has one), expected {canonical:?}, got {text:?}"
+        text, rendered,
+        "case {case:?}: {member} must be this service's date-time rendering of the instant it \
+         names (three fractional-second digits, always), expected {rendered:?}, got {text:?}"
     );
     parsed
 }
