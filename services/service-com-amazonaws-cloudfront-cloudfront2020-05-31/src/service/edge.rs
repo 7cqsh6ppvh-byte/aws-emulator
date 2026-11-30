@@ -244,9 +244,9 @@ use super::edge_metrics;
 use super::origin_access::{self, OriginAccess};
 use compression::Encoding;
 use crate::ops::types::{
-    AllowedMethods, CacheBehavior, CustomErrorResponse, DefaultCacheBehavior, ForwardedValues,
-    FunctionAssociations, LambdaFunctionAssociations, Origin, ResponseHeadersPolicyConfig,
-    TrustedKeyGroups, VpcOriginEndpointConfig,
+    AllowedMethods, CacheBehavior, CustomErrorResponse, DefaultCacheBehavior, DistributionConfig,
+    ForwardedValues, FunctionAssociations, LambdaFunctionAssociations, Origin, OriginGroup,
+    ResponseHeadersPolicyConfig, TrustedKeyGroups, VpcOriginEndpointConfig,
 };
 use crate::state::{
     managed_cache_policy, matches_path_pattern, same_domain, CachedEdgeResponse,
@@ -1452,15 +1452,15 @@ struct OriginAnswer {
 struct OriginFetch {
     /// The distribution whose cache a cacheable answer is held in.
     distribution_id: String,
-    /// The absolute URI of the origin request.
-    uri: String,
-    /// What the origin's ORIGIN ACCESS CONTROL makes of this fetch, or `None` for an origin
-    /// whose configuration signs no request (see [`origin_access`]).
-    access: Option<OriginAccess>,
-    /// The headers the origin request carries beside its body's own.
-    headers: Vec<(String, String)>,
-    /// How long the edge waits for the origin, from `OriginReadTimeout`.
-    read_timeout: Duration,
+    /// The origins this fetch may be made against, in the order CloudFront asks them: the one
+    /// origin a behaviour targets directly, or the primary and then the secondary of an ORIGIN
+    /// GROUP it targets ([`targeted_origins`]).
+    legs: Vec<OriginLeg>,
+    /// The statuses that, answered by an origin this fetch has another to fall back to, send it
+    /// on to that one — an origin group's `StatusCodes`, "the status codes that, when returned
+    /// from the primary origin, will trigger CloudFront to failover to the second origin".
+    /// Empty for a behaviour that targets a single origin, which has nothing to fail over to.
+    failover_statuses: Vec<i32>,
     /// The cache key and TTL a cacheable answer is held under, or `None` when this
     /// request's answer is not cached at all.
     cache: Option<CacheDirective>,
@@ -1478,6 +1478,26 @@ struct OriginFetch {
     /// ERROR is held: `ErrorCachingMinTTL` rather than the behaviour's own TTL
     /// ([`custom_errors::caching_ttl`]).
     custom_error_responses: Vec<CustomErrorResponse>,
+}
+
+/// ONE origin an [`OriginFetch`] may be made against: everything about the request that the
+/// origin itself decides.
+///
+/// A behaviour that targets a single origin has one of these, and a behaviour that targets an
+/// origin group has one per member — "an origin group includes two origins (a primary origin and
+/// a secondary origin to failover to)" — so the leg the fetch ends on is the origin that answered
+/// the viewer.
+#[derive(Debug)]
+struct OriginLeg {
+    /// The absolute URI of the origin request.
+    uri: String,
+    /// What the origin's ORIGIN ACCESS CONTROL makes of this fetch, or `None` for an origin
+    /// whose configuration signs no request (see [`origin_access`]).
+    access: Option<OriginAccess>,
+    /// The headers the origin request carries beside its body's own.
+    headers: Vec<(String, String)>,
+    /// How long the edge waits for the origin, from `OriginReadTimeout`.
+    read_timeout: Duration,
 }
 
 /// Where a cacheable answer is held, and for how long.
@@ -2564,105 +2584,119 @@ fn plan_resolved(
             };
         }
     }
-    let Some(origin) = resolved
-        .distribution
-        .config
-        .origins
-        .items
-        .iter()
-        .find(|origin| origin.id == behavior.target_origin_id)
-    else {
-        // A behaviour whose `TargetOriginId` names no origin cannot be created, so this
-        // is a configuration that lost its origin: there is nothing to fetch.
-        return Plan::Generated {
-            status: BAD_GATEWAY,
-            detail: NO_ORIGIN_DETAIL,
-        };
+    // WHICH origins can answer this request: `TargetOriginId` names either an origin of the
+    // configuration or an ORIGIN GROUP of it — "when you create or update a distribution, you
+    // can specify the origin group instead of a single origin" — and a group names two, the
+    // primary and the secondary the fetch falls back to ([`targeted_origins`]).
+    let mut targeted = targeted_origins(&resolved.distribution.config, &behavior.target_origin_id);
+    // Origin failover is performed for `GET`, `HEAD` and `OPTIONS` requests: a request on any
+    // other method is answered by the origin it was sent to, so it is sent to the primary alone
+    // — which is what keeps a request that CHANGES something from being replayed against a
+    // second origin.
+    if !FAILS_OVER_FOR_METHODS.contains(&method.as_str()) {
+        targeted.truncate(1);
+    }
+    // Everything about an origin request that the ORIGIN itself decides, for one origin: the
+    // same reading per member, so the primary and the secondary of a group are asked alike.
+    // `None` is an origin this request is not sent to at all, which a fetch asks the next
+    // origin instead of and answers as an origin CloudFront could not reach where there is no
+    // next one.
+    let leg_of = |origin: &Origin| -> Option<OriginLeg> {
+        let mut headers = origin_request_headers(
+            store,
+            &behavior,
+            origin,
+            req,
+            cf_id,
+            // The host the VIEWER addressed, which is what a behaviour forwarding the viewer's
+            // own `Host` sends the origin ([`origin_request_host`]).
+            viewer_host(addressed, resolved),
+        );
+        // A body the edge ENCRYPTED fields of is a different length from the one the viewer sent,
+        // so the origin request states its own: `Content-Length` describes the bytes that travel
+        // on this hop, and the viewer's value describes the plaintext body it sent.
+        if let Some(body) = encrypted_body.as_ref() {
+            restate_content_length(&mut headers, body.len());
+        }
+        // A REQUEST LOOP: the origin is a host the edge itself serves, or this request has
+        // already been through an edge (its `Via` names CloudFront). Either way, fetching it
+        // would hand the request back to the edge it came from, so the fetch is not made and
+        // the request is answered the way an origin CloudFront cannot get a response from is.
+        if serves_host(
+            resolved.distribution,
+            origin_access::origin_authority(&origin.domain_name),
+        ) || carries_cloudfront_via(req)
+        {
+            ::tracing::warn!(
+                distribution = %distribution_id,
+                origin = %origin.domain_name,
+                "this origin request would return to the edge it came from, so no origin \
+                 request is made"
+            );
+            return None;
+        }
+        // The ORIGIN ACCESS CONTROL this origin carries, read from the same stored
+        // configuration: what it says about this fetch is decided after the lock is released
+        // (see [`origin_access`]), because the origin's own resource policy is read from the
+        // origin's own service.
+        //
+        // A VPC ORIGIN names its endpoint declaration rather than carrying one: the protocol
+        // policy and the ports its fetch is addressed under are the VPC origin resource's own
+        // ([`vpc_origin_endpoint`]), read from this store while it is held.
+        let vpc_endpoint = vpc_origin_endpoint(store, origin);
+        let uri = origin_uri(
+            origin,
+            vpc_endpoint,
+            generated_headers::viewer_scheme(req.uri()),
+            // WHICH object the origin is asked for, which is the viewer's own path everywhere but
+            // at the distribution's root ([`origin_object_path`]).
+            &origin_object_path(resolved.distribution, &viewer_path),
+            &origin_query(&keyed, &forwarded, addressed.query),
+        );
+        // An origin request the edge cannot OPEN at all is reported as an origin CloudFront
+        // could not reach, and no request is sent: the configuration decides the scheme
+        // ([`origin_uri`]), and the origin either answers on it or does not exist on it.
+        if !origin_accepts_scheme(&uri) {
+            ::tracing::warn!(
+                distribution = %distribution_id,
+                origin = %origin.domain_name,
+                "this origin's protocol policy addresses it over a scheme it does not serve, so \
+                 the origin connection cannot be completed"
+            );
+            return None;
+        }
+        let access = origin_access::of_fetch(
+            store,
+            resolved.distribution,
+            origin,
+            &method,
+            path_of(&uri),
+            req.headers().get("authorization").is_some(),
+        );
+        Some(OriginLeg {
+            uri,
+            access,
+            headers,
+            read_timeout: origin_read_timeout(origin),
+        })
     };
-    let headers = origin_request_headers(
-        store,
-        &behavior,
-        origin,
-        req,
-        cf_id,
-        // The host the VIEWER addressed, which is what a behaviour forwarding the viewer's
-        // own `Host` sends the origin ([`origin_request_host`]).
-        viewer_host(addressed, resolved),
-    );
-    // A body the edge ENCRYPTED fields of is a different length from the one the viewer sent, so
-    // the origin request states its own: `Content-Length` describes the bytes that travel on
-    // this hop, and the viewer's value describes the plaintext body it sent.
-    let mut headers = headers;
-    if let Some(body) = encrypted_body.as_ref() {
-        restate_content_length(&mut headers, body.len());
-    }
-    // A REQUEST LOOP: the origin is a host the edge itself serves, or this request has
-    // already been through an edge (its `Via` names CloudFront). Either way, fetching it
-    // would hand the request back to the edge it came from, so the fetch is not made and
-    // the request is answered the way an origin CloudFront cannot get a response from is.
-    if serves_host(
-        resolved.distribution,
-        origin_access::origin_authority(&origin.domain_name),
-    ) || carries_cloudfront_via(req)
-    {
-        ::tracing::warn!(
-            distribution = %distribution_id,
-            origin = %origin.domain_name,
-            "this origin request would return to the edge it came from, so no origin \
-             request is made"
-        );
+    let legs: Vec<OriginLeg> = targeted.into_iter().filter_map(leg_of).collect();
+    if legs.is_empty() {
+        // A behaviour whose `TargetOriginId` names no origin cannot be created, so this is a
+        // configuration that lost its origin — or one whose every origin this request cannot be
+        // sent to at all: there is nothing to fetch.
         return Plan::Generated {
             status: BAD_GATEWAY,
             detail: NO_ORIGIN_DETAIL,
         };
     }
-    // The ORIGIN ACCESS CONTROL this origin carries, read from the same stored
-    // configuration: what it says about this fetch is decided after the lock is released
-    // (see [`origin_access`]), because the origin's own resource policy is read from the
-    // origin's own service.
-    //
-    // A VPC ORIGIN names its endpoint declaration rather than carrying one: the protocol
-    // policy and the ports its fetch is addressed under are the VPC origin resource's own
-    // ([`vpc_origin_endpoint`]), read from this store while it is held.
-    let vpc_endpoint = vpc_origin_endpoint(store, origin);
-    let uri = origin_uri(
-        origin,
-        vpc_endpoint,
-        generated_headers::viewer_scheme(req.uri()),
-        // WHICH object the origin is asked for, which is the viewer's own path everywhere but
-        // at the distribution's root ([`origin_object_path`]).
-        &origin_object_path(resolved.distribution, &viewer_path),
-        &origin_query(&keyed, &forwarded, addressed.query),
-    );
-    // An origin request the edge cannot OPEN at all is reported as an origin CloudFront
-    // could not reach, and no request is sent: the configuration decides the scheme
-    // ([`origin_uri`]), and the origin either answers on it or does not exist on it.
-    if !origin_accepts_scheme(&uri) {
-        ::tracing::warn!(
-            distribution = %distribution_id,
-            origin = %origin.domain_name,
-            "this origin's protocol policy addresses it over a scheme it does not serve, so \
-             the origin connection cannot be completed"
-        );
-        return Plan::Generated {
-            status: BAD_GATEWAY,
-            detail: NO_ORIGIN_DETAIL,
-        };
-    }
-    let access = origin_access::of_fetch(
-        store,
-        resolved.distribution,
-        origin,
-        &method,
-        path_of(&uri),
-        req.headers().get("authorization").is_some(),
-    );
     let fetch = OriginFetch {
         distribution_id,
-        uri,
-        access,
-        headers,
-        read_timeout: origin_read_timeout(origin),
+        legs,
+        failover_statuses: failover_statuses(
+            &resolved.distribution.config,
+            &behavior.target_origin_id,
+        ),
         cache: cacheable.then_some(CacheDirective {
             key: cache_key,
             ttl,
@@ -2676,6 +2710,75 @@ fn plan_resolved(
     };
     Plan::Fetch(Box::new(fetch))
 }
+
+/// The origins one behaviour's `TargetOriginId` names, in the order CloudFront asks them.
+///
+/// `TargetOriginId` is "the value of `ID` for the origin that you want CloudFront to route
+/// requests to when they match this cache behavior", and an ORIGIN GROUP is named there the same
+/// way — "when you create or update a distribution, you can specify the origin group instead of a
+/// single origin". A group is "two origins (a primary origin and a secondary origin to failover
+/// to)", so the origins it names are its `Members` in the order the list carries them: the
+/// primary first, and the secondary the fetch falls back to after it.
+///
+/// At most [`MAX_ORIGIN_GROUP_MEMBERS`] of them, which is what bounds the work one viewer request
+/// can make the edge do: the member list arrives in a submitted configuration, and the origins a
+/// group HAS are the two the model admits however many entries that list carries.
+///
+/// Empty for a target the configuration carries neither an origin nor a group for, which is a
+/// configuration whose origin is gone.
+fn targeted_origins<'c>(config: &'c DistributionConfig, target: &str) -> Vec<&'c Origin> {
+    if let Some(origin) = origin_of(config, target) {
+        return vec![origin];
+    }
+    match origin_group_of(config, target) {
+        Some(group) => group
+            .members
+            .items
+            .iter()
+            .take(MAX_ORIGIN_GROUP_MEMBERS)
+            .filter_map(|member| origin_of(config, &member.origin_id))
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The most origins one origin group has, whatever its submitted `Members` list carries:
+/// `OriginGroupMemberList` is "items (origins) in an origin group" of exactly two entries
+/// (`smithy_query(query="shape", shape="OriginGroupMembers")` reports `length` min 2 max 2), and
+/// the shape itself is documented as "two origins (a primary origin and a secondary origin to
+/// failover to)". A longer list is refused on the way in, by that same constraint, so this is
+/// that bound stated where the work it sizes is planned.
+const MAX_ORIGIN_GROUP_MEMBERS: usize = 2;
+
+/// The origin of `config` whose `Id` is `id`, or `None` when none is.
+fn origin_of<'c>(config: &'c DistributionConfig, id: &str) -> Option<&'c Origin> {
+    config.origins.items.iter().find(|origin| origin.id == id)
+}
+
+/// The origin group of `config` whose `Id` is `id`, or `None` when none is.
+fn origin_group_of<'c>(config: &'c DistributionConfig, id: &str) -> Option<&'c OriginGroup> {
+    config
+        .origin_groups
+        .as_ref()
+        .and_then(|groups| groups.items.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .find(|group| group.id == id)
+}
+
+/// The statuses an answer carries that send this request on to the next origin of the group its
+/// behaviour targets — an origin group's `StatusCodes`, "the status codes that, when returned
+/// from the primary origin, will trigger CloudFront to failover to the second origin".
+///
+/// Empty for a behaviour that targets a single origin, which has nothing to fail over to.
+fn failover_statuses(config: &DistributionConfig, target: &str) -> Vec<i32> {
+    origin_group_of(config, target)
+        .map(|group| group.failover_criteria.status_codes.items.clone())
+        .unwrap_or_default()
+}
+
+/// The viewer methods CloudFront performs origin failover for.
+const FAILS_OVER_FOR_METHODS: [&str; 3] = ["GET", "HEAD", "OPTIONS"];
 
 /// State `length` as the `Content-Length` of an origin request whose body the edge produced.
 ///
@@ -3368,6 +3471,12 @@ impl Fetched {
 /// not at all is the same refusal each time — and `ConnectionTimeout`, "the number of seconds
 /// that CloudFront waits when trying to establish a connection to the origin", bounds a wait
 /// that is already over: nothing was dialled, so there is nothing to wait for.
+/// The ORIGINS are asked in the order the behaviour's target names them ([`targeted_origins`]):
+/// one origin for a behaviour that targets an origin, and the primary and then the secondary of
+/// an origin GROUP it targets — the next one being asked only of an answer the group's
+/// `FailoverCriteria` names, or of an origin CloudFront got no answer out of ([`fails_over`]).
+/// The answer the viewer receives, and the one the edge may cache, is the one the origin the
+/// fetch ENDED on gave.
 async fn fetch_origin<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
@@ -3377,19 +3486,149 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
     received: Instant,
 ) -> Fetched {
     let mut fetch = fetch;
-    if !origin_connection_opens(engine, &fetch.uri) {
+    let legs = ::std::mem::take(&mut fetch.legs);
+    let last = legs.len().saturating_sub(1);
+    // The whole fetch is bounded by ONE span, not one per origin: the longest an origin fetch may
+    // wait ([`MAX_ORIGIN_READ_TIMEOUT_SECONDS`]) counted from the instant the edge received the
+    // viewer request, so a request that falls back to another origin still cannot hold a worker
+    // longer than a single origin fetch may.
+    let deadline = received + Duration::from_secs(MAX_ORIGIN_READ_TIMEOUT_SECONDS);
+    // A plan carries at least one origin ([`plan_resolved`]), so this stands only for a fetch
+    // that was handed none at all, which is the position an origin CloudFront cannot reach
+    // leaves the viewer in.
+    let mut attempted = Attempted::Unreachable {
+        status: BAD_GATEWAY,
+        detail: NO_ORIGIN_DETAIL,
+    };
+    for (index, leg) in legs.iter().enumerate() {
+        attempted = attempt_origin(engine, ctx, &fetch, leg, req, received, deadline).await;
+        if index < last && fails_over(&attempted, &fetch.failover_statuses) {
+            ::tracing::debug!(
+                uri = %leg.uri,
+                "this origin met the origin group's failover criteria, so the request is made \
+                 against the next origin of the group"
+            );
+            continue;
+        }
+        break;
+    }
+    let (answer, origin_latency) = match attempted {
+        Attempted::Unreachable { status, detail } => {
+            return Fetched::of_cloudfront(generated(status, detail, cf_id))
+        }
+        Attempted::Answered { answer, latency } => (answer, latency),
+    };
+    if let Some(directive) = fetch.cache {
+        // How long this answer is held: the freshness lifetime the ORIGIN stated for it, bounded
+        // by the behaviour's minimum and maximum TTLs, and the behaviour's own default TTL only
+        // where the origin stated none. `ErrorCachingMinTTL` is the span for an answer the
+        // distribution's custom error responses name — which is what holds an ERROR no cache
+        // policy would hold ([`custom_errors`]) — and an answer the origin asked no cache to
+        // store is held by nothing but the minimum TTL ([`cache_directives`]).
+        let ttl = cache_directives::held_for(&cache_directives::Residence {
+            status: answer.status,
+            headers: &answer.headers,
+            error_ttl: custom_errors::caching_ttl(&fetch.custom_error_responses, answer.status),
+            ttl: directive.ttl,
+            min_ttl: directive.min_ttl,
+            max_ttl: directive.max_ttl,
+            received_at: SystemTime::now(),
+        });
+        // The size bound the entry has to stay within is [`cache`]'s own, stated where the
+        // bytes are held.
+        if let Some(ttl) = ttl {
+            cache(
+                engine,
+                &fetch.distribution_id,
+                &directive.key,
+                ttl,
+                &fetch.viewer_path,
+                &answer,
+            );
+        }
+    }
+    // The origin answered, so the answer is the origin's — a MISS, since this request is
+    // what went to the origin. An origin answer that is itself an error is reported as
+    // one CloudFront did not produce from its cache either.
+    let x_cache = cache_outcome(answer.status, CACHE_MISS);
+    Fetched {
+        response: served_origin_answer(&answer, fetch.encode, x_cache, cf_id),
+        origin_latency: Some(origin_latency),
+    }
+}
+
+/// What ONE origin of a fetch answered.
+enum Attempted {
+    /// The origin answered, and how long the viewer request had been in the edge by then.
+    Answered {
+        answer: OriginAnswer,
+        latency: Duration,
+    },
+    /// CloudFront got no answer out of this origin: the status it reports such an origin with,
+    /// and the detail line of the page it generates for it.
+    Unreachable { status: u16, detail: &'static str },
+}
+
+/// Whether what one origin did sends the request on to the next origin of its group.
+///
+/// Two conditions do: an answer carrying one of the group's `StatusCodes` — "the status codes
+/// that, when returned from the primary origin, will trigger CloudFront to failover to the
+/// second origin" — and an origin CloudFront could not get a response out of at all, which is
+/// the unavailable primary a group exists for.
+fn fails_over(attempted: &Attempted, failover_statuses: &[i32]) -> bool {
+    match attempted {
+        Attempted::Unreachable { .. } => true,
+        Attempted::Answered { answer, .. } => failover_statuses
+            .iter()
+            .filter_map(|code| u16::try_from(*code).ok())
+            .any(|code| code == answer.status),
+    }
+}
+
+/// Make ONE origin request, against the origin `leg` addresses, and report what came back.
+///
+/// Everything the ORIGIN decides is `leg`'s: the URI, the headers, the access control the
+/// request is signed under and how long the edge waits for it. Everything about the REQUEST is
+/// the fetch's, so each origin of a group is asked for the same object with the same body. And
+/// `deadline` is the whole fetch's: the wait is the shorter of what the origin admits and what
+/// is left of it, so the attempts of one viewer request share one bound.
+async fn attempt_origin<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    fetch: &OriginFetch,
+    leg: &OriginLeg,
+    req: &RtRequest,
+    received: Instant,
+    deadline: Instant,
+) -> Attempted {
+    // How long this attempt may wait: what the origin's own `OriginReadTimeout` admits, never
+    // past the span the WHOLE fetch is bounded by ([`fetch_origin`]) — so the attempts of a
+    // fetch that falls back share one budget rather than each getting a fresh one.
+    let read_timeout = leg
+        .read_timeout
+        .min(deadline.saturating_duration_since(Instant::now()));
+    if read_timeout.is_zero() {
         ::tracing::warn!(
-            uri = %fetch.uri,
+            uri = %leg.uri,
+            "this fetch has no time left to wait for an origin, so no origin request was made"
+        );
+        return Attempted::Unreachable {
+            status: GATEWAY_TIMEOUT,
+            detail: NO_ORIGIN_CONNECTION_DETAIL,
+        };
+    }
+    if !origin_connection_opens(engine, &leg.uri) {
+        ::tracing::warn!(
+            uri = %leg.uri,
             "the origin endpoint accepts no connection of the kind this origin's protocol \
              policy opens, so no origin request was made"
         );
-        return Fetched::of_cloudfront(generated(
-            GATEWAY_TIMEOUT,
-            NO_ORIGIN_CONNECTION_DETAIL,
-            cf_id,
-        ));
+        return Attempted::Unreachable {
+            status: GATEWAY_TIMEOUT,
+            detail: NO_ORIGIN_CONNECTION_DETAIL,
+        };
     }
-    let body = match fetch.body.take() {
+    let body = match fetch.body.clone() {
         // The body the edge produced for the origin: the viewer's own, with the fields the
         // behaviour's field-level encryption configuration designates replaced by ciphertext
         // ([`field_level_encryption`]).
@@ -3398,8 +3637,8 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
     };
     let mut builder = ::http::Request::builder()
         .method(req.method())
-        .uri(&fetch.uri);
-    for (name, value) in &fetch.headers {
+        .uri(&leg.uri);
+    for (name, value) in &leg.headers {
         builder = builder.header(name, value);
     }
     let built = builder.body(body).map_err(|error| error.to_string());
@@ -3407,12 +3646,15 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
         Ok(request) => request,
         Err(error) => {
             ::tracing::warn!(
-                uri = %fetch.uri,
+                uri = %leg.uri,
                 %error,
                 "the configured origin does not render an HTTP request, so no origin \
                  request was made"
             );
-            return Fetched::of_cloudfront(generated(BAD_GATEWAY, NO_ORIGIN_DETAIL, cf_id));
+            return Attempted::Unreachable {
+                status: BAD_GATEWAY,
+                detail: NO_ORIGIN_DETAIL,
+            };
         }
     };
     // The ORIGIN ACCESS CONTROL's own half of the fetch: the request is made AS the principal
@@ -3426,27 +3668,27 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
     // full. Both the credential and the record are destroyed when `_as_the_service_principal`
     // is dropped, which is every path out of this function.
     let mut _as_the_service_principal = None;
-    if let Some(access) = &fetch.access {
-        let principal = origin_access::acting_principal(ctx, access, fetch.read_timeout).await;
+    if let Some(access) = &leg.access {
+        let principal = origin_access::acting_principal(ctx, access, read_timeout).await;
         match origin_access::sign_as_the_service_principal(
             engine,
             &mut request,
             access,
             &principal,
             ctx,
-            fetch.read_timeout,
+            read_timeout,
         )
         .await
         {
             Ok(in_flight) => _as_the_service_principal = in_flight,
             Err(error) => ::tracing::warn!(
-                uri = %fetch.uri,
+                uri = %leg.uri,
                 %error,
                 "the origin request could not be signed for this origin access control, \
                  so it is made as a request carrying no credential"
             ),
         }
-    } else if let Some(region) = signed_as_this_emulator(&fetch.uri) {
+    } else if let Some(region) = signed_as_this_emulator(&leg.uri) {
         // An origin fronted by NO access mechanism is fetched as AWS fetches one: carrying no
         // credential. This emulator verifies every request it serves, though, so such a leg is
         // refused by its own front door before the origin's surface decides anything — and for
@@ -3470,7 +3712,7 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
         .await
         {
             ::tracing::warn!(
-                uri = %fetch.uri,
+                uri = %leg.uri,
                 %error,
                 "this origin request could not be signed as this emulator's own in-process \
                  call, so it is made carrying no credential"
@@ -3487,40 +3729,41 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
         Ok(request) => request,
         Err(error) => {
             ::tracing::warn!(
-                uri = %fetch.uri,
+                uri = %leg.uri,
                 %error,
                 "the configured origin does not render an HTTP request, so no origin \
                  request was made"
             );
-            return Fetched::of_cloudfront(generated(BAD_GATEWAY, NO_ORIGIN_DETAIL, cf_id));
+            return Attempted::Unreachable {
+                status: BAD_GATEWAY,
+                detail: NO_ORIGIN_DETAIL,
+            };
         }
     };
     let transport = ctx.callback().http_connector();
-    let answered = ::tokio::time::timeout(fetch.read_timeout, transport.call(request)).await;
+    let answered = ::tokio::time::timeout(read_timeout, transport.call(request)).await;
     let response = match answered {
         Err(_elapsed) => {
             ::tracing::warn!(
-                uri = %fetch.uri,
-                timeout_seconds = fetch.read_timeout.as_secs(),
+                uri = %leg.uri,
+                timeout_seconds = read_timeout.as_secs(),
                 "the origin did not answer within its read timeout"
             );
-            return Fetched::of_cloudfront(generated(
-                GATEWAY_TIMEOUT,
-                NO_ORIGIN_CONNECTION_DETAIL,
-                cf_id,
-            ));
+            return Attempted::Unreachable {
+                status: GATEWAY_TIMEOUT,
+                detail: NO_ORIGIN_CONNECTION_DETAIL,
+            };
         }
         Ok(Err(error)) => {
             ::tracing::warn!(
-                uri = %fetch.uri,
+                uri = %leg.uri,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the configured origin could not be reached"
             );
-            return Fetched::of_cloudfront(generated(
-                GATEWAY_TIMEOUT,
-                NO_ORIGIN_CONNECTION_DETAIL,
-                cf_id,
-            ));
+            return Attempted::Unreachable {
+                status: GATEWAY_TIMEOUT,
+                detail: NO_ORIGIN_CONNECTION_DETAIL,
+            };
         }
         Ok(Ok(response)) => response,
     };
@@ -3541,7 +3784,7 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
         .map(ToString::to_string);
     // And everything ELSE the origin stated about its answer, which the edge serves to the
     // viewer as the origin stated it ([`RESPONSE_HEADERS_NEVER_SERVED`] is what it does not).
-    let headers = served_origin_headers(response.headers(), &fetch.uri);
+    let headers = served_origin_headers(response.headers(), &leg.uri);
     let body = response
         .into_body()
         .bytes()
@@ -3549,58 +3792,27 @@ async fn fetch_origin<Eng: Send + Sync + 'static>(
         .unwrap_or_default();
     if is_transport_refusal(&body) {
         ::tracing::warn!(
-            uri = %fetch.uri,
+            uri = %leg.uri,
             "nothing in this emulator serves the configured origin, so no origin response \
              exists to serve"
         );
-        return Fetched::of_cloudfront(generated(BAD_GATEWAY, NO_ORIGIN_DETAIL, cf_id));
+        return Attempted::Unreachable {
+            status: BAD_GATEWAY,
+            detail: NO_ORIGIN_DETAIL,
+        };
     }
-    let answer = OriginAnswer {
-        status,
-        body,
-        content_type,
-        content_encoding,
-        headers,
-        // The origin produced this answer for the request being served, so this cache has
-        // held it for no time at all and states no age of its own about it.
-        age: None,
-    };
-    if let Some(directive) = fetch.cache {
-        // How long this answer is held: the freshness lifetime the ORIGIN stated for it, bounded
-        // by the behaviour's minimum and maximum TTLs, and the behaviour's own default TTL only
-        // where the origin stated none. `ErrorCachingMinTTL` is the span for an answer the
-        // distribution's custom error responses name — which is what holds an ERROR no cache
-        // policy would hold ([`custom_errors`]) — and an answer the origin asked no cache to
-        // store is held by nothing but the minimum TTL ([`cache_directives`]).
-        let ttl = cache_directives::held_for(&cache_directives::Residence {
+    Attempted::Answered {
+        answer: OriginAnswer {
             status,
-            headers: &answer.headers,
-            error_ttl: custom_errors::caching_ttl(&fetch.custom_error_responses, status),
-            ttl: directive.ttl,
-            min_ttl: directive.min_ttl,
-            max_ttl: directive.max_ttl,
-            received_at: SystemTime::now(),
-        });
-        // The size bound the entry has to stay within is [`cache`]'s own, stated where the
-        // bytes are held.
-        if let Some(ttl) = ttl {
-            cache(
-                engine,
-                &fetch.distribution_id,
-                &directive.key,
-                ttl,
-                &fetch.viewer_path,
-                &answer,
-            );
-        }
-    }
-    // The origin answered, so the answer is the origin's — a MISS, since this request is
-    // what went to the origin. An origin answer that is itself an error is reported as
-    // one CloudFront did not produce from its cache either.
-    let x_cache = cache_outcome(status, CACHE_MISS);
-    Fetched {
-        response: served_origin_answer(&answer, fetch.encode, x_cache, cf_id),
-        origin_latency: Some(origin_latency),
+            body,
+            content_type,
+            content_encoding,
+            headers,
+            // The origin produced this answer for the request being served, so this cache has
+            // held it for no time at all and states no age of its own about it.
+            age: None,
+        },
+        latency: origin_latency,
     }
 }
 
