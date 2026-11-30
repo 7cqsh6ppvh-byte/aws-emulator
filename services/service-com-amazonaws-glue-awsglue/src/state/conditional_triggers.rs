@@ -73,8 +73,11 @@ impl ComAmazonawsGlueAwsglueState {
     ///
     /// Only a gate that is ARMED fires ([`TriggerEntry::watches_a_predicate`]): a trigger the
     /// create did not start, and one a stop deactivated, is watching nothing. A run that has
-    /// already finished gains no action, and the gates are taken in name order (the map is
-    /// ordered), so one store reaches one outcome however often it is read.
+    /// already finished gains no action, and neither does one whose execution a stop is
+    /// bringing to an end ([`WorkflowRunEntry::is_stopping`]) — a stopped run initiates nothing
+    /// further, so the stage behind its next gate never begins however its predicate stands.
+    /// The gates are taken in name order (the map is ordered), so one store reaches one outcome
+    /// however often it is read.
     ///
     /// The walk is over this Region's triggers, bounded by [`MAX_TRIGGERS`], for each run of
     /// the workflow, bounded by [`MAX_RUNS_PER_WORKFLOW`].
@@ -89,12 +92,13 @@ impl ComAmazonawsGlueAwsglueState {
             return;
         }
         // The runs a gate can still fire inside, resolved before anything is written: a run
-        // that has come to rest initiates nothing further.
+        // that has come to rest initiates nothing further, and neither does one a stop is
+        // bringing to an end.
         let open_runs: Vec<String> = self
             .workflow(workflow_name)
             .into_iter()
             .flat_map(|workflow| workflow.runs.iter())
-            .filter(|run| !run.is_terminal())
+            .filter(|run| !run.is_terminal() && !run.is_stopping())
             .map(|run| run.id.clone())
             .collect();
 

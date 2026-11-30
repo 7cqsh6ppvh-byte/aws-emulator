@@ -23,12 +23,22 @@ pub const WORKFLOW_RUN_STATUS_COMPLETED: &str = "COMPLETED";
 /// which is a completed run with failed actions. See [`WORKFLOW_RUN_STATUS_RUNNING`].
 pub const WORKFLOW_RUN_STATUS_ERROR: &str = "ERROR";
 
+/// The `WorkflowRunStatus` of a run a stop has been asked for and whose execution is being
+/// brought to an end: the run is no longer running and has not finished either, so it still
+/// owes the status it comes to rest in ([`WORKFLOW_RUN_STATUS_STOPPED`]). See
+/// [`WORKFLOW_RUN_STATUS_RUNNING`].
+pub const WORKFLOW_RUN_STATUS_STOPPING: &str = "STOPPING";
+
+/// The `WorkflowRunStatus` a run whose execution a stop ended comes to rest in. See
+/// [`WORKFLOW_RUN_STATUS_RUNNING`].
+pub const WORKFLOW_RUN_STATUS_STOPPED: &str = "STOPPED";
+
 /// The `WorkflowRunStatus` values a run never moves out of again: of the modelled enum
 /// quoted on [`WORKFLOW_RUN_STATUS_RUNNING`], the ones that name a finished run. The other
 /// two (`RUNNING`, `STOPPING`) each still owe a further status.
 pub const TERMINAL_WORKFLOW_RUN_STATUSES: [&str; 3] = [
     WORKFLOW_RUN_STATUS_COMPLETED,
-    "STOPPED",
+    WORKFLOW_RUN_STATUS_STOPPED,
     WORKFLOW_RUN_STATUS_ERROR,
 ];
 
@@ -236,6 +246,42 @@ impl WorkflowRunEntry {
     /// Whether this run has finished, by [`TERMINAL_WORKFLOW_RUN_STATUSES`].
     pub fn is_terminal(&self) -> bool {
         TERMINAL_WORKFLOW_RUN_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Whether this run is EXECUTING: the one status in which there is an execution of the
+    /// workflow left to stop ([`WORKFLOW_RUN_STATUS_RUNNING`]).
+    pub fn is_running(&self) -> bool {
+        self.status == WORKFLOW_RUN_STATUS_RUNNING
+    }
+
+    /// Whether a stop has already been asked for this run and it has not come to rest yet
+    /// ([`WORKFLOW_RUN_STATUS_STOPPING`]).
+    pub fn is_stopping(&self) -> bool {
+        self.status == WORKFLOW_RUN_STATUS_STOPPING
+    }
+
+    /// Whether a stop ALREADY ended this run's execution, or is ending it: the two statuses a
+    /// stop puts a run in ([`WORKFLOW_RUN_STATUS_STOPPING`],
+    /// [`WORKFLOW_RUN_STATUS_STOPPED`]) — which is how a run whose execution a stop ended is
+    /// told from one that finished on its own.
+    pub fn was_stopped(&self) -> bool {
+        self.is_stopping() || self.status == WORKFLOW_RUN_STATUS_STOPPED
+    }
+
+    /// End this run's execution: it enters [`WORKFLOW_RUN_STATUS_STOPPING`] and the clock owes
+    /// it its way to [`WORKFLOW_RUN_STATUS_STOPPED`] one span on
+    /// ([`WORKFLOW_RUN_SETTLES_AFTER`]), so a caller reading straight after the stop still
+    /// observes the run being brought to an end.
+    ///
+    /// The run is a COMPOSITE of the work it initiated, so the stop it comes to rest from is
+    /// held until the runs its actions began have come to rest too — the same rule every other
+    /// status of a run follows
+    /// ([`ComAmazonawsGlueAwsglueState::settle_due_workflow_runs`]). Nothing of what the run
+    /// already did is rewritten: its actions and their outcomes are what they were.
+    pub fn stop(&mut self, now: SystemTime) {
+        self.status = WORKFLOW_RUN_STATUS_STOPPING.to_string();
+        self.settles_at = Some(now.checked_add(WORKFLOW_RUN_SETTLES_AFTER).unwrap_or(now));
+        self.settles_to = WORKFLOW_RUN_STATUS_STOPPED.to_string();
     }
 
     /// How many properties this run would hold once `incoming` had been written over what

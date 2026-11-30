@@ -2314,6 +2314,27 @@ pub fn no_starting_trigger(name: &str) -> String {
     format!("Workflow {name} doesn't have any starting trigger.")
 }
 
+/// `StopWorkflowRun` for a run whose execution is over without a stop having ended it: one that
+/// ran its course, and one that errored.
+///
+/// RECORDED constant, and the whole message: the sentence is FIXED and names neither the
+/// workflow nor the run, so one wording answers every such run. The stop is refused with the
+/// operation's modelled `IllegalWorkflowStateException`, which is the state-conflict class —
+/// the request named a run this account really holds.
+///
+/// A run a stop ALREADY ended, or is already ending, is refused in the words of that state
+/// instead ([`WORKFLOW_RUN_ALREADY_STOPPED`]): the two refusals are worded differently, down to
+/// their capitalisation, so neither is a second spelling of the other.
+pub const WORKFLOW_RUN_ALREADY_COMPLETED: &str = "Cannot stop an already completed Workflow run";
+
+/// `StopWorkflowRun` for a run a stop has already ended or is already ending.
+///
+/// RECORDED constant, and the whole message, worded as the service words this state and not as
+/// it words the run that finished on its own ([`WORKFLOW_RUN_ALREADY_COMPLETED`]). It names
+/// neither the workflow nor the run either, so one wording answers every run whose stop is
+/// already in hand.
+pub const WORKFLOW_RUN_ALREADY_STOPPED: &str = "Cannot stop an already stopped workflow";
+
 /// `StartJobRun` for a job that already has as many runs in flight as its
 /// `ExecutionProperty$MaxConcurrentRuns` admits.
 ///

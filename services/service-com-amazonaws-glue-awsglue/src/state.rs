@@ -3073,6 +3073,56 @@ impl ComAmazonawsGlueAwsglueState {
         }
     }
 
+    /// End the execution of the run `run_id` of the workflow `workflow_name` at `now`, and
+    /// answer the job definitions whose runs took a stop.
+    ///
+    /// "Stops the execution of the specified workflow run" is a stop of the whole run: the run
+    /// itself enters the status it is brought to rest from ([`WorkflowRunEntry::stop`]), and so
+    /// does every job run its actions began, through the one place a job run takes a stop
+    /// ([`JobRunEntry::submit_stop`]) — so a run a client stopped reports its actions STOPPED
+    /// rather than claiming work still going. A run of an action that has already finished
+    /// keeps what it came to: there is nothing left of it to stop.
+    ///
+    /// Nothing further begins inside the run either: a gate of its workflow fires only inside a
+    /// run that is still executing
+    /// ([`Self::fire_satisfied_conditional_triggers`]), so the stage behind a stopped run's
+    /// gate is never initiated.
+    ///
+    /// The walk is over the actions of this one run, bounded by the triggers a workflow holds.
+    pub fn stop_workflow_run(
+        &mut self,
+        region: &str,
+        workflow_name: &str,
+        run_id: &str,
+        now: SystemTime,
+    ) -> Vec<String> {
+        // The actions of the run, resolved before the run is borrowed to write to.
+        let Some(actions) = self
+            .workflow(workflow_name)
+            .and_then(|workflow| workflow.run(run_id))
+            .map(|run| run.action_job_runs.clone())
+        else {
+            return Vec::new();
+        };
+        if let Some(run) = self
+            .workflow_mut(workflow_name)
+            .and_then(|workflow| workflow.run_mut(run_id))
+        {
+            run.stop(now);
+        }
+        let mut stopped: BTreeSet<String> = BTreeSet::new();
+        for begun in actions {
+            let submitted = self
+                .job_mut(region, &begun.job_name)
+                .and_then(|job| job.run_mut(&begun.run_id))
+                .is_some_and(|job_run| job_run.submit_stop(now));
+            if submitted {
+                stopped.insert(begun.job_name);
+            }
+        }
+        stopped.into_iter().collect()
+    }
+
     /// Store `entry` as this account's workflow under its own name, which is the key every
     /// read addresses it by ([`Self::workflow`]) — so the namespace's key form lives in
     /// [`insert_workflow_into`] rather than in each handler that writes to it.

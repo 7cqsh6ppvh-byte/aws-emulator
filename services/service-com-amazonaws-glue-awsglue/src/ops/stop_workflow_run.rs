@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopWorkflowRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopWorkflowRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopWorkflowRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops the execution of one run of one workflow: the run leaves `RUNNING` for `STOPPING`,
+//! the job runs its actions began take a stop of their own, and the clock owes the run its way
+//! to `STOPPED` once those runs have come to rest. A stopped run initiates nothing further, so
+//! no gate of its workflow begins the stage behind it.
+//!
+//! A `Name` this account holds no workflow under, and a `RunId` that workflow holds no run
+//! under, are refused with `EntityNotFoundException`; a run with no execution left to stop —
+//! one that has finished, and one a stop has already been asked for — with
+//! `IllegalWorkflowStateException`, worded as the state that run is in.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +145,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopWorkflowRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopWorkflowRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopWorkflowRun"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported
+            // as that rather than as a client error the caller could act on — the same way
+            // `StartWorkflowRun` reports it.
+            return Err(StopWorkflowRunErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue workflow store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // `Name` and `RunId` are both `@required` with `length 1..255`, so an absent or
+        // over-long one is refused at the boundary: reaching here, the only questions are
+        // whether this account holds that run and whether it has an execution left to stop.
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+        {
+            let mut store = state.lock();
+            // Everything the clock already owed this workflow and its runs is materialised
+            // before they are consulted — a batch of events its EVENT trigger was holding,
+            // then the statuses the runs and the job runs their actions began were owed — so a
+            // run the clock has already finished is seen as finished and takes no stop, which
+            // is how every other stop of this service decides.
+            store.settle_due_event_batches(&region, &input.name, now);
+            store.settle_due_workflow_runs(&region, &input.name, now);
+
+            let Some(run) = store
+                .workflow(&input.name)
+                .and_then(|workflow| workflow.run(&input.run_id))
+            else {
+                return Err(not_found());
+            };
+            // "Stops the execution of the specified workflow run": a run that has already
+            // finished has no execution left to stop, and one a stop is already bringing to an
+            // end has nothing further to ask for — each is this operation's own modelled state
+            // conflict rather than a bad request, worded as the state it is in: a run a stop
+            // already ended, or is ending, is refused in those terms, and one that finished on
+            // its own in the terms of a run that has run its course.
+            if !run.is_running() {
+                let message = if run.was_stopped() {
+                    crate::state::messages::WORKFLOW_RUN_ALREADY_STOPPED
+                } else {
+                    crate::state::messages::WORKFLOW_RUN_ALREADY_COMPLETED
+                };
+                return Err(StopWorkflowRunErrorModeled::IllegalWorkflowStateException(
+                    IllegalWorkflowStateException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
+            let stopped_jobs =
+                store.stop_workflow_run(&region, &input.name, &input.run_id, now);
+            ::tracing::info!(
+                operation = "StopWorkflowRun",
+                workflow = %input.name,
+                run = %input.run_id,
+                jobs = stopped_jobs.len(),
+                "stopped a Glue workflow run"
+            );
+        }
+
+        // The guard is released before the clock pump is kicked: the run and the job runs its
+        // actions began each come to rest one span later, and a job run coming to rest is a
+        // state change this service publishes onto the account's default event bus
+        // (`crate::state::job_run_events`) — so a client watching the stopped actions through
+        // EventBridge alone still observes them. The same seam `BatchStopJobRun` hands its own
+        // stops to.
+        crate::state::drive_clock(ctx.callback(), &state);
+
+        Ok(StopWorkflowRunOutput {})
     }
+}
+
+/// This operation's modelled miss: "A specified entity does not exist" — answered for a `Name`
+/// this account holds no workflow under and for a `RunId` that workflow holds no run under
+/// alike, in the fixed words this surface words a miss with, so neither half of a run's
+/// address is disclosed.
+fn not_found() -> StopWorkflowRunError {
+    StopWorkflowRunErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::messages::WORKFLOW_NOT_FOUND.to_string()),
+        from_federation_source: None,
+    })
+    .into()
 }
