@@ -17,8 +17,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     ArchiveBooleanToEvaluate, ArchiveFilterCondition, ArchiveFilters, ArchiveRetention,
-    ArchiveStringToEvaluate, ExportStatus, PolicyStatement, RelayAuthentication, Row, Rule,
-    SearchStatus, Tag,
+    ArchiveStringToEvaluate, CreateIngressPointInput, ExportStatus, IngressPointAuthConfiguration,
+    IngressPointConfiguration, IngressPointPasswordConfiguration, NetworkConfiguration,
+    PolicyStatement, PublicNetworkConfiguration, RelayAuthentication, Row, Rule, SearchStatus,
+    Tag, TlsAuthConfiguration,
 };
 
 /// The two `ArchiveState` values this service's model declares; see
@@ -832,6 +834,220 @@ pub fn traffic_policy_not_found_message(traffic_policy_id: &str) -> String {
     format!("TrafficPolicy <{traffic_policy_id}> does not exist")
 }
 
+/// The most ingress endpoints this emulator keeps, i.e. its per-account ingress-endpoint
+/// quota.
+///
+/// `CreateIngressPoint` models `ServiceQuotaExceededException` ("Occurs when an operation
+/// exceeds a predefined service quota or limit") precisely because the real service caps the
+/// resource. The model does not state the number, so this value is CHOSEN on the same
+/// reasoning as [`MAX_ARCHIVES`]: large enough that ordinary use never reaches it, small
+/// enough that a caller cannot grow the process's memory without limit. It bounds the whole
+/// ingress-endpoint side of the store: `ingress_points` holds one entry per live endpoint,
+/// and `ingress_point_idempotency` is only written on a create that succeeded.
+pub const MAX_INGRESS_POINTS: usize = 100;
+
+/// The `IngressPointStatus` a freshly created ingress endpoint reports: provisioning is
+/// under way and the endpoint is not ready yet. One of
+/// `crate::ops::types::INGRESS_POINT_STATUS_VALUES`, which is generated from the model's
+/// `IngressPointStatus` enum.
+pub const INGRESS_POINT_STATUS_PROVISIONING: &str = "PROVISIONING";
+
+/// The `IngressPointStatus` an ingress endpoint reports once its provisioning has fallen
+/// due; see [`INGRESS_POINT_STATUS_PROVISIONING`].
+pub const INGRESS_POINT_STATUS_ACTIVE: &str = "ACTIVE";
+
+/// How long after its create an ingress endpoint's `ACTIVE` status falls due.
+///
+/// `IngressPointStatus` declares `PROVISIONING` ahead of `ACTIVE`, so an endpoint is not
+/// ready at the instant it is created and a caller reading it straight away still sees the
+/// transient status. AWS states no provisioning time, so the span is CHOSEN — the same one
+/// this service gives an archive job's completion ([`ARCHIVE_JOB_COMPLETION_MILLIS`]) — and
+/// nothing waits for it: the instant it falls due is stored on the record and a read compares
+/// the clock against it ([`IngressPointRecord::status`]).
+pub const INGRESS_POINT_PROVISIONING_MILLIS: i64 = 3_000;
+
+/// The `TlsPolicy` an ingress endpoint created without one carries.
+///
+/// The model declares no `@default` for `CreateIngressPointRequest$TlsPolicy` yet an endpoint
+/// always answers connections under some policy, so a record must carry one. `OPTIONAL` is
+/// the one `TlsPolicy` value (see `crate::ops::types::TLS_POLICY_VALUES`) under which no
+/// sender is refused for the TLS it offers, so it is the only default that cannot reject
+/// traffic the caller never asked to have rejected.
+pub const DEFAULT_TLS_POLICY: &str = "OPTIONAL";
+
+/// The `TlsPolicy` value the model documents as regional: "The FIPS value is only valid in US
+/// and Canada regions" (`CreateIngressPointRequest$TlsPolicy`).
+pub const TLS_POLICY_FIPS: &str = "FIPS";
+
+/// The `IpType` of a public ingress endpoint reached over IPv4 only — the modelled `@default`
+/// of `PublicNetworkConfiguration$IpType`, and one of
+/// `crate::ops::types::IP_TYPE_VALUES`.
+pub const IP_TYPE_IPV4: &str = "IPV4";
+
+/// The `IngressPointType` whose doc requires an authentication configuration: "If you choose
+/// an Authenticated ingress endpoint, you must configure either an SMTP password or a secret
+/// ARN" (`CreateIngressPointRequest$IngressPointConfiguration`). One of
+/// `crate::ops::types::INGRESS_POINT_TYPE_VALUES`.
+pub const INGRESS_POINT_TYPE_AUTH: &str = "AUTH";
+
+/// The `NetworkConfiguration` an ingress endpoint created without one carries.
+///
+/// DOCUMENTED, not chosen: `CreateIngressPointRequest$NetworkConfiguration` states "If not
+/// specified, the default network type is IPv4-only", and `PublicNetworkConfiguration$IpType`
+/// carries the modelled `@default` `IPV4`
+/// (`smithy_query(query="shape",shape="PublicNetworkConfiguration")`) — so the endpoint a
+/// create names no network configuration for is the public, IPv4-only one, and a read reports
+/// that rather than inventing a network type or reporting none.
+pub fn default_network_configuration() -> NetworkConfiguration {
+    NetworkConfiguration::PublicNetworkConfiguration(PublicNetworkConfiguration {
+        ip_type: IP_TYPE_IPV4.to_string(),
+    })
+}
+
+/// What an ingress endpoint authenticates a sender with, as this store keeps it: the
+/// `IngressPointConfiguration` variant the create named.
+///
+/// A record holds this rather than the submitted union because the SMTP password a create may
+/// carry is `@sensitive` and no operation of this service reports it back: what a read does
+/// report is the VERSION the password is recorded under
+/// (`IngressPointPasswordConfiguration$SmtpPasswordVersion`), so the version is what the store
+/// keeps and the secret itself is not retained.
+#[derive(Debug, Clone)]
+pub enum IngressPointAuthRecord {
+    /// An endpoint authenticated by an SMTP password, held as the generation that password is
+    /// the current one of; see [`smtp_password_version`].
+    SmtpPassword { version: u32 },
+    /// An endpoint whose SMTP credentials live in the Secrets Manager secret this ARN names,
+    /// reported back as `IngressPointAuthConfiguration$SecretArn`.
+    SecretArn(String),
+    /// An endpoint authenticated by mutual TLS against the submitted trust store, reported
+    /// back as `IngressPointAuthConfiguration$TlsAuthConfiguration`.
+    TlsAuthConfiguration(TlsAuthConfiguration),
+}
+
+/// The generation the first SMTP password of an ingress endpoint is recorded under; a later
+/// password rotation records the next one.
+pub const FIRST_SMTP_PASSWORD_VERSION: u32 = 1;
+
+/// `IngressPointPasswordConfiguration$SmtpPasswordVersion` for the `generation`-th SMTP
+/// password of an ingress endpoint: `v` followed by that generation.
+///
+/// The model types the member as a plain `String` and states no form for it, so this spelling
+/// is CHOSEN: it is a version marker (not the password, which is `@sensitive` and is reported
+/// by nothing), it orders the way the generations do, and it tells a caller comparing two
+/// reads that the password behind the endpoint has changed.
+pub fn smtp_password_version(generation: u32) -> String {
+    format!("v{generation}")
+}
+
+/// One stored ingress endpoint: the SMTP endpoint Mail Manager receives mail on, with the
+/// rule set and traffic policy attached to it.
+///
+/// The single source of truth for every ingress-endpoint operation: `CreateIngressPoint`
+/// writes it and `GetIngressPoint` reads it back.
+#[derive(Debug, Clone)]
+pub struct IngressPointRecord {
+    pub ingress_point_id: String,
+    pub ingress_point_name: String,
+    pub ingress_point_arn: String,
+    /// `IngressPointType` (`OPEN` | `AUTH` | `MTLS`), which the model makes **required** on
+    /// the create, so a record always carries one.
+    pub ingress_point_type: String,
+    /// The `RuleSetId` and `TrafficPolicyId` attached to the endpoint. Both are **required**
+    /// on the create and both are documented as identifying an EXISTING resource, so a record
+    /// only ever names a rule set and a traffic policy this store held when it was written.
+    pub rule_set_id: String,
+    /// See [`Self::rule_set_id`].
+    pub traffic_policy_id: String,
+    /// The endpoint's `TlsPolicy`, which is [`DEFAULT_TLS_POLICY`] when the create named
+    /// none.
+    pub tls_policy: String,
+    /// The endpoint's `NetworkConfiguration`, which is [`default_network_configuration`] when
+    /// the create named none.
+    pub network_configuration: NetworkConfiguration,
+    /// How the endpoint authenticates a sender, or `None` for one created with no
+    /// `IngressPointConfiguration` at all — an `OPEN` endpoint, which authenticates nobody, so
+    /// a read reports no authentication configuration rather than an empty one.
+    pub auth: Option<IngressPointAuthRecord>,
+    pub created_at_millis: i64,
+    /// The instant the endpoint was last written, which is its creation instant until an
+    /// update rewrites it — what an ingress-endpoint read reports as `LastUpdatedTimestamp`.
+    pub last_updated_at_millis: i64,
+    /// The instant the `ACTIVE` status the create owes this endpoint falls due,
+    /// [`INGRESS_POINT_PROVISIONING_MILLIS`] after the create; see [`Self::status`].
+    pub active_at_millis: i64,
+    pub tags: Vec<Tag>,
+}
+
+impl IngressPointRecord {
+    /// The `IngressPointStatus` this endpoint reports at `now_millis`: `PROVISIONING` until
+    /// the instant its provisioning falls due, `ACTIVE` from then on.
+    ///
+    /// Derived from the stored instant on every read, so no read has to write the transition
+    /// and two readers at the same instant always agree about it.
+    pub fn status(&self, now_millis: i64) -> &'static str {
+        if now_millis < self.active_at_millis {
+            INGRESS_POINT_STATUS_PROVISIONING
+        } else {
+            INGRESS_POINT_STATUS_ACTIVE
+        }
+    }
+
+    /// The `IngressPointAuthConfiguration` a read reports for this endpoint, or `None` where
+    /// it authenticates nobody.
+    ///
+    /// `include_trust_store_contents` is `GetIngressPointRequest$IncludeTrustStoreContents`
+    /// resolved to a decision: "Whether to include the trust store contents in the response.
+    /// Use INCLUDE to retrieve trust store certificate and CRL contents" — so the submitted
+    /// `TrustStore`, whose `CAContent` and `CrlContent` are both `@sensitive`, travels only on
+    /// a read that asks for it, and the mutual-TLS configuration is otherwise reported with no
+    /// trust store at all.
+    pub fn auth_configuration(
+        &self,
+        include_trust_store_contents: bool,
+    ) -> Option<IngressPointAuthConfiguration> {
+        Some(match self.auth.as_ref()? {
+            IngressPointAuthRecord::SmtpPassword { version } => IngressPointAuthConfiguration {
+                ingress_point_password_configuration: Some(IngressPointPasswordConfiguration {
+                    smtp_password_version: Some(smtp_password_version(*version)),
+                    // There is no earlier password until one is rotated, so neither the
+                    // previous version nor its expiry is reported.
+                    previous_smtp_password_version: None,
+                    previous_smtp_password_expiry_timestamp: None,
+                }),
+                ..IngressPointAuthConfiguration::default()
+            },
+            IngressPointAuthRecord::SecretArn(secret_arn) => IngressPointAuthConfiguration {
+                secret_arn: Some(secret_arn.clone()),
+                ..IngressPointAuthConfiguration::default()
+            },
+            IngressPointAuthRecord::TlsAuthConfiguration(configuration) => {
+                IngressPointAuthConfiguration {
+                    tls_auth_configuration: Some(TlsAuthConfiguration {
+                        trust_store: include_trust_store_contents
+                            .then(|| configuration.trust_store.clone())
+                            .flatten(),
+                    }),
+                    ..IngressPointAuthConfiguration::default()
+                }
+            }
+        })
+    }
+}
+
+/// How an ingress-endpoint operation words the refusal of an `IngressPointId` that resolves to
+/// no stored ingress endpoint.
+///
+/// The fixed text is "Ingress point does not exist: " and the one variable part is the id the
+/// request named, copied verbatim. The corpus records no such refusal for this resource kind,
+/// so the wording follows the one this service states a resource-kind miss in elsewhere —
+/// [`rule_set_not_found_message`] and [`relay_not_found_message`], both read from recorded
+/// refusals — carried by the modelled `ResourceNotFoundException` ("Occurs when a requested
+/// resource is not found").
+pub fn ingress_point_not_found_message(ingress_point_id: &str) -> String {
+    format!("Ingress point does not exist: {ingress_point_id}")
+}
+
 /// The most relays this emulator keeps, i.e. its per-account relay quota.
 ///
 /// `CreateRelay` models `ServiceQuotaExceededException` ("Occurs when an operation exceeds a
@@ -1034,6 +1250,20 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// [`ComAmazonawsMailmanagerMailmanagersvcState::mint_relay_id`]; see
     /// [`Self::archive_sequence`].
     pub relay_sequence: u64,
+    /// Ingress endpoints by `IngressPointId`.
+    ///
+    /// A `BTreeMap`, so `ListIngressPoints` walks them in one stable, deterministic order and
+    /// a continuation token can name the next key to resume from. Bounded by
+    /// [`MAX_INGRESS_POINTS`].
+    pub ingress_points: BTreeMap<String, IngressPointRecord>,
+    /// `ClientToken` -> the `CreateIngressPoint` it completed. Separate from the other token
+    /// maps so a token recorded for one resource is never read as a retry of a create of
+    /// another.
+    pub ingress_point_idempotency: BTreeMap<String, IdempotentCreate>,
+    /// Monotonic counter feeding
+    /// [`ComAmazonawsMailmanagerMailmanagersvcState::mint_ingress_point_id`]; see
+    /// [`Self::archive_sequence`].
+    pub ingress_point_sequence: u64,
 }
 
 impl ComAmazonawsMailmanagerMailmanagersvcState {
@@ -1222,6 +1452,14 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         mint_id(self.relay_sequence, now_millis)
     }
 
+    /// Mint a fresh `IngressPointId`, the same way [`Self::mint_archive_id`] mints an archive
+    /// id: 32 lowercase hex characters, well inside `IngressPointId`'s modelled 1..100 length
+    /// (the shape declares no pattern).
+    pub fn mint_ingress_point_id(&mut self, now_millis: i64) -> String {
+        self.ingress_point_sequence = self.ingress_point_sequence.wrapping_add(1);
+        mint_id(self.ingress_point_sequence, now_millis)
+    }
+
     /// The tags of the Mail Manager resource `resource_arn` addresses, or `None` where this
     /// store holds no resource under that ARN.
     ///
@@ -1260,9 +1498,16 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         {
             return Some(&record.tags);
         }
-        self.traffic_policies
+        if let Some(record) = self
+            .traffic_policies
             .values()
             .find(|record| record.traffic_policy_arn == resource_arn)
+        {
+            return Some(&record.tags);
+        }
+        self.ingress_points
+            .values()
+            .find(|record| record.ingress_point_arn == resource_arn)
             .map(|record| record.tags.as_slice())
     }
 
@@ -1303,9 +1548,16 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
         {
             return Some(&mut record.tags);
         }
-        self.traffic_policies
+        if let Some(record) = self
+            .traffic_policies
             .values_mut()
             .find(|record| record.traffic_policy_arn == resource_arn)
+        {
+            return Some(&mut record.tags);
+        }
+        self.ingress_points
+            .values_mut()
+            .find(|record| record.ingress_point_arn == resource_arn)
             .map(|record| &mut record.tags)
     }
 
@@ -1530,6 +1782,45 @@ pub fn create_relay_fingerprint(
     )
 }
 
+/// A stable description of the members an ingress endpoint is created from, over the whole
+/// create request; see [`create_archive_fingerprint`] for what it is compared against and why.
+///
+/// The network configuration is rendered with the derived `Debug` formatting of the modelled
+/// union for the same reason [`create_rule_set_fingerprint`] renders rules that way. The
+/// authentication configuration is NOT: an `IngressPointConfiguration` may carry an SMTP
+/// password or a trust store, both `@sensitive`, so each is described by the workspace's
+/// fixed-width stand-in for a string (`::service_common::page_tokens::scope_digest`) and no
+/// secret a caller submitted is kept in this store. Two requests that differ in a secret still
+/// differ here, which is what tells a retry from a different request under one token.
+pub fn create_ingress_point_fingerprint(request: &CreateIngressPointInput) -> String {
+    let configuration = match request.ingress_point_configuration.as_ref() {
+        Some(IngressPointConfiguration::SmtpPassword(password)) => format!(
+            "SmtpPassword\u{1f}{}",
+            ::service_common::page_tokens::scope_digest(password)
+        ),
+        Some(IngressPointConfiguration::SecretArn(secret_arn)) => {
+            format!("SecretArn\u{1f}{secret_arn}")
+        }
+        Some(IngressPointConfiguration::TlsAuthConfiguration(tls)) => {
+            format!(
+                "TlsAuthConfiguration\u{1f}{}",
+                ::service_common::page_tokens::scope_digest(&format!("{tls:?}"))
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        "{}\u{1e}{}\u{1e}{}\u{1e}{}\u{1e}{configuration}\u{1e}{:?}\u{1e}{}\u{1e}{}",
+        request.ingress_point_name,
+        request.r#type,
+        request.rule_set_id,
+        request.traffic_policy_id,
+        request.network_configuration,
+        request.tls_policy.as_deref().unwrap_or_default(),
+        render_tags(request.tags.as_deref())
+    )
+}
+
 /// A stable description of the members an address-list import job is created from; see
 /// [`create_archive_fingerprint`] for what it is compared against and why.
 pub fn create_import_job_fingerprint(
@@ -1663,6 +1954,21 @@ pub fn traffic_policy_arn(region: &str, traffic_policy_id: &str) -> String {
         "ses",
         region,
         &format!("mailmanager-traffic-policy/{traffic_policy_id}"),
+    )
+}
+
+/// The ARN of an ingress endpoint, in this service's ARN namespace.
+///
+/// `IngressPointArn` carries `@arnReference`
+/// (`smithy_query(query="shape",shape="IngressPointArn")`), and SES names the Mail Manager
+/// ingress-endpoint resource type `mailmanager-ingress-point` in an ARN — which is also the
+/// `mailmanager-` prefix `TaggableResourceArn` requires, so an endpoint's own ARN is one its
+/// tag read and its tag writes accept.
+pub fn ingress_point_arn(region: &str, ingress_point_id: &str) -> String {
+    ::engine::emulator_arn(
+        "ses",
+        region,
+        &format!("mailmanager-ingress-point/{ingress_point_id}"),
     )
 }
 
