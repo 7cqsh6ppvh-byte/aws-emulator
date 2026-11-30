@@ -461,10 +461,16 @@ fn requested_functions(
         let Some(function) = crate::state::parse_function_arn(arn) else {
             return Err(invalid_parameter(INVALID_FUNCTION_ARN_MESSAGE.to_string()));
         };
-        if function.account_id != account_id {
+        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]).
+        if crate::state::arn_names_other_account(function.account_id, account_id) {
             return Err(foreign_account());
         }
-        if function.region != region {
+        // An ARN whose account field is EMPTY names no account at all, so it names no function
+        // OF this account either: it selects nothing, exactly as an ARN of another Region
+        // does, rather than being refused or resolved to this account's function of the same
+        // name.
+        if function.region != region || crate::state::arn_names_no_account(function.account_id) {
             continue;
         }
         selected.push(

@@ -11,6 +11,12 @@
 //! naming that account answers with (`tests/all/cross_account_requests.rs`) — rather than
 //! answered with preferences or a selection resolved under that other account.
 //!
+//! An ARN whose account field is EMPTY, on the other hand, names NO account — that is the
+//! form an ARN takes for the resources of a service that does not scope them to an account —
+//! so it names no OTHER account either: it is a resource this service holds no recommendation
+//! for, answered and selecting nothing, never refused for a permission on an account the
+//! request never named.
+//!
 //! The rows below are the CLASS of ARN-valued members (one ARN member per reader, in each
 //! ARN form that member documents) crossed with the class of account fields (the caller's
 //! own account, and well-formed 12-digit ids naming another account), so no reader can
@@ -633,4 +639,269 @@ async fn an_arn_is_judged_against_the_account_the_request_names() {
         CROSS_ACCOUNT_MESSAGE,
         "case {case:?}: expected the cross-account refusal, got {body}"
     );
+}
+
+// --- an ARN whose account field names NO account ------------------------------------------
+
+/// The same ARN with its ACCOUNT FIELD EMPTIED: the form an ARN takes for the resources of a
+/// service that does not scope them to an account (`arn:aws:s3:::my-bucket`), which is a
+/// well-formed ARN. An empty account field names NO account, so it names no OTHER account
+/// either.
+fn with_empty_account_field(arn: &str) -> String {
+    let fields: Vec<&str> = arn.splitn(6, ':').collect();
+    assert_eq!(fields.len(), 6, "an ARN has six fields, got {arn:?}");
+    let emptied = format!(
+        "{}:{}:{}:{}::{}",
+        fields[0], fields[1], fields[2], fields[3], fields[5]
+    );
+    assert_eq!(
+        emptied.split(':').nth(4),
+        Some(""),
+        "the emptied ARN must carry an empty account field, got {emptied:?}"
+    );
+    emptied
+}
+
+/// The ARN-valued members whose DOCUMENTED form carries the owning account —
+/// `arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name`
+/// (`GetECSServiceRecommendations$serviceArns`) — so a value without one is not of that form
+/// and is refused for its FORM, which is a different refusal from the cross-account one.
+const OPERATIONS_WHOSE_ARN_FORM_CARRIES_THE_ACCOUNT: [&str; 1] = ["GetECSServiceRecommendations"];
+
+/// An ARN whose account field is EMPTY names no account, so it names no OTHER account: no
+/// reader of this service answers it with the cross-account refusal — a sentence about a
+/// permission on a second account the request never named — and every member whose documented
+/// ARN form admits such a value answers the request instead of refusing it.
+#[tokio::test]
+async fn an_arn_that_names_no_account_is_never_refused_as_cross_account() {
+    let (router, engine) = emulator_with_analysed_services_and_engine();
+    analysed(&router, &engine).await;
+
+    for row in &ARN_MEMBERS {
+        let arn = with_empty_account_field(&(row.arn_of)(ACCOUNT));
+        let case = format!("{}${} of {arn}", row.operation, row.member);
+        let (status, body) = call(&router, row.operation, row.request(&arn)).await;
+        assert_ne!(
+            body["message"].as_str().unwrap_or_default(),
+            CROSS_ACCOUNT_MESSAGE,
+            "case {case:?}: an ARN that names no account is no cross-account request, got \
+             {status}: {body}"
+        );
+        let expected = if OPERATIONS_WHOSE_ARN_FORM_CARRIES_THE_ACCOUNT.contains(&row.operation) {
+            400
+        } else {
+            200
+        };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected {expected}, got {status}: {body}"
+        );
+    }
+}
+
+/// One reader this emulator holds recommendations for: the member a request names resources
+/// in, the output member carrying what it selected, and the member each reported row names its
+/// resource in.
+struct SelectingReader {
+    operation: &'static str,
+    member: &'static str,
+    selection: &'static str,
+    arn_field: &'static str,
+}
+
+/// The readers below cover the three ways a reader selects by ARN: by the ARN itself
+/// (`GetLicenseRecommendations`) and by the resource IDENTIFIER the ARN carries
+/// (`GetEC2InstanceRecommendations`, `GetEBSVolumeRecommendations`), so an ARN that names no
+/// account cannot slip into the selection through either path.
+const SELECTING_READERS: [SelectingReader; 3] = [
+    SelectingReader {
+        operation: "GetLicenseRecommendations",
+        member: "resourceArns",
+        selection: "licenseRecommendations",
+        arn_field: "resourceArn",
+    },
+    SelectingReader {
+        operation: "GetEC2InstanceRecommendations",
+        member: "instanceArns",
+        selection: "instanceRecommendations",
+        arn_field: "instanceArn",
+    },
+    SelectingReader {
+        operation: "GetEBSVolumeRecommendations",
+        member: "volumeArns",
+        selection: "volumeRecommendations",
+        arn_field: "volumeArn",
+    },
+];
+
+/// The resource ARN of every row a response reports, in order.
+fn selected_arns(case: &str, body: &Value, selection: &str, arn_field: &str) -> Vec<String> {
+    body[selection]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: {selection} must be a list, got {body}"))
+        .iter()
+        .map(|row| {
+            row[arn_field]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a row must carry {arn_field}: {body}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// An ARN that names no account names no resource of the account the request IS about: it
+/// selects nothing, and the request is answered. It does not resolve to the resource of the
+/// same identifier this account owns — and a real ARN named in the same request still selects
+/// its own row, so the empty selection is the ARN's doing and not the request's.
+#[tokio::test]
+async fn an_arn_that_names_no_account_selects_nothing() {
+    let (router, engine) = emulator_with_analysed_services_and_engine();
+    analysed(&router, &engine).await;
+
+    for reader in &SELECTING_READERS {
+        // What the reader reports when the request names no ARN at all: every resource this
+        // emulator holds a recommendation for.
+        let case = format!("{} naming no ARN", reader.operation);
+        let (status, body) = call(&router, reader.operation, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {body}"
+        );
+        let reported = selected_arns(&case, &body, reader.selection, reader.arn_field);
+        let own = reported
+            .first()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: this emulator must hold a recommendation to select: {body}")
+            })
+            .clone();
+        let nameless = with_empty_account_field(&own);
+
+        // The ARN that names no account, on its own: answered, and it selects nothing.
+        let case = format!("{}${} of {nameless}", reader.operation, reader.member);
+        let mut request = json!({});
+        request[reader.member] = json!([nameless.clone()]);
+        let (status, body) = call(&router, reader.operation, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {body}"
+        );
+        assert_eq!(
+            selected_arns(&case, &body, reader.selection, reader.arn_field),
+            Vec::<String>::new(),
+            "case {case:?}: an ARN that names no account selects nothing, got {body}"
+        );
+
+        // The same value beside the resource's OWN ARN: only the owned resource is selected.
+        let case = format!("{}${} of {nameless} and {own}", reader.operation, reader.member);
+        let mut request = json!({});
+        request[reader.member] = json!([nameless.clone(), own.clone()]);
+        let (status, body) = call(&router, reader.operation, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {body}"
+        );
+        assert_eq!(
+            selected_arns(&case, &body, reader.selection, reader.arn_field),
+            vec![own.clone()],
+            "case {case:?}: only the ARN that names this account selects a row, got {body}"
+        );
+    }
+}
+
+/// A projected-metrics reader is asked about ONE resource: an ARN that names no account names
+/// no resource of the account the request is about, so there is no projection to report —
+/// answered with the empty list, not refused, and not resolved to the resource of the same
+/// identifier this account owns.
+#[tokio::test]
+async fn a_projection_asked_about_an_arn_that_names_no_account_is_empty() {
+    let (router, engine) = emulator_with_analysed_services_and_engine();
+    analysed(&router, &engine).await;
+
+    // An instance this emulator DOES hold an analysis of, so the empty projection below is
+    // about the ARN's account field and not about an unknown instance id.
+    let (status, body) = call(&router, "GetEC2InstanceRecommendations", json!({})).await;
+    assert_eq!(status, 200, "reading the analysed instances: got {status}: {body}");
+    let analysed_instance =
+        selected_arns("the analysed instances", &body, "instanceRecommendations", "instanceArn")
+            .first()
+            .unwrap_or_else(|| panic!("this emulator must hold an instance analysis: {body}"))
+            .clone();
+
+    let rows: [(&str, &str, String); 2] = [
+        (
+            "GetEC2RecommendationProjectedMetrics",
+            "instanceArn",
+            with_empty_account_field(&analysed_instance),
+        ),
+        (
+            "GetRDSDatabaseRecommendationProjectedMetrics",
+            "resourceArn",
+            with_empty_account_field(&db_arn_of(ACCOUNT)),
+        ),
+    ];
+
+    for (operation, member, arn) in rows {
+        let case = format!("{operation}${member} of {arn}");
+        let mut request = projection_window();
+        request[member] = json!(arn);
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {body}"
+        );
+        assert_eq!(
+            body["recommendedOptionProjectedMetrics"],
+            json!([]),
+            "case {case:?}: a resource this service holds no analysis of has no projection, \
+             got {body}"
+        );
+    }
+}
+
+/// The preferences in force for an ARN that names no account are the ones in force for a
+/// resource no preference record covers — the service's documented defaults, the same answer
+/// the resource's own ARN gets while no record covers it — rather than a refusal.
+#[tokio::test]
+async fn the_preferences_of_an_arn_that_names_no_account_are_those_of_an_uncovered_resource() {
+    let (router, engine) = emulator_with_analysed_services_and_engine();
+    analysed(&router, &engine).await;
+
+    for arn_of in [instance_arn_of, group_arn_of] {
+        let own = arn_of(ACCOUNT);
+        let nameless = with_empty_account_field(&own);
+        let case = format!("GetEffectiveRecommendationPreferences$resourceArn of {nameless}");
+
+        let (status, nameless_body) = call(
+            &router,
+            "GetEffectiveRecommendationPreferences",
+            json!({"resourceArn": nameless}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {nameless_body}"
+        );
+        assert_eq!(
+            nameless_body["lookBackPeriod"].as_str().unwrap_or_default(),
+            DEFAULT_LOOK_BACK_PERIOD,
+            "case {case:?}: no record covers it, so the documented default is in force, got \
+             {nameless_body}"
+        );
+
+        let (status, own_body) = call(
+            &router,
+            "GetEffectiveRecommendationPreferences",
+            json!({"resourceArn": own}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 for the owned ARN, got {status}: {own_body}"
+        );
+        assert_eq!(
+            nameless_body, own_body,
+            "case {case:?}: an ARN that names no account is answered as a resource no record \
+             covers, exactly as the owned ARN no record covers is"
+        );
+    }
 }

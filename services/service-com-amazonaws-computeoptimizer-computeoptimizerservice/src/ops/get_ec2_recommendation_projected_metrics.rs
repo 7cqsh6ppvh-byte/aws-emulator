@@ -230,7 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.instance_arn
             )));
         };
-        if crate::state::is_foreign_account(parsed.account_id) {
+        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]): this operation takes no `accountIds`,
+        // so the account the request is about is the caller's own, and an ARN whose account
+        // field is empty names no account at all — it is an instance this service holds no
+        // analysis of, answered below with the empty list of projections.
+        if crate::state::arn_names_other_account(
+            parsed.account_id,
+            ::engine::emulator_account_id(),
+        ) {
             return Err(invalid_parameter(
                 crate::state::CROSS_ACCOUNT_MESSAGE.to_string(),
             ));

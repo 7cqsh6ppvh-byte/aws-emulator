@@ -477,10 +477,16 @@ fn requested_instance_ids(
         let Some(instance) = crate::state::parse_instance_arn(arn) else {
             return Err(invalid_parameter(INVALID_INSTANCE_ARN_MESSAGE.to_string()));
         };
-        if instance.account_id != account_id {
+        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]).
+        if crate::state::arn_names_other_account(instance.account_id, account_id) {
             return Err(foreign_account());
         }
-        if instance.region == region {
+        // An ARN whose account field is EMPTY names no account at all, so it names no
+        // instance OF this account either: it selects nothing, exactly as an ARN of another
+        // Region does, rather than being refused or resolved to this account's instance of
+        // the same id.
+        if instance.region == region && !crate::state::arn_names_no_account(instance.account_id) {
             instance_ids.push(instance.instance_id.to_string());
         }
     }

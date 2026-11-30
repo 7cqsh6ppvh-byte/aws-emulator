@@ -247,7 +247,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      an Amazon Resource Name (ARN)."
                 )));
             };
-            if parsed.account_id != account_id {
+            // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+            // ([`crate::state::arn_names_other_account`]): an ARN whose account field is empty
+            // names no account at all, so it names no other account either and is a resource
+            // this service holds no database recommendation for, not a refusal.
+            if crate::state::arn_names_other_account(parsed.account_id, &account_id) {
                 return Err(foreign_account());
             }
         }

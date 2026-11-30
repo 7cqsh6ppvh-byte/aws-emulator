@@ -239,8 +239,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service cannot answer about: refused with the cross-account message the whole
         // crate shares ([`crate::state::CROSS_ACCOUNT_MESSAGE`], the refusal this service's
         // other readers answer the same condition with), before the store is read, so the
-        // refusal describes the REQUEST rather than what the store holds.
-        if crate::state::is_foreign_account(resource.account_id) {
+        // refusal describes the REQUEST rather than what the store holds. Whether the ARN
+        // names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]): an ARN whose account field is empty
+        // names no account at all, so it is a resource no preference record covers and the
+        // preferences in force for it are the ones below, not a refusal.
+        if crate::state::arn_names_other_account(
+            resource.account_id,
+            ::engine::emulator_account_id(),
+        ) {
             return Err(
                 GetEffectiveRecommendationPreferencesErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {

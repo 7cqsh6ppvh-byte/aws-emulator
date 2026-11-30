@@ -243,7 +243,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.service_arn
             )));
         };
-        if crate::state::is_foreign_account(&reference.account_id) {
+        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]). The documented form of this member's
+        // ARN carries an account id, which [`crate::state::parse_ecs_service_arn`] already
+        // requires, so no ARN reaching here names no account at all.
+        if crate::state::arn_names_other_account(
+            &reference.account_id,
+            ::engine::emulator_account_id(),
+        ) {
             return Err(invalid_parameter(
                 crate::state::CROSS_ACCOUNT_MESSAGE.to_string(),
             ));

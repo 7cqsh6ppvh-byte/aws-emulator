@@ -1036,6 +1036,30 @@ pub fn is_foreign_account(account_id: &str) -> bool {
     account_id != ::engine::emulator_account_id()
 }
 
+/// Whether the account field of an ARN a request carried NAMES an account other than
+/// `account_id`, the account the request is about — the one condition every operation of this
+/// service refuses with [`CROSS_ACCOUNT_MESSAGE`].
+///
+/// An ARN's account field is EMPTY for the resources of a service that does not scope them to
+/// an account (`arn:aws:s3:::my-bucket`), and such an ARN is a well-formed ARN
+/// ([`parse_arn`]). An empty field names NO account, so it names no OTHER account either:
+/// there is no second account for a permission refusal to be about, and the request is
+/// answered as one naming a resource this service holds no recommendation for — it selects
+/// nothing ([`arn_names_no_account`]). ONE rule for the whole crate, so no two operations
+/// judge the same ARN differently.
+pub fn arn_names_other_account(arn_account_id: &str, account_id: &str) -> bool {
+    !arn_names_no_account(arn_account_id) && arn_account_id != account_id
+}
+
+/// Whether the account field of an ARN a request carried names NO account at all, so the ARN
+/// names no resource OF the account the request is about: it selects nothing, exactly as an
+/// ARN of another Region does. The companion of [`arn_names_other_account`], for the readers
+/// whose selection is keyed on the resource identifier an ARN carries rather than on the ARN
+/// itself.
+pub fn arn_names_no_account(arn_account_id: &str) -> bool {
+    arn_account_id.is_empty()
+}
+
 /// The account whose analysis a read request asks about — the one id `accountIds` carries,
 /// or the caller's own account when it carries none — or, as `Err`, why the request cannot
 /// be answered at all.

@@ -294,7 +294,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name."
                 )));
             };
-            if reference.account_id != account_id {
+            // Whether the ARN names ANOTHER account is the crate's one rule for the
+            // condition ([`crate::state::arn_names_other_account`]). The documented form of
+            // this member's ARN carries an account id, which
+            // [`crate::state::parse_ecs_service_arn`] already requires, so no ARN reaching
+            // here names no account at all.
+            if crate::state::arn_names_other_account(&reference.account_id, &account_id) {
                 return Err(foreign_account());
             }
             requested.push(reference);

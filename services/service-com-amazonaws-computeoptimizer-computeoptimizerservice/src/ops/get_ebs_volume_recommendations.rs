@@ -451,10 +451,15 @@ fn requested_volume_ids(
         let Some(volume) = crate::state::parse_volume_arn(arn) else {
             return Err(invalid_parameter(INVALID_VOLUME_ARN_MESSAGE.to_string()));
         };
-        if volume.account_id != account_id {
+        // Whether the ARN names ANOTHER account is the crate's one rule for the condition
+        // ([`crate::state::arn_names_other_account`]).
+        if crate::state::arn_names_other_account(volume.account_id, account_id) {
             return Err(foreign_account());
         }
-        if volume.region == region {
+        // An ARN whose account field is EMPTY names no account at all, so it names no volume
+        // OF this account either: it selects nothing, exactly as an ARN of another Region
+        // does, rather than being refused or resolved to this account's volume of the same id.
+        if volume.region == region && !crate::state::arn_names_no_account(volume.account_id) {
             volume_ids.push(volume.volume_id.to_string());
         }
     }

@@ -228,9 +228,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             };
             // The account field of an ARN is empty for the resources of a service that does
-            // not scope them to an account, so such an ARN names no OTHER account: it is
-            // just a resource this service holds no idle recommendation for.
-            if !parsed.account_id.is_empty() && parsed.account_id != account_id {
+            // not scope them to an account, so such an ARN names no OTHER account — the
+            // crate's one rule for the condition
+            // ([`crate::state::arn_names_other_account`]): it is just a resource this service
+            // holds no idle recommendation for.
+            if crate::state::arn_names_other_account(parsed.account_id, &account_id) {
                 return Err(foreign_account());
             }
         }
