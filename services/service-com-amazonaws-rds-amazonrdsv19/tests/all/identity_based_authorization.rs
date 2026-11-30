@@ -30,7 +30,10 @@ use crate::db_instances::{text, REGION};
 
 /// The access key id of the account's own published credential: a key neither STS nor IAM
 /// holds a record for, which is the position AWS account root credentials are in.
-const ACCOUNT_KEY_ID: &str = "AKIDEMULATOR";
+///
+/// `pub(crate)` so the sibling suite that drives the resource half of this same gate signs
+/// its setup with the same credential rather than declaring a second one.
+pub(crate) const ACCOUNT_KEY_ID: &str = "AKIDEMULATOR";
 
 /// The API versions a client sends in each service's query body.
 const RDS_API_VERSION: &str = "2014-10-31";
@@ -41,10 +44,10 @@ const STS_API_VERSION: &str = "2011-06-15";
 /// spelled out here rather than imported, so a wrong constant in the implementation cannot
 /// make a test pass.
 const ACTION_PREFIX: &str = "rds";
-const ACCESS_DENIED: &str = "AccessDenied";
+pub(crate) const ACCESS_DENIED: &str = "AccessDenied";
 
 /// The status an authorization refusal carries.
-const DENIED_STATUS: u16 = 403;
+pub(crate) const DENIED_STATUS: u16 = 403;
 
 /// One operation the rows drive, with the parameters a client sends with it: two reads over
 /// different resource kinds and one create, each its own `rds:` action.
@@ -72,14 +75,17 @@ enum Expect {
 }
 
 /// This emulator's account id, which every ARN below carries.
-fn account() -> &'static str {
+pub(crate) fn account() -> &'static str {
     ::engine::emulator_account_id()
 }
 
 /// The emulator the rows drive: this service beside the IAM and STS services on ONE shared
 /// engine, exactly as the assembled router mounts them, so the policies a row stores and the
 /// session it mints are the ones the gate reads.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` so the sibling suite that drives the resource half of this same gate stands
+/// the same three services up rather than assembling a second emulator of its own.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Verifying signatures is the emulator's concern, not this service's; these tests sign
@@ -160,7 +166,7 @@ async fn call_as(
 }
 
 /// One call to THIS service, signed by `akid`.
-async fn rds_as(
+pub(crate) async fn rds_as(
     router: &MultiServiceRouter,
     akid: &str,
     action: &str,
@@ -171,7 +177,7 @@ async fn rds_as(
 
 /// One IAM call, made by the account's own published credential — the identity that
 /// provisions the roles and users the rows are about.
-async fn iam_call(
+pub(crate) async fn iam_call(
     router: &MultiServiceRouter,
     action: &str,
     params: &[(&str, &str)],
@@ -197,21 +203,21 @@ fn trust_policy() -> String {
 }
 
 /// A one-statement identity-based document: `effect` on `action` over `resource`.
-fn statement(effect: &str, action: &str, resource: &str) -> String {
+pub(crate) fn statement(effect: &str, action: &str, resource: &str) -> String {
     format!(
         r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"{effect}","Action":"{action}","Resource":"{resource}"}}]}}"#
     )
 }
 
 /// The one `<tag>` of a query answer, with the XML entities resolved.
-fn member(body: &str, tag: &str) -> String {
+pub(crate) fn member(body: &str, tag: &str) -> String {
     text(body, tag)
 }
 
 /// Create the role `role_name` with `inline` policies put on it, then assume it: answers the
 /// session's access key id and the ARN `sts:GetCallerIdentity` reports for it, which a refusal
 /// must name.
-async fn session_of(
+pub(crate) async fn session_of(
     router: &MultiServiceRouter,
     case: &str,
     role_name: &str,
@@ -441,10 +447,12 @@ async fn the_documents_in_force_decide_every_operation() {
         },
         Row {
             case: "a role whose grant of one read is scoped to one instance's ARN",
-            // The gate resolves no resource ARN, so a grant of the action scoped to
-            // particular resources reaches the operation rather than being refused on a
-            // resource element nothing read — while the actions the document says nothing
-            // about are still refused.
+            // A request naming no instance addresses no single database, so it is judged
+            // over every resource: a grant of the action scoped to particular resources
+            // reaches the operation rather than being refused on a resource element the
+            // request did not state — while the actions the document says nothing about are
+            // still refused. The resource half of the decision is driven by the sibling
+            // suite `identity_authorization_resource_scope`.
             role: "rds-resource-scoped-role",
             inline: vec![(
                 "allow-one-instance",

@@ -44,21 +44,27 @@
 //! (`smithy_query(query="service_info")`) — so one statement scoped to this service's actions
 //! covers every operation of it and nothing outside it.
 //!
-//! The resource is [`EVERY_RESOURCE`], the resource IAM writes for a request that addresses
-//! no single resource of its own: this gate does not resolve WHICH resource an operation
-//! acts on, because that differs per operation and a request names its resources by
-//! identifier rather than by ARN. So the question asked here is the weaker one
-//! `iam_authorization` states for a gate that does not know the resource ARN
+//! The resource is the one the REQUEST ADDRESSES ([`addressed_resource`]): the ARN of the
+//! database a request names at the member the model binds that resource's identifier to,
+//! which this Query wire carries as either "the user-supplied identifier or the Amazon
+//! Resource Name (ARN)" of it. Taking it from the request rather than from a stored record is
+//! what lets the decision be taken BEFORE the resource is resolved, which is the order AWS
+//! takes it in: a caller no statement allows over that ARN is refused whether or not the
+//! database exists, so a refusal of the caller and the absence of a resource stay two
+//! different answers, and a grant scoped to one database does not reach a call about another.
+//!
+//! A request that addresses no single database of its own — a report over every instance, an
+//! account-wide read — is judged over [`EVERY_RESOURCE`], the resource IAM writes for such a
+//! request, and there the question is the weaker one `iam_authorization` states for a gate
+//! that knows no resource ARN
 //! ([`::service_common::iam_authorization::identity_may_allow_action`]): whether any readable
 //! `Allow` covers the action AT ALL. A principal whose documents say nothing about the action
-//! is refused — which is the decision AWS takes for an action it judges over every resource,
-//! and for one judged over a resource ARN alike — while a grant scoped to particular ARNs
-//! reaches the operation, because refusing it on the resource element this gate did not read
-//! would deny calls AWS permits. The DENY question is decided the same way round: a `Deny`
-//! about the action over every resource refuses the request here.
+//! is refused either way; a grant scoped to particular ARNs reaches an operation whose
+//! request named no ARN to judge it against, because refusing it on a resource element this
+//! gate did not read would deny calls AWS permits.
 //!
-//! A refusal therefore names no resource, which is also how AWS words the refusal of an
-//! action it judges over every resource ([`Denied::message`]).
+//! A refusal names the resource it was decided over, and names none for a request judged over
+//! every resource — which is how AWS words each ([`Denied::message`]).
 //!
 //! This service's resource-based policies are not part of this decision: the documents an
 //! Amazon RDS resource carries govern what ANOTHER principal (an export's role, an engine's
@@ -129,14 +135,17 @@ pub const ACCESS_DENIED: &str = "AccessDenied";
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
 const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 
-/// One refused request: who was refused, which action, and which of IAM's rules withheld the
-/// grant.
+/// One refused request: who was refused, which action, over which resource, and which of
+/// IAM's rules withheld the grant.
 #[derive(Debug, Clone)]
 pub struct Denied {
     /// The principal the request speaks for, as `sts:GetCallerIdentity` reports it.
     principal: String,
     /// The IAM action the request asked for.
     action: String,
+    /// The ARN of the database the request addressed, or `None` for a request judged over
+    /// every resource because it addressed no single one.
+    resource: Option<String>,
     /// Why the grant was withheld, as the refusal's closing clause words it — one of the
     /// clauses `services/common` states.
     reason: String,
@@ -144,18 +153,29 @@ pub struct Denied {
 
 impl Denied {
     /// The refusal's message: the principal the credential speaks for, the action the request
-    /// asked for, and which of IAM's rules withheld the grant.
+    /// asked for, the resource the decision was taken over, and which of IAM's rules withheld
+    /// the grant.
     ///
-    /// No resource is named, because the decision was not taken on one (see the module docs);
-    /// that is why this is not
-    /// [`::service_common::iam_authorization::not_authorized_by_identity_policy`], whose own
-    /// documentation says a call addressing no single resource is outside that sentence.
+    /// A request that addressed one database is the shared sentence every service of this tree
+    /// states an identity-based refusal with
+    /// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]), so this
+    /// refusal cannot drift from theirs. A request that addressed no single resource names
+    /// none: that sentence's own documentation says such a call is outside it, there being
+    /// nothing to name.
     #[must_use]
     pub fn message(&self) -> String {
-        format!(
-            "User: {} is not authorized to perform: {} {}",
-            self.principal, self.action, self.reason
-        )
+        match &self.resource {
+            Some(resource) => iam::not_authorized_by_identity_policy(
+                &self.principal,
+                &self.action,
+                resource,
+                &self.reason,
+            ),
+            None => format!(
+                "User: {} is not authorized to perform: {} {}",
+                self.principal, self.action, self.reason
+            ),
+        }
     }
 }
 
@@ -181,7 +201,8 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 ) -> Option<RtResponse> {
     let operation = svc.definition().protocol().routing_key(req).ok()?;
     svc.definition().routing_table().get(operation)?;
-    let refusal = authorize(engine, ctx, operation).err()?;
+    let resource = addressed_resource(req, ctx);
+    let refusal = authorize(engine, ctx, operation, resource.as_deref()).err()?;
     Some(super::query_error_envelope::with_request_id(
         ::smithy_server_runtime::protocol_error_response_with(
             ::smithy_server_runtime::PreDispatchProtocol::Query { ec2: false },
@@ -198,7 +219,9 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 }
 
 /// Whether IAM lets this request perform the action of `operation` — the operation's own
-/// name, which is the routing key the request named.
+/// name, which is the routing key the request named — over `resource`, the ARN of the
+/// database the request addressed, or over every resource when it addressed no single one
+/// ([`addressed_resource`]).
 ///
 /// `Ok(())` for a request IAM permits and for every caller this gate does not bound (see the
 /// module docs); `Err` carries the refusal this service answers as [`ACCESS_DENIED`].
@@ -206,6 +229,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
+    resource: Option<&str>,
 ) -> Result<(), Denied> {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
@@ -214,33 +238,42 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         .boundary
         .as_ref()
         .map(|boundary| iam::prepare_documents(::std::slice::from_ref(boundary)));
-    decide(&caller, &documents, boundary.as_deref(), &action)
+    decide(
+        &caller,
+        &documents,
+        boundary.as_deref(),
+        &action,
+        resource,
+    )
 }
 
-/// IAM's decision about `action`, over every resource.
+/// IAM's decision about `action` over `resource` — the ARN the request addressed, or every
+/// resource when `resource` is `None`.
 fn decide(
     caller: &Caller,
     documents: &[iam::PreparedDocument],
     boundary: Option<&[iam::PreparedDocument]>,
     action: &str,
+    resource: Option<&str>,
 ) -> Result<(), Denied> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no such
     // element, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(action, EVERY_RESOURCE, &caller.principals);
+    let judged = resource.unwrap_or(EVERY_RESOURCE);
+    let request = iam::Request::new(action, judged, &caller.principals);
     let identity_said = iam::identity_decision_prepared(documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
     // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
     // statement allows (see the module docs).
     if identity_said == Decision::Denied {
-        return Err(caller.refused(action, iam::IDENTITY_POLICY_EXPLICIT_DENY));
+        return Err(caller.refused(action, resource, iam::IDENTITY_POLICY_EXPLICIT_DENY));
     }
     let granted = iam::is_allowed(identity_said, Decision::NotStated)
-        || iam::identity_may_allow_action(documents, action)
+        || may_allow(documents, action, resource)
         || caller.identity_is_unbounded();
     if !granted {
-        return Err(caller.refused(action, &iam::no_identity_policy_allows(action)));
+        return Err(caller.refused(action, resource, &iam::no_identity_policy_allows(action)));
     }
     // "A permissions boundary sets the maximum permissions that an identity-based policy can
     // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
@@ -253,15 +286,109 @@ fn decide(
             // policies gave.
             Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
             Decision::NotStated => {
-                if iam::identity_may_allow_action(boundary, action) {
+                if may_allow(boundary, action, resource) {
                     return Ok(());
                 }
                 iam::no_permissions_boundary_allows(action)
             }
         };
-        return Err(caller.refused(action, &reason));
+        return Err(caller.refused(action, resource, &reason));
     }
     Ok(())
+}
+
+/// Whether `documents` could allow `action` at all, asked ONLY for a request that addressed
+/// no single database and is judged over every resource: such a request may still be about a
+/// resource a statement is scoped to, so refusing it on a resource element this gate did not
+/// read would deny a call AWS permits.
+///
+/// A request that DID address a database is decided against that ARN alone, which is the
+/// element AWS matches it on.
+fn may_allow(
+    documents: &[iam::PreparedDocument],
+    action: &str,
+    resource: Option<&str>,
+) -> bool {
+    resource.is_none() && iam::identity_may_allow_action(documents, action)
+}
+
+/// How this crate spells the ARN of one kind of database: `(region, identifier)` to the ARN
+/// Amazon RDS gives that database ([`crate::state::db_instance_arn`],
+/// [`crate::state::db_cluster_arn`]).
+type ArnSpelling = fn(&str, &str) -> String;
+
+/// The members a request of this front door names the database it addresses by, each with
+/// this crate's own spelling of that database's ARN.
+///
+/// Source: the inputs of this model (`smithy_query(query="doc",
+/// shape="DescribeDBInstancesMessage",member="DBInstanceIdentifier")` reports "the
+/// user-supplied instance identifier or the Amazon Resource Name (ARN) of the DB instance",
+/// and `DescribeDBClustersMessage$DBClusterIdentifier` the same for a DB cluster). The ARN
+/// form is read wherever either member appears, because a value that IS an ARN of this
+/// service names the database it points at whichever operation carried it, and judging it as
+/// an identifier would judge the call over a database of this region that no request named.
+/// The two members are read in this order because a request carrying both (a DB instance
+/// created into a cluster) acts on the INSTANCE it names, which is the resource IAM judges
+/// such a call over.
+const DATABASE_MEMBERS: [(&str, ArnSpelling); 2] = [
+    (DB_INSTANCE_IDENTIFIER_MEMBER, crate::state::db_instance_arn),
+    (
+        crate::state::DB_CLUSTER_IDENTIFIER_MEMBER,
+        crate::state::db_cluster_arn,
+    ),
+];
+
+/// The member a request names the DB instance it addresses by, as this model spells it on the
+/// wire (`smithy_query(query="doc", shape="DescribeDBInstancesMessage",
+/// member="DBInstanceIdentifier")`) — the companion of
+/// [`crate::state::DB_CLUSTER_IDENTIFIER_MEMBER`], which is the DB cluster's.
+const DB_INSTANCE_IDENTIFIER_MEMBER: &str = "DBInstanceIdentifier";
+
+/// The ARN of the database `req` addresses, or `None` for a request that addresses no single
+/// one of them (a report over every instance, an account-wide read, a request about a
+/// resource of another kind).
+///
+/// Read off the request's own form-encoded body through the Query wire's own reading of it,
+/// at the members this model binds a database identifier to ([`DATABASE_MEMBERS`]) — so the
+/// decision rests on what the request stated and on nothing looked up, which is what lets it
+/// be taken before the database is resolved. A request whose credential scope names no AWS
+/// region is judged over every resource instead: the region is half of every ARN this service
+/// mints, and such a request is refused for its scope by the operation that reads it.
+fn addressed_resource(
+    req: &RtRequest,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Option<String> {
+    let body = req.body().bytes()?;
+    let region = crate::state::request_region(ctx).ok()?;
+    addressed_database(&region, body)
+}
+
+/// The ARN of the database the form-encoded body `body` names, for a request signed for
+/// `region` — the whole of the reading above, over the bytes alone.
+fn addressed_database(region: &str, body: &[u8]) -> Option<String> {
+    let pairs = ::aws_smithy_schema_server::parse_form_urlencoded(body);
+    DATABASE_MEMBERS.iter().find_map(|(member, arn_of)| {
+        pairs
+            .iter()
+            .find(|(name, value)| name == member && !value.is_empty())
+            .map(|(_, named)| database_arn(region, *arn_of, named))
+    })
+}
+
+/// The ARN the value `named` addresses, where `arn_of` is the ARN spelling of the kind of
+/// database the member it arrived on names.
+///
+/// A value that is already an ARN of this service is judged as the ARN it is, so a request
+/// naming a database of another region or account is judged over THAT database rather than
+/// over one of this region's. Either way the identifier is folded to the case Amazon RDS
+/// stores it in — identifiers are "stored as lowercase strings", and every other field of an
+/// RDS ARN is already lowercase, so folding the whole value folds the identifier alone.
+fn database_arn(region: &str, arn_of: ArnSpelling, named: &str) -> String {
+    let folded = named.to_ascii_lowercase();
+    match crate::state::parse_rds_resource_arn(&folded) {
+        Some(_) => folded,
+        None => arn_of(region, &folded),
+    }
 }
 
 /// The principal a request speaks for, and everything the decision is made from.
@@ -297,11 +424,13 @@ impl Caller {
         self.account_credential || self.unreadable_attachment || self.unheld_role
     }
 
-    /// This caller's refusal of `action`, closed by `reason`.
-    fn refused(&self, action: &str, reason: &str) -> Denied {
+    /// This caller's refusal of `action` over `resource` — the ARN the request addressed, or
+    /// `None` for a request judged over every resource — closed by `reason`.
+    fn refused(&self, action: &str, resource: Option<&str>, reason: &str) -> Denied {
         Denied {
             principal: self.arn.clone(),
             action: action.to_string(),
+            resource: resource.map(str::to_string),
             reason: reason.to_string(),
         }
     }
@@ -436,11 +565,21 @@ mod tests {
         }
     }
 
-    /// The decision over `documents` about `action`, as the gate takes it.
+    /// The decision over `documents` about `action` for a request that addressed no single
+    /// database, as the gate takes it.
     fn decided(documents: &[&str], action: &str) -> Result<(), Denied> {
+        decided_over(documents, action, None)
+    }
+
+    /// The decision over `documents` about `action` for a request that addressed `resource`.
+    fn decided_over(
+        documents: &[&str],
+        action: &str,
+        resource: Option<&str>,
+    ) -> Result<(), Denied> {
         let caller = principal(documents);
         let prepared = iam::prepare_documents(&caller.documents);
-        decide(&caller, &prepared, None, action)
+        decide(&caller, &prepared, None, action, resource)
     }
 
     /// RULE: a caller nothing readable bounds — the account's own published credential, a
@@ -472,7 +611,7 @@ mod tests {
                 let mut caller = principal(&documents);
                 unbind(&mut caller);
                 let prepared = iam::prepare_documents(&caller.documents);
-                let answered = decide(&caller, &prepared, None, action);
+                let answered = decide(&caller, &prepared, None, action, None);
                 assert_eq!(
                     answered.is_ok(),
                     permitted,
@@ -578,7 +717,7 @@ mod tests {
 
     /// RULE: the refusal names the principal, the action and which of IAM's rules withheld
     /// the grant — every part taken from the request and the stored policies — and names no
-    /// resource, the decision having been taken over every resource.
+    /// resource for a request judged over every resource.
     #[test]
     fn the_refusal_names_the_principal_the_action_and_the_rule() {
         let principal = format!(
@@ -605,6 +744,7 @@ mod tests {
             let message = Denied {
                 principal: principal.clone(),
                 action: action.clone(),
+                resource: None,
                 reason: reason.clone(),
             }
             .message();
@@ -616,9 +756,10 @@ mod tests {
         }
     }
 
-    /// RULE: a grant scoped to particular resource ARNs reaches the operation — this gate
-    /// resolves no resource ARN, so refusing such a grant would deny a call AWS permits —
-    /// while a document that says nothing about the action still refuses.
+    /// RULE: a grant scoped to particular resource ARNs reaches an operation whose request
+    /// addressed no single database — there is no resource ARN to judge it against, so
+    /// refusing it on the resource element would deny a call AWS permits — while a document
+    /// that says nothing about the action still refuses.
     #[test]
     fn a_resource_scoped_grant_of_the_action_reaches_the_operation() {
         let instance = format!(
@@ -637,5 +778,204 @@ mod tests {
             "case \"another action of the service\": expected no grant of an action the \
              document says nothing about"
         );
+    }
+
+    /// RULE: a request that addresses a database is decided against THAT database's ARN, so a
+    /// statement's `Resource` element decides it: the grant reaches the database it is scoped
+    /// to and no other, whichever width the element is written at.
+    #[test]
+    fn a_request_addressing_a_database_is_decided_against_its_arn() {
+        let account = ::engine::emulator_account_id();
+        let orders = format!("arn:aws:rds:us-east-1:{account}:db:orders");
+        let ledger = format!("arn:aws:rds:us-east-1:{account}:db:ledger");
+        let fleet = format!("arn:aws:rds:us-east-1:{account}:cluster:fleet");
+        let action = "rds:DescribeDBInstances";
+        let allowing = |resource: &str| {
+            format!(
+                r#"{{"Statement":[{{"Effect":"Allow","Action":"rds:*","Resource":"{resource}"}}]}}"#
+            )
+        };
+        // (case, the resource the grant is scoped to, the resource the request addressed,
+        //  whether the request is permitted)
+        let rows: &[(&str, String, Option<&str>, bool)] = &[
+            (
+                "the instance the grant names",
+                allowing(&orders),
+                Some(orders.as_str()),
+                true,
+            ),
+            (
+                "another instance of the same account",
+                allowing(&orders),
+                Some(ledger.as_str()),
+                false,
+            ),
+            (
+                "a cluster while the grant names an instance",
+                allowing(&orders),
+                Some(fleet.as_str()),
+                false,
+            ),
+            (
+                "a grant over every resource",
+                allowing("*"),
+                Some(ledger.as_str()),
+                true,
+            ),
+            (
+                "a grant over every instance of the region",
+                allowing(&format!("arn:aws:rds:us-east-1:{account}:db:*")),
+                Some(ledger.as_str()),
+                true,
+            ),
+            (
+                "a grant over every instance of the region, asked about a cluster",
+                allowing(&format!("arn:aws:rds:us-east-1:{account}:db:*")),
+                Some(fleet.as_str()),
+                false,
+            ),
+            (
+                "an explicit deny of the instance the grant names",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"rds:*","Resource":"*"}},
+                        {{"Effect":"Deny","Action":"rds:*","Resource":"{orders}"}}]}}"#
+                ),
+                Some(orders.as_str()),
+                false,
+            ),
+            (
+                "an explicit deny of another instance",
+                format!(
+                    r#"{{"Statement":[{{"Effect":"Allow","Action":"rds:*","Resource":"*"}},
+                        {{"Effect":"Deny","Action":"rds:*","Resource":"{orders}"}}]}}"#
+                ),
+                Some(ledger.as_str()),
+                true,
+            ),
+            (
+                "a request that addressed no single database",
+                allowing(&orders),
+                None,
+                true,
+            ),
+        ];
+        for (case, document, resource, permitted) in rows {
+            let answered = decided_over(&[document.as_str()], action, *resource);
+            assert_eq!(
+                answered.is_ok(),
+                *permitted,
+                "case {case:?}: expected permitted={permitted}, got {answered:?}"
+            );
+            if let Err(denial) = answered {
+                let named = resource.expect("a refused request of this table addressed one");
+                assert!(
+                    denial.message().contains(&format!("on resource: {named}")),
+                    "case {case:?}: expected the refusal to name {named:?}, got {:?}",
+                    denial.message()
+                );
+            }
+        }
+    }
+
+    /// RULE: the database a request is judged over is the one its input names at the member
+    /// the model binds a database identifier to, in either of the forms that member accepts —
+    /// the identifier or the ARN — and nothing at all for a request that names none.
+    #[test]
+    fn the_addressed_database_is_the_one_the_request_names() {
+        let account = ::engine::emulator_account_id();
+        let region = "us-east-1";
+        // (case, the form-encoded body, the ARN the request is judged over)
+        let rows: &[(&str, &str, Option<String>)] = &[
+            (
+                "an instance named by identifier",
+                "Action=DescribeDBInstances&Version=2014-10-31&DBInstanceIdentifier=orders",
+                Some(format!("arn:aws:rds:{region}:{account}:db:orders")),
+            ),
+            (
+                "an instance named in mixed case",
+                "Action=DescribeDBInstances&Version=2014-10-31&DBInstanceIdentifier=Orders",
+                Some(format!("arn:aws:rds:{region}:{account}:db:orders")),
+            ),
+            (
+                "an instance named by ARN",
+                "Action=DescribeDBInstances&Version=2014-10-31&DBInstanceIdentifier=\
+                 arn%3Aaws%3Ards%3Aus-east-1%3A000000000000%3Adb%3Aorders",
+                Some("arn:aws:rds:us-east-1:000000000000:db:orders".to_string()),
+            ),
+            (
+                "an instance named by an ARN of another region",
+                "Action=DescribeDBInstances&Version=2014-10-31&DBInstanceIdentifier=\
+                 arn%3Aaws%3Ards%3Aeu-west-1%3A000000000000%3Adb%3Aorders",
+                Some("arn:aws:rds:eu-west-1:000000000000:db:orders".to_string()),
+            ),
+            (
+                "a cluster named by identifier",
+                "Action=DescribeDBClusters&Version=2014-10-31&DBClusterIdentifier=fleet",
+                Some(format!("arn:aws:rds:{region}:{account}:cluster:fleet")),
+            ),
+            (
+                "an instance created into a cluster, which names both",
+                "Action=CreateDBInstance&Version=2014-10-31&DBInstanceIdentifier=orders\
+                 &DBClusterIdentifier=fleet&Engine=aurora-mysql&DBInstanceClass=db.r6g.large",
+                Some(format!("arn:aws:rds:{region}:{account}:db:orders")),
+            ),
+            (
+                "a report over every instance",
+                "Action=DescribeDBInstances&Version=2014-10-31&MaxRecords=20",
+                None,
+            ),
+            (
+                "a member carried with no value",
+                "Action=DescribeDBInstances&Version=2014-10-31&DBInstanceIdentifier=",
+                None,
+            ),
+            (
+                "a list member of another operation",
+                "Action=RegisterDBProxyTargets&Version=2014-10-31\
+                 &DBInstanceIdentifiers.member.1=orders",
+                None,
+            ),
+            ("no body at all", "", None),
+        ];
+        for (case, body, expected) in rows {
+            let actual = addressed_database(region, body.as_bytes());
+            assert_eq!(
+                actual.as_deref(),
+                expected.as_deref(),
+                "case {case:?}: expected the request judged over {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a refusal of a request that addressed a database names that database, in the one
+    /// sentence every service of this tree states an identity-based refusal with.
+    #[test]
+    fn the_refusal_of_an_addressed_database_names_it() {
+        let principal = format!(
+            "arn:aws:sts::{}:assumed-role/restricted/reporter",
+            ::engine::emulator_account_id()
+        );
+        let action = format!("{ACTION_PREFIX}:DescribeDBInstances");
+        let resource = format!(
+            "arn:aws:rds:us-east-1:{}:db:ledger",
+            ::engine::emulator_account_id()
+        );
+        for reason in [
+            iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string(),
+            iam::no_identity_policy_allows(&action),
+        ] {
+            let message = Denied {
+                principal: principal.clone(),
+                action: action.clone(),
+                resource: Some(resource.clone()),
+                reason: reason.clone(),
+            }
+            .message();
+            assert_eq!(
+                message,
+                iam::not_authorized_by_identity_policy(&principal, &action, &resource, &reason),
+                "case {reason:?}: expected the shared identity-policy sentence, got {message:?}"
+            );
+        }
     }
 }
