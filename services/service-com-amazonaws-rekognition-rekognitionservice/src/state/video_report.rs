@@ -64,9 +64,12 @@ impl NotReported {
         }
     }
 
-    /// The refusal for an identifier naming no job of the analysis that was asked.
-    pub fn unknown_job(job_id: &str) -> Self {
-        Self::UnknownJob(super::modeled_error::video_job_not_found_message(job_id))
+    /// The refusal for an identifier naming no job of the analysis that was asked. Its wording
+    /// is one constant sentence naming nothing of the request
+    /// ([`super::modeled_error::VIDEO_JOB_NOT_FOUND_MESSAGE`]), so it is the same whether the
+    /// identifier was never minted, has been forgotten, or belongs to a sibling analysis.
+    pub fn unknown_job() -> Self {
+        Self::UnknownJob(super::modeled_error::VIDEO_JOB_NOT_FOUND_MESSAGE.to_string())
     }
 
     /// The refusal for a `NextToken` this analysis's own pages did not mint.
@@ -105,7 +108,7 @@ pub fn report(
         // A job belongs to the analysis that started it, so the `Get…` call of one analysis
         // does not report another's job: that identifier names nothing it can report on.
         .filter(|job| job.analysis == analysis)
-        .ok_or_else(|| NotReported::unknown_job(job_id))?;
+        .ok_or_else(NotReported::unknown_job)?;
     Ok(ReportedJob {
         status: job.status_at(now),
         job: job.clone(),

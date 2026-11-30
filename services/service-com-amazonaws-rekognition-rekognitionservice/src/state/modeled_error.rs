@@ -303,19 +303,20 @@ pub fn video_job_concurrency_limit_message() -> String {
 }
 
 /// The fixed text a `JobId` naming no stored-video analysis job of the operation it was given
-/// to is refused with: the request's own identifier between two pieces of fixed text.
+/// to is refused with.
 ///
 /// A job is the resource a `Get…` operation of the stored-video family is given, and
 /// `ResourceNotFoundException` — "the resource specified in the request cannot be found" — is
-/// the class those operations declare for it. No refusal of this condition is recorded, so,
-/// like [`video_job_concurrency_limit_message`], the wording is this service's own: it is
-/// worded the way this service words every other "the id you named is not one this store
-/// holds" ("The collection id: … does not exist", "The user id: … does not exist"), and it
-/// names the KIND of identifier that resolved to nothing. One wording for the whole family,
-/// since the rule is one.
-pub fn video_job_not_found_message(job_id: &str) -> String {
-    format!("The job id: {job_id} does not exist")
-}
+/// the class those operations declare for it. Unlike
+/// [`video_job_concurrency_limit_message`], this wording is taken from a recorded refusal of a
+/// `Get…` of the family handed an identifier that names no job of the asked analysis, and the
+/// wire message is part of the contract, so the service answers what AWS answers rather than a
+/// better-worded sentence of its own. It interpolates NOTHING — not the identifier, not the
+/// analysis, not the account or the region: the caller sent the identifier and so already
+/// holds it, and the sentence is the same for a `JobId` this service never minted, one the
+/// bounded store has since forgotten and one a SIBLING analysis of the family minted. One
+/// wording for the whole family, since the rule is one.
+pub const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
 
 /// The fixed text a project policy document that is not a policy at all is refused with.
 ///

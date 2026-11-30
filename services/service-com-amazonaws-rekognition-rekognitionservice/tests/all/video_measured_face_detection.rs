@@ -53,6 +53,11 @@ const CLIP_RATE: u32 = 3;
 /// them, which are the two this member admits for a video analysis).
 const ATTRIBUTE_SETS: [Option<&str>; 3] = [None, Some("DEFAULT"), Some("ALL")];
 
+/// The wording a `JobId` naming no job of the asked analysis is refused with. Fixed text for
+/// the class: no part of it comes from the request, so the sentence is the same for every way
+/// an identifier can fail to name a job of the analysis.
+const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
+
 /// How long a job is given to reach its terminal status, and how often it is looked at while it
 /// has not. The deadline is generous — far beyond the span the store owes the transition at —
 /// because what is waited for is the CONDITION and not an elapsed time.
@@ -439,8 +444,9 @@ async fn an_identifier_naming_no_face_detection_job_is_refused() {
         );
         assert_eq!(
             reply.string("Message").as_deref(),
-            Some(format!("The job id: {job_id} does not exist").as_str()),
-            "case {case:?}: the refusal names the identifier that resolved to nothing, got {:?}",
+            Some(VIDEO_JOB_NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the one constant sentence \
+             {VIDEO_JOB_NOT_FOUND_MESSAGE:?}, got {:?}",
             reply.body
         );
     }

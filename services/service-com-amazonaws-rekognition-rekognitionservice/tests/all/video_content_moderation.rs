@@ -80,6 +80,11 @@ const DEFAULT_AGGREGATE_BY: &str = "TIMESTAMPS";
 /// the class: no part of it comes from the request.
 const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token";
 
+/// The wording a `JobId` naming no job of the asked analysis is refused with. Fixed text for
+/// the class too: no part of it comes from the request, so the sentence is the same for every
+/// way an identifier can fail to name a job of the analysis.
+const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
+
 /// The wording AWS answers an object it could not read the metadata of with. Fixed text for
 /// the class.
 const UNREADABLE_OBJECT_MESSAGE: &str =
@@ -489,7 +494,7 @@ async fn an_identifier_that_names_no_content_moderation_job_is_refused() {
             case,
             &reply,
             "ResourceNotFoundException",
-            &format!("The job id: {job_id} does not exist"),
+            VIDEO_JOB_NOT_FOUND_MESSAGE,
         );
     }
 

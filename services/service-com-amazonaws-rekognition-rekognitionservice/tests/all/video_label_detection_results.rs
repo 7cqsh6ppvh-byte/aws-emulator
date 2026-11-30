@@ -79,6 +79,11 @@ const DEFAULT_AGGREGATE_BY: &str = "TIMESTAMPS";
 /// the class: no part of it comes from the request.
 const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token";
 
+/// The wording a `JobId` naming no job of the asked analysis is refused with. Fixed text for
+/// the class too: no part of it comes from the request, so the sentence is the same for every
+/// way an identifier can fail to name a job of the analysis.
+const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
+
 /// How long a job is given to reach its terminal status, and how often it is looked at while
 /// it has not. The deadline is generous — far beyond the span the store owes the transition at
 /// — because what is waited for is the CONDITION and not an elapsed time.
@@ -385,7 +390,7 @@ async fn an_identifier_that_names_no_label_detection_job_is_refused() {
             case,
             &reply,
             "ResourceNotFoundException",
-            &format!("The job id: {job_id} does not exist"),
+            VIDEO_JOB_NOT_FOUND_MESSAGE,
         );
     }
 
@@ -518,13 +523,13 @@ async fn a_report_answers_the_status_the_clock_owes_the_job() {
             "a job of another analysis of the family",
             "face-job",
             started_at,
-            Err("The job id: face-job does not exist".to_string()),
+            Err(VIDEO_JOB_NOT_FOUND_MESSAGE.to_string()),
         ),
         (
             "an identifier the store holds no job under",
             "no-such-job",
             started_at,
-            Err("The job id: no-such-job does not exist".to_string()),
+            Err(VIDEO_JOB_NOT_FOUND_MESSAGE.to_string()),
         ),
     ];
 
