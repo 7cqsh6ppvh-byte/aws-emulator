@@ -127,14 +127,15 @@ pub fn granted_identity_scopes(application_scopes: &[String]) -> Vec<String> {
 // information, used to assist the client developer in understanding the error
 // that occurred"
 // (`smithy_query(query="shape",shape="com.amazonaws.ssooidc#InvalidGrantException")`).
-// What the service sends for it is ONE FIXED sentence per refusal class: short,
-// sentence-case English that names the class — and, where the class turns on a
-// single request member, that member in the API's own words — and quotes
-// nothing from the request or from stored state. So a client triaging a refusal
-// by its text reads the same sentence for the same class whatever it sent, no
-// rejected credential is echoed back to whoever presented it, and no refusal
-// states a contract narrower than the API documents. Every refusal in this
-// crate names one of the constants below instead of formatting prose of its own.
+// What the service sends for it is ONE FIXED sentence per refusal class: short
+// English that names the class — and, where the class turns on a single request
+// member, that member in the API's own words and in the service's own
+// capitalization of it — and quotes nothing from the request or from stored
+// state. So a client triaging a refusal by its text reads the same sentence for
+// the same class whatever it sent, no rejected credential is echoed back to
+// whoever presented it, and no refusal states a contract narrower than the API
+// documents. Every refusal in this crate names one of the constants below
+// instead of formatting prose of its own.
 
 /// A request the service cannot act on, where no single member carries the
 /// failure (`invalid_request`).
@@ -151,8 +152,10 @@ pub const DESCRIPTION_REFRESH_TOKEN_REQUIRED: &str = "Refresh token is required"
 pub const DESCRIPTION_AUTHORIZATION_CODE_REQUIRED: &str = "Authorization code is required";
 
 /// The token-exchange grant presented without a `subjectToken`
-/// (`invalid_request`).
-pub const DESCRIPTION_SUBJECT_TOKEN_REQUIRED: &str = "Subject token is required";
+/// (`invalid_request`). The service spells the member out as "Subject Token",
+/// capitalized — the model fixes no text for this class, so the sentence is the
+/// one the service is observed to answer with, capital included.
+pub const DESCRIPTION_SUBJECT_TOKEN_REQUIRED: &str = "Subject Token is required";
 
 /// The JWT-bearer grant presented without an `assertion` (`invalid_request`).
 pub const DESCRIPTION_ASSERTION_REQUIRED: &str = "Assertion is required";
@@ -169,8 +172,12 @@ pub const DESCRIPTION_INVALID_REFRESH_TOKEN: &str = "Invalid refresh token provi
 pub const DESCRIPTION_INVALID_AUTHORIZATION_CODE: &str = "Invalid authorization code provided";
 
 /// A `subjectToken` that names no access token this exchange may spend
-/// (`invalid_grant`).
-pub const DESCRIPTION_INVALID_SUBJECT_TOKEN: &str = "Invalid subject token provided";
+/// (`invalid_grant`). The sentence states the class without spelling the member
+/// out: the token-exchange grant is the only one of this operation built on a
+/// token the caller presents to be exchanged, so its `grantType` already says
+/// which token the refusal is about. The model fixes no text for this class
+/// either, so this is the sentence the service is observed to answer with.
+pub const DESCRIPTION_INVALID_SUBJECT_TOKEN: &str = "Invalid token provided";
 
 /// An `assertion` from no token issuer this service trusts (`invalid_grant`).
 pub const DESCRIPTION_INVALID_ASSERTION: &str = "Invalid assertion provided";
