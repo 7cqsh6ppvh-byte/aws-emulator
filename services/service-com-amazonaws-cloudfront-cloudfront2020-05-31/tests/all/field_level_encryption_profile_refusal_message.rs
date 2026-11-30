@@ -16,8 +16,9 @@
 //!   the update of a field-level encryption CONFIGURATION, where it travels in the submitted
 //!   document as a mapping's `ProfileId`;
 //! * the SHAPES of an id the store holds no profile for (one of the issued form never minted,
-//!   a stored id in lower case, a token that is no profile id at all, and a caller reference
-//!   rather than an id), each of which earns the sentence its own form decides;
+//!   a stored id in lower case, a token that is no profile id at all, a caller reference
+//!   rather than an id, and a value of the identifier alphabet wider than an identifier is
+//!   issued), each of which earns the sentence its own form decides;
 //! * which MAPPING KIND of which section of a configuration still names the profile a delete
 //!   is refused for — a query argument-profile mapping, a content type-profile mapping, or one
 //!   of each at once.
@@ -25,11 +26,14 @@
 //! The id travels in the path on four of those operations and in a submitted DOCUMENT on the
 //! other two. An id borne by a document addresses nothing, so any id the store holds no profile
 //! for is the absent profile there; an id that ADDRESSES the operation is read for whether it
-//! could be an identifier issued FOR A PROFILE first, and one that could not — a value written
-//! outside the alphabet an identifier is written in, and a value written exactly as an
+//! could be an identifier issued FOR A PROFILE first, and one that could not — a value of the
+//! identifier alphabet written WIDER than an identifier is issued, and a value written exactly
+//! as an
 //! identifier is ISSUED under another kind's namespace letter — is the identifier reported
 //! unreadable under that same one not-found code; these operations model no argument error. A
-//! value of the alphabet at any other width names no kind of its own, so it is carried through
+//! value of the alphabet narrower than the issued width names no kind of its own, and a value
+//! written outside that alphabet claims no namespace of this mint at all, so each is carried
+//! through
 //! to the store and is the absent profile. The rows below span those shapes — another namespace
 //! of this service, a value of no minted id's alphabet, a caller reference — beside well-formed
 //! profile ids nothing answers to.
@@ -206,8 +210,9 @@ fn assert_refusal(answer: &Answer, case: &str, status: u16, code: &str, message:
 
 /// Every path that reports a field-level encryption profile id as naming nothing answers
 /// `NoSuchFieldLevelEncryptionProfile`, with the unreadable-identifier sentence where the id
-/// could never be one issued for a profile — written outside the alphabet this service writes an
-/// identifier in, or written as another kind's issued identifier — and the absent-profile wire
+/// could never be one issued for a profile — of the identifier alphabet written wider than an
+/// identifier is issued, or written as another kind's issued identifier — and the absent-profile
+/// wire
 /// sentence for every id that could be one — while an id that travels in a submitted DOCUMENT as
 /// a mapping's `ProfileId` addresses nothing, so it reports the absent profile whatever shape it
 /// takes.
@@ -229,12 +234,13 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
 
     // The shapes an id takes that no stored profile carries, each earning the one sentence an
     // operation addressed by it answers: a well-formed profile id never minted, a stored id
-    // with a character changed, a stored id in lower case, a token that is no profile id and a
-    // caller reference.
+    // with a character changed, a stored id in lower case, a token that is no profile id, a
+    // caller reference and a value of the identifier alphabet wider than an identifier is
+    // issued.
     let mut flipped: Vec<char> = known.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    let absent: [(&str, String, &str); 5] = [
+    let absent: [(&str, String, &str); 6] = [
         (
             "a profile id never minted",
             "P0000000000000".to_string(),
@@ -248,16 +254,21 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
         (
             "a stored id in lower case",
             known.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a token that is no profile id",
             "not-a-profile-id".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "the caller reference rather than the id",
             "fle-profile-message-known".to_string(),
+            NO_SUCH_PROFILE_MESSAGE,
+        ),
+        (
+            "a value of the identifier alphabet wider than one is issued",
+            format!("{known}0000"),
             UNREADABLE_IDENTIFIER,
         ),
     ];
@@ -350,10 +361,11 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
 
 /// A READ of a profile answers its one not-found code for every `Id` it cannot resolve, and
 /// whether the value could be an identifier issued FOR A PROFILE decides the sentence: a value
-/// written in the alphabet this service writes an identifier in is carried through to the STORE,
-/// so it reports the profile that is ABSENT — as is a value written in the OTHER form CloudFront
-/// issues an identifier in, the UUID its key groups and policy kinds are minted with, which
-/// carries no namespace marker at all — while a value written outside both forms, and a
+/// written in the alphabet this service writes an identifier in, at the issued width or
+/// narrower, is carried through to the STORE, so it reports the profile that is ABSENT — as is a
+/// value written outside that alphabet, a UUID or a bare word, which claims no namespace of this
+/// mint for the route to read — while a value of that alphabet written WIDER than an identifier
+/// is issued, and a
 /// value written exactly as an identifier is ISSUED under ANOTHER kind's namespace letter, which
 /// makes it that kind's identifier, is the identifier reported UNREADABLE.
 ///
@@ -377,7 +389,7 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
     .await;
 
     // `(case, the Id submitted, the sentence the read answers)`
-    let rows: [(&str, String, &str); 8] = [
+    let rows: [(&str, String, &str); 9] = [
         (
             "the sibling configuration's own id",
             config_id.clone(),
@@ -406,17 +418,22 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "the stored id in lower case",
             known.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             "a bare word",
             "not-a-profile-id".to_string(),
+            NO_SUCH_PROFILE_MESSAGE,
+        ),
+        (
+            "a value of the identifier alphabet wider than one is issued",
+            format!("{known}0000"),
             UNREADABLE_IDENTIFIER,
         ),
         (
             "the profile's caller reference rather than its id",
             "fle-profile-kinds-known".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PROFILE_MESSAGE,
         ),
     ];
 

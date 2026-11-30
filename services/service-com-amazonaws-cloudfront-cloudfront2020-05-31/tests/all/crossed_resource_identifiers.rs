@@ -29,13 +29,14 @@
 //!   of their OWN (`C` and `P`), so those routes read the NAMESPACE LETTER too, at the ISSUED
 //!   width: a value written exactly the way an identifier is ISSUED — that alphabet at that
 //!   width — under another kind's letter IS that kind's identifier, so no record of the
-//!   addressed kind could answer to it and it is unreadable, while a value of the
-//!   alphabet at any OTHER width, or at that width under a letter no kind of this service
-//!   issues one under, names no kind of
-//!   its own and is carried through to the store — as is a value written in the OTHER form
-//!   CloudFront issues an identifier in, the UUID its key groups and policy kinds are minted
-//!   with, which carries no namespace marker at all. A value outside both forms is no identifier
-//!   of the mint at all, so it too is unreadable.
+//!   addressed kind could answer to it and it is unreadable, as is a value of that alphabet
+//!   written WIDER than an identifier is issued, which is longer than any identifier of the
+//!   kind; while a value of the
+//!   alphabet NARROWER than the issued width, or at that width under a letter no kind of this
+//!   service issues one under, names no kind of
+//!   its own and is carried through to the store — as is a value written outside that alphabet
+//!   altogether, a UUID, a lower-cased identifier or a word, which claims no namespace of this
+//!   mint for the route to read.
 //!
 //! The rows are the CROSSOVER: four resource kinds are created through their own APIs, and
 //! each one's really-minted identifier is then submitted to every other kind's route, beside
@@ -45,7 +46,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, config, create_distribution, emulator, is_minted_uuid, Answer, API_VERSION,
+    call, config, create_distribution, emulator, Answer, API_VERSION,
 };
 use crate::field_level_encryption_config_lifecycle::{create_config, get_config, simple};
 use crate::field_level_encryption_profile_lifecycle::{
@@ -143,41 +144,43 @@ impl Route {
 
     /// The sentence this route owes `id` when nothing of its kind answers to it.
     ///
-    /// How much of the value a route reads is the resource kind's own recorded contract, and
-    /// every one of them reads the ALPHABET: a value written outside the characters CloudFront
-    /// writes an identifier in is no identifier of this mint at all, so no record of any kind
-    /// could answer to it and it is unreadable everywhere. Past that, the origin access
-    /// control's routes read NOTHING MORE of it, because its identifiers come from the namespace
-    /// its kind SHARES with the distributions: every value of the alphabet is carried through to
-    /// the store, so the record it holds none under is reported ABSENT. The field-level
-    /// encryption routes read the NAMESPACE LETTER too, at the ISSUED width: a value written
+    /// How much of the value a route reads is the resource kind's own recorded contract. The
+    /// origin access control's routes read the ALPHABET and nothing more, because its identifiers
+    /// come from the namespace its kind SHARES with the distributions: a value written outside
+    /// the characters CloudFront writes an identifier in is no identifier of that mint at all and
+    /// is unreadable to them, while every value of the alphabet is carried through to the store,
+    /// so the record it holds none under is reported ABSENT. The field-level
+    /// encryption routes read the ISSUED WIDTH and the NAMESPACE LETTER instead: a value of the
+    /// alphabet written WIDER than an identifier of their mint is issued is longer than any
+    /// identifier of the kind, and a value written
     /// exactly the way an identifier is issued under another kind's letter IS that kind's
-    /// identifier and is unreadable, while a value of the alphabet at any other width, or at the
+    /// identifier — each unreadable — while a value of the alphabet narrower than the issued
+    /// width, one at the
     /// issued width under the kind's own letter or a letter no kind of this service issues one
-    /// under, is carried through to the store.
+    /// under, and a value written outside that alphabet altogether, which claims no namespace of
+    /// this mint for the route to read, are each carried through to the store.
     fn expected(self, id: &str) -> &'static str {
-        // The OTHER form CloudFront issues an identifier in: a UUID carries no namespace marker
-        // at all and every kind identified by one is minted in it, so a route that reads the
-        // NAMESPACE has nothing in it to contradict the addressed kind and the store answers for
-        // it, while a route whose contract reads the ALPHABET alone refuses every value outside
-        // that alphabet.
-        if is_minted_uuid(id) {
-            return match self.own_namespace() {
-                Some(_) => self.absent(),
-                None => UNREADABLE_IDENTIFIER,
+        let Some(own) = self.own_namespace() else {
+            // The shared-namespace family reads the alphabet alone, so a value outside it — a
+            // UUID, a lower-cased identifier, a word — is the identifier it cannot read.
+            return if in_the_identifier_alphabet(id) {
+                self.absent()
+            } else {
+                UNREADABLE_IDENTIFIER
             };
-        }
+        };
         if !in_the_identifier_alphabet(id) {
+            return self.absent();
+        }
+        if id.len() > MINTED_ID_WIDTH {
             return UNREADABLE_IDENTIFIER;
         }
-        let unreadable = self.own_namespace().is_some_and(|own| {
-            id.len() == MINTED_ID_WIDTH
-                && id
-                    .chars()
-                    .next()
-                    .is_some_and(|letter| letter != own && ISSUED_NAMESPACES.contains(&letter))
-        });
-        if unreadable {
+        let another_kinds = id.len() == MINTED_ID_WIDTH
+            && id
+                .chars()
+                .next()
+                .is_some_and(|letter| letter != own && ISSUED_NAMESPACES.contains(&letter));
+        if another_kinds {
             UNREADABLE_IDENTIFIER
         } else {
             self.absent()

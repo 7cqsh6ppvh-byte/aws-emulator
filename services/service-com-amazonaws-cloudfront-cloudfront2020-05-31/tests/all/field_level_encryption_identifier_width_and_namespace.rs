@@ -12,17 +12,20 @@
 //!
 //! * the configuration's `/config` read, the profile's two reads, and the updates and deletes
 //!   of both report the identifier they cannot READ ("Id format is invalid") for a value that
-//!   could never be an identifier issued for their kind: one written OUTSIDE the identifier
-//!   alphabet (digits and uppercase letters, no separator and no lower case), and one written
+//!   could never be an identifier issued for their kind: one written in the identifier
+//!   alphabet (digits and uppercase letters, no separator and no lower case) WIDER than an
+//!   identifier of this mint is issued, and one written
 //!   exactly the way an identifier is ISSUED — that alphabet at the issued width — under the
 //!   NAMESPACE LETTER of ANOTHER kind this service issues identifiers under, which makes it that
 //!   other kind's identifier. Every other value is carried through to the STORE — a value under
 //!   the addressed kind's own letter, since WHICH identifier of the kind was ever issued is a
 //!   property of the store rather than of the value, a value under a letter no kind of this
-//!   service issues an identifier under, and a value of the alphabet at ANY width other than the
-//!   issued one,
+//!   service issues an identifier under, a value of the alphabet NARROWER than the
+//!   issued width,
 //!   whatever letter it opens with, since the width this service issues at is one width
-//!   CloudFront writes an identifier in rather than the only one — and the record the store
+//!   CloudFront writes an identifier in rather than the only one, and a value written OUTSIDE
+//!   that alphabet, which claims no namespace of this mint for a route to read — and the record
+//!   the store
 //!   holds none under is the record reported ABSENT;
 //! * `GetFieldLevelEncryption`, the configuration's resource read, reads NO form at all: `Id`
 //!   is a plain `string` `@httpLabel` with no `@pattern` and no `@length`, so every value
@@ -35,8 +38,8 @@
 //!   letter, and as the minted identifier with its last character changed — each the record
 //!   reported absent, on every route;
 //! * the BODY WIDTH, from one character up to three times the width this service issues,
-//!   including one short of and one past it — each carried through to the store, whichever side
-//!   of the issued width it falls;
+//!   including one short of and one past it — carried through to the store below the issued
+//!   width, reported unreadable above it;
 //! * the NAMESPACE LETTER: the addressed kind's own, one no kind of this service issues an
 //!   identifier under, the one every other CloudFront entity id is drawn from, and a leading
 //!   digit — the last three at the issued width (where a letter another kind issues under is
@@ -50,8 +53,8 @@
 //!   path identifier — both readers, the update and the delete;
 //! * and the values that are outside the alphabet altogether: a minted identifier in lower
 //!   case, the kind's own letter over a lower-cased body, a caller reference, a
-//!   hyphenated word and an identifier body carrying a separator — the identifier reported
-//!   UNREADABLE on every route that reads the form, since no identifier is written that way.
+//!   hyphenated word and an identifier body carrying a separator — each carried through to the
+//!   store, since such a value claims no namespace of this mint for a route to read.
 //!
 //! The issued width is read off an identifier this emulator really issued, so no width here is
 //! written out by hand. The harness, the document builders and the create paths are the
@@ -339,23 +342,25 @@ pub(crate) fn of_the_issued_form(id: &str, minted: &str) -> bool {
     in_the_identifier_alphabet(id) && id.len() == minted.len()
 }
 
-/// Whether `id` could be an identifier CloudFront issued FOR THE KIND `minted` was issued for:
-/// it is written in the UUID form CloudFront issues the identifiers of its other kinds in, or it
-/// is written in the identifier alphabet and — where it is written exactly the way an identifier
-/// is ISSUED, at the issued width — it opens with the kind's own namespace letter or with a
-/// letter no kind of this service issues an identifier under. A letter in
-/// [`NAMESPACE_LETTERS`] that is not the kind's own, at the issued width, says the value IS the
-/// identifier of THAT kind, so no record of this one could answer to it; a value of the alphabet
-/// at any OTHER width names no kind of its own, so the store is what answers for it, since the
-/// width this service issues at is one width CloudFront writes an identifier in rather than the
-/// only one; and a UUID names no kind of its own either — that form carries no namespace marker
-/// at all and every kind this service identifies by one is minted in it — so the store answers
-/// for it too.
+/// Whether `id` could be an identifier CloudFront issued FOR THE KIND `minted` was issued for,
+/// as the recorded answers of these routes report it.
+///
+/// Only a value written in the identifier alphabet makes a claim about this mint at all, so only
+/// such a value is read for its form: a value written OUTSIDE that alphabet — in lower case,
+/// around a separator, as a UUID, as a word — claims no namespace of this service, and the
+/// recorded answers resolve it against the store like any other. Within the alphabet, two things
+/// say the value could never be an identifier of the addressed kind: it runs WIDER than the width
+/// an identifier of this mint is issued at, so it is longer than any identifier the kind carries;
+/// or it is written exactly the way an identifier is ISSUED, at the issued width, under a letter
+/// of [`NAMESPACE_LETTERS`] that is not the kind's own, which says the value IS the identifier of
+/// THAT kind. A value of the alphabet NARROWER than the issued width names no kind of its own, so
+/// the store is what answers for it, since the width this service issues at is one width
+/// CloudFront writes an identifier in rather than the only one.
 pub(crate) fn could_be_issued_for_the_kind(id: &str, minted: &str) -> bool {
-    if crate::distribution_lifecycle::is_minted_uuid(id) {
+    if !in_the_identifier_alphabet(id) {
         return true;
     }
-    if !in_the_identifier_alphabet(id) {
+    if id.len() > minted.len() {
         return false;
     }
     if !of_the_issued_form(id, minted) {
@@ -371,11 +376,12 @@ pub(crate) fn could_be_issued_for_the_kind(id: &str, minted: &str) -> bool {
 /// for that kind.
 ///
 /// The two sentences of the kind's one not-found code: the unreadable identifier for a value
-/// that could never be an identifier issued for the addressed kind — one outside the identifier
-/// alphabet, and one written exactly as an ISSUED identifier under the namespace letter of
-/// another kind this service issues identifiers under — and the absent record for every value
-/// that could be one ([`could_be_issued_for_the_kind`]), as well as for every value whatever its
-/// form on the one route that reads no form at all ([`reads_the_form`]).
+/// that could never be an identifier issued for the addressed kind — one of the identifier
+/// alphabet written wider than an identifier is issued, and one written exactly as an ISSUED
+/// identifier under the namespace letter of another kind this service issues identifiers under —
+/// and the absent record for every value that could be one ([`could_be_issued_for_the_kind`]), as
+/// well as for every value whatever its form on the one route that reads no form at all
+/// ([`reads_the_form`]).
 pub(crate) fn unresolved_answer(
     operation: &str,
     kind: Kind,
@@ -594,9 +600,11 @@ async fn an_identifier_of_the_issued_form_the_store_cannot_resolve_reads_as_abse
     );
 }
 
-/// The WIDTH alone keeps no value from being resolved, and the NAMESPACE LETTER decides only
-/// where the value is written exactly as an identifier is ISSUED: a body at any other width
-/// under any letter is carried through to the store, as is a value written in the OTHER form
+/// The WIDTH keeps a value from being resolved only where it runs WIDER than an identifier of
+/// this mint is issued, and the NAMESPACE LETTER decides only
+/// where the value is written exactly as an identifier is ISSUED: a body narrower than the issued
+/// width under any letter is carried through to the store, as is a value written in the OTHER
+/// form
 /// CloudFront issues an identifier in (a UUID, which marks no kind), while the identifiers the
 /// neighbouring
 /// kinds were really minted under — the issued width under another kind's letter — are the
@@ -640,12 +648,10 @@ async fn a_value_of_another_width_or_namespace_is_judged_by_the_form_its_route_r
 }
 
 /// A value OUTSIDE the identifier alphabet — a lower-cased identifier, a UUID, a caller
-/// reference, a word — claims to be no identifier this service ever issued, so there is
-/// nothing in it to resolve: every operation that reads the alphabet reports the identifier
-/// UNREADABLE, while the one route that reads no form at all carries it through to the store,
-/// which reports the record ABSENT.
+/// reference, a word — claims no namespace of this service's mint, so no route reads a form of
+/// it: every operation carries it through to the store, which reports the record ABSENT.
 #[tokio::test]
-async fn a_value_outside_the_identifier_alphabet_is_reported_unreadable() {
+async fn a_value_outside_the_identifier_alphabet_is_resolved_against_the_store() {
     let router = emulator();
     let seeded = seed(&router).await;
 

@@ -20,8 +20,8 @@
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
 //! contract: the field-level encryption records' routes also report the identifier they cannot
-//! read for a value written OUTSIDE that alphabet, while the public key's routes read nothing
-//! else at all and resolve such a value against the store.
+//! read for a value of that alphabet written WIDER than an identifier is issued, while the public
+//! key's routes read nothing else at all and resolve such a value against the store.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -205,25 +205,13 @@ async fn hold(router: &MultiServiceRouter) -> Held {
 
 /// The values every kind's rows share, derived from `letter` (the addressed kind's own namespace
 /// letter) and `issued` (the width this service issues an identifier at): `(case, id)`, each one
-/// the record reported ABSENT.
+/// the record reported ABSENT on every kind's routes.
 fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
-    let body = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        .chars()
-        .cycle()
-        .take(issued - 1)
-        .collect::<String>();
+    let body = alphabet_body(issued - 1);
     vec![
         (
             "the kind's own letter at the issued width, never minted".to_string(),
             format!("{letter}{body}"),
-        ),
-        (
-            "the kind's own letter over a body one character too long".to_string(),
-            format!("{letter}{body}7"),
-        ),
-        (
-            "an uppercase word wider than any identifier is issued at".to_string(),
-            format!("NONEXISTENTRECORD{body}"),
         ),
         (
             "the kind's own letter over a body one character short".to_string(),
@@ -238,6 +226,34 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
             "3f2504e0-4f89-41d3-9a0c-0305e82c3301".to_string(),
         ),
     ]
+}
+
+/// The values of the identifier alphabet written WIDER than `issued`, the width this service
+/// issues an identifier at: `(case, id)`. Each kind's recorded answers decide what such a value
+/// earns — the field-level encryption records report the identifier they cannot read, the public
+/// key's routes resolve it against the store.
+fn wider_than_issued(letter: char, issued: usize) -> Vec<(String, String)> {
+    let body = alphabet_body(issued - 1);
+    vec![
+        (
+            "the kind's own letter over a body one character too long".to_string(),
+            format!("{letter}{body}7"),
+        ),
+        (
+            "an uppercase word wider than any identifier is issued at".to_string(),
+            format!("NONEXISTENTRECORD{body}"),
+        ),
+    ]
+}
+
+/// A body of `width` characters of the identifier alphabet, cycling its digits and uppercase
+/// letters so no row is a value this emulator ever minted.
+fn alphabet_body(width: usize) -> String {
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        .chars()
+        .cycle()
+        .take(width)
+        .collect()
 }
 
 /// Assert `answer` is the 404 `code` carrying `expected`, and that it echoes nothing of `id`.
@@ -281,6 +297,7 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
 
     let mut rows: Vec<(String, String, &str)> = carried_to_the_store(letter, issued)
         .into_iter()
+        .chain(wider_than_issued(letter, issued))
         .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY))
         .collect();
     // The recorded probe class: a name a caller writes for a resource of its own, in lower case
@@ -338,10 +355,12 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     assert_held_records_survived(&router, &held).await;
 }
 
-/// RULE, on the field-level encryption records' reads: a value of the alphabet at any width
-/// other than the issued one is resolved against the store — which is what the recorded answers
-/// to an uppercase word wider than an identifier is issued report — while an identifier issued
-/// for another kind, and a value written outside that alphabet, are the identifiers these routes
+/// RULE, on the field-level encryption records' reads: a value of the alphabet narrower than the
+/// issued width, and a value written outside that alphabet, are resolved against the store —
+/// which is what the recorded answers to a lower-case hyphenated name report — while an
+/// identifier issued
+/// for another kind, and a value of that alphabet written WIDER than an identifier is issued, are
+/// the identifiers these routes
 /// report they cannot read.
 #[tokio::test]
 async fn a_field_level_encryption_route_refuses_another_kinds_identifier_and_a_foreign_form() {
@@ -370,6 +389,11 @@ async fn a_field_level_encryption_route_refuses_another_kinds_identifier_and_a_f
             .into_iter()
             .map(|(case, id)| (case, id, absent))
             .collect();
+        rows.extend(
+            wider_than_issued(letter, issued)
+                .into_iter()
+                .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
+        );
         rows.push((
             "the public key this account holds".to_string(),
             another_kinds,
@@ -378,7 +402,7 @@ async fn a_field_level_encryption_route_refuses_another_kinds_identifier_and_a_f
         rows.push((
             "a lower-case hyphenated name of no identifier form".to_string(),
             format!("{REFERENCE}-nonexistent"),
-            UNREADABLE_IDENTIFIER,
+            absent,
         ));
 
         for (case, id, expected) in &rows {

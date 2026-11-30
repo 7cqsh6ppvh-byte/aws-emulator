@@ -12,16 +12,18 @@
 //! what separates the two conditions, and it is decided before the store is consulted:
 //!
 //! * the unreadable-identifier sentence ("Id format is invalid") is the answer to a value that
-//!   could never be an identifier CloudFront issued for the addressed kind: one written OUTSIDE
+//!   could never be an identifier CloudFront issued for the addressed kind: one written in
 //!   the identifier alphabet — digits and uppercase letters with no separator and no lower case
-//!   — which claims to be no identifier of this mint at all, and one written exactly the way an
+//!   — WIDER than an identifier of this mint is issued, which is longer than any identifier of
+//!   the kind, and one written exactly the way an
 //!   identifier is ISSUED, that alphabet at the issued width, under the namespace letter of
 //!   ANOTHER kind this service issues identifiers under, which makes it that kind's identifier;
 //! * every value that COULD be an identifier of the addressed kind and that the store holds no
 //!   record under earns the absent-record sentence: a value of the kind's own issued form (which
 //!   identifier of that form was ever issued is a property of the store), a value of the
-//!   alphabet at any other width, and a value under a letter no kind of this service issues an
-//!   identifier under;
+//!   alphabet NARROWER than the issued width, a value under a letter no kind of this service
+//!   issues an identifier under, and a value written OUTSIDE that alphabet, which claims no
+//!   namespace of this mint for the route to read;
 //! * and `GetFieldLevelEncryption`, the configuration's RESOURCE read, reads NO form at all —
 //!   its own recorded contract — so there every value is carried through to the store and earns
 //!   the absent-record sentence, which is what the shared oracle answers for it.
@@ -30,8 +32,9 @@
 //! time, across both resource kinds and every operation addressed by one of their identifiers:
 //!
 //! * the same body at the same WIDTH written in the identifier alphabet and written in lower
-//!   case, over widths from one short of the issued width to three times it — so the case alone
-//!   decides whether the value is an identifier at all;
+//!   case, over widths from one short of the issued width to three times it — so the WIDTH alone
+//!   decides whether a value of the alphabet could be an identifier of the kind, while the
+//!   lower-cased value of that very width claims no namespace for the route to read;
 //! * the LEADING LETTER at the issued width: the kind's own, the sibling field-level encryption
 //!   kind's, the public key's, the one every other CloudFront entity id is drawn from, a letter
 //!   this service issues nothing under, and a digit;
@@ -64,10 +67,11 @@ fn body(width: usize) -> String {
 
 
 
-/// The CASE a value is written in decides whether it is an identifier of this mint at all: at
-/// every width, the same body written in the identifier alphabet is carried through to the store
-/// unless it is another kind's issued identifier, while the lower-cased value of that very width
-/// claims to be no identifier and is reported UNREADABLE by every route that reads the form.
+/// The CASE a value is written in decides whether its form is read at all: at
+/// every width, the same body written in the identifier alphabet is read for its form — carried
+/// through to the store at the issued width or narrower, and reported UNREADABLE above it —
+/// while the lower-cased value of that very width claims no namespace of this mint, so every
+/// route resolves it against the store.
 #[tokio::test]
 async fn the_case_a_value_is_written_in_decides_whether_its_form_is_read() {
     let router = emulator();
@@ -182,9 +186,9 @@ async fn the_leading_letter_decides_within_the_identifier_alphabet() {
 }
 
 /// A SEPARATOR or a lower-cased character in a body that is otherwise of the kind's own issued
-/// form takes the value out of the mint's alphabet, so there is nothing in it for the service
-/// to resolve: every route that reads the alphabet reports the identifier UNREADABLE and the one
-/// that reads no form at all carries it through to the store ([`unresolved_answer`]).
+/// form takes the value out of the mint's alphabet, so it claims no namespace of this mint for a
+/// route to read: every route resolves it against the store and reports the record the store
+/// holds none under ([`unresolved_answer`]).
 #[tokio::test]
 async fn a_separator_takes_a_value_out_of_the_mint() {
     let router = emulator();

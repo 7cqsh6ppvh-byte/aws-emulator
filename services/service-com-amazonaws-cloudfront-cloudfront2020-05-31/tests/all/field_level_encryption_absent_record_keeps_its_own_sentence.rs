@@ -13,11 +13,14 @@
 //! * a value that COULD be an identifier CloudFront issued for the addressed kind is carried
 //!   through to the STORE — WHICH identifier was ever issued is a property of the store rather
 //!   than of the value, and the width this service issues at is one width CloudFront writes an
-//!   identifier in rather than the only one, so a value at ANY other width could be one too — so
+//!   identifier in rather than the only one, so a value NARROWER than it could be one too, as
+//!   could a value written outside the identifier alphabet altogether, which claims no namespace
+//!   of this mint for the route to read — so
 //!   the record the store holds none under is
 //!   reported ABSENT;
-//! * only a value that could NEVER be one — written outside the alphabet CloudFront writes an
-//!   identifier in, or written exactly
+//! * only a value that could NEVER be one — written in the identifier alphabet WIDER than an
+//!   identifier of this mint is issued, so longer than any identifier of the kind, or written
+//!   exactly
 //!   the way an identifier is ISSUED (that alphabet at the
 //!   issued width) under the namespace letter of ANOTHER kind this service issues identifiers
 //!   under, which makes it that kind's identifier — is the identifier the route reports it
@@ -30,17 +33,17 @@
 //! The rows vary what the rule generalises over:
 //!
 //! * the WIDTH a value of the identifier alphabet is written at: the width this service issues
-//!   at, one character short of it, one past it, twice it and a word well above it — each
-//!   resolved against the store;
+//!   at and one character short of it — each resolved against the store — against one past it,
+//!   twice it and a word well above it, which are longer than any identifier of the kind;
 //! * the LEADING LETTER: the addressed kind's own, a letter no kind of this service issues an
 //!   identifier under, a leading digit — each resolved against the store — against the sibling
 //!   field-level encryption kind's and a public key's really-minted identifiers and the letter
 //!   the other CloudFront entity ids are drawn from, which are another kind's identifiers;
 //! * the CHARACTER CLASSES of the body: digits and letters, zeros alone, one letter repeated;
 //! * the values written OUTSIDE that alphabet: a minted identifier in lower case, a hyphenated
-//!   word and the record's own caller reference — each unreadable — beside a UUID, the OTHER
-//!   form CloudFront issues an identifier in, which marks no kind and is resolved against the
-//!   store;
+//!   word, the record's own caller reference and a UUID, the OTHER
+//!   form CloudFront issues an identifier in — each claiming no namespace of this mint, so each
+//!   resolved against the store;
 //! * both RESOURCE KINDS of this surface, each through every operation addressed by one of its
 //!   identifiers — both readers, the update and the delete — so the configuration's and the
 //!   profile's reads and deletes are each driven.
@@ -89,29 +92,31 @@ fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, S
             "a word of the alphabet shorter than any identifier is issued at".to_string(),
             "NOSUCH1".to_string(),
         ),
-        // Values of the alphabet WIDER than the issued width: that width is one width CloudFront
-        // writes an identifier in rather than the only one, so a wider value names no kind of
-        // its own either and the store is what answers for it — which is what these routes'
-        // recorded answers to a probe written as an uppercase word wider than an identifier is
-        // issued report.
-        (
-            "the kind's own letter over a body one character too long".to_string(),
-            format!("{letter}{}", body(issued_body + 1)),
-        ),
-        (
-            "the kind's own letter over a body twice the issued width".to_string(),
-            format!("{letter}{}", body(issued_body * 2)),
-        ),
-        (
-            "a word of the alphabet longer than any identifier is issued at".to_string(),
-            format!("NONEXISTENTRECORD{}", body(issued_body)),
-        ),
         // The OTHER form CloudFront issues an identifier in: a UUID carries no namespace marker
         // at all and every kind this service identifies by one is minted in it, so it says which
         // kind issued it no more than a letter no kind issues under does.
         (
             "a UUID, the shape the policy kinds' identifiers take".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
+        ),
+        // And the values written OUTSIDE the identifier alphabet: they claim no namespace of
+        // this mint, so the route reads no form of them and the store is what answers for them —
+        // which is what these routes' recorded answers to a hyphenated lower-case probe report.
+        (
+            "the minted identifier in lower case".to_string(),
+            minted.to_lowercase(),
+        ),
+        (
+            "a hyphenated lower-case word".to_string(),
+            "nonexistent-record-id-000".to_string(),
+        ),
+        (
+            "the record's caller reference rather than its identifier".to_string(),
+            match kind {
+                Kind::Config => CONFIG_REFERENCE,
+                Kind::Profile => PROFILE_REFERENCE,
+            }
+            .to_string(),
         ),
         (
             "a letter no kind of this service issues an identifier under, at the issued width"
@@ -144,22 +149,19 @@ fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, S
 }
 
 /// Every value this suite submits where an identifier of `kind` belongs that could NEVER be an
-/// identifier CloudFront issued for that kind: another kind's issued identifier, and values
-/// written outside the alphabet an identifier is written in at all.
+/// identifier CloudFront issued for that kind: another kind's issued identifier, and values of
+/// the identifier alphabet written wider than an identifier of this mint is issued.
 fn could_never_be_this_kinds_identifier(
     kind: Kind,
     seeded: &Seeded,
     public_key: &str,
 ) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
+    let letter = namespace_letter_of(minted);
     let issued_body = minted.len() - 1;
     let sibling = match kind {
         Kind::Config => seeded.minted(Kind::Profile),
         Kind::Profile => seeded.minted(Kind::Config),
-    };
-    let reference = match kind {
-        Kind::Config => CONFIG_REFERENCE,
-        Kind::Profile => PROFILE_REFERENCE,
     };
 
     vec![
@@ -177,16 +179,16 @@ fn could_never_be_this_kinds_identifier(
             format!("E{}", body(issued_body)),
         ),
         (
-            "the minted identifier in lower case".to_string(),
-            minted.to_lowercase(),
+            "the kind's own letter over a body one character too long".to_string(),
+            format!("{letter}{}", body(issued_body + 1)),
         ),
         (
-            "a hyphenated lower-case word".to_string(),
-            "nonexistent-record-id-000".to_string(),
+            "the kind's own letter over a body twice the issued width".to_string(),
+            format!("{letter}{}", body(issued_body * 2)),
         ),
         (
-            "the record's caller reference rather than its identifier".to_string(),
-            reference.to_string(),
+            "a word of the alphabet longer than any identifier is issued at".to_string(),
+            format!("NONEXISTENTRECORD{}", body(issued_body)),
         ),
     ]
 }
@@ -209,8 +211,9 @@ async fn assert_both_records_survived(router: &smithy_server_runtime::MultiServi
 }
 
 /// RULE: every value that could be an identifier of the addressed kind and that the store holds
-/// no record under is answered the ABSENT-record sentence — whatever width it is written at and
-/// whatever letter it opens with — through every operation addressed by one of these identifiers.
+/// no record under is answered the ABSENT-record sentence — at the issued width or narrower,
+/// whatever letter it opens with, and outside the identifier alphabet altogether — through every
+/// operation addressed by one of these identifiers.
 #[tokio::test]
 async fn a_value_that_could_be_this_kinds_identifier_reports_the_absent_record() {
     let router = emulator();
@@ -234,8 +237,9 @@ async fn a_value_that_could_be_this_kinds_identifier_reports_the_absent_record()
     assert_both_records_survived(&router, &seeded).await;
 }
 
-/// The RULE's boundary: a value that could never be an identifier of the addressed kind — one
-/// written outside the alphabet an identifier is written in, and another kind's really-issued
+/// The RULE's boundary: a value that could never be an identifier of the addressed kind — one of
+/// the identifier alphabet written wider than an identifier is issued, and another kind's
+/// really-issued
 /// identifier — is answered the unreadable-identifier sentence by every route that reads the
 /// form, while the configuration's resource read, which reads none of it, still reports the
 /// record absent.

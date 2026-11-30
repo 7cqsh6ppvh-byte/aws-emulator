@@ -519,9 +519,10 @@ async fn a_configuration_a_cache_behaviour_names_cannot_be_deleted() {
 /// `NoSuchFieldLevelEncryptionConfig`, whatever shape the id takes — never a 204, which would
 /// claim something was removed — and the identifier's own FORM decides which of that
 /// code's two sentences says so: the unreadable identifier for a value that could never be an
-/// identifier issued for a configuration — written outside the alphabet an identifier is written
-/// in, or written as another kind's issued identifier — and the absent configuration for every
-/// value that could be one.
+/// identifier issued for a configuration — one of the identifier alphabet written wider than an
+/// identifier is issued, or one written as another kind's issued identifier — and the absent
+/// configuration for every value that could be one, a value written outside that alphabet
+/// altogether included.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -536,7 +537,7 @@ async fn an_id_no_configuration_holds_is_refused() {
     let mut flipped: Vec<char> = known.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    let absent: [(&str, String, &str); 7] = [
+    let absent: [(&str, String, &str); 8] = [
         (
             "a configuration id never minted",
             "C0000000000000".to_string(),
@@ -550,22 +551,27 @@ async fn an_id_no_configuration_holds_is_refused() {
         (
             "a known id in lower case",
             known.to_lowercase(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             "a token that is no configuration id",
             "not-a-config-id".to_string(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             "the caller reference rather than the id",
             "fle-config-the-only-one".to_string(),
-            UNREADABLE_ID_MESSAGE,
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             "an identifier of this mint's alphabet narrower than the issued width",
             "CBOGUSCONFIG".to_string(),
             NO_SUCH_CONFIG_MESSAGE,
+        ),
+        (
+            "an identifier of this mint's alphabet wider than the issued width",
+            format!("{known}0000"),
+            UNREADABLE_ID_MESSAGE,
         ),
         (
             "the profile's issued identifier, of another kind's namespace",

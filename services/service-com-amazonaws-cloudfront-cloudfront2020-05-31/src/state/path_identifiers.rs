@@ -22,14 +22,16 @@
 //!   alphabet was ever issued is a property of the STORE alone — while a value written outside
 //!   that alphabet is the identifier the route reports it cannot READ;
 //! * the field-level encryption CONFIGURATION DOCUMENT routes refuse the form of every value
-//!   that could never be an identifier issued for their kind — one written outside the alphabet
-//!   an identifier is written in, and one written exactly as an ISSUED identifier (that alphabet
-//!   at the issued width) under another kind's namespace letter, which makes it that
-//!   other kind's identifier ([`super::unresolved_field_level_encryption_config`],
+//!   that could never be an identifier issued for their kind — one written in the identifier
+//!   alphabet WIDER than an identifier of that mint is issued, and one written exactly as an
+//!   ISSUED identifier (that alphabet at the issued width) under another kind's namespace
+//!   letter, which makes it that other kind's identifier
+//!   ([`super::unresolved_field_level_encryption_config`],
 //!   [`super::unresolved_field_level_encryption_profile`]); every other value is carried
-//!   through to the store, while that configuration's resource read reads no form at all and
-//!   reports every id it cannot resolve as the configuration that is absent
-//!   ([`super::no_such_field_level_encryption_config`]);
+//!   through to the store — a value of the alphabet at the issued width or narrower as much as
+//!   one written outside that alphabet altogether — while that configuration's resource read
+//!   reads no form at all and reports every id it cannot resolve as the configuration that is
+//!   absent ([`super::no_such_field_level_encryption_config`]);
 //! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
 //!   is the identifier they report they cannot read, and every other value — in any characters,
 //!   at any width — is carried through to the store ([`unresolved_public_key`]);

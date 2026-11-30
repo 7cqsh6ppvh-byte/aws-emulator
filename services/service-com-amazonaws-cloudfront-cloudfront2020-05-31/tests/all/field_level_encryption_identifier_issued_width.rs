@@ -6,15 +6,15 @@
 //!
 //! The rule under test: an operation addressed by a field-level encryption `Id` reports the
 //! identifier it cannot READ ("Id format is invalid") for every value that could never be an
-//! identifier CloudFront issued for its kind — a value written OUTSIDE the identifier alphabet
-//! (digits and uppercase letters, no separator and no lower case), and a value written exactly
-//! the way an identifier is ISSUED, that alphabet at the width every identifier of this mint is
-//! issued at, under ANOTHER kind's namespace letter, which makes it that other kind's
+//! identifier CloudFront issued for its kind — a value written in the identifier alphabet
+//! (digits and uppercase letters, no separator and no lower case) WIDER than the width every
+//! identifier of this mint is issued at, and a value written exactly
+//! the way an identifier is ISSUED, that alphabet at that width, under ANOTHER kind's namespace
+//! letter, which makes it that other kind's
 //! identifier. Every other value is carried through to the STORE — the kind's own letter at the
-//! issued width, and any letter NARROWER than it, since such a width names no kind
-//! of its own — and the record the store holds none under is the record reported ABSENT. A value
-//! WIDER than the issued width is no identifier of these kinds either, whatever letter it opens
-//! with, so it too is the identifier reported unreadable.
+//! issued width, any letter NARROWER than it, since such a width names no kind
+//! of its own, and a value written outside the alphabet altogether — and the record the store
+//! holds none under is the record reported ABSENT.
 //! These routes model one not-found code and no argument error
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig,GetFieldLevelEncryptionProfile,GetFieldLevelEncryptionProfileConfig")`
 //! reports the kind's not-found error and `AccessDenied` and nothing else), so the message is
@@ -29,8 +29,8 @@
 //!   issued for — against one character PAST it, which no identifier of these kinds is written
 //!   at and which is therefore unreadable;
 //! * the same three widths with the body LOWER-CASED, which takes every one of them outside the
-//!   alphabet and so to the unreadable identifier — the case alone deciding whether the value
-//!   is an identifier at all;
+//!   alphabet — so none of them claims a namespace of this mint for the route to read, and all
+//!   three are resolved against the store;
 //! * the NAMESPACE LETTER at the issued width: the kind's own and a letter no kind of this
 //!   service mints under — both the absent record — against the sibling kind's and the one every
 //!   other CloudFront entity id is drawn from, both unreadable, since at the issued width a
@@ -97,10 +97,11 @@ fn rows(kind: Kind, seeded: &Seeded) -> Vec<Row> {
             unreadable: !could_be_issued_for_the_kind(&written, minted),
             id: written.clone(),
         });
+        let lower_cased = written.to_lowercase();
         rows.push(Row {
             case: format!("{label} in lower case"),
-            id: written.to_lowercase(),
-            unreadable: true,
+            unreadable: !could_be_issued_for_the_kind(&lower_cased, minted),
+            id: lower_cased,
         });
     }
     // The NAMESPACE LETTER, at the issued width and at one no identifier is issued at.

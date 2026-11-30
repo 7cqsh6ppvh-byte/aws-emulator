@@ -91,3 +91,43 @@ Regression context: the resolved bundle 20261124T141512Z-cloudfront-field-level-
 4. Cause 3: same fixture, step task#3 -- DELETE /2020-05-31/field-level-encryption/{Id} with an unreadable configuration id. Expect 404 with 'Id format is invalid'; the emulator answers the configuration's absent-record sentence.
 5. Cause 4: same fixture, step task#4 -- DELETE /2020-05-31/field-level-encryption-profile/{Id} with an unreadable profile id. Expect 404 with 'Id format is invalid'; the emulator answers the profile's absent-record sentence.
 6. In each case compare only $.ErrorResponse.Error.Message: the status (404) and the error Code already match, so the fix must change the message emitted on the unreadable-identifier branch WITHOUT regressing the readable-but-absent branch -- re-replay the fixtures of the resolved bundle 20261124T141512Z (cloudfront-field-level-encryption-errors, cloudfront-fle-profile-lifecycle) to confirm both branches now hold.
+
+## Resolution
+
+All four causes are served; the replay reports `cloudfront-field-level-encryption-not-found-errors`
+passing end to end and three of this issue's four keys `fixed`, the fourth `progressed` (see below).
+
+What separates the two sentences the one not-found code carries is whether the submitted value
+could be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND, decided before the store lookup
+(`state::id_format_refused_for`). Only a value written in the alphabet CloudFront writes an entity
+identifier in (decimal digits and uppercase letters, no separator and no lower case) makes a claim
+about this mint for a route to read, and within that alphabet two things say the value could never
+be an identifier of the addressed kind: it runs WIDER than the width an identifier of this mint is
+issued at, so it is longer than any identifier the kind carries, or it is written exactly the way an
+identifier is ISSUED -- that alphabet at the issued width -- under the namespace letter of another
+kind this service issues identifiers under. Every other value is carried through to the store, and
+the record the store holds none under is the record reported absent: a value of the alphabet at the
+issued width or narrower, whatever letter it opens with, and a value written OUTSIDE that alphabet
+altogether (lower case, a separator, a UUID, a caller reference), which claims no namespace of this
+mint for a route to read.
+
+- Causes 1-4 FIXED, by the one rule, on every operation addressed by one of these identifiers --
+  the configuration's `/config` read, the profile's two reads, and the update and delete of each.
+  The previous reading carried every value of the identifier alphabet through to the store whatever
+  its width, which answered the absent-record sentence for the recorded probes (an uppercase word
+  wider than an identifier is issued), and refused every value outside the alphabet, which answered
+  the unreadable-identifier sentence for a probe recorded as the absent configuration (a lower-case
+  hyphenated name). Both halves now follow from the rule above. The configuration's RESOURCE read
+  (`GetFieldLevelEncryption`) keeps its own recorded contract of reading no form at all.
+- The fourth key's remaining unit is a DIFFERENT step of
+  `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors` (teardown#7), where the operation's
+  404 message matches and the divergence is 204 -> 412: the `If-Match` the replay delivers there is
+  a version token this emulator published for ANOTHER record, not the profile's current one
+  (instrumenting the 412 branch shows presented and current tokens both of the modelled form and
+  different). That cause (`DeleteFieldLevelEncryptionProfile|2xx->4xx|status`) is not among this
+  issue's keys, diverged identically before this change, and is the per-run version-token value
+  already analysed and declined by the resolved
+  20261126T214412Z-cloudfront-single-resource-error-paths-mis-word-an.md.
+- Both branches are pinned over a table spanning the class by
+  `tests/all/field_level_encryption_identifier_admission_reads_the_issued_width.rs`, and the suites
+  that stated the previous reading now state this one.

@@ -19,14 +19,15 @@
 //!   addressed kind could ever answer to it and it is the identifier the route reports it cannot
 //!   READ ("Id format is invalid");
 //! * beyond that one claim, HOW MUCH of the value a route reads is the addressed kind's own
-//!   recorded contract: the field-level encryption records' routes also refuse a value written
-//!   OUTSIDE the alphabet an identifier is written in, while the public key's routes read
+//!   recorded contract: the field-level encryption records' routes also refuse a value of that
+//!   alphabet written WIDER than an identifier of their mint is issued, and the distribution's
+//!   refuse a value written OUTSIDE the alphabet, while the public key's routes read
 //!   nothing else at all, as their recorded answers to a probe written in lower case around
 //!   separators report;
 //! * every other value is carried through to the STORE — WHICH identifier of a kind was ever
 //!   issued is a property of the store rather than of the value, the width this service
 //!   issues at is one width CloudFront writes an identifier in rather than the only one, so a
-//!   value at ANY other width could be one too, whatever letter it opens with, and a UUID marks
+//!   value NARROWER than it could be one too, whatever letter it opens with, and a UUID marks
 //!   no kind at all — and the record the store
 //!   holds none under is the resource reported ABSENT, under that kind's own fixed sentence.
 //!
@@ -61,7 +62,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, config, create_distribution, emulator, is_minted_uuid, Answer, API_VERSION,
+    call, config, create_distribution, emulator, Answer, API_VERSION,
 };
 use crate::field_level_encryption_config_lifecycle::{
     create_config, get_config_document, simple,
@@ -139,11 +140,22 @@ impl Kind {
     }
 
     /// Whether this kind's routes refuse a value written OUTSIDE the alphabet CloudFront writes
-    /// an identifier in, as their recorded answers report: the field-level encryption records'
-    /// and the distribution's do, while the public key's carry such a value through to the store
-    /// and report the key it holds none under as absent.
+    /// an identifier in, as their recorded answers report: the distribution's do, while the
+    /// public key's and the field-level encryption records' carry such a value through to the
+    /// store and report the record it holds none under as absent.
     fn reads_the_alphabet(self) -> bool {
-        self != Self::PublicKey
+        self == Self::Distribution
+    }
+
+    /// Whether this kind's routes refuse a value of the identifier alphabet written WIDER than
+    /// the width an identifier of this mint is issued at, as their recorded answers report: the
+    /// field-level encryption records' do, while the public key's and the distribution's carry
+    /// such a value through to the store.
+    fn reads_the_issued_width(self) -> bool {
+        matches!(
+            self,
+            Self::FieldLevelEncryptionProfile | Self::FieldLevelEncryptionConfig
+        )
     }
 
     /// Address `id` through this kind's read.
@@ -299,6 +311,10 @@ struct Row {
     /// service: that alphabet at the issued width under another kind's namespace letter — which
     /// only a kind whose namespace letter is its OWN reads.
     issued_for_another_kind: bool,
+    /// `true` where the value is written in the identifier alphabet WIDER than the width an
+    /// identifier of this mint is issued at, so it is longer than any identifier of the addressed
+    /// kind — which the routes whose kind's recorded answers read that width refuse it for.
+    wider_than_issued: bool,
 }
 
 /// The rows this suite submits where an identifier of `kind` belongs, each derived from the
@@ -319,21 +335,24 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: format!("{letter}{}", "0".repeat(body_width)),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
-        // Carried through: any width other than the issued one, whatever letter it opens with,
-        // since the width this service issues at is one width CloudFront writes an identifier in
-        // rather than the only one.
+        // Carried through: any width NARROWER than the issued one, whatever letter it opens
+        // with, since the width this service issues at is one width CloudFront writes an
+        // identifier in rather than the only one.
         Row {
             case: "the kind's own letter over a body one character short".to_string(),
             id: format!("{letter}{}", &body[..body_width - 1]),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
         Row {
             case: "the kind's own namespace letter with no body at all".to_string(),
             id: letter.to_string(),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
         Row {
             case: "a letter no kind of this service issues an identifier under, at the issued \
@@ -342,24 +361,29 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: format!("W{body}"),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
+        // And the values of the alphabet WIDER than an identifier is issued.
         Row {
             case: "the kind's own letter over a body one character too long".to_string(),
             id: format!("{letter}{body}A"),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: true,
         },
         Row {
             case: "the kind's own letter over a body twice the issued width".to_string(),
             id: format!("{letter}{body}{body}"),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: true,
         },
         Row {
             case: "an uppercase word wider than any identifier is issued at".to_string(),
             id: "NONEXISTENTIDENTIFIER".to_string(),
             outside_the_alphabet: false,
             issued_for_another_kind: false,
+            wider_than_issued: true,
         },
         // Outside the alphabet an identifier is written in at all.
         Row {
@@ -367,24 +391,28 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: minted.to_lowercase(),
             outside_the_alphabet: true,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
         Row {
             case: "a UUID, the shape the policy kinds' identifiers take".to_string(),
             id: "00000000-0000-0000-0000-000000000000".to_string(),
             outside_the_alphabet: true,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
         Row {
             case: "the issued width with its body broken by a separator".to_string(),
             id: format!("{letter}{}-A", &body[..body_width - 2]),
             outside_the_alphabet: true,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
         Row {
             case: "the caller reference rather than an identifier".to_string(),
             id: REFERENCE.to_string(),
             outside_the_alphabet: true,
             issued_for_another_kind: false,
+            wider_than_issued: false,
         },
         // Ruled out within the alphabet by the LEADING CHARACTER alone, at the issued width:
         // the value IS an identifier of another kind.
@@ -393,6 +421,7 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: live.another_kinds(kind).to_string(),
             outside_the_alphabet: false,
             issued_for_another_kind: true,
+            wider_than_issued: false,
         },
         Row {
             case: "the namespace letter the shared-form family is drawn from, at the issued width"
@@ -402,6 +431,7 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             // Where the addressed kind is itself of that family the letter is its OWN, and a
             // value under it is one only the store can answer for.
             issued_for_another_kind: letter != 'E',
+            wider_than_issued: false,
         },
     ];
     for row in &rows {
@@ -419,26 +449,27 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// A value that IS an identifier issued for another kind of this service is the identifier a
 /// route of a kind with a namespace of its OWN reports it cannot read. Beyond that, how much of
 /// a value a route reads is that kind's own recorded contract: the field-level encryption
-/// records' and the distribution's routes read the identifier ALPHABET, so a value written
-/// outside it is unreadable to them, while the public key's routes read nothing else at all and
-/// carry every other value through to the store.
+/// records' routes read the WIDTH an identifier of their mint is issued at, so a value of the
+/// alphabet written wider than that is unreadable to them; the distribution's routes read the
+/// identifier ALPHABET, so a value written outside it is unreadable to them; and the public key's
+/// routes read nothing else at all and carry every other value through to the store.
 ///
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — carries no namespace marker at all and is shared by
 /// every kind identified by one, so a route that reads the NAMESPACE finds nothing in it to
 /// contradict the addressed kind and carries it through to the store, while the shared-form
-/// family's routes, which read the alphabet alone, refuse it.
+/// family's routes, which read the alphabet, refuse it.
 fn expected(kind: Kind, row: &Row) -> &'static str {
     if row.issued_for_another_kind && kind.has_its_own_namespace() {
         return UNREADABLE_IDENTIFIER;
     }
-    if !row.outside_the_alphabet || !kind.reads_the_alphabet() {
-        return kind.absent();
+    if row.wider_than_issued && kind.reads_the_issued_width() {
+        return UNREADABLE_IDENTIFIER;
     }
-    if is_minted_uuid(&row.id) && kind.has_its_own_namespace() {
-        return kind.absent();
+    if row.outside_the_alphabet && kind.reads_the_alphabet() {
+        return UNREADABLE_IDENTIFIER;
     }
-    UNREADABLE_IDENTIFIER
+    kind.absent()
 }
 
 /// RULE: a read addressed by an identifier answers the unreadable-identifier sentence for every

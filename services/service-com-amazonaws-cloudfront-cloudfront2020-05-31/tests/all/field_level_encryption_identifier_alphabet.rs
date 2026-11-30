@@ -8,14 +8,16 @@
 //! own not-found error and `AccessDenied` are all these operations model
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryption,GetFieldLevelEncryptionConfig,GetFieldLevelEncryptionProfile,GetFieldLevelEncryptionProfileConfig")`)
 //! — so the MESSAGE is what tells the two conditions apart. A value written in the identifier
-//! alphabet claims to be an identifier this service issued, so it is carried through to the
+//! alphabet claims to be an identifier this service issued, so its FORM is read: at the issued
+//! width or narrower it is carried through to the
 //! STORE and reports the record ABSENT — unless it is written exactly as an identifier is ISSUED
-//! under another kind's namespace letter, which
+//! under another kind's namespace letter, or runs WIDER than an identifier of this mint is
+//! issued, which
 //! `field_level_encryption_identifier_width_and_namespace.rs` states and [`unresolved_answer`]
 //! decides; the configuration's RESOURCE read reads no form at all, so there every value is
 //! carried through to the store. A value carrying a character that alphabet does not admit
-//! claims to be no identifier of this mint at all, so there is nothing in it to resolve and
-//! every route that reads the form reports the identifier UNREADABLE.
+//! claims no namespace of this mint for a route to read, so every route resolves it against the
+//! store too.
 //!
 //! The rows vary the dimensions the rule generalises over: the WIDTH (one character, the width
 //! this service issues, one short of it, one past it, and far beyond it), the LEADING LETTER
@@ -23,8 +25,7 @@
 //! the other entity ids are drawn from, and a digit), the CHARACTER CLASSES the body mixes
 //! (letters only, digits only, both), both RESOURCE KINDS of this surface and every OPERATION
 //! addressed by one of their identifiers — against the values outside the alphabet, which are
-//! the suite's contrast rows.
-//!
+//! the suite's contrast rows.//!
 //! The harness is the one `field_level_encryption_identifier_width_and_namespace.rs` publishes
 //! ([`Kind`], [`seed`], [`address`], [`assert_refusal`], [`unresolved_answer`]), reused rather
 //! than copied; the width this service issues is read
@@ -131,10 +132,10 @@ fn in_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
 }
 
 /// Every value this suite submits where an identifier of `kind` belongs that is written OUTSIDE
-/// the identifier alphabet: the character that is not of it is what each row varies. The UUID
-/// form CloudFront issues the identifiers of its other kinds in is outside the alphabet too but
-/// is no such value — it is a form CloudFront really issues, so it is carried through to the
-/// store, which
+/// the identifier alphabet: the character that is not of it is what each row varies. Such a value
+/// claims no namespace of this mint for a route to read, so every route resolves it against the
+/// store — as it does the UUID form CloudFront issues the identifiers of its other kinds in,
+/// which
 /// `field_level_encryption_identifier_width_and_namespace.rs` drives.
 fn outside_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
@@ -163,9 +164,11 @@ fn outside_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
 }
 
 /// RULE: a value written in the identifier alphabet claims to be an identifier this service
-/// issued, so it is carried through to the STORE whatever body or width it carries — unless it
+/// issued, so its FORM is read: at the issued width or narrower it is carried through to the
+/// STORE whatever body it carries — unless it
 /// is written exactly as an identifier is ISSUED under the namespace letter of another kind this
-/// service issues identifiers under, which makes it that kind's identifier ([`unresolved_answer`])
+/// service issues identifiers under, which makes it that kind's identifier, or runs wider than an
+/// identifier of this mint is issued ([`unresolved_answer`])
 /// — and one the store holds no record for is the record reported ABSENT, through every
 /// operation addressed by an identifier of either kind.
 #[tokio::test]
@@ -209,11 +212,10 @@ async fn a_value_of_the_identifier_alphabet_is_carried_through_to_the_store() {
 }
 
 /// RULE's boundary: a value carrying a character the alphabet does not admit claims to be no
-/// identifier this service issued, so there is nothing in it to resolve — every operation that
-/// reads the alphabet reports the identifier UNREADABLE, and the one that reads no form at all
-/// carries it through to the store ([`unresolved_answer`]).
+/// identifier this service issued, so no route reads a form of it — every operation resolves it
+/// against the store and reports the record the store holds none under ([`unresolved_answer`]).
 #[tokio::test]
-async fn a_value_carrying_a_character_outside_the_alphabet_is_reported_unreadable() {
+async fn a_value_carrying_a_character_outside_the_alphabet_is_resolved_against_the_store() {
     let router = emulator();
     let seeded = seed(&router).await;
 

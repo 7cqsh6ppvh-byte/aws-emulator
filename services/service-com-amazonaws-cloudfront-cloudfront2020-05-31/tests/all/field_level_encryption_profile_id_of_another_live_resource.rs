@@ -22,10 +22,12 @@
 //! * every other value is carried through to the store — one under the profile kind's OWN
 //!   letter, since WHICH profile identifier was ever issued is a property of the store, one
 //!   under a letter no kind of this service issues an identifier under, and one of the alphabet
-//!   at any width OTHER than the issued one, on either side of it, since that width is one width
+//!   NARROWER than the issued width, since that width is one width
 //!   CloudFront writes an identifier in
 //!   rather than the only one — and the profile the store holds none under is the profile that
-//!   is simply ABSENT ("The specified field level encryption profile does not exist.").
+//!   is simply ABSENT ("The specified field level encryption profile does not exist."). A value
+//!   of that alphabet written WIDER than an identifier is issued is longer than any profile
+//!   identifier, so it is unreadable too, whatever letter it opens with.
 //!
 //! The rows vary what the rule generalises over:
 //!
@@ -39,9 +41,10 @@
 //!   `If-Match`, so no refusal below can be the precondition's;
 //! * the NAMESPACE LETTER and the WIDTH of values that are NOT another kind's identifier: the
 //!   profile's own letter over a body never minted, a letter no kind of this service issues one
-//!   under, and another kind's letter one character short of and one character past the issued
+//!   under, and another kind's letter one character short of the issued
 //!   width — each the profile reported ABSENT, which is what keeps the two sentences apart
-//!   rather than making the refusal cover every value — against another kind's letter one
+//!   rather than making the refusal cover every value — against the profile's own letter and
+//!   another kind's letter one
 //!   character PAST that width, which is unreadable.
 //!
 //! The issued width is read off the identifiers these creates really answered with, so no width
@@ -360,10 +363,6 @@ async fn an_identifier_live_for_another_kind_is_refused_on_its_form_by_every_pro
             "another kind's namespace one character short of the issued width".to_string(),
             format!("{other_letter}{}", "A".repeat(issued_width - 2)),
         ),
-        (
-            "another kind's namespace one character past the issued width".to_string(),
-            format!("{other_letter}{body}A"),
-        ),
     ];
     for (case, id) in &carried {
         for route in ROUTES {
@@ -372,6 +371,30 @@ async fn an_identifier_live_for_another_kind_is_refused_on_its_form_by_every_pro
                 &answer,
                 &format!("{route:?} with {case} ({id:?})"),
                 NO_SUCH_PROFILE,
+            );
+        }
+    }
+
+    // And the other half of the form the routes read: a value of the identifier alphabet written
+    // WIDER than an identifier of this mint is issued is longer than any profile identifier, so
+    // it is the identifier these routes cannot read, whatever letter it opens with.
+    let wider: Vec<(String, String)> = vec![
+        (
+            "the profile's own namespace one character past the issued width".to_string(),
+            format!("{profile_letter}{body}A"),
+        ),
+        (
+            "another kind's namespace one character past the issued width".to_string(),
+            format!("{other_letter}{body}A"),
+        ),
+    ];
+    for (case, id) in &wider {
+        for route in ROUTES {
+            let answer = route.send(&router, id, &document, &if_match).await;
+            assert_refusal(
+                &answer,
+                &format!("{route:?} with {case} ({id:?})"),
+                UNREADABLE_IDENTIFIER,
             );
         }
     }

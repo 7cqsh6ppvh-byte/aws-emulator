@@ -41,8 +41,9 @@
 //! The CONTRAST, in the second case below: how much of the form a route reads is each route's
 //! own recorded contract, so the CONFIGURATION document read of the same record
 //! (`GET /2020-05-31/field-level-encryption/{Id}/config`) still refuses the values that could
-//! never be an identifier issued for a configuration — a value written outside the alphabet an
-//! identifier of this service's mint is written in, and a value written exactly as an identifier
+//! never be an identifier issued for a configuration — a value of the identifier alphabet
+//! written WIDER than an identifier of this service's mint is issued, and a value written exactly
+//! as an identifier
 //! is ISSUED under another kind's namespace letter — as the identifier it cannot read, where
 //! this route reports the configuration absent. The two routes keep their own answers, and a
 //! blanket loosening of either fails this suite.
@@ -239,8 +240,9 @@ fn identifiers_the_store_holds_nothing_for(stored: &Stored) -> Vec<(String, Stri
 }
 
 /// The rows above that the CONFIGURATION document read of the same record refuses on their
-/// FORM: every value that could never be an identifier issued for a configuration — one written
-/// outside the alphabet an identifier is written in, and one written exactly as an identifier is
+/// FORM: every value that could never be an identifier issued for a configuration — one of the
+/// identifier alphabet written wider than an identifier is issued, and one written exactly as an
+/// identifier is
 /// ISSUED under the namespace letter of another kind this service issues identifiers under
 /// ([`could_be_issued_for_the_kind`]).
 fn refused_on_their_form_by_the_document_read(stored: &Stored) -> Vec<(String, String)> {

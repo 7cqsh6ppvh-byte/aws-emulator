@@ -29,9 +29,12 @@
 //!   profile, whose identifiers come from a namespace of its own as well;
 //! * and the BOUNDARY of the form, in the second test: values that look like a UUID but are
 //!   none — one in upper case, one with its separators removed, one with a group of the wrong
-//!   width and one carrying a sixth group — which the profile's route, reading the identifier
-//!   ALPHABET, reports as the identifier it cannot read, while the public key's routes, reading
-//!   only whether a value IS an identifier issued for another kind, resolve them against the
+//!   width, one carrying a sixth group and one recased AND stripped of its separators, which
+//!   lands inside the identifier alphabet wider than an identifier of this mint is issued. Which
+//!   sentence each earns is the addressed kind's own recorded contract: the profile's route,
+//!   reading the issued WIDTH, reports the last of them as the identifier it cannot read, while
+//!   the public key's routes, reading
+//!   only whether a value IS an identifier issued for another kind, resolve every one against the
 //!   store: how much of a value a route reads before it resolves it is that kind's own recorded
 //!   contract.
 //!
@@ -252,11 +255,13 @@ async fn assert_held_records_survived(router: &MultiServiceRouter, held: &Held) 
 }
 
 /// The sentence the kind behind `code` answers for a value of NEITHER form CloudFront issues an
-/// identifier in.
+/// identifier in that is written in the identifier ALPHABET, wider than an identifier of this
+/// mint is issued.
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
-/// recorded contract: the field-level encryption profile's routes read the identifier ALPHABET,
-/// so a value carrying lower case or a separator is the identifier they report they cannot READ,
+/// recorded contract: the field-level encryption profile's routes read the WIDTH an identifier of
+/// their mint is issued at, so a value of that alphabet written wider is the identifier they
+/// report they cannot READ,
 /// while the public key's routes read only whether the value IS an identifier issued for another
 /// kind of this service, so every other value — this one included — is resolved against the
 /// store and reported as the key that is ABSENT.
@@ -318,45 +323,61 @@ async fn a_value_of_the_uuid_form_is_resolved_against_the_store() {
 }
 
 /// The RULE's boundary: a value that only LOOKS like a UUID is of neither form CloudFront issues
-/// an identifier in, so the profile's route — which reads the identifier alphabet — reports the
-/// identifier it cannot read, while the public key's routes, which read only whether a value is
-/// an identifier issued for another kind, resolve it against the store and report the key as
-/// absent.
+/// an identifier in, and what each route does with it is its kind's own contract — a value
+/// carrying lower case or a separator claims no namespace of this mint, so every route resolves
+/// it against the store, while the same characters written in the identifier ALPHABET run wider
+/// than any identifier of the field-level encryption mint, so the profile's route reports the
+/// identifier it cannot read where the public key's still resolves it.
 #[tokio::test]
-async fn a_value_that_is_no_uuid_is_reported_unreadable() {
+async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
     let router = emulator();
     let held = hold(&router).await;
 
     // One real UUID, broken one way per row: recased, with its separators removed, with a group
-    // of the wrong width, and with a sixth group no UUID carries.
+    // of the wrong width, and with a sixth group no UUID carries — then the one row that lands
+    // inside the identifier alphabet, recased AND with its separators removed.
     let uuid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    let rows: Vec<(String, String)> = vec![
-        ("a UUID in upper case".to_string(), uuid.to_uppercase()),
+    let rows: Vec<(String, String, bool)> = vec![
+        ("a UUID in upper case".to_string(), uuid.to_uppercase(), false),
         (
             "a UUID with its separators removed".to_string(),
             uuid.replace('-', ""),
+            false,
         ),
         (
             "a UUID with a group one character short".to_string(),
             "3f2504e0-4f89-41d3-9a0c-0305e82c330".to_string(),
+            false,
         ),
         (
             "a UUID carrying a sixth group".to_string(),
             format!("{uuid}-0305e82c3301"),
+            false,
+        ),
+        (
+            "a UUID in upper case with its separators removed, of the identifier alphabet"
+                .to_string(),
+            uuid.to_uppercase().replace('-', ""),
+            true,
         ),
     ];
 
-    for (case, id) in &rows {
+    for (case, id, in_the_alphabet) in &rows {
         assert!(
             !is_minted_uuid(id),
             "case {case:?}: the value submitted must NOT be of the UUID form, got {id:?}"
         );
         for (operation, code, answer) in address(&router, id, &held).await {
+            let expected = if *in_the_alphabet {
+                unreadable_or_absent(code)
+            } else {
+                absent(code)
+            };
             assert_refusal(
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                unreadable_or_absent(code),
+                expected,
                 id,
             );
         }
