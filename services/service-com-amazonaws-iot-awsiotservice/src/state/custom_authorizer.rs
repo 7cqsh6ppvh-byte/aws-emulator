@@ -389,7 +389,10 @@ fn seconds(document: &Map<String, Value>, member: &str) -> Result<Option<i32>, S
 /// The ARN namespace, and the endpoint prefix, of AWS Lambda.
 pub(crate) const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 
-/// The longest this service waits for an authorizer's function to answer.
+/// The longest this service waits for a function it invokes SYNCHRONOUSLY to answer: the
+/// authorizer's own function, and the provisioning template's pre-provisioning hook
+/// ([`super::mqtt_provisioning::pre_provisioning_hook`]), which waits on a verdict the same
+/// way.
 ///
 /// The bound that really governs the run is the function's OWN configured timeout,
 /// which AWS Lambda enforces and answers the invocation with: "The maximum allowed
@@ -397,7 +400,8 @@ pub(crate) const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 /// above that maximum, so it never pre-empts a function AWS Lambda would still be
 /// running, and an invocation that is never answered at all still leaves this operation
 /// able to answer its caller instead of holding it for ever.
-const INVOCATION_CEILING: ::std::time::Duration = ::std::time::Duration::from_secs(960);
+pub(crate) const INVOCATION_CEILING: ::std::time::Duration =
+    ::std::time::Duration::from_secs(960);
 
 /// The class AWS Lambda refuses an invocation its resource-based policy does not admit
 /// with.
@@ -534,10 +538,25 @@ pub(crate) fn lambda_client(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_lambda::Client {
+    lambda_client_over(ctx.callback(), region)
+}
+
+/// [`lambda_client`] for a hop made where there is NO request to carry a context: the
+/// transport is handed over on its own ([`::smithy_server_runtime::EmbeddedEmulator`], which
+/// is what a context lends anyway), exactly as every other client this tree builds without a
+/// request takes it (`::service_common::sqs_client`, `::service_common::s3_client`).
+///
+/// The fleet-provisioning exchange is such a hop: a device publishes on the broker's own wire
+/// and serves no request of this service's, so there is no caller, no credential of a
+/// caller's and no context to fabricate one from — only the transport the call rides.
+pub(crate) fn lambda_client_over(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> ::aws_sdk_lambda::Client {
     let config = ::aws_sdk_lambda::Config::builder()
         .behavior_version(::aws_sdk_lambda::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_lambda::config::Region::new(region.to_string()))
         .endpoint_url(format!(
             "https://{LAMBDA_ARN_NAMESPACE}.{region}.amazonaws.com"

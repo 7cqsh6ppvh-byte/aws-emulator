@@ -44,7 +44,7 @@
 
 use ::service_common::iam_authorization::{resource_decision, Decision, Request};
 
-use super::custom_authorizer::{lambda_client, LAMBDA_ARN_NAMESPACE};
+use super::custom_authorizer::{lambda_client_over, LAMBDA_ARN_NAMESPACE};
 use super::rules_engine::lambda_action::{
     INVOKE_FUNCTION_ACTION, SOURCE_ACCOUNT_KEY, SOURCE_ARN_KEY,
 };
@@ -82,12 +82,26 @@ pub async fn invocation_grant(
     function_arn: &str,
     source_arn: &str,
 ) -> InvocationGrant {
+    invocation_grant_over(ctx.callback(), request_region, function_arn, source_arn).await
+}
+
+/// [`invocation_grant`] for a hop made where there is NO request to carry a context: the
+/// transport is handed over on its own, exactly as
+/// [`super::custom_authorizer::lambda_client_over`] takes it. The fleet-provisioning exchange
+/// reads a hook's grant this way — a device publishes on the broker's own wire, so there is no
+/// caller and no context to fabricate one from.
+pub async fn invocation_grant_over(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    request_region: &str,
+    function_arn: &str,
+    source_arn: &str,
+) -> InvocationGrant {
     let Some(region) = ::service_common::arn::region_of(function_arn, LAMBDA_ARN_NAMESPACE)
         .or_else(|| ::service_common::arn::region_label(request_region))
     else {
         return InvocationGrant::Unanswered;
     };
-    let client = lambda_client(ctx, region);
+    let client = lambda_client_over(callback, region);
     // The RESOURCE a grant is taken on is the function's own ARN as Lambda reports it, so
     // it is resolved there rather than assumed to be what the request carried — and the
     // read is also the existence question: a function this account does not hold is one no

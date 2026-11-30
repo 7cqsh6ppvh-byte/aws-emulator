@@ -48,6 +48,11 @@ use ::serde_json::{json, Map, Value};
 use super::thing_registration::{render_text, ProvisioningTemplate};
 use super::{ComAmazonawsIotAwsiotserviceState, ProvisioningRefusal};
 
+// The PRE-PROVISIONING HOOK a template may carry — the function asked before a device is
+// provisioned, the event it is asked with and the verdict read back out of its answer — lives
+// beside this exchange, which is the only path that asks one.
+pub mod pre_provisioning_hook;
+
 /// The reserved topic a device asks for a certificate of its own on.
 pub const CREATE_CERTIFICATE_TOPIC: &str = "$aws/certificates/create/json";
 
@@ -63,6 +68,13 @@ pub const PROVISIONING_TEMPLATES_PREFIX: &str = "$aws/provisioning-templates";
 pub const PROVISION_LEVEL: &str = "provision";
 /// See [`PROVISION_LEVEL`].
 pub const JSON_FORMAT: &str = "json";
+
+/// What a request the template's PRE-PROVISIONING HOOK did not allow is refused with.
+///
+/// A hook that denies provisioning refuses the request as the access denial it is, and this
+/// refusal class carries one answer for every such request: the device is told it may not
+/// provision, and nothing of the template or of the hook's reasoning is reported to it.
+pub const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// The level a request that was carried out is answered on.
 pub const ACCEPTED_LEVEL: &str = "accepted";
@@ -129,11 +141,13 @@ impl CertificateOwnership {
 
 /// Why a request on one of these topics was answered on its `rejected` topic.
 ///
-/// The three cases are three different answers, and each carries the status a caller of the
+/// The cases are different answers, and each carries the status a caller of the
 /// equivalent API would be refused with: a request body this exchange cannot read is a fact
 /// about the REQUEST (400), a template or a token that names nothing the account holds is a
 /// miss (404), and a template the account holds but has not ENABLED is a template no device
-/// may provision with (403).
+/// may provision with (403) — as is a request the template's pre-provisioning hook did not
+/// allow ([`Refusal::Denied`]), which is the one refusal AWS words for the device rather than
+/// for the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The request body is no request this exchange can carry out.
@@ -142,6 +156,8 @@ pub enum Refusal {
     NotFound(String),
     /// It names a template the account holds but has not enabled.
     Forbidden(String),
+    /// The template's pre-provisioning hook did not allow it, so nothing was provisioned.
+    Denied,
     /// The exchange could not complete the request through no fault of the device's.
     InternalFailure(String),
 }
@@ -153,7 +169,7 @@ impl Refusal {
     pub fn status_code(&self) -> i64 {
         match self {
             Self::InvalidRequest(_) => 400,
-            Self::Forbidden(_) => 403,
+            Self::Forbidden(_) | Self::Denied => 403,
             Self::NotFound(_) => 404,
             Self::InternalFailure(_) => 500,
         }
@@ -166,6 +182,10 @@ impl Refusal {
         match self {
             Self::InvalidRequest(_) => "InvalidRequestException",
             Self::Forbidden(_) => "AccessDeniedException",
+            // The class AWS answers a request its hook did not allow with, which is the
+            // access-denial class the fleet-provisioning answer carries rather than the
+            // modelled exception name.
+            Self::Denied => "AccessDenied",
             Self::NotFound(_) => "ResourceNotFoundException",
             Self::InternalFailure(_) => "InternalFailureException",
         }
@@ -179,6 +199,7 @@ impl Refusal {
             | Self::NotFound(reason)
             | Self::Forbidden(reason)
             | Self::InternalFailure(reason) => reason,
+            Self::Denied => ACCESS_DENIED_MESSAGE,
         }
     }
 
@@ -279,6 +300,12 @@ pub fn answer_topic(topic: &str, accepted: bool) -> String {
 /// ordinary publication it is. A request on one it DOES serve is always answered, including
 /// one this emulator could not carry out because it vends no store to carry it out against:
 /// a device waiting on an answer is told, never left silent.
+///
+/// A provision request names a certificate by the ownership token this service minted for it,
+/// and nothing is carried out for a token this service did not mint or does not still hold
+/// live. A template carrying a PRE-PROVISIONING HOOK is asked that hook as well, over the
+/// transport the call that published this endpoint's address left behind
+/// ([`ProvisioningTransport`]).
 pub async fn served_provisioning_request<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     region: &str,
@@ -299,7 +326,7 @@ pub async fn served_provisioning_request<Eng: ::std::marker::Send + ::std::marke
                 Err(refusal) => Err(refusal),
             },
             Exchange::Provision { template_name } => {
-                provisioned_device(&state, region, &template_name, payload)
+                provisioned_device(&state, engine, region, &template_name, payload).await
             }
         },
     };
@@ -314,6 +341,77 @@ pub async fn served_provisioning_request<Eng: ::std::marker::Send + ::std::marke
 /// What a request this emulator holds no IoT store for is refused with: the exchange writes
 /// the account's own registries, so there is nothing to carry the request out against.
 pub const NO_STORE_MESSAGE: &str = "The IoT emulator has no state store attached.";
+
+/// The in-process TRANSPORT this exchange's one call OUT of this service rides: a template's
+/// pre-provisioning hook ([`pre_provisioning_hook`]), which is a function AWS Lambda runs.
+///
+/// A device publishing on the broker's wire serves no request of this service's — there is no
+/// caller, no credential of a caller's and no context to read one off — so the transport is not
+/// something a request hands over here; it is the emulator's own
+/// ([`::smithy_server_runtime::OperationContext::callback`]), left behind by the call that
+/// PUBLISHED this endpoint's address ([`crate::ops::describe_endpoint`]), which is the call a
+/// device learns where to connect from. It is held BY TYPE in the shared engine exactly as the
+/// broker's own store is ([`::service_common::iot_mqtt_broker::broker_state`]), so what is
+/// remembered is the one transport the whole emulator's calls ride and nothing a publisher
+/// supplied. No credential is held: the transport signs with the emulator's own, as every
+/// in-process call this tree makes does.
+#[derive(Default)]
+pub struct ProvisioningTransport {
+    /// The transport, once the endpoint's address has been published; `None` before that,
+    /// which is before any device could have connected at all.
+    held: Option<::smithy_server_runtime::EmbeddedEmulator>,
+}
+
+/// Written by hand rather than derived: a transport carries no `Debug`. What is diagnosable
+/// about this store is whether an address has been published yet, never anything of a call.
+impl ::std::fmt::Debug for ProvisioningTransport {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("ProvisioningTransport")
+            .field("held", &self.held.is_some())
+            .finish()
+    }
+}
+
+/// The store above as the shared engine vends it, and `None` for an engine this emulator did
+/// not build — which vends no store and on which nothing could have been published either.
+fn provisioning_transport<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<ProvisioningTransport>> {
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(::engine::InMemoryEngine::state::<ProvisioningTransport>)
+}
+
+/// Remember the transport this exchange's hook call rides, for the engine the endpoint was
+/// published on.
+///
+/// Called by the operation that PUBLISHES the broker's address, beside the install of the rules
+/// engine the same publication reaches: from the moment an address exists, a device can
+/// provision on it, and a provisioning template's hook is a call this service then has to make.
+/// Idempotent — the first transport is kept, and every one of them is the same emulator's.
+pub fn remember_transport<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+) {
+    let Some(state) = provisioning_transport(engine) else {
+        return;
+    };
+    let mut store = state.lock();
+    if store.held.is_none() {
+        store.held = Some(callback.clone());
+    }
+}
+
+/// How this service states that a template names a hook but this emulator has no transport to
+/// ask it over: the address a device provisions through is what leaves one behind, so this is
+/// an emulator that answered a provision request on an address it never published.
+#[must_use]
+pub fn unreachable_hook_message() -> String {
+    "The pre-provisioning hook could not be reached: this emulator published no endpoint to \
+     call it through"
+        .to_string()
+}
 
 /// Publish one answer on `topic`: it goes to every session subscribed to a filter covering
 /// it, which is where the device that made the request is listening.
@@ -539,8 +637,16 @@ pub fn released_ownership_tokens(store: &mut ComAmazonawsIotAwsiotserviceState, 
 /// Carry out `template_name` for the device whose provision request `payload` is: the thing,
 /// the policy and the certificate status the template declares, and the answer the device
 /// reads its own registration out of.
-fn provisioned_device(
+///
+/// A template carrying a PRE-PROVISIONING HOOK provisions nothing on its own: the hook is
+/// asked first ([`pre_provisioning_hook`]), with the lock RELEASED because the hop runs a
+/// function, and only a verdict that ALLOWS the request reaches the provisioning walk — with
+/// the parameter values that verdict supplied joining the ones the device sent, so a template
+/// property built from a hook-supplied value resolves exactly as one built from a device-sent
+/// value does.
+async fn provisioned_device<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     state: &::engine::ServiceState<ComAmazonawsIotAwsiotserviceState>,
+    engine: &Eng,
     region: &str,
     template_name: &str,
     payload: &[u8],
@@ -554,32 +660,84 @@ fn provisioned_device(
     let parameters = supplied_parameters(&body);
     let now = SystemTime::now();
 
-    let mut store = state.lock();
-    let Some(template) = store.provisioning_templates.get(template_name) else {
-        return Err(Refusal::NotFound(
-            super::missing_provisioning_template_message(template_name),
-        ));
+    // Everything this request is decided on is read in ONE pass over the store, and the pass
+    // ends before the hook is asked: the hop runs a function, so the lock is released for it.
+    let (template_body, template_arn, hook, certificate_id, certificate_pem) = {
+        let mut store = state.lock();
+        let Some(template) = store.provisioning_templates.get(template_name) else {
+            return Err(Refusal::NotFound(
+                super::missing_provisioning_template_message(template_name),
+            ));
+        };
+        if !template.enabled {
+            return Err(Refusal::Forbidden(disabled_template_message(template_name)));
+        }
+        let template_body = template.default_body().to_string();
+        let template_arn = template.template_arn.clone();
+        let hook = template.pre_provisioning_hook.clone();
+        // The token is what proves the device owns the certificate the template will
+        // provision, so one this account holds no live token for — it named no certificate it
+        // still holds, or it is past its own validity — provisions nothing.
+        released_ownership_tokens(&mut store, now);
+        let certificate_id = store
+            .certificate_ownership_tokens
+            .get(&token)
+            .map(|owned| owned.certificate_id.clone())
+            .ok_or_else(|| Refusal::NotFound(unknown_ownership_token_message()))?;
+        let certificate_pem = store
+            .certificates
+            .get(&certificate_id)
+            .map(|certificate| certificate.certificate_pem.clone());
+        (
+            template_body,
+            template_arn,
+            hook,
+            certificate_id,
+            certificate_pem,
+        )
     };
-    if !template.enabled {
-        return Err(Refusal::Forbidden(disabled_template_message(template_name)));
-    }
-    let template_body = template.default_body().to_string();
-    // The token is what proves the device owns the certificate the template will provision,
-    // so one this account holds no live token for — it named no certificate it still holds,
-    // or it is past its own validity — provisions nothing.
-    released_ownership_tokens(&mut store, now);
-    let certificate_id = store
-        .certificate_ownership_tokens
-        .get(&token)
-        .map(|owned| owned.certificate_id.clone())
-        .ok_or_else(|| Refusal::NotFound(unknown_ownership_token_message()))?;
 
-    // The template's own parameters, plus the pseudo-parameter its certificate resource
-    // names the device's certificate through — which is what lets ONE template body
-    // provision every device.
+    // What the template is rendered with: the parameters the request supplied, then whatever
+    // the hook's verdict added to them, and finally the pseudo-parameter the template's
+    // certificate resource names the device's certificate through — which is what lets ONE
+    // template body provision every device.
     let mut substituted = parameters;
+    if let Some(hook) = &hook {
+        // The transport the hook call rides: the emulator's own, left behind by the call that
+        // published the address this device provisioned through ([`remember_transport`]).
+        let Some(callback) = provisioning_transport(engine)
+            .and_then(|transport| transport.lock().held.clone())
+        else {
+            return Err(Refusal::InternalFailure(unreachable_hook_message()));
+        };
+        let event = pre_provisioning_hook::hook_event(
+            &certificate_id,
+            certificate_pem.as_deref(),
+            &template_arn,
+            &substituted,
+        );
+        match pre_provisioning_hook::hook_answer(&callback, region, hook, &template_arn, &event)
+            .await
+        {
+            // "Those overrides are added to the parameter values the provisioning template is
+            // rendered with": a value the hook supplies stands where the template references
+            // that name, and it is the hook's value that stands where the device sent one too
+            // — the hook is what OVERRIDES the request.
+            Ok(pre_provisioning_hook::HookAnswer::Allowed(overrides)) => {
+                substituted.extend(overrides);
+            }
+            // A request the hook did not allow provisions nothing at all, and is refused as
+            // the access denial it is.
+            Ok(pre_provisioning_hook::HookAnswer::Denied) => return Err(Refusal::Denied),
+            // A hook that answered no verdict allowed nothing either, so nothing is
+            // provisioned; what it says is a fact about the TEMPLATE's hook rather than about
+            // the device's request.
+            Err(reason) => return Err(Refusal::InternalFailure(reason)),
+        }
+    }
     substituted.insert(CERTIFICATE_ID_PARAMETER.to_string(), certificate_id);
 
+    let mut store = state.lock();
     let provisioned = super::provision_template(&mut store, region, &template_body, &substituted, now)
         .map_err(|refusal| match refusal {
             // A template body this service cannot carry out is a fact about the TEMPLATE,

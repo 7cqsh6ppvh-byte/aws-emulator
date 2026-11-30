@@ -307,6 +307,13 @@ async fn published_endpoint_address<Eng: Send + Sync + 'static>(
         crate::state::rules_engine::broker_publications::install_rules_engine(
             engine, ctx, region,
         );
+        // ... and the TRANSPORT one of those publications then calls out of this service over:
+        // a provisioning template's pre-provisioning hook is a function AWS Lambda runs, and a
+        // device publishing on that socket serves no request this service could read a context
+        // off ([`crate::state::mqtt_provisioning::remember_transport`]). Remembered by the same
+        // call for the same reason: from the moment an address exists, a device can provision
+        // on it. Idempotent, and it is this emulator's own transport, never a caller's.
+        crate::state::mqtt_provisioning::remember_transport(&**engine, ctx.callback());
         // What the SESSIONS opened on that socket are LOGGED by is NOT installed here: the
         // account's V2 logging options are what turn logging on, so the call that records them
         // installs it ([`crate::ops::set_v2_logging_options`]) — and nothing is logged before
