@@ -63,8 +63,11 @@
 //! the `support_subscriptions` module.
 //!
 //! [`ComAmazonawsBillingAwsbillingState::private_pricing_contracts`] holds the
-//! private pricing contracts the account is an eligible payer account of, and
-//! beside them [`ComAmazonawsBillingAwsbillingState::contractual_investments`]
+//! private pricing contracts the account is an eligible payer account of —
+//! negotiated with Amazon Web Services outside this API, so the account's own
+//! agreements are provisioned with the store rather than minted by a call, the
+//! way its PRIMARY billing view is. Beside them
+//! [`ComAmazonawsBillingAwsbillingState::contractual_investments`]
 //! holds the investments those contracts award and
 //! [`ComAmazonawsBillingAwsbillingState::investment_attestations`] the
 //! attestations `CreateContractualInvestmentAttestation` submits to claim one —
@@ -933,9 +936,11 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// boundaries are stable. Bounded by
     /// [`PrivatePricingContract::MAX_RESIDENT`].
     ///
-    /// Empty on a fresh emulator: a private pricing contract is negotiated
-    /// with Amazon Web Services outside this API, so no call of this service
-    /// mints one — see the `private_pricing_contracts` module.
+    /// Provisioned with the account's own agreements
+    /// ([`provisioned_private_pricing_contracts`]): a private pricing contract
+    /// is negotiated with Amazon Web Services outside this API, so no call of
+    /// this service mints one and an account that holds an agreement holds it
+    /// before its first call — see the `private_pricing_contracts` module.
     pub private_pricing_contracts: BTreeMap<String, PrivatePricingContract>,
     /// Every investment summary recorded for a private pricing contract, keyed
     /// and ordered by [`ContractualInvestmentSummary::key`] (the contract's
@@ -1048,13 +1053,15 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // evidence of a subscription until one is.
             enterprise_support_linked_accounts: BTreeMap::new(),
             // A private pricing contract is negotiated with AWS outside this
-            // API, so a fresh account is an eligible payer account of none:
-            // AWS documents no contract every account holds by default, the
-            // way it documents the PRIMARY billing view.
-            private_pricing_contracts: BTreeMap::new(),
-            // An investment is a term of such a contract, so an account that
-            // holds no contract holds no investment either, and nothing has
-            // been attested against one.
+            // API, so no call of this service mints one and the agreements the
+            // account holds are provisioned here, with the store — the way the
+            // PRIMARY view above and the price schedule below are. Their terms
+            // are read off the civil calendar around this instant, so each one
+            // covers the emulator's own present.
+            private_pricing_contracts: provisioned_private_pricing_contracts(now),
+            // An investment is a TERM negotiated into such a contract, which
+            // the agreements above award none of, and nothing has been attested
+            // against one.
             contractual_investments: BTreeMap::new(),
             investment_attestations: BTreeMap::new(),
             // The first attestation minted is the first submission.

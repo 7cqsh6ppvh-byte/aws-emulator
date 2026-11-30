@@ -77,6 +77,22 @@ pub fn month_index((year, month): (i32, i32)) -> i32 {
         .saturating_add(month - 1)
 }
 
+/// The month at a count of whole calendar months — the inverse of
+/// [`month_index`], so a month shifted by a span of calendar months is read
+/// back off the same scale instead of being stepped one month at a time.
+///
+/// The division is Euclidean, so a month of every year the scale carries names
+/// a month of the calendar (1..=[`MONTHS_PER_YEAR`]) rather than a negative
+/// remainder. [`first_instant_of`] answers `None` for a year the modeled
+/// `Timestamp` cannot render, which is how a shift past the calendar's ends is
+/// refused rather than reported.
+pub fn month_of_index(index: i32) -> (i32, i32) {
+    (
+        index.div_euclid(MONTHS_PER_YEAR),
+        index.rem_euclid(MONTHS_PER_YEAR) + 1,
+    )
+}
+
 /// The first instant of a month, read off the UTC civil calendar.
 ///
 /// `None` for a year the modeled `Timestamp` cannot render at four digits,

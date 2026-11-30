@@ -9,10 +9,13 @@
 //! association state, paged by `maxResults`/`nextToken`, and it writes nothing.
 //!
 //! A private pricing contract is negotiated with Amazon Web Services outside
-//! this API, so nothing in the emulator mints one and the store is empty on a
-//! fresh emulator: like the Support charge suites, the tables below put the
+//! this API, so nothing in the emulator mints one: the agreements this
+//! emulator's account holds are provisioned with its store, and THOSE are
+//! asserted in `provisioned_private_pricing_contracts.rs`. This suite is about
+//! what the read reports for the contracts a row records, so each case starts
+//! from a store holding none of the provisioned agreements and puts its own
 //! contracts in state directly (the same shared engine the router hands every
-//! handler) and then assert what the API reports for them. The rows differ along
+//! handler), like the Support charge suites. The rows differ along
 //! everything the rule generalises over: the classification (every value the
 //! model's `ContractType` enum declares, and none at all), the width of the term
 //! (a single day, a year, a decade), whether the account holds the association
@@ -41,8 +44,16 @@ const OTHER_ACCOUNT_ID: &str = "123456789012";
 
 /// One router over ONE shared engine — what `core/router` builds in production,
 /// so every call in a test observes the same state.
+///
+/// The agreements the store is provisioned with are dropped first: every case
+/// below asserts the whole answer of the read, and what it asserts is the
+/// contracts its own row recorded.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    {
+        let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
+        state.lock().private_pricing_contracts.clear();
+    }
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -184,7 +195,7 @@ async fn page(router: &MultiServiceRouter, case: &str, request: &Value) -> (Vec<
 }
 
 #[tokio::test]
-async fn a_fresh_account_is_an_eligible_payer_account_of_no_contract() {
+async fn an_account_that_holds_no_contract_is_answered_the_empty_list() {
     let (router, _engine) = emulator();
 
     for (case, request) in [

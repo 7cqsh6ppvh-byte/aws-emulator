@@ -4,13 +4,17 @@
 //! payer account of — the records `ListContracts` reports.
 //!
 //! A private pricing contract is NEGOTIATED with Amazon Web Services outside
-//! this API: no operation of this service mints one, which is why the store is
-//! empty on a fresh emulator and the account is an eligible payer account of no
-//! contract until one is recorded — the same reason the credit and
-//! Support-eligible-spend stores start empty. Only this service's test suite
-//! writes it today, through
-//! [`ComAmazonawsBillingAwsbillingState::record_private_pricing_contract`];
-//! nothing synthesises a contract.
+//! this API: no operation of this service mints one. An account that holds an
+//! agreement therefore holds it before its first call, so this emulator's
+//! account is PROVISIONED with the agreements of [`PROVISIONED_CONTRACTS`] when
+//! its store is created — the way the same store is provisioned with the
+//! account's PRIMARY billing view and with the Enterprise Support price
+//! schedule its profile is billed under, and the way the benefit catalog of an
+//! allocation nothing mints is provisioned in the service that owns it. A
+//! contract recorded after that — one a test or a later provisioning adds —
+//! goes through
+//! [`ComAmazonawsBillingAwsbillingState::record_private_pricing_contract`],
+//! which bounds the store.
 //!
 //! Which account a contract belongs to is the account its ARN names — the
 //! reading of a resource ARN every ARN-addressed operation of this service
@@ -20,7 +24,8 @@
 //! [`PrivatePricingContract::associated`], which `AssociateContract` and
 //! `DisassociateContract` move.
 
-use std::time::SystemTime;
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{arn_account_id, ComAmazonawsBillingAwsbillingState};
 
@@ -190,6 +195,147 @@ impl PrivatePricingContract {
 /// [`super::billing_view_arn`] builds for a billing view.
 pub fn contract_arn(contract_id: &str) -> String {
     ::engine::emulator_arn("billing", "", &format!("contract/{contract_id}"))
+}
+
+/// `Cross-Service`, the `ContractType` of a contract whose "terms apply across
+/// multiple Amazon Web Services services" (the modeled `ContractType` doc). One
+/// of `CONTRACT_TYPE_VALUES` in `crate::ops::types`.
+pub const CONTRACT_TYPE_CROSS_SERVICE: &str = "Cross-Service";
+
+/// `Service-Specific`, the `ContractType` of one whose "terms apply to a
+/// specific Amazon Web Services service" (same doc).
+pub const CONTRACT_TYPE_SERVICE_SPECIFIC: &str = "Service-Specific";
+
+/// `Other`, the `ContractType` of one whose "terms apply to other arrangements"
+/// (same doc).
+pub const CONTRACT_TYPE_OTHER: &str = "Other";
+
+/// One private pricing agreement this emulator's account holds, as its
+/// agreement document states it — the facts of the paper contract, before the
+/// clock the store is created on turns its term into two instants.
+struct ProvisionedContract {
+    /// The resource id the agreement's ARN carries ([`contract_arn`]).
+    contract_id: &'static str,
+    /// The contract id printed on the agreement document, which a caller
+    /// presents to confirm it has access to that document
+    /// ([`PrivatePricingContract::contract_document_id`]). The document is
+    /// handed over outside this API, so this is where this emulator hands it
+    /// over.
+    document_id: &'static str,
+    /// The agreement's classification, one of [`CONTRACT_TYPE_CROSS_SERVICE`],
+    /// [`CONTRACT_TYPE_SERVICE_SPECIFIC`] and [`CONTRACT_TYPE_OTHER`].
+    contract_type: &'static str,
+    /// How many whole calendar months before the month the store is created in
+    /// the agreement's term began. The term begins at the first instant of that
+    /// month, so a term is a whole number of billing periods.
+    term_began_months_ago: i32,
+    /// How many whole calendar months the term runs from that instant.
+    term_months: i32,
+}
+
+/// The private pricing agreements this emulator's account is an eligible payer
+/// account of, which it holds before its first call.
+///
+/// Amazon Web Services publishes no agreement an account holds by default — an
+/// agreement is negotiated — so these rows are this emulator's own
+/// provisioning, not a published catalog: one agreement per classification the
+/// modeled `ContractType` declares, each in a term of its own width that covers
+/// the instant the store was created. A read therefore reports a contract of
+/// every classification the model admits, in the stable ARN order the store is
+/// keyed in, and more than one page of them.
+const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
+    ProvisionedContract {
+        contract_id: "ppa-cross-service",
+        document_id: "CTR-1750318",
+        contract_type: CONTRACT_TYPE_CROSS_SERVICE,
+        term_began_months_ago: 12,
+        term_months: 36,
+    },
+    ProvisionedContract {
+        contract_id: "ppa-service-specific",
+        document_id: "CTR-1750319",
+        contract_type: CONTRACT_TYPE_SERVICE_SPECIFIC,
+        term_began_months_ago: 0,
+        term_months: 12,
+    },
+    ProvisionedContract {
+        contract_id: "ppa-other-arrangement",
+        document_id: "CTR-1750320",
+        contract_type: CONTRACT_TYPE_OTHER,
+        term_began_months_ago: 6,
+        term_months: 24,
+    },
+];
+
+/// How far before the first instant of the month after a term that term's own
+/// end falls: the modeled `Interval$endDateInclusive` is an INCLUSIVE end, so a
+/// term running to the end of a month ends at the last whole second inside it,
+/// never at the instant the next month begins.
+const TERM_END_INCLUSIVE_MARGIN: Duration = Duration::from_secs(1);
+
+/// The first instant of the calendar month `months` whole calendar months from
+/// the month `at` falls in, or `None` for a shift off the calendar the modeled
+/// `Timestamp` covers.
+///
+/// The month arithmetic is the `billing_month` module's own
+/// ([`super::month_index`] and its inverse), so a term's bounds sit on the same
+/// UTC civil calendar every billing period of this service does.
+fn month_start_from(at: SystemTime, months: i32) -> Option<SystemTime> {
+    let (year, month) = super::month_of_index(
+        super::month_index(super::billing_period(at)?).saturating_add(months),
+    );
+    let first_instant = super::first_instant_of(year, month)?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(
+        u64::try_from(first_instant.secs()).ok()?,
+    ))
+}
+
+/// The private pricing agreements the account is provisioned with when its
+/// store is created at `created_at`, keyed by ARN exactly as the store is.
+///
+/// Each row of [`PROVISIONED_CONTRACTS`] becomes one record whose term is read
+/// off the civil calendar around `created_at`, so every agreement's term covers
+/// the emulator's own present. A row whose term falls off the calendar the
+/// modeled `Timestamp` covers is provisioned as nothing rather than as a
+/// contract whose term no read can render.
+pub fn provisioned_private_pricing_contracts(
+    created_at: SystemTime,
+) -> BTreeMap<String, PrivatePricingContract> {
+    PROVISIONED_CONTRACTS
+        .iter()
+        .filter_map(|provisioned| {
+            let term_start = month_start_from(created_at, -provisioned.term_began_months_ago)?;
+            let term_end = month_start_from(
+                created_at,
+                provisioned
+                    .term_months
+                    .saturating_sub(provisioned.term_began_months_ago),
+            )?
+            .checked_sub(TERM_END_INCLUSIVE_MARGIN)?;
+            let contract = PrivatePricingContract {
+                arn: contract_arn(provisioned.contract_id),
+                term_start,
+                term_end,
+                contract_type: Some(provisioned.contract_type.to_string()),
+                // An eligible payer account associates an agreement itself
+                // ("This operation associates a private pricing contract with
+                // the caller's Amazon Web Services account"), so a provisioned
+                // one is held by the account and associated by nobody yet.
+                associated: false,
+                last_associated_at: None,
+                contract_document_id: provisioned.document_id.to_string(),
+                // The accounts eligible to receive an investment under the
+                // agreement are accounts of the payer's own consolidated
+                // billing family, of which this emulator serves one.
+                investment_accounts: vec![super::caller_account_id().to_string()],
+                // "An empty or absent value indicates that no restrictions
+                // apply": a provisioned agreement blocks no self-service
+                // action on itself.
+                contract_restrictions: Vec::new(),
+            };
+            Some((contract.arn.clone(), contract))
+        })
+        .collect()
 }
 
 impl ComAmazonawsBillingAwsbillingState {

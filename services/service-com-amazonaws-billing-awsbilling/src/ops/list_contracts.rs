@@ -10,9 +10,13 @@
 //! when a contract or its association does. This is a pure read: it writes
 //! nothing, so a later caller sees exactly what it saw.
 //!
-//! A contract is negotiated with Amazon Web Services outside this API, so the
-//! store holds none on a fresh emulator and this read then answers the empty
-//! list the required `items` member still carries.
+//! A contract is negotiated with Amazon Web Services outside this API, so no
+//! call of this service mints one: the agreements the account holds are
+//! provisioned with the store it reads
+//! ([`crate::state::provisioned_private_pricing_contracts`]), and this read
+//! reports them from a fresh emulator with no prior call. An account holding
+//! none is answered with the empty list the required `items` member still
+//! carries.
 //!
 //! ## Shape of an operation
 //!
