@@ -54,3 +54,23 @@ Actual (emulator): none of these assertions is reached in either check. No build
 7. RegisterTaskDefinition pinning <repositoryUri>@<digest>, CreateService on it behind the target group (deploymentCircuitBreaker enabled), and poll for one RUNNING task, a 'healthy' target, rolloutState 'COMPLETED', and an HTTP 200 through the ALB whose body equals the baked body.
 8. Build and deploy a second image by digest and poll for the ALB to serve build #2's body; then deploy a revision whose image fails the target group's health check and poll for that deployment's rolloutState 'FAILED' with the circuit-breaker rolloutStateReason, for the rollback to the last COMPLETED revision, and for the ALB to have kept serving the previous build's bytes.
 9. Re-replay checks cicdchain-alb-body-tracks-the-latest-codebuild-image and cicdchain-unhealthy-build-rollout-rejected-and-old-bytes-still-served to confirm the fix.
+
+## Resolution
+
+Every state this issue reports as never produced is produced and settles, end to end over the
+real operations: a started build leaves IN_PROGRESS for a terminal SUCCEEDED with each phase's
+own phaseStatus, the push leaves an image the registry resolves by its 'sha256:' manifest digest
+and reports the bytes of the blobs it holds for it, the rollout of a revision pinned to that
+digest ends COMPLETED or — where nothing can make its tasks healthy and the circuit breaker is
+on — FAILED with a rolloutStateReason naming the breaker followed by a rollback to the last
+COMPLETED revision, the target group reaches a verdict, and the address the load balancer
+published answers with the bytes of whichever revision is in service, at every observation while
+a rejected rollout runs. Pinned by core/router/tests/all/cicd_chain_rollout_settles_on_its_built_image.rs
+and core/router/tests/all/cicd_chain_rejected_build_leaves_the_served_bytes_alone.rs.
+
+BLOCKING PRECONDITION, owned elsewhere: both checks still abort at run#2, before any step above,
+on ctx.published_url_mismatch("https://" + repositoryUri) — ECR publishes repositoryUri on a host
+the harness does not count among the emulator's own. That assertion is the replay key of the open
+issue 20261129T072206Z-codebuild-ecr-ecs-elbv2-logs-createrepository-publishes-repositoryuri.md,
+which owns it; until it lands, these two checks cannot reach the chain at all, so a green file
+here is not yet a green replay.

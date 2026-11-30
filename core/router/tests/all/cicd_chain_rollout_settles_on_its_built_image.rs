@@ -77,11 +77,11 @@ const REGION: &str = "us-east-1";
 
 /// The statuses this suite reads: what a control-plane call answers, and what the container's
 /// own server answers the document it holds with.
-const OK: u16 = 200;
+pub(crate) const OK: u16 = 200;
 
 /// `StatusType` of a build that has not settled, and of one whose every command exited zero.
-const IN_PROGRESS: &str = "IN_PROGRESS";
-const SUCCEEDED: &str = "SUCCEEDED";
+pub(crate) const IN_PROGRESS: &str = "IN_PROGRESS";
+pub(crate) const SUCCEEDED: &str = "SUCCEEDED";
 
 /// The terminal marker phase of a build, which is open while the build completes and so
 /// carries no `phaseStatus` of its own.
@@ -90,45 +90,45 @@ const PHASE_COMPLETED: &str = "COMPLETED";
 /// The two ends of `Deployment$rolloutState`: "When the service reaches a steady state, the
 /// deployment transitions to a `COMPLETED` state" and "If the service fails to reach a steady
 /// state … the deployment transitions to a `FAILED` state".
-const ROLLOUT_COMPLETED: &str = "COMPLETED";
-const ROLLOUT_FAILED: &str = "FAILED";
+pub(crate) const ROLLOUT_COMPLETED: &str = "COMPLETED";
+pub(crate) const ROLLOUT_FAILED: &str = "FAILED";
 
 /// The ECR repository the chain pushes to. Deliberately not the name of any image this
 /// emulator ships a catalogued server for, so what a container of it runs is the revision's
 /// own command and nothing inherited.
-const REPOSITORY: &str = "cicdchain-app";
+pub(crate) const REPOSITORY: &str = "cicdchain-app";
 
 /// The family every revision of the chain is registered under, so the rollouts below are
 /// successive revisions of one deployable, as a pipeline produces them.
 const FAMILY: &str = "cicdchain";
 
 /// The group the chain's builds deliver their logs to, and the project that configures it.
-const BUILD_LOG_GROUP: &str = "cicd-chain-rollout-logs";
-const PROJECT: &str = "cicd-chain-rollout";
+pub(crate) const BUILD_LOG_GROUP: &str = "cicd-chain-rollout-logs";
+pub(crate) const PROJECT: &str = "cicd-chain-rollout";
 
 /// The port the revision's container serves on, which is the `containerPort` the binding names
 /// and the target group's own port.
-const PORT: i64 = 80;
+pub(crate) const PORT: i64 = 80;
 
 /// The directory the container's own program writes its document into and serves.
 const DOCUMENT_ROOT: &str = "/srv/app";
 
 /// The marker every document below opens with, so a body anything but the chain's own
 /// container produced fails the row.
-const MARKER: &str = "CICD-CHAIN-SERVED";
+pub(crate) const MARKER: &str = "CICD-CHAIN-SERVED";
 
 /// The trust policy of the role a build RUNS AS: CodeBuild assumes it for the build.
-const CODEBUILD_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+pub(crate) const CODEBUILD_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
 "Principal":{"Service":"codebuild.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
 
 /// The trust policy of the role a TASK pulls as (`TaskDefinition$executionRoleArn`).
-const ECS_TASKS_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+pub(crate) const ECS_TASKS_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
 "Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
 
 /// The actions AWS documents a role needs to PUSH an image to a repository (Amazon ECR User
 /// Guide, the pushing permissions it lists for a repository), beside the login the push
 /// presents, and the ones its User Guide publishes for a build's own log delivery.
-const BUILD_ACTIONS: [&str; 9] = [
+pub(crate) const BUILD_ACTIONS: [&str; 9] = [
     "ecr:GetAuthorizationToken",
     "ecr:BatchCheckLayerAvailability",
     "ecr:InitiateLayerUpload",
@@ -141,7 +141,7 @@ const BUILD_ACTIONS: [&str; 9] = [
 ];
 
 /// The two calls a task's image PULL makes, which its execution role has to be allowed.
-const PULL_ACTIONS: [&str; 2] = ["ecr:GetAuthorizationToken", "ecr:BatchGetImage"];
+pub(crate) const PULL_ACTIONS: [&str; 2] = ["ecr:GetAuthorizationToken", "ecr:BatchGetImage"];
 
 /// `HealthCheck$retries`: "the number of times to retry a failed health check before the
 /// container is considered unhealthy" — one, so a row spends one execution per verdict — and
@@ -151,8 +151,8 @@ const PROBE_INTERVAL_SECONDS: i64 = 5;
 
 /// The probe a revision whose container is well declares, and the one a revision nothing can
 /// make healthy declares.
-const PASSING_PROBE: &str = "exit 0";
-const FAILING_PROBE: &str = "exit 1";
+pub(crate) const PASSING_PROBE: &str = "exit 0";
+pub(crate) const FAILING_PROBE: &str = "exit 1";
 
 /// Two more `TargetHealthStateEnum` values this suite reads
 /// (`smithy_query(query="shape", shape="TargetHealthStateEnum")`): the state a registration
@@ -182,12 +182,19 @@ fn circuit_breaker() -> Value {
 /// every [`PROBE_INTERVAL_SECONDS`] and the rollout nothing can make healthy takes a verdict of
 /// those plus the span a registration settles over — so a step that misses it is stuck rather
 /// than slow, and no row is left occupying this host for minutes on end.
-const DEADLINE: Duration = Duration::from_secs(90);
-const POLL: Duration = Duration::from_millis(250);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
+pub(crate) const POLL: Duration = Duration::from_millis(250);
 
 /// One emulator carrying the seven services this chain spans over ONE shared engine, exactly
 /// as the production router builds them.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` — with the constants and helpers above and below it — because this suite OWNS
+/// the fixture for "the container CI/CD chain", exactly as
+/// [`crate::ecs_alb_serves_its_awsvpc_tasks_container`] owns the one for the topology it ends
+/// in: a sibling suite measuring another rule of this chain
+/// ([`crate::cicd_chain_rejected_build_leaves_the_served_bytes_alone`]) stands the chain up
+/// through these rather than keeping a second copy of them.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -264,7 +271,7 @@ async fn rpc(
 }
 
 /// One call to the service `signing_name` serves that has to succeed, answered with its body.
-async fn rpc_ok(
+pub(crate) async fn rpc_ok(
     router: &MultiServiceRouter,
     case: &str,
     signing_name: &str,
@@ -281,7 +288,7 @@ async fn rpc_ok(
 }
 
 /// One CodeBuild call that has to succeed.
-async fn codebuild_ok(
+pub(crate) async fn codebuild_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -299,7 +306,12 @@ async fn codebuild_ok(
 }
 
 /// One Amazon ECR call that has to succeed.
-async fn ecr_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ecr_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     rpc_ok(
         router,
         case,
@@ -337,7 +349,7 @@ async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
 /// Create the role `name`, trusted by `trust`, whose one inline policy allows `actions`, and
 /// answer its ARN — through IAM's own API, so the permissions the other services read are the
 /// ones that service persisted.
-async fn role_allowing(
+pub(crate) async fn role_allowing(
     router: &MultiServiceRouter,
     name: &str,
     trust: &str,
@@ -377,13 +389,14 @@ async fn role_allowing(
 
 /// The Dockerfile the chain's build materialises: the body it bakes travels as a build
 /// argument, so each build of the chain composes an image of its own.
-const DOCKERFILE: &str = "FROM scratch\nARG BODY\nENV SERVED_BODY=$BODY\nEXPOSE 80\n";
+pub(crate) const DOCKERFILE: &str =
+    "FROM scratch\nARG BODY\nENV SERVED_BODY=$BODY\nEXPOSE 80\n";
 
 /// The buildspec of a container-image build, as the chain's own commands write it: the
 /// Dockerfile travels as a Base64-encoded environment variable and is decoded into the working
 /// tree, the build logs in to the registry with the password Amazon ECR issues, builds the
 /// image with the body as a build argument and pushes it.
-const BUILDSPEC: &str = "version: 0.2\nphases:\n  pre_build:\n    commands:\n      - 'echo \
+pub(crate) const BUILDSPEC: &str = "version: 0.2\nphases:\n  pre_build:\n    commands:\n      - 'echo \
                          \"$DOCKERFILE_B64\" | base64 -d > Dockerfile'\n      - 'aws ecr \
                          get-login-password --region $AWS_REGION | docker login --username AWS \
                          --password-stdin $REGISTRY'\n  build:\n    commands:\n      - 'docker \
@@ -445,7 +458,7 @@ fn phases_of(build: &Value) -> Vec<(String, Option<String>)> {
 
 /// Look again at one build until it reports itself complete, and answer the record
 /// `BatchGetBuilds` then reports — the bounded wait a client's own poll makes.
-async fn settled_build(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
+pub(crate) async fn settled_build(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let read = codebuild_ok(router, case, "BatchGetBuilds", &json!({"ids": [id]})).await;
@@ -463,7 +476,11 @@ async fn settled_build(router: &MultiServiceRouter, case: &str, id: &str) -> Val
 }
 
 /// One service, as `DescribeServices` reports it now.
-async fn describe_service(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+pub(crate) async fn describe_service(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> Value {
     let read = ecs_ok(
         router,
         "DescribeServices",
@@ -480,7 +497,7 @@ async fn describe_service(router: &MultiServiceRouter, case: &str, name: &str) -
 
 /// The deployment of `service` that is rolling out `revision`, whichever position it is
 /// reported in — a rollback supersedes an entry as `PRIMARY` while leaving it listed.
-fn deployment_of(service: &Value, revision: &str) -> Option<Value> {
+pub(crate) fn deployment_of(service: &Value, revision: &str) -> Option<Value> {
     service["deployments"]
         .as_array()
         .cloned()
@@ -491,7 +508,7 @@ fn deployment_of(service: &Value, revision: &str) -> Option<Value> {
 
 /// Look again at the rollout of `revision` until its `rolloutState` is TERMINAL, and answer
 /// that deployment with the state it reached.
-async fn settled_rollout(
+pub(crate) async fn settled_rollout(
     router: &MultiServiceRouter,
     case: &str,
     service_name: &str,
@@ -518,7 +535,12 @@ async fn settled_rollout(
 
 /// Look again at `service_name` until its PRIMARY deployment is a COMPLETED rollout of
 /// `revision` — the steady state a rollback puts the service back into.
-async fn settled_on(router: &MultiServiceRouter, case: &str, service_name: &str, revision: &str) {
+pub(crate) async fn settled_on(
+    router: &MultiServiceRouter,
+    case: &str,
+    service_name: &str,
+    revision: &str,
+) {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let service = describe_service(router, case, service_name).await;
@@ -621,7 +643,12 @@ async fn settled_target(
 
 /// Look again at the address the load balancer published until it answers `document` — the one
 /// observation that says the client is being served the bytes of the revision in service.
-async fn served_document(router: &MultiServiceRouter, case: &str, dns_name: &str, document: &str) {
+pub(crate) async fn served_document(
+    router: &MultiServiceRouter,
+    case: &str,
+    dns_name: &str,
+    document: &str,
+) {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let answered = get(router, dns_name, "/").await;
@@ -642,7 +669,7 @@ async fn served_document(router: &MultiServiceRouter, case: &str, dns_name: &str
 /// Register one `awsvpc`, Fargate-compatible revision of [`FAMILY`] pinned to `image`, whose
 /// container writes `document` into the directory it serves when `serves` and declares `probe`
 /// as its own health check, and answer its ARN.
-async fn register_pinned_revision(
+pub(crate) async fn register_pinned_revision(
     router: &MultiServiceRouter,
     case: &str,
     image: &str,
@@ -696,7 +723,7 @@ async fn register_pinned_revision(
 }
 
 /// Create the chain's service on `revision`, bound to `group`, with the circuit breaker on.
-async fn create_service(
+pub(crate) async fn create_service(
     router: &MultiServiceRouter,
     network: &Network,
     service_name: &str,
