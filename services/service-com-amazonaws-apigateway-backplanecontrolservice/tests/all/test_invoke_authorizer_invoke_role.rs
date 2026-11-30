@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request below is signed for and every ARN names.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The function every authorizer of the api names, the execution role a created function
 /// carries, and the handler its package declares.
@@ -56,25 +56,26 @@ const PRESENTED: &str = "allow-me";
 /// How long this suite waits for AWS Lambda's own clock-owed transition (a created function
 /// becoming `Active`), and how often it looks. Generous: the wait is on the CONDITION, and
 /// nothing here is graded on how fast the host runs.
-const WAIT: Duration = Duration::from_secs(30);
-const LOOK: Duration = Duration::from_millis(50);
+pub(crate) const WAIT: Duration = Duration::from_secs(30);
+/// See [`WAIT`].
+pub(crate) const LOOK: Duration = Duration::from_millis(50);
 
 /// The service principal API Gateway assumes an authorizer's invoke role as.
-const SERVICE_PRINCIPAL: &str = "apigateway.amazonaws.com";
+pub(crate) const SERVICE_PRINCIPAL: &str = "apigateway.amazonaws.com";
 
 /// The action a role has to be allowed on the function for the invocation to be made under it.
-const INVOKE_ACTION: &str = "lambda:InvokeFunction";
+pub(crate) const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
 /// An action that is not that one, so a role allowed only it is allowed no invocation.
 const OTHER_ACTION: &str = "logs:PutLogEvents";
 
 /// The status a simulation reports for an authorizer that produced a decision: "value is 0 if
 /// the authorizer succeeded" (`TestInvokeAuthorizerResponse$clientStatus`).
-const SUCCEEDED: i64 = 0;
+pub(crate) const SUCCEEDED: i64 = 0;
 
 /// The status of the gateway response a call whose authorizer could not be ASKED would have
 /// met: the `AUTHORIZER_CONFIGURATION_ERROR` response type's `500`.
-const NOT_ASKED: i64 = 500;
+pub(crate) const NOT_ASKED: i64 = 500;
 
 /// The authorizer's function: it allows the method it was handed, so a row that reaches it is
 /// told from one that did not by the decision being reported at all.
@@ -98,26 +99,26 @@ def lambda_handler(event, context):
 "#;
 
 /// One answered request: its status and its body verbatim.
-struct Answered {
-    status: u16,
-    body: Bytes,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) body: Bytes,
 }
 
 impl Answered {
     /// The body as text.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
     /// The body as JSON, `Null` when it is not JSON at all.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 }
 
 /// The three services this rule spans, over ONE engine, as `core/router/src/lib.rs` mounts
 /// them.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite exercises the services, not SigV4: each call carries a credential scope so the
@@ -173,7 +174,7 @@ async fn dispatch(
 }
 
 /// One API Gateway control-plane call.
-async fn apigw(
+pub(crate) async fn apigw(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -195,7 +196,7 @@ async fn apigw(
 }
 
 /// One API Gateway control-plane call that has to be accepted with `expected`.
-async fn accepted(
+pub(crate) async fn accepted(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -215,7 +216,7 @@ async fn accepted(
 }
 
 /// One AWS Lambda call over its `restJson1` wire.
-async fn lambda(
+pub(crate) async fn lambda(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -237,8 +238,13 @@ async fn lambda(
     (answered.status, answered.json())
 }
 
-/// One AWS IAM call over its `awsQuery` wire, asserting the 200 it has to answer.
-async fn iam(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]) {
+/// One AWS IAM call over its `awsQuery` wire, asserting the 200 it has to answer and
+/// answering with the XML document IAM returned.
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    action: &str,
+    members: &[(&str, &str)],
+) -> String {
     let encoded = |value: &str| {
         ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
             .to_string()
@@ -269,6 +275,7 @@ async fn iam(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]
         answered.status,
         answered.text()
     );
+    answered.text()
 }
 
 /// One role of this account: `trust` as its trust policy and `policy` as its one inline
@@ -301,7 +308,7 @@ async fn role(router: &MultiServiceRouter, name: &str, trust: &str, policy: &str
 }
 
 /// A trust policy letting `principal` assume the role it is attached to.
-fn trusting(principal: &str) -> String {
+pub(crate) fn trusting(principal: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -323,7 +330,7 @@ fn allowing(action: &str, resource: &str) -> String {
 }
 
 /// A .zip deployment package holding `source` as the module the handler names.
-fn package(source: &str) -> Vec<u8> {
+pub(crate) fn package(source: &str) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -340,7 +347,7 @@ fn package(source: &str) -> Vec<u8> {
 }
 
 /// The member `name` of a JSON object, as text.
-fn member(case: &str, body: &Value, name: &str) -> String {
+pub(crate) fn member(case: &str, body: &Value, name: &str) -> String {
     body.get(name)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("setup {case:?}: no {name:?} in {body}"))

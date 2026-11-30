@@ -237,7 +237,10 @@ fn urlencoded(value: &str) -> String {
 }
 
 /// The text of the first `<name>…</name>` element of an XML body.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+///
+/// `pub(crate)` because every suite of this target that reads ONE value out of an `awsQuery`
+/// answer reads it here rather than holding another copy of the same split.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
