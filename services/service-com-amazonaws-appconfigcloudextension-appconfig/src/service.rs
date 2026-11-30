@@ -45,6 +45,49 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The first URI path segments requests to this service carry.
+///
+/// This model is `awsJson1_1`, so every operation is `POST` with the operation named by
+/// the `X-Amz-Target` header and no `smithy.api#http` binding on the wire (the crate's
+/// `OPERATIONS.md`, "Wire protocol"), and the protocol reads the operation out of that
+/// header rather than out of the URI. Two paths therefore reach it: the ROOT path, which
+/// `emulator_server::ROOT_PATH_SEGMENT` is the framework's sentinel for, and the path the
+/// model's own endpoint rules publish for this service ([`ENDPOINT_PATH_SEGMENT`]), which
+/// is what a client configured from the model addresses.
+///
+/// Claiming those rather than the generated EMPTY `ROUTE_PATH_SEGMENTS` (which claims
+/// every path under the signing name) keeps this service out of the path space of the
+/// AppConfig services that share its signing name; neither of them binds either segment.
+const OWN_PATH_SEGMENTS: &[&str] = &[emulator_server::ROOT_PATH_SEGMENT, ENDPOINT_PATH_SEGMENT];
+
+/// The first path segment of the endpoint the model's own `smithy.rules#endpointRuleSet`
+/// resolves for this service (`.../appconfig`), so a client built from the model reaches
+/// it there as well as at the root path.
+const ENDPOINT_PATH_SEGMENT: &str = "appconfig";
+
+/// Whether the request these `parts` came from resolves to `route_key` AND addresses one
+/// of the URI paths this service is reached at ([`OWN_PATH_SEGMENTS`]).
+///
+/// `emulator_server::can_handle_based_on_route_key_and_path` is the agent-immutable owner
+/// of that rule and is CALLED here rather than re-implemented: the request's route key
+/// must match the key passed AND its first URI path segment must be one of the segments
+/// passed, by exact segment equality.
+///
+/// The helper takes a whole `http::Request` while [`Service::can_handle`] is handed only
+/// the request's parts, so the two things it reads — the URI and the headers — are
+/// re-presented to it as a bodiless request. It reads neither the body nor the method, so
+/// nothing it decides on is missing.
+fn claims_own_key_and_path(parts: &http::request::Parts, route_key: &str) -> bool {
+    let Ok(mut request) = http::Request::builder()
+        .uri(parts.uri.clone())
+        .body(bytes::Bytes::new())
+    else {
+        return false;
+    };
+    *request.headers_mut() = parts.headers.clone();
+    emulator_server::can_handle_based_on_route_key_and_path(&request, route_key, OWN_PATH_SEGMENTS)
+}
+
 /// The `com-amazonaws-appconfigcloudextension-appconfig` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -74,13 +117,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // Claim a request whose resolved route key is this service's signing
-        // name. Edit this for anything the model does not express — a signing
-        // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
-        }
+        // AWS Cloud Extensions signs as `appconfig`, the signing name the AppConfig
+        // control plane and the AppConfigData data plane also sign as, so the signing
+        // name alone cannot tell the three apart and a router that matched on it would
+        // see more than one claimant and answer 500 `AmbiguousService` — a code no AWS
+        // model declares — for every request to any of them. What separates this service
+        // is the endpoint: its model is `awsJson1_1`, so every operation is `POST` with
+        // the operation in `X-Amz-Target` at the root path or the path the model's own
+        // endpoint rules publish for it, while its two peers serve only their own
+        // modelled paths (`/applications`, `/deploymentstrategies`, … and
+        // `/configuration`, `/configurationsessions`).
+        claims_own_key_and_path(parts, self.entry.identity().signing_name())
     }
 
     fn override_operation(

@@ -16,7 +16,10 @@
 
 pub mod get_configuration_types;
 pub mod get_flag_types;
+pub mod shared_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

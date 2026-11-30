@@ -21,14 +21,16 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `state::cache`: a cache entry's `revision` is the SHA-256 digest of the content it
+# serves, hex-encoded, so it changes exactly when that content does.
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 automod = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
 
 [lints]
 workspace = true

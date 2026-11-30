@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetFlag
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetFlag`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetFlag::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! One flag of a cached feature flag configuration profile, resolved against the
+//! request context: the profile's flags are stored once ([`crate::state::CachedFlag`])
+//! and this read evaluates the flag's variant rules against `context`, so two calls for
+//! one flag with different contexts can answer with different `enabled`, `variant` and
+//! `attributes` — and the answer for an empty context is exactly the flag's entry in the
+//! document `GetConfiguration` serves, because both come from one evaluation.
+//!
+//! A triple the Extension holds no configuration for, and a flag the cached profile does
+//! not configure, are the modelled `ValidationException`; neither is answered with an
+//! invented `enabled`.
+//!
+//! Nothing is written: this operation is `@readonly`.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -83,14 +89,17 @@ use super::types::*;
 // `GetFlagError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appconfigcloudextension-appconfig.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `GetFlagError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.appconfigcloudextension#GetFlag")]
+// The operation's MODELED errors. Both of them are errors the SERVICE models and this
+// operation's own `errors` list does not name, so they are widened in through
+// `extra_errors`; the shapes themselves are declared in `super::types`.
+#[smithy_macros::operation_error(
+    "com.amazonaws.appconfigcloudextension#GetFlag",
+    extra_errors = ["ValidationException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetFlagErrorModeled {
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -144,18 +153,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetFlag` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetFlagErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetFlag"))
+        // `ctx` carries request metadata only; everything this read answers from is the
+        // Extension's cache, reached through the engine held on `self`.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetFlagErrorModeled::InternalServerException(
+                super::types::cache_unreachable(),
+            )
+            .into());
+        };
+
+        let key = crate::state::CacheKey::new(
+            input.application.as_str(),
+            input.environment.as_str(),
+            input.configuration.as_str(),
+        );
+        // A request that sent no context is evaluated against an EMPTY context rather
+        // than skipping evaluation: a rule that reads a context key simply does not
+        // match, which is what makes this answer the flag's own default and what the
+        // rendered document is built from.
+        let context = input.context.unwrap_or_default();
+        // One read of the cache under its own guard, released at the end of this
+        // statement: the flag is resolved into owned values and the store is left exactly
+        // as it was.
+        let resolution = {
+            let store = state.lock();
+            store
+                .configuration(&key)
+                .map(|configuration| configuration.resolved_flag(&input.flag, &context))
+        };
+        let Some(resolved) = resolution else {
+            tracing::debug!(
+                operation = "GetFlag",
+                outcome = "ValidationException",
+                "refused a read of a triple the Extension holds no configuration for"
+            );
+            return Err(GetFlagErrorModeled::ValidationException(
+                super::types::no_cached_configuration(
+                    &key.application,
+                    &key.environment,
+                    &key.configuration,
+                ),
+            )
+            .into());
+        };
+        let Some(resolved) = resolved else {
+            tracing::debug!(
+                operation = "GetFlag",
+                outcome = "ValidationException",
+                "refused a read of a flag the cached configuration profile does not configure"
+            );
+            return Err(GetFlagErrorModeled::ValidationException(super::types::no_such_flag(
+                &key.configuration,
+                &input.flag,
+            ))
+            .into());
+        };
+
+        // An attribution record for the read: which flag was served, and which variant
+        // the request context matched. The attribute values are the flag's payload
+        // rather than attribution, so they are not recorded.
+        tracing::debug!(
+            operation = "GetFlag",
+            outcome = "ok",
+            application = key.application.as_str(),
+            environment = key.environment.as_str(),
+            configuration = key.configuration.as_str(),
+            flag = input.flag.as_str(),
+            variant = resolved.variant.as_deref(),
+            enabled = resolved.enabled,
+            "served a cached flag"
+        );
+        let attributes = resolved.wire_attributes();
+        Ok(GetFlagOutput {
+            enabled: resolved.enabled,
+            variant: resolved.variant,
+            attributes,
+        })
     }
 }
