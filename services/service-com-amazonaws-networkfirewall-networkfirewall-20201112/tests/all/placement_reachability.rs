@@ -20,7 +20,9 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{error_code, error_message, string_at, Harness, NOT_FOUND_MESSAGE};
+use crate::harness::{
+    availability_zones, error_code, error_message, string_at, Harness, NOT_FOUND_MESSAGE,
+};
 
 /// The modelled error a request naming a resource it may not reference is refused with
 /// (`smithy_query(query="shape",shape="InvalidRequestException")`: client error, HTTP 400 —
@@ -51,7 +53,9 @@ const UNREACHABLE_SUBNETS: [&str; 2] = ["subnet-0000000000bad0bad", "subnet-1dea
 /// EC2's own API; every id is the one EC2 MINTED.
 ///
 /// Each suite of this target that needs networks creates its own through this same API — this
-/// one needs no route table, so it asks for none.
+/// one needs no route table, so it asks for none. Each subnet is placed in a zone of its own
+/// ([`crate::harness::availability_zones`]), a firewall taking at most one subnet per
+/// Availability Zone.
 async fn reachable_network(
     ec2: &::aws_sdk_ec2::Client,
     case: &str,
@@ -70,12 +74,20 @@ async fn reachable_network(
         .unwrap_or_else(|| panic!("case {case:?}: CreateVpc must report the VPC it minted"))
         .to_string();
 
+    let zones = availability_zones(ec2, case).await;
+    assert!(
+        subnet_cidrs.len() <= zones.len(),
+        "case {case:?}: expected at most one subnet per Availability Zone, {count} subnets \
+         against the zones {zones:?}",
+        count = subnet_cidrs.len()
+    );
     let mut subnet_ids = Vec::with_capacity(subnet_cidrs.len());
-    for cidr in subnet_cidrs {
+    for (cidr, zone) in subnet_cidrs.iter().zip(&zones) {
         let created = ec2
             .create_subnet()
             .vpc_id(&vpc_id)
             .cidr_block(*cidr)
+            .availability_zone(zone)
             .send()
             .await
             .unwrap_or_else(|error| {

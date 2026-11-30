@@ -2,9 +2,11 @@
 
 //! @op AssociateSubnets
 //! IMPLEMENTED: resolves the subnets the request names against Amazon EC2 and refuses one
-//! this account cannot reach, then adds the requested subnets to the stored
-//! `FirewallRecord`'s `SubnetMappings`, giving each newly named subnet its own Availability
-//! Zone and a firewall endpoint that starts out `CREATING` — instantiated in Amazon EC2
+//! this account cannot reach, one that is a resource of another VPC than the firewall's own,
+//! and one in an Availability Zone the firewall already holds an endpoint in, then adds the
+//! requested subnets to the stored `FirewallRecord`'s `SubnetMappings`, keying each newly
+//! named subnet by the Availability Zone it belongs to and giving it a firewall endpoint that
+//! starts out `CREATING` — instantiated in Amazon EC2
 //! (`crate::state::firewall_endpoints`), so it can be routed to — and re-mints the
 //! firewall's
 //! `UpdateToken` when the mapping set changed — so a following `DescribeFirewall`
@@ -212,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // re-read under the guard below, which is what decides what is attached, so an
         // endpoint this ask created that no attachment took is deleted again at the end.
         let placement = Self::placement(&*self.engine, &region, &input)?;
-        let mut instantiated = match placement {
+        let (mut instantiated, resolved) = match placement {
             Some((vpc_id, service_name, subnet_ids)) => {
                 // A firewall endpoint can only be instantiated in a subnet this account
                 // holds, and whether it does is Amazon EC2's answer rather than this
@@ -220,25 +222,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // and one this account cannot reach is refused before any endpoint is created
                 // or any mapping stored. The firewall's own VPC is not re-resolved here — it
                 // is the VPC the create already placed this firewall in, not a value this
-                // request named.
-                if endpoints::resolve(ctx, &region, None, &subnet_ids).await
-                    == endpoints::Placement::SubnetsUnreachable
-                {
-                    return Err(AssociateSubnetsErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: Some(
-                                crate::state::SUBNETS_INACCESSIBLE_MESSAGE.to_string(),
-                            ),
-                        },
-                    )
-                    .into());
-                }
-                endpoints::instantiate_all(ctx, &region, &vpc_id, &service_name, &subnet_ids).await
+                // request named — but the VPC and the Availability Zone of each named subnet
+                // ARE read off that answer, and held to the firewall's own placement by the
+                // association below.
+                let resolved = match endpoints::resolve(ctx, &region, None, &subnet_ids).await {
+                    endpoints::Placement::SubnetsUnreachable => {
+                        return Err(AssociateSubnetsErrorModeled::InvalidRequestException(
+                            InvalidRequestException {
+                                message: Some(
+                                    crate::state::SUBNETS_INACCESSIBLE_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into())
+                    }
+                    endpoints::Placement::Reachable(subnets) => subnets,
+                    // No VPC was asked about, and a placement EC2 answered nothing about
+                    // resolves neither way and refuses nothing.
+                    endpoints::Placement::VpcUnreachable
+                    | endpoints::Placement::Unanswered => ::std::vec::Vec::new(),
+                };
+                (
+                    endpoints::instantiate_all(ctx, &region, &vpc_id, &service_name, &subnet_ids)
+                        .await,
+                    resolved,
+                )
             }
-            None => ::std::collections::HashMap::new(),
+            None => (
+                ::std::collections::HashMap::new(),
+                ::std::vec::Vec::new(),
+            ),
         };
 
-        let attached = Self::attach(&*self.engine, &region, &input, &mut instantiated);
+        let attached = Self::attach(&*self.engine, &region, &input, &resolved, &mut instantiated);
         // Whatever the association answered, an endpoint no attachment took is one nothing
         // uses: it is deleted again rather than left behind in EC2.
         endpoints::remove(ctx, &region, instantiated.into_values().collect()).await;
@@ -314,11 +330,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AssociateSubnets<
     ///
     /// Split out of `handle` because this is the part that holds the store guard, and it is
     /// SYNCHRONOUS: the hop that instantiates the new attachments' endpoints runs before it
-    /// with no guard held, and hands them over in `instantiated` keyed by subnet.
+    /// with no guard held, and hands them over in `instantiated` keyed by subnet. `resolved`
+    /// is what Amazon EC2 answered about those subnets, which is where the VPC each one is a
+    /// resource of and the Availability Zone it belongs to are read from.
     fn attach(
         engine: &Eng,
         region: &str,
         input: &AssociateSubnetsInput,
+        resolved: &[crate::state::firewall_endpoints::SubnetPlacement],
         instantiated: &mut ::std::collections::HashMap<String, String>,
     ) -> Result<AssociateSubnetsOutput, AssociateSubnetsError> {
         let Some(state) = crate::state::service_state(engine) else {
@@ -386,7 +405,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AssociateSubnets<
         }
 
         let attached = record
-            .associate_subnets(region, &input.subnet_mappings, instantiated, now)
+            .associate_subnets(region, &input.subnet_mappings, resolved, instantiated, now)
             .map_err(|breach| {
                 associate_breach_error(
                     breach,
@@ -462,6 +481,21 @@ fn associate_breach_error(
         Breach::LastMapping(subnet_ids) => {
             AssociateSubnetsErrorModeled::InvalidRequestException(InvalidRequestException {
                 message: Some(crate::state::last_mapping_message(&subnet_ids)),
+            })
+        }
+        // "Each subnet must belong to a different Availability Zone in the VPC"
+        // (`Firewall$SubnetMappings`) holds for a subnet an association adds just
+        // as it does for one a create starts the firewall with: a subnet of
+        // another VPC, and a second subnet of a zone this firewall already holds
+        // an endpoint in, are defects of the request.
+        Breach::ForeignVpc => {
+            AssociateSubnetsErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::SUBNETS_NOT_IN_VPC_MESSAGE.to_string()),
+            })
+        }
+        Breach::ZoneTaken(subnet_ids) => {
+            AssociateSubnetsErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::duplicate_zone_message(&subnet_ids)),
             })
         }
     }

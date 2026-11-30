@@ -1462,12 +1462,15 @@ fn port_set(ports: Option<&Vec<PortRange>>) -> Vec<String> {
 }
 
 /// The Availability Zone the firewall endpoint for the `index`-th subnet mapping
-/// lives in.
+/// lives in where Amazon EC2 answered none.
 ///
-/// The emulator holds no VPC/subnet inventory, so it cannot look a subnet's zone
-/// up. Instead each firewall subnet is given its own zone in the request's
-/// region, in request order, which is exactly the invariant the model documents
-/// for `Firewall.SubnetMappings`: "each must belong to a different Availability
+/// The FALLBACK zone key of an attachment: a subnet belongs to exactly one zone
+/// and that zone is EC2's answer, read off the subnet rows a placement resolves
+/// ([`firewall_endpoints::placed_zones`]), so this is only reached where there is
+/// no EC2 in this process to ask or it reported no zone for the subnet. Each
+/// firewall subnet is then given its own zone in the request's region, in request
+/// order, which is exactly the invariant the model documents for
+/// `Firewall.SubnetMappings`: "each must belong to a different Availability
 /// Zone".
 pub fn availability_zone_of(region: &str, index: usize) -> String {
     // Unreachable today: `CreateFirewall` refuses more than
@@ -2125,6 +2128,30 @@ pub enum SubnetAssociationBreach {
     /// with no firewall endpoint at all; the subnets it names are carried so the
     /// refusal can report them.
     LastMapping(Vec<String>),
+    /// A subnet the change would attach is a resource of another VPC than the
+    /// firewall's own ([`firewall_endpoints::PlacementBreach::ForeignVpc`]).
+    ForeignVpc,
+    /// Two subnets would hold a firewall endpoint in one Availability Zone; both
+    /// are carried, the one already holding the zone first
+    /// ([`firewall_endpoints::PlacementBreach::ZoneTaken`]).
+    ZoneTaken(Vec<String>),
+}
+
+/// A placement the firewall's own VPC and zones refuse is refused as a subnet
+/// association breach: one enumeration of why a mapping change was refused,
+/// whichever check found it.
+impl From<firewall_endpoints::PlacementBreach> for SubnetAssociationBreach {
+    fn from(breach: firewall_endpoints::PlacementBreach) -> Self {
+        match breach {
+            firewall_endpoints::PlacementBreach::ForeignVpc => Self::ForeignVpc,
+            firewall_endpoints::PlacementBreach::ZoneTaken(subnet_ids) => {
+                Self::ZoneTaken(subnet_ids)
+            }
+            // No zone left for a subnet to take is the same refusal as a change
+            // needing more zones than a firewall spans.
+            firewall_endpoints::PlacementBreach::NoFreeZone => Self::ZoneCapacity,
+        }
+    }
 }
 
 /// What a change one of a firewall's change-protection settings blocks is
@@ -2207,6 +2234,46 @@ pub fn last_mapping_message(subnet_ids: &[String]) -> String {
     parameter_message(
         "availability zone subnet(s) cannot be removed as firewall must have at least one subnet \
          mapping",
+        &subnet_ids.join(", "),
+    )
+}
+
+/// What a request whose subnets are not all resources of the firewall's own VPC
+/// is refused with.
+///
+/// The rule is the documented one: a firewall's mappings are "the public subnets
+/// to use for your Network Firewall firewalls. Each subnet must belong to a
+/// different Availability Zone in the VPC"
+/// (`smithy_query(query="doc",shape="CreateFirewallRequest",member="SubnetMappings")`),
+/// so a subnet of another VPC is a resource "that isn't valid in the context of
+/// the request" — `InvalidRequestException` (client, HTTP 400).
+///
+/// Fixed text for this error class, in the same resource-agnostic family as
+/// [`VPC_INACCESSIBLE_MESSAGE`] and [`SUBNETS_INACCESSIBLE_MESSAGE`]: one
+/// sentence covering one subnet or several, naming neither the subnets nor the
+/// VPC the request gave.
+pub const SUBNETS_NOT_IN_VPC_MESSAGE: &str = "Given subnet(s) is/are not from the given VPC";
+
+/// What a request that would give one Availability Zone two firewall endpoints is
+/// refused with, naming the subnets that share the zone.
+///
+/// The zone side of [`SUBNETS_NOT_IN_VPC_MESSAGE`], from the same documented
+/// sentence ("each subnet must belong to a different Availability Zone in the
+/// VPC"): "in each configured subnet, Network Firewall instantiates a firewall
+/// endpoint to handle network traffic" (`Attachment`) and a route table sends a
+/// zone's traffic to the endpoint OF that zone, so a second subnet in one zone
+/// would make that mapping ambiguous.
+///
+/// Request-derived, so it takes this service's one built shape
+/// ([`parameter_message`], the shape [`last_mapping_message`] takes too): a fixed
+/// sentence naming the invariant, then the subnets that fall in one zone in
+/// parameter brackets — the subnet already holding the zone first, then the one
+/// the request added to it — which is what a caller has to change in order to
+/// keep one endpoint per zone.
+pub fn duplicate_zone_message(subnet_ids: &[String]) -> String {
+    parameter_message(
+        "availability zone subnet(s) cannot be mapped more than one per availability zone in a \
+         firewall",
         &subnet_ids.join(", "),
     )
 }
@@ -2353,11 +2420,17 @@ impl FirewallRecord {
     /// Firewall firewall endpoint in each of the subnets", so a firewall's
     /// mappings are a SET of subnets with one endpoint per Availability Zone: a
     /// subnet the firewall already carries is already associated and gains no
-    /// second endpoint, while every newly named subnet takes a free zone
-    /// ([`availability_zone_of`]) and an endpoint that starts out
+    /// second endpoint, while every newly named subnet takes the zone it belongs
+    /// to ([`firewall_endpoints::placed_zones`]) and an endpoint that starts out
     /// [`ATTACHMENT_CREATING`] — which is what puts the firewall back in
     /// [`FIREWALL_PROVISIONING`] until the clock owes it `READY` again at
     /// [`FirewallRecord::ready_at`].
+    ///
+    /// `resolved` is what Amazon EC2 answered about the subnets this call would
+    /// attach ([`firewall_endpoints::resolve`]), which is what the zone of a
+    /// subnet and the VPC it is a resource of are read from: a subnet of another
+    /// VPC than this firewall's, or one in a zone this firewall already holds an
+    /// endpoint in, is refused rather than attached.
     ///
     /// `instantiated` carries the firewall endpoints Amazon EC2 created for this call,
     /// keyed by the subnet each one serves ([`firewall_endpoints::instantiate_all`]); each
@@ -2370,6 +2443,7 @@ impl FirewallRecord {
         &mut self,
         region: &str,
         requested: &[SubnetMapping],
+        resolved: &[firewall_endpoints::SubnetPlacement],
         instantiated: &mut HashMap<String, String>,
         now: SystemTime,
     ) -> Result<Vec<String>, SubnetAssociationBreach> {
@@ -2407,21 +2481,24 @@ impl FirewallRecord {
         if self.subnet_mappings.len() + added.len() > MAX_AVAILABILITY_ZONES {
             return Err(SubnetAssociationBreach::ZoneCapacity);
         }
-        // One endpoint per Availability Zone, so each added subnet takes a zone
-        // no endpoint of this firewall occupies yet.
-        let zones: Vec<String> = (0..MAX_AVAILABILITY_ZONES)
-            .map(|index| availability_zone_of(region, index))
-            .filter(|zone| !self.sync_states.contains_key(zone))
-            .take(added.len())
-            .collect();
-        if zones.len() < added.len() {
-            return Err(SubnetAssociationBreach::ZoneCapacity);
-        }
-
+        // One endpoint per Availability Zone, in the zone each added subnet
+        // belongs to, and in a VPC that has to be this firewall's own.
         let attached: Vec<String> = added
             .iter()
             .map(|mapping| mapping.subnet_id.clone())
             .collect();
+        let zones = firewall_endpoints::placed_zones(
+            region,
+            &self.vpc_id,
+            &attached,
+            resolved,
+            &self
+                .sync_states
+                .iter()
+                .map(|(zone, sync_state)| (zone.clone(), sync_state.subnet_id.clone()))
+                .collect(),
+        )?;
+
         for (mapping, zone) in added.into_iter().zip(zones) {
             self.sync_states.insert(
                 zone,

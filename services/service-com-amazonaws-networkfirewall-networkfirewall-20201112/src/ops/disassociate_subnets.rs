@@ -344,6 +344,20 @@ fn disassociate_breach_error(
                 message: Some(crate::state::too_many_zones_message()),
             })
         }
+        // A disassociation places no firewall endpoint, so neither the VPC a
+        // subnet belongs to nor the Availability Zone it sits in can refuse one
+        // here; both arms carry the wording the association path answers them
+        // with.
+        Breach::ForeignVpc => {
+            DisassociateSubnetsErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::SUBNETS_NOT_IN_VPC_MESSAGE.to_string()),
+            })
+        }
+        Breach::ZoneTaken(subnet_ids) => {
+            DisassociateSubnetsErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::duplicate_zone_message(&subnet_ids)),
+            })
+        }
     }
     .into()
 }

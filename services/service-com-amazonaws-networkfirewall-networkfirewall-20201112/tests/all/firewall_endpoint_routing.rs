@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::harness::{error_code, error_message, string_at, Harness};
+use crate::harness::{availability_zones, error_code, error_message, string_at, Harness};
 
 /// The `VpcEndpointType` a firewall endpoint is reported with
 /// (`smithy_query(query="shape",shape="VpcEndpointType")` on the EC2 model: one of `Gateway`,
@@ -67,6 +67,9 @@ struct Network {
 
 /// Create [`Network`] in `ec2`: the VPC `vpc_cidr`, a subnet per entry of `subnet_cidrs`, and
 /// one route table for the VPC.
+///
+/// Each subnet is placed in a zone of its own ([`crate::harness::availability_zones`]), a
+/// firewall taking at most one subnet per Availability Zone.
 async fn create_network(
     ec2: &::aws_sdk_ec2::Client,
     case: &str,
@@ -85,12 +88,20 @@ async fn create_network(
         .unwrap_or_else(|| panic!("case {case:?}: CreateVpc must report the VPC it minted"))
         .to_string();
 
+    let zones = availability_zones(ec2, case).await;
+    assert!(
+        subnet_cidrs.len() <= zones.len(),
+        "case {case:?}: expected at most one subnet per Availability Zone, {count} subnets \
+         against the zones {zones:?}",
+        count = subnet_cidrs.len()
+    );
     let mut subnet_ids = Vec::with_capacity(subnet_cidrs.len());
-    for cidr in subnet_cidrs {
+    for (cidr, zone) in subnet_cidrs.iter().zip(&zones) {
         let created = ec2
             .create_subnet()
             .vpc_id(&vpc_id)
             .cidr_block(*cidr)
+            .availability_zone(zone)
             .send()
             .await
             .unwrap_or_else(|error| {
@@ -394,19 +405,21 @@ async fn a_firewall_endpoint_is_an_ec2_endpoint_a_route_can_target() {
     }
 }
 
-/// RULE: an attachment reports an endpoint Amazon EC2 holds exactly where EC2 created one —
-/// so a subnet this account reaches but EC2 can place no endpoint of this firewall in yields
-/// no endpoint at all, and the id such an attachment reports is refused as a route target by
-/// EC2 itself.
+/// RULE (the routing side of the subnet-placement rule): a firewall endpoint is instantiated
+/// in a subnet of the firewall's OWN VPC — "each subnet must belong to a different
+/// Availability Zone in the VPC" (`CreateFirewallRequest$SubnetMappings`) — so a create naming
+/// a subnet of another VPC is refused outright: no firewall is stored, no attachment is
+/// reported and Amazon EC2 holds no Gateway Load Balancer endpoint in either VPC, rather than
+/// an inspection path being provisioned that no route could ever reach.
 ///
-/// The table spans the placements that are the account's own — so the create is served — and
-/// that EC2 still instantiates no endpoint in: a subnet of ANOTHER VPC than the one the
-/// firewall names, and a list that mixes the firewall's own subnet with such a foreign one,
-/// which shows the two outcomes side by side on one firewall. A placement naming a VPC or a
-/// subnet this account does not hold at all is refused before any of this (see
-/// `placement_reachability`).
+/// The table spans the placements that name subnets this account DOES hold, in another VPC
+/// than the one the firewall names: a lone foreign subnet, and a list that mixes the
+/// firewall's own subnet with a foreign one, which is refused for the foreign one alone. A
+/// placement naming a VPC or a subnet this account does not hold at all is refused before any
+/// of this (see `placement_reachability`), and the placement rule itself is tabled in
+/// `subnet_zone_placement`.
 #[tokio::test]
-async fn an_attachment_reports_an_endpoint_only_where_ec2_created_one() {
+async fn no_endpoint_is_instantiated_for_a_subnet_of_another_vpc() {
     /// Which subnets of the account the row asks the firewall to be placed in.
     enum Placement {
         /// A subnet that exists, but in another VPC than the one the firewall names.
@@ -442,94 +455,51 @@ async fn an_attachment_reports_an_endpoint_only_where_ec2_created_one() {
         let elsewhere =
             create_network(&ec2, case.name, "10.99.0.0/16", &["10.99.1.0/24"]).await;
 
-        // What the request names, and which of those subnets EC2 can create an endpoint in:
-        // one of the firewall's OWN VPC, which is none of them unless the row says so.
-        let (vpc_id, subnet_ids, resolving): (String, Vec<String>, Vec<String>) =
-            match case.placement {
-                Placement::ForeignSubnet => (
-                    network.vpc_id.clone(),
-                    elsewhere.subnet_ids.clone(),
-                    Vec::new(),
-                ),
-                Placement::OwnThenForeign => (
-                    network.vpc_id.clone(),
-                    vec![
-                        network.subnet_ids[0].clone(),
-                        elsewhere.subnet_ids[0].clone(),
-                    ],
-                    vec![network.subnet_ids[0].clone()],
-                ),
-            };
+        // What the request names: the foreign subnet, whichever position it sits in, which is
+        // what the refusal is for.
+        let subnet_ids: Vec<String> = match case.placement {
+            Placement::ForeignSubnet => elsewhere.subnet_ids.clone(),
+            Placement::OwnThenForeign => vec![
+                network.subnet_ids[0].clone(),
+                elsewhere.subnet_ids[0].clone(),
+            ],
+        };
 
-        let (status, created) = create_firewall(&harness, case.name, &vpc_id, &subnet_ids).await;
+        let (status, body) =
+            create_firewall(&harness, case.name, &network.vpc_id, &subnet_ids).await;
         assert_eq!(
-            status, 200,
-            "case {name:?}: expected the create to be served, got HTTP {status} with {created:?}",
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (
+                400,
+                "InvalidRequestException",
+                "Given subnet(s) is/are not from the given VPC"
+            ),
+            "case {name:?}: expected the foreign subnet to be refused, got HTTP {status} with \
+             {body:?}",
             name = case.name
         );
-        let described = ready_firewall(&harness, case.name, case.name).await;
-        let reported = attachments(&described);
 
-        // EC2 holds one endpoint for each subnet of the firewall's VPC and none for the rest.
-        let held = endpoint_ids_in_vpc(&ec2, case.name, &vpc_id).await;
+        // Nothing was provisioned: no firewall to read, and no endpoint in either VPC.
+        let (read_status, read) = harness
+            .call("DescribeFirewall", &json!({ "FirewallName": case.name }))
+            .await;
         assert_eq!(
-            held.len(),
-            resolving.len(),
-            "case {name:?}: expected {wanted} endpoint(s) in {vpc_id}, EC2 holds {held:?}",
-            name = case.name,
-            wanted = resolving.len(),
+            (read_status, error_code(&read).as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {name:?}: expected no firewall to have been created, the read answered HTTP \
+             {read_status} with {read:?}",
+            name = case.name
         );
-        for (subnet_id, endpoint_id) in &reported {
-            let backed = resolving.contains(subnet_id);
+        for vpc_id in [&network.vpc_id, &elsewhere.vpc_id] {
+            let held = endpoint_ids_in_vpc(&ec2, case.name, vpc_id).await;
             assert_eq!(
-                held.contains(endpoint_id),
-                backed,
-                "case {name:?}: expected EC2 to hold the endpoint of {subnet_id} ({backed}), \
-                 it holds {held:?} and the attachment reports {endpoint_id}",
-                name = case.name,
-            );
-            if backed {
-                continue;
-            }
-            // An attachment EC2 created no endpoint for reports an id that resolves nowhere,
-            // and EC2 refuses it as a route target — the very refusal a firewall endpoint EC2
-            // DID create does not get (see the routing table above).
-            let refused = ec2
-                .create_route()
-                .route_table_id(&network.route_table_id)
-                .destination_cidr_block("10.80.0.0/24")
-                .vpc_endpoint_id(endpoint_id)
-                .send()
-                .await
-                .err()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {name:?}: expected EC2 to refuse a route to {endpoint_id}, which \
-                         it holds no endpoint for",
-                        name = case.name
-                    )
-                });
-            let code = ::aws_sdk_ec2::error::ProvideErrorMetadata::code(&refused)
-                .unwrap_or("<no code>")
-                .to_string();
-            // A route target is a RESOURCE, so an id EC2 holds no endpoint for is refused with
-            // the ENDPOINT's own not-found code and sentence rather than the gateway's — the
-            // wording the recorded wire corpus has for a route named at an unheld
-            // `VpcEndpointId` (`ec2-nfwr-traj-route-target-to-firewall-endpoint-mistakes`).
-            assert_eq!(
-                code, "InvalidVpcEndpointId.NotFound",
-                "case {name:?}: expected EC2's own refusal for an endpoint it does not hold, \
-                 got {code:?}",
-                name = case.name
-            );
-            let message = ::aws_sdk_ec2::error::ProvideErrorMetadata::message(&refused)
-                .unwrap_or("<no message>")
-                .to_string();
-            assert_eq!(
-                message,
-                format!("The vpcEndpoint ID '{endpoint_id}' does not exist"),
-                "case {name:?}: expected the refusal to name the endpoint it holds none of, \
-                 got {message:?}",
+                held,
+                BTreeSet::new(),
+                "case {name:?}: expected no endpoint in {vpc_id}, EC2 holds {held:?}",
                 name = case.name
             );
         }

@@ -260,6 +260,32 @@ fn policy_document(statements: &[&[&str]], resource: &str, principal: &str) -> S
     json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
 }
 
+/// The Availability Zones of [`REGION`], as Amazon EC2 lists them.
+///
+/// A subnet belongs to exactly one Availability Zone, and a firewall takes at most
+/// one subnet per zone ("each subnet must belong to a different Availability Zone
+/// in the VPC", `CreateFirewallRequest$SubnetMappings`), so a fixture that places
+/// several firewall subnets asks EC2 which zones the Region has and gives each
+/// subnet one of them. EC2 picks a zone for a subnet that names none, and "if you
+/// create more than one subnet in your VPC, we do not necessarily select a
+/// different zone for each subnet" (`CreateSubnetRequest$AvailabilityZone`), so a
+/// fixture that needs distinct zones has to name them.
+pub async fn availability_zones(ec2: &::aws_sdk_ec2::Client, case: &str) -> Vec<String> {
+    let described = ec2
+        .describe_availability_zones()
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: EC2 must list the zones of {REGION}: {error:?}")
+        });
+    described
+        .availability_zones()
+        .iter()
+        .filter_map(::aws_sdk_ec2::types::AvailabilityZone::zone_name)
+        .map(str::to_string)
+        .collect()
+}
+
 /// The awsJson error code (`__type`) of an error body.
 pub fn error_code(body: &Value) -> String {
     body.get("__type")

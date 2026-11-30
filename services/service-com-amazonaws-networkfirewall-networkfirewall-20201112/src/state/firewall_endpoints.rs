@@ -79,12 +79,31 @@ const VPC_NOT_FOUND_CODE: &str = "InvalidVpcID.NotFound";
 /// The same for a subnet id no subnet of the account has (`InvalidSubnetID.NotFound`).
 const SUBNET_NOT_FOUND_CODE: &str = "InvalidSubnetID.NotFound";
 
+/// What Amazon EC2 holds about ONE subnet a firewall endpoint would sit in: the VPC that
+/// subnet is a resource of and the Availability Zone it belongs to.
+///
+/// Both are EC2's answer rather than this service's: a subnet "is a range of IP addresses in
+/// your VPC" and belongs to exactly one Availability Zone, and those are facts of the subnet
+/// record EC2 holds (`com.amazonaws.ec2#Subnet$VpcId`, `Subnet$AvailabilityZone`). Either is
+/// `None` where EC2 reported no value for it, which resolves nothing about that subnet — the
+/// same discipline the module docs state for an ask EC2 does not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubnetPlacement {
+    /// The subnet the row is about, as the request named it.
+    pub subnet_id: String,
+    /// `Subnet$VpcId`: the VPC the subnet is in.
+    pub vpc_id: Option<String>,
+    /// `Subnet$AvailabilityZone`: the zone the subnet belongs to.
+    pub availability_zone: Option<String>,
+}
+
 /// What Amazon EC2 answered about the placement a firewall's endpoints would be instantiated
 /// in — the VPC the firewall filters in and the subnets each endpoint sits in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
-    /// EC2 holds every resource the placement names for this account in this Region.
-    Reachable,
+    /// EC2 holds every resource the placement names for this account in this Region, and
+    /// answered the row it holds for each subnet, in the order they were asked about.
+    Reachable(Vec<SubnetPlacement>),
     /// EC2 holds no VPC of this account with the id the request named.
     VpcUnreachable,
     /// EC2 holds no subnet of this account for at least one of the ids the request named.
@@ -131,7 +150,7 @@ pub async fn resolve(
         }
     }
     if subnet_ids.is_empty() {
-        return Placement::Reachable;
+        return Placement::Reachable(Vec::new());
     }
     match client
         .describe_subnets()
@@ -140,16 +159,33 @@ pub async fn resolve(
         .await
     {
         Ok(output) => {
-            let held: ::std::collections::HashSet<&str> = output
+            let held: ::std::collections::HashMap<&str, &::aws_sdk_ec2::types::Subnet> = output
                 .subnets()
                 .iter()
-                .filter_map(::aws_sdk_ec2::types::Subnet::subnet_id)
+                .filter_map(|subnet| subnet.subnet_id().map(|id| (id, subnet)))
                 .collect();
-            if subnet_ids.iter().any(|id| !held.contains(id.as_str())) {
-                Placement::SubnetsUnreachable
-            } else {
-                Placement::Reachable
+            if subnet_ids.iter().any(|id| !held.contains_key(id.as_str())) {
+                return Placement::SubnetsUnreachable;
             }
+            // Answered in the order the request named the subnets, so the caller reads the
+            // row of the subnet its own mapping list is at.
+            Placement::Reachable(
+                subnet_ids
+                    .iter()
+                    .map(|subnet_id| {
+                        let held = held.get(subnet_id.as_str());
+                        SubnetPlacement {
+                            subnet_id: subnet_id.clone(),
+                            vpc_id: held
+                                .and_then(|subnet| subnet.vpc_id())
+                                .map(str::to_string),
+                            availability_zone: held
+                                .and_then(|subnet| subnet.availability_zone())
+                                .map(str::to_string),
+                        }
+                    })
+                    .collect(),
+            )
         }
         Err(error) => {
             answered_not_found(&error, SUBNET_NOT_FOUND_CODE, Placement::SubnetsUnreachable)
@@ -183,6 +219,85 @@ fn unresolved(why: &str) {
         "the VPC and subnets a firewall's endpoints would be instantiated in were not resolved \
          in Amazon EC2"
     );
+}
+
+/// Why a placement cannot carry the firewall endpoints a request asks for, even though
+/// Amazon EC2 holds every subnet it names.
+///
+/// Both cases are the one documented invariant of a firewall's subnet mappings: "the public
+/// subnets to use for your Network Firewall firewalls. Each subnet must belong to a different
+/// Availability Zone IN THE VPC" (`CreateFirewallRequest$SubnetMappings`,
+/// `Firewall$SubnetMappings`). A subnet that breaks it is a resource "that isn't valid in the
+/// context of the request", which the model classes `InvalidRequestException`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementBreach {
+    /// A subnet is a resource of another VPC than the firewall's own, so no endpoint of this
+    /// firewall can be attached in it.
+    ForeignVpc,
+    /// Two subnets would hold a firewall endpoint in one Availability Zone, which would give
+    /// that zone two endpoints. Both are carried, the one already holding the zone first, so
+    /// the refusal can name them ([`crate::state::duplicate_zone_message`]).
+    ZoneTaken(Vec<String>),
+    /// Every Availability Zone this emulator names is already held, so the subnet has no zone
+    /// left to take ([`crate::state::MAX_AVAILABILITY_ZONES`]).
+    NoFreeZone,
+}
+
+/// The Availability Zone each subnet of `subnet_ids` would hold a firewall endpoint in, in the
+/// order they were named — or why the placement is refused.
+///
+/// The zone of a subnet is Amazon EC2's answer, read off the rows [`resolve`] collected
+/// (`resolved`, which carries at most one row per subnet). Two rules are enforced here, over
+/// every subnet a firewall gains an endpoint in, whichever operation places it:
+///
+/// 1. a subnet must be a resource of `vpc_id`, the VPC the firewall filters in, and
+/// 2. its zone must be one no endpoint of that firewall holds — neither a zone of `occupied`,
+///    which maps each zone the firewall's existing attachments sit in to the subnet holding
+///    it, nor one an earlier entry of this same request just took.
+///
+/// A subnet EC2 reported no zone for, and every subnet when EC2 answered nothing at all
+/// (`resolved` empty), falls back to the free zone this service names in request order
+/// ([`crate::state::availability_zone_of`]): the refusals are grounded in what EC2 ANSWERED,
+/// so an unanswered ask refuses nothing, and the attachment still gets a zone key of its own.
+pub fn placed_zones(
+    region: &str,
+    vpc_id: &str,
+    subnet_ids: &[String],
+    resolved: &[SubnetPlacement],
+    occupied: &::std::collections::HashMap<String, String>,
+) -> Result<Vec<String>, PlacementBreach> {
+    let answered: ::std::collections::HashMap<&str, &SubnetPlacement> = resolved
+        .iter()
+        .map(|row| (row.subnet_id.as_str(), row))
+        .collect();
+    let mut taken = occupied.clone();
+    let mut zones = Vec::with_capacity(subnet_ids.len());
+    for subnet_id in subnet_ids {
+        let row = answered.get(subnet_id.as_str());
+        if let Some(held_in) = row.and_then(|row| row.vpc_id.as_deref()) {
+            if held_in != vpc_id {
+                return Err(PlacementBreach::ForeignVpc);
+            }
+        }
+        let zone = match row.and_then(|row| row.availability_zone.clone()) {
+            Some(zone) => {
+                if let Some(holder) = taken.get(&zone) {
+                    return Err(PlacementBreach::ZoneTaken(vec![
+                        holder.clone(),
+                        subnet_id.clone(),
+                    ]));
+                }
+                zone
+            }
+            None => (0..crate::state::MAX_AVAILABILITY_ZONES)
+                .map(|index| crate::state::availability_zone_of(region, index))
+                .find(|zone| !taken.contains_key(zone))
+                .ok_or(PlacementBreach::NoFreeZone)?,
+        };
+        taken.insert(zone.clone(), subnet_id.clone());
+        zones.push(zone);
+    }
+    Ok(zones)
 }
 
 /// Ask Amazon EC2 to instantiate the firewall endpoint for `subnet_id`, and answer the id it

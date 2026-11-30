@@ -2,12 +2,13 @@
 
 //! @op CreateFirewall
 //! IMPLEMENTED for VPC-attached firewalls: resolves the VPC and subnets the request names
-//! against Amazon EC2 and refuses a placement this account cannot reach, asks EC2 to
-//! instantiate the firewall endpoint of each subnet mapping
+//! against Amazon EC2 and refuses a placement this account cannot reach, one naming a subnet
+//! of another VPC, or one that would give an Availability Zone two firewall endpoints, asks
+//! EC2 to instantiate the firewall endpoint of each subnet mapping
 //! (`crate::state::firewall_endpoints`), stores a `FirewallRecord` carrying the endpoints EC2
-//! minted, associates it with an existing firewall policy, and reports the firewall and its
-//! status from that record. Transit gateway-attached and proxy-mode firewalls are not
-//! implemented and still answer 501.
+//! minted keyed by the zone each subnet belongs to, associates it with an existing firewall
+//! policy, and reports the firewall and its status from that record. Transit gateway-attached
+//! and proxy-mode firewalls are not implemented and still answer 501.
 //!
 //! ## Shape of an operation
 //!
@@ -332,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or a subnet this account does not hold is refused rather than served with a
         // firewall nothing can route to (see `crate::state::firewall_endpoints`). The VPC is
         // answered first, a subnet being a resource of the VPC it sits in.
-        match endpoints::resolve(ctx, &region, Some(&vpc_id), &subnet_ids).await {
+        let resolved = match endpoints::resolve(ctx, &region, Some(&vpc_id), &subnet_ids).await {
             endpoints::Placement::VpcUnreachable => {
                 return Err(CreateFirewallErrorModeled::InvalidRequestException(
                     InvalidRequestException {
@@ -349,10 +350,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
-            // A placement EC2 holds, or one it answered nothing about, which resolves
-            // neither way and refuses nothing.
-            endpoints::Placement::Reachable | endpoints::Placement::Unanswered => {}
-        }
+            // A placement EC2 holds, with the row it answered for each subnet.
+            endpoints::Placement::Reachable(subnets) => subnets,
+            // A placement EC2 answered nothing about, which resolves neither way and
+            // refuses nothing.
+            endpoints::Placement::Unanswered => ::std::vec::Vec::new(),
+        };
+
+        // "Each subnet must belong to a different Availability Zone in the VPC"
+        // (`CreateFirewallRequest$SubnetMappings`): the zone of a subnet and the VPC it is a
+        // resource of are Amazon EC2's answer, so the mappings are held to that sentence
+        // HERE — before any endpoint is instantiated and before anything is stored — and
+        // the zone each attachment is keyed by is the zone its subnet actually belongs to.
+        let zones = endpoints::placed_zones(
+            &region,
+            &vpc_id,
+            &subnet_ids,
+            &resolved,
+            &::std::collections::HashMap::new(),
+        )
+        .map_err(placement_breach_error)?;
 
         // "In each configured subnet, Network Firewall instantiates a firewall endpoint to
         // handle network traffic" (`Attachment`), and that endpoint is a Gateway Load
@@ -369,8 +386,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &region,
             endpoint_service_id,
-            vpc_id,
-            subnet_mappings,
+            FirewallPlacement {
+                vpc_id,
+                subnet_mappings,
+                zones,
+            },
             input,
             &mut instantiated,
         );
@@ -379,6 +399,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         endpoints::remove(ctx, &region, instantiated.into_values().collect()).await;
         stored
     }
+}
+
+/// Where the firewall a request asks for sits, as `handle` resolved it: the VPC it filters
+/// in, its subnet mappings in the order the request gave them, and the Availability Zone each
+/// of those mappings holds its firewall endpoint in
+/// (`crate::state::firewall_endpoints::placed_zones`).
+///
+/// The three travel together because they are one placement: the zone at index `i` is the zone
+/// of the mapping at index `i`, and both were checked against the VPC before anything was
+/// created.
+struct FirewallPlacement {
+    /// `Firewall$VpcId`.
+    vpc_id: String,
+    /// `Firewall$SubnetMappings`.
+    subnet_mappings: Vec<SubnetMapping>,
+    /// The `FirewallStatus$SyncStates` key of each mapping, in the same order.
+    zones: Vec<String>,
+}
+
+/// Map a placement the firewall's VPC or its Availability Zones refuse onto this operation's
+/// modelled errors.
+///
+/// A subnet of another VPC and a second subnet of one zone are both defects of the REQUEST
+/// against the documented sentence "each subnet must belong to a different Availability Zone
+/// in the VPC" (`InvalidRequestException`, client, HTTP 400), while a placement with no zone
+/// left to take would exceed the number of zones one firewall spans
+/// (`LimitExceededException`), the same refusal a mapping list past that ceiling gets —
+/// unreachable on a create, whose list is already held to it above.
+fn placement_breach_error(
+    breach: crate::state::firewall_endpoints::PlacementBreach,
+) -> CreateFirewallError {
+    use crate::state::firewall_endpoints::PlacementBreach as Breach;
+    match breach {
+        Breach::ForeignVpc => {
+            CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::SUBNETS_NOT_IN_VPC_MESSAGE.to_string()),
+            })
+        }
+        Breach::ZoneTaken(subnet_ids) => {
+            CreateFirewallErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::duplicate_zone_message(&subnet_ids)),
+            })
+        }
+        Breach::NoFreeZone => {
+            CreateFirewallErrorModeled::LimitExceededException(LimitExceededException {
+                message: Some(crate::state::too_many_zones_message()),
+            })
+        }
+    }
+    .into()
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<Eng> {
@@ -391,17 +461,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<En
     /// created when the record is written.
     ///
     /// `input` carries every member but `VpcId` and `SubnetMappings`, which `handle` has
-    /// already read out of it; `instantiated` holds the firewall endpoint Amazon EC2 created
-    /// for each subnet, keyed by that subnet, and each attachment takes its own out of it.
+    /// already read out of it and which travel in `placement` beside the zone of each
+    /// mapping; `instantiated` holds the firewall endpoint Amazon EC2 created for each subnet,
+    /// keyed by that subnet, and each attachment takes its own out of it.
     fn store(
         engine: &Eng,
         region: &str,
         endpoint_service_id: String,
-        vpc_id: String,
-        subnet_mappings: Vec<SubnetMapping>,
+        placement: FirewallPlacement,
         input: CreateFirewallInput,
         instantiated: &mut ::std::collections::HashMap<String, String>,
     ) -> Result<CreateFirewallOutput, CreateFirewallError> {
+        let FirewallPlacement {
+            vpc_id,
+            subnet_mappings,
+            zones,
+        } = placement;
         let Some(state) = crate::state::service_state(engine) else {
             return Err(
                 CreateFirewallErrorModeled::InternalServerError(InternalServerError {
@@ -467,12 +542,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateFirewall<En
         }
 
         let now = ::std::time::SystemTime::now();
+        // Each attachment is keyed by the Availability Zone its own subnet belongs to, which
+        // `handle` read off Amazon EC2 and checked for one endpoint per zone.
         let sync_states = subnet_mappings
             .iter()
-            .enumerate()
-            .map(|(index, mapping)| {
+            .zip(zones)
+            .map(|(mapping, zone)| {
                 (
-                    crate::state::availability_zone_of(region, index),
+                    zone,
                     crate::state::new_sync_state(
                         &mapping.subnet_id,
                         instantiated.remove(&mapping.subnet_id),
