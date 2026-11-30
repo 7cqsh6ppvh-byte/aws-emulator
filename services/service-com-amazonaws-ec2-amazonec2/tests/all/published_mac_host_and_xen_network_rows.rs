@@ -61,9 +61,10 @@ async fn a_network_card_reports_the_adapter_its_own_type_publishes() {
     let router = emulator();
     let cases: [NetworkCase; 13] = [
         // C4 — the compute optimized fourth generation family: each size's share of the 10
-        // Gigabit its host carries, beside the host's own figure, which every size can reach.
-        ("c4.large", 0.625, 10.0, "Moderate"),
-        ("c4.xlarge", 1.25, 10.0, "High"),
+        // Gigabit its host carries, beside the ceiling that size reaches — the host's own
+        // figure from the `2xlarge` up, and each of the two narrowest sizes' own published one.
+        ("c4.large", 0.625, 1.2, "Moderate"),
+        ("c4.xlarge", 1.25, 2.8, "High"),
         ("c4.2xlarge", 2.5, 10.0, "High"),
         ("c4.4xlarge", 5.0, 10.0, "High"),
         ("c4.8xlarge", 10.0, 10.0, "10 Gigabit"),
@@ -112,8 +113,8 @@ async fn a_network_card_reports_the_adapter_its_own_type_publishes() {
 }
 
 /// Rule 2 for the ENA queues one interface of a type is given: the count the type's own row
-/// publishes for its adapter, and an absent member for a type whose count the catalog does not
-/// hold.
+/// publishes for its adapter, and the count the adapter hands an interface by default for a
+/// type whose own count the catalog does not hold.
 ///
 /// The rows differ along what the rule generalises over: a pre-ENA family whose adapter
 /// publishes one count at every size, two Mac generations publishing two different counts, a
@@ -128,12 +129,12 @@ async fn an_interface_reports_the_queues_its_published_adapter_gives_it() {
         ("c4.large", "unsupported", Some(8)),
         ("c4.xlarge", "unsupported", Some(8)),
         ("c4.8xlarge", "unsupported", Some(8)),
-        // The Mac hosts: two generations' own counts, and the hosts whose count the catalog
-        // does not hold, which report an absent member rather than an invented one.
+        // The Mac hosts: two generations' own counts, and the host whose count the catalog
+        // does not hold, which reports the default count of its adapter.
         ("mac2.metal", "required", Some(32)),
         ("mac2-m2pro.metal", "required", Some(32)),
         ("mac-m4max.metal", "required", Some(8)),
-        ("mac-m4.metal", "required", None),
+        ("mac-m4.metal", "required", Some(8)),
         // A pre-ENA family the catalog holds no queue count for: the single queue its device
         // presents.
         ("t1.micro", "unsupported", Some(1)),
@@ -273,10 +274,14 @@ async fn an_ec2_mac_host_serves_its_published_figures() {
             );
         }
         // Every Mac host shares its EBS attachments with its interfaces and its local devices,
-        // and the packets of a session are copied by the Nitro controller it is attached to.
+        // and the packets of a session are copied on none of them: the network of a Mac host is
+        // the Mac's own.
         for (path, expected) in [
             (vec!["ebsInfo", "attachmentLimitType"], "shared"),
-            (vec!["networkInfo", "trafficMirroringSupport"], "supported"),
+            (
+                vec!["networkInfo", "trafficMirroringSupport"],
+                "unsupported",
+            ),
         ] {
             let reported = required_instance_type_member(instance_type, &body, &path);
             assert_eq!(
@@ -292,18 +297,18 @@ async fn an_ec2_mac_host_serves_its_published_figures() {
 ///
 /// The rows differ along what the rule generalises over: a host that publishes local devices
 /// and one that publishes none, and hosts whose rows publish two different queue counts beside
-/// ones whose count the catalog does not hold.
+/// ones whose count comes from the adapter's own default instead.
 #[tokio::test]
 async fn a_mac_host_serves_the_devices_and_queues_its_row_publishes() {
     let router = emulator();
     // (the type, the GB of its one local device where it has one, the ENA queues one of its
     // interfaces is given)
     let cases: [(&str, Option<f64>, Option<i32>); 6] = [
-        ("mac1.metal", None, None),
+        ("mac1.metal", None, Some(8)),
         ("mac2.metal", None, Some(32)),
         ("mac2-m2pro.metal", None, Some(32)),
-        ("mac-m3ultra.metal", None, None),
-        ("mac-m4.metal", Some(1_900.0), None),
+        ("mac-m3ultra.metal", None, Some(8)),
+        ("mac-m4.metal", Some(1_900.0), Some(8)),
         ("mac-m4max.metal", None, Some(8)),
     ];
 
@@ -372,17 +377,19 @@ async fn a_mac_host_serves_the_devices_and_queues_its_row_publishes() {
 /// Rule 2 for the host features the catalog publishes per type, each reported as the enum
 /// member or flag its own member takes.
 ///
-/// The rows differ along what the rule generalises over: the one Mac host that carries a local
-/// clock beside ones that do not, an accelerated type whose row publishes neither the clock nor
-/// reboot migration nor ENA Express, and a pre-Nitro type for contrast.
+/// The rows differ along what the rule generalises over: the Mac hosts, whose Nitro controller
+/// carries the local clock whichever silicon the Mac itself carries, an accelerated type whose
+/// row publishes neither the clock nor reboot migration nor ENA Express, and a pre-Nitro type
+/// for contrast.
 #[tokio::test]
 async fn a_published_row_serves_the_host_features_of_its_type() {
     let router = emulator();
     // (the type, the member path, the value its row publishes)
-    let cases: [(&str, [&str; 2], &str); 9] = [
+    let cases: [(&str, [&str; 2], &str); 10] = [
         ("mac-m3ultra.metal", ["", "phcSupport"], "supported"),
-        ("mac2.metal", ["", "phcSupport"], "unsupported"),
-        ("mac-m4.metal", ["", "phcSupport"], "unsupported"),
+        ("mac2.metal", ["", "phcSupport"], "supported"),
+        ("mac-m4.metal", ["", "phcSupport"], "supported"),
+        ("mac1.metal", ["", "phcSupport"], "supported"),
         ("gr6f.4xlarge", ["", "phcSupport"], "unsupported"),
         ("gr6f.4xlarge", ["", "rebootMigrationSupport"], "unsupported"),
         ("c4.large", ["", "rebootMigrationSupport"], "supported"),

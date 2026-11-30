@@ -16,7 +16,9 @@
 //! credit model the burstable member reports, so AWS publishes it as not a burstable
 //! performance type at all, with a memory figure that is no whole number of GiB, a network
 //! column of its own, Amazon EBS encryption its generation would not give it, EBS-backed AMIs
-//! alone, and an EBS volume limit shared with its other devices.
+//! alone, an EBS volume limit shared with its other devices, no Traffic Mirroring on hardware
+//! that cannot copy a session's packets, and an instance that IS migrated to another host on a
+//! user-initiated reboot although no Nitro hypervisor sits under it.
 //!
 //! The figures come from the families' own specification ("Burstable performance instances"
 //! and the T2 specification table: the network performance words and the processor's
@@ -42,10 +44,12 @@ pub(super) static BURSTABLE_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFact
         .burstable_performance(false)
         .memory_mib(627)
         .ebs_encryption(true)
-        .shared_attachment_limit()
+        .shared_ebs_attachments(XEN_SHARED_EBS_ATTACHMENTS)
         .root_devices(EBS_ROOT_DEVICE)
         .network("Very Low")
-        .network_bandwidth(T1_BASELINE_GBPS, T1_PEAK_GBPS),
+        .network_bandwidth(T1_BASELINE_GBPS, T1_PEAK_GBPS)
+        .traffic_mirroring(false)
+        .host_features(true, false),
     // T2 — burstable performance on an Intel Xeon whose Turbo reaches a sustained 3.3 GHz, on
     // the Xen hypervisor. Every size reports: no EBS-optimized mode (so no EBS-optimized
     // performance either), 40 EBS volumes shared with its interfaces, no ENA, one thread per
@@ -130,6 +134,11 @@ const T1_BASELINE_GBPS: f64 = 0.07;
 
 /// The Gigabit that same size can reach: 280 Megabit, four times what it sustains.
 const T1_PEAK_GBPS: f64 = 0.28;
+
+/// The EBS volumes one pre-Nitro instance holds attached beside its root volume, shared with
+/// its interfaces and its local devices: the figure "Instance volume limits" publishes for a
+/// Xen instance, 40 attachments in all.
+const XEN_SHARED_EBS_ATTACHMENTS: i32 = 39;
 
 /// The `RootDeviceType` values a type whose AMIs may be backed by an EBS volume ALONE
 /// publishes — what a previous generation family that shipped no local devices reports.

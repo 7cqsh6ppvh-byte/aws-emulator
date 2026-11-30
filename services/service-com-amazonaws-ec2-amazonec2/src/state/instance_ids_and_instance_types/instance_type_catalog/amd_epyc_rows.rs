@@ -430,71 +430,72 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // then stops, so the three largest sizes share one row, and every size bursts above that
     // baseline to the family's ceiling — 2,085 Mbps and 11,800 IOPS below the `large`, then
     // 2,780 Mbps and 15,700 IOPS. Its EBS volumes come out of the pool shared with its
-    // interfaces and publish 27 attachments at every size, its whole ladder publishes one
-    // network figure, and its hardware carries no local PTP clock and does not migrate an
-    // instance on a user-initiated reboot. The cores of an EPYC are configured two at a time.
-    // The `large` size takes 12 private addresses per interface rather than the 10 its step of
-    // the size ladder publishes.
+    // interfaces and publish 27 attachments at every size, and its hardware carries no local
+    // PTP clock. Its whole ladder shares one host's adapter, so every size publishes the same
+    // network column and the same ceiling ([`T3A_ADAPTER_PEAK_GBPS`]) over its own step of the
+    // published baseline ladder, which doubles from 32 Megabit at the `nano`. The cores of an
+    // EPYC are configured two at a time. The `large` size takes 12 private addresses per
+    // interface rather than the 10 its step of the size ladder publishes.
     PublishedInstanceTypeFacts::of("t3a.nano")
         .cores_in_steps_of(2)
         .ebs(43, 250, 2_085, 11_800)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.032, T3A_ADAPTER_PEAK_GBPS)
         .interfaces(2)
         .ipv4_per_interface(2)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.micro")
         .cores_in_steps_of(2)
         .ebs(87, 500, 2_085, 11_800)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.064, T3A_ADAPTER_PEAK_GBPS)
         .interfaces(2)
         .ipv4_per_interface(2)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.small")
         .cores_in_steps_of(2)
         .ebs(175, 1_000, 2_085, 11_800)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.128, T3A_ADAPTER_PEAK_GBPS)
         .ipv4_per_interface(4)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.medium")
         .cores_in_steps_of(2)
         .ebs(350, 2_000, 2_085, 11_800)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.256, T3A_ADAPTER_PEAK_GBPS)
         .ipv4_per_interface(6)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.large")
         .cores_in_steps_of(2)
         .ebs(695, 4_000, 2_780, 15_700)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.512, T3A_ADAPTER_PEAK_GBPS)
         .ipv4_per_interface(12)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.xlarge")
         .cores_in_steps_of(2)
         .ebs(695, 4_000, 2_780, 15_700)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(1.024, T3A_ADAPTER_PEAK_GBPS)
         .interfaces(4)
         .ipv4_per_interface(15)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     PublishedInstanceTypeFacts::of("t3a.2xlarge")
         .cores_in_steps_of(2)
         .ebs(695, 4_000, 2_780, 15_700)
         .ebs_attachments(27)
-        .network("Up to 5 Gigabit")
+        .network(T3A_NETWORK_PERFORMANCE)
+        .network_bandwidth(2.048, T3A_ADAPTER_PEAK_GBPS)
         .interfaces(4)
         .ipv4_per_interface(15)
-        .processor("AMD", 2.2)
-        .host_features(false, false),
+        .processor("AMD", 2.2),
     // R5ad — memory optimized on the same 1st generation AMD EPYC (7571) at a sustained
     // 2.2 GHz, with local NVMe devices. Its EBS figures are the R5a ladder's, the two families
     // sharing one hardware generation: the three sizes below the `4xlarge` publish a baseline
@@ -740,6 +741,14 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
 /// adapter that host's network card carries, which every size built on it publishes whatever
 /// its vCPUs.
 const FIRST_EPYC_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// "The network performance" every size of the AMD burstable family publishes: the sizes share
+/// one host's adapter, so the column reads the same at every step of the ladder.
+const T3A_NETWORK_PERFORMANCE: &str = "Up to 5 Gigabit";
+
+/// The Gigabit that adapter carries, which is the figure every size of that family can reach:
+/// the one ceiling behind the `Up to` of the column above.
+const T3A_ADAPTER_PEAK_GBPS: f64 = 5.0;
 
 /// The sustained frequency, in GHz, of the 3rd generation AMD EPYC host: the all-core turbo
 /// its specification page publishes, which is what `ProcessorInfo$SustainedClockSpeedInGhz`

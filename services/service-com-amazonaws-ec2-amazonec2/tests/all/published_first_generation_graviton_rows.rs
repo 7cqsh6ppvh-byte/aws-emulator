@@ -220,8 +220,9 @@ async fn the_ebs_optimized_figures_are_the_published_row_of_the_type() {
 /// Rule: the host features of an instance type are published per type too — the first
 /// generation Graviton family offers EBS encryption, Dedicated Hosts and every placement group
 /// strategy, and offers neither NitroTPM, nor Nitro Enclaves, nor a PTP hardware clock, while
-/// reboot migration is the hypervisor's to perform, so its virtualized sizes are offered it and
-/// its bare metal size — which has no hypervisor under it — is not.
+/// reboot migration is offered on every size of it, the bare metal one included: its row
+/// publishes that fact, which is not what a bare metal size with no hypervisor under it would
+/// otherwise be answered.
 #[tokio::test]
 async fn the_first_generation_graviton_host_features_are_the_published_ones() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -241,14 +242,7 @@ async fn the_first_generation_graviton_host_features_are_the_published_ones() {
             ("nitroTpmSupport", "unsupported"),
             ("nitroEnclavesSupport", "unsupported"),
             ("phcSupport", "unsupported"),
-            (
-                "rebootMigrationSupport",
-                if instance_type.ends_with(".metal") {
-                    "unsupported"
-                } else {
-                    "supported"
-                },
-            ),
+            ("rebootMigrationSupport", "supported"),
         ] {
             let actual = block(case, &body, name);
             assert_eq!(

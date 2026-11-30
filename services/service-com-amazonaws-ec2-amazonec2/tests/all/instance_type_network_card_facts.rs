@@ -16,7 +16,8 @@
 //! 2. A card reports the ENA queues one interface of the type is given by default, which is a
 //!    figure of the adapter the card carries: the same count across a family's whole ladder,
 //!    whatever a size's vCPUs. A type whose published count the catalog does not hold reports
-//!    the member absent rather than invented.
+//!    the count its adapter hands an interface by default, AWS reporting that member for every
+//!    instance type.
 //! 3. A card also reports the queue CEILINGS its published row carries — the queues the whole
 //!    card holds, the most one interface may be given and the interfaces it takes beyond the
 //!    ones the type publishes — and reports all three absent where its row carries none.
@@ -308,7 +309,7 @@ async fn a_card_publishes_the_queue_ceilings_its_row_carries() {
         ),
         (
             "a device that predates the adapter, whose one queue is published",
-            "c1.xlarge",
+            "c1.medium",
             None,
         ),
     ];
@@ -338,8 +339,9 @@ async fn a_card_publishes_the_queue_ceilings_its_row_carries() {
         }
 
         // A device that predates the adapter presents a single transmit/receive queue, which
-        // is the count published for every one of them — and no ceiling on it.
-        if instance_type == "c1.xlarge" {
+        // is the count published for every one of them whose own row publishes none — and no
+        // ceiling on it.
+        if instance_type == "c1.medium" {
             let path = card("defaultEnaQueueCountPerInterface");
             let queues = reported_instance_type_member(case, &body, &card_path(&path));
             assert_eq!(

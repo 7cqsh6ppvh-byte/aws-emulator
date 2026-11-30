@@ -25,11 +25,12 @@
 //!
 //! The two network figures the compute optimized family states beside its words are its
 //! hardware's own: the share of its host's [`C4_HOST_NETWORK_GBPS`] that the size sustains,
-//! and the host's whole figure, which every size of the family can reach. No reading of the
-//! size multiplier yields the words, and neither figure follows from the generic share a later
-//! generation's host is divided into. The queues one interface of the family's adapter is
-//! given ([`C4_ENA_QUEUES_PER_INTERFACE`]) are a figure of that adapter rather than of the
-//! size.
+//! and the ceiling that size can reach — the host's whole figure on the wider sizes, and a
+//! narrower published ceiling of its own on each of the two narrowest
+//! ([`C4_SMALLEST_PEAK_GBPS`] and [`C4_XLARGE_PEAK_GBPS`]). No reading of the size multiplier
+//! yields the words, and neither figure follows from the generic share a later generation's
+//! host is divided into. The queues one interface of the family's adapter is given
+//! ([`C4_ENA_QUEUES_PER_INTERFACE`]) are a figure of that adapter rather than of the size.
 
 use super::*;
 
@@ -48,8 +49,9 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
     // which is not a whole number of GiB at the small sizes; the largest size carries 36
     // vCPUs on two sockets rather than the 32 its step of the ladder would give, and its
     // cores are configured one per socket. Its network is its share of the 10 Gigabit its host
-    // carries — the whole of it on the size that IS the host — beside the host's own figure,
-    // which every size of the family can reach; its adapter gives every interface the same
+    // carries — the whole of it on the size that IS the host — beside the ceiling that size can
+    // reach, which is the host's own figure on the wider sizes and a narrower published one on
+    // each of the two narrowest; its adapter gives every interface the same
     // eight ENA queues.
     PublishedInstanceTypeFacts::of("c4.large")
         .previous_generation()
@@ -57,7 +59,7 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(500, 4_000, 500, 4_000)
         .shared_ebs_attachments(40)
         .network("Moderate")
-        .network_bandwidth(0.625, C4_HOST_NETWORK_GBPS)
+        .network_bandwidth(0.625, C4_SMALLEST_PEAK_GBPS)
         .processor("Intel", 2.9)
         .ena(ENA_UNSUPPORTED)
         .ena_queues(C4_ENA_QUEUES_PER_INTERFACE)
@@ -69,7 +71,7 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .ebs(750, 6_000, 750, 6_000)
         .shared_ebs_attachments(40)
         .network("High")
-        .network_bandwidth(1.25, C4_HOST_NETWORK_GBPS)
+        .network_bandwidth(1.25, C4_XLARGE_PEAK_GBPS)
         .processor("Intel", 2.9)
         .ena(ENA_UNSUPPORTED)
         .ena_queues(C4_ENA_QUEUES_PER_INTERFACE)
@@ -264,8 +266,15 @@ pub(super) static FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS: &[PublishedInstance
 
 /// The Gigabit the network of the compute optimized family's host carries: the figure the size
 /// that IS that host publishes, which every smaller size of the family holds a share of and
-/// every size of it can reach.
+/// the wider ones can reach.
 const C4_HOST_NETWORK_GBPS: f64 = 10.0;
+
+/// The Gigabit the family's NARROWEST size can reach: a published ceiling of its own, well
+/// below the host adapter's figure the wider sizes burst to.
+const C4_SMALLEST_PEAK_GBPS: f64 = 1.2;
+
+/// The same for the size above it, whose published ceiling is its own too.
+const C4_XLARGE_PEAK_GBPS: f64 = 2.8;
 
 /// The ENA queues one interface of that family is given by default: a figure of the adapter
 /// its hardware carries, which is the same at every size of it.

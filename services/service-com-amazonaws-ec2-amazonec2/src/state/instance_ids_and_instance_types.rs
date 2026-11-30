@@ -1942,10 +1942,11 @@ pub(super) const PREVIOUS_GENERATION_FAMILIES: [&str; 16] = [
 /// addresses per interface for them — the FIRST generation AWS Graviton family, the fourth
 /// generation general purpose and memory optimized families, the fifth generation general
 /// purpose one, the fifth generation graphics one, the sixth generation Intel general
-/// purpose one and the sixth generation AWS Graviton network optimized one: those two facts
-/// are read apart here the way the doc comment above says.
-pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 11] = [
-    "a1", "c3", "c6gn", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4",
+/// purpose one, the sixth generation AWS Graviton network optimized one and the fourth
+/// generation compute optimized one: those two facts are read apart here the way the doc
+/// comment above says.
+pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 12] = [
+    "a1", "c3", "c4", "c6gn", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4",
 ];
 
 /// The families that run on the Nitro System from BEFORE their fifth generation, as the
@@ -2106,18 +2107,19 @@ pub(super) const I386_INSTANCE_TYPES: [&str; 9] = [
     "t2.small",
 ];
 
-/// The previous generation families whose AMIs are paravirtual and never HVM (EC2 User
-/// Guide, "Linux AMI virtualization types").
-pub(super) const PARAVIRTUAL_ONLY_FAMILIES: [&str; 2] = ["c1", "t1"];
-
-/// The previous generation families that run both paravirtual and HVM AMIs (same page).
+/// The previous generation families that run both paravirtual and HVM AMIs (EC2 User Guide,
+/// "Linux AMI virtualization types").
+///
+/// Both is what every family that predates HVM reports, the oldest ones included: a family
+/// whose own AMIs shipped paravirtual still runs the HVM AMIs the platform gained, so the
+/// member carries BOTH values for it rather than the one its original AMIs were built as.
 ///
 /// The storage optimized `i2` family is NOT among them: its AMIs are HVM ones alone, the
 /// family's own page saying so, while its root device may still be an instance store — which
 /// is the other fact this list is read for, and which the catalog publishes per type
 /// ([`crate::state::PublishedInstanceTypeFacts::root_device_types`]) for the family.
-pub(super) const PARAVIRTUAL_AND_HVM_FAMILIES: [&str; 11] = [
-    "c3", "cc1", "cc2", "cg1", "cr1", "g2", "hi1", "hs1", "m1", "m2", "m3",
+pub(super) const PARAVIRTUAL_AND_HVM_FAMILIES: [&str; 13] = [
+    "c1", "c3", "cc1", "cc2", "cg1", "cr1", "g2", "hi1", "hs1", "m1", "m2", "m3", "t1",
 ];
 
 /// The family letters whose instance storage IS the family: the storage optimized
@@ -2883,21 +2885,17 @@ pub(super) fn supported_usage_classes(name: &InstanceTypeName<'_>) -> Vec<String
 /// from one.
 pub(super) fn supported_root_device_types(name: &InstanceTypeName<'_>) -> Vec<String> {
     let mut types = vec!["ebs".to_string()];
-    if PARAVIRTUAL_ONLY_FAMILIES.contains(&name.family)
-        || PARAVIRTUAL_AND_HVM_FAMILIES.contains(&name.family)
-    {
+    if PARAVIRTUAL_AND_HVM_FAMILIES.contains(&name.family) {
         types.push("instance-store".to_string());
     }
     types
 }
 
-/// The virtualization types the instance type supports: HVM everywhere, paravirtual on
-/// the previous generation families that predate it — among which the two oldest
-/// ([`PARAVIRTUAL_ONLY_FAMILIES`]) run paravirtual AMIs only.
+/// The virtualization types the instance type supports: HVM everywhere, and paravirtual
+/// BESIDE it on the previous generation families that predate HVM
+/// ([`PARAVIRTUAL_AND_HVM_FAMILIES`]), whose member therefore carries two values rather than
+/// one.
 pub(super) fn supported_virtualization_types(name: &InstanceTypeName<'_>) -> Vec<String> {
-    if PARAVIRTUAL_ONLY_FAMILIES.contains(&name.family) {
-        return vec!["paravirtual".to_string()];
-    }
     let mut types = vec!["hvm".to_string()];
     if PARAVIRTUAL_AND_HVM_FAMILIES.contains(&name.family) {
         types.push("paravirtual".to_string());
@@ -3046,13 +3044,11 @@ pub(super) fn ebs_optimized_info(sixteenths: u32, bursts: bool) -> EbsOptimizedI
 /// "Cluster placement groups ... supported instance types: current generation instance
 /// types" (EC2 User Guide, "Placement groups"), which the burstable families are not
 /// among; partition and spread groups take any instance type. An EC2 Mac runs only on a
-/// Dedicated Host, which cannot be in a placement group, so it supports none.
+/// Dedicated Host, which cannot be in a CLUSTER group, so it publishes the other two
+/// strategies alone.
 pub(super) fn placement_group_strategies(name: &InstanceTypeName<'_>) -> Vec<String> {
-    if name.root == MAC_INSTANCE_FAMILY_PREFIX {
-        return Vec::new();
-    }
     let mut strategies = Vec::new();
-    if name.current_generation() && !name.burstable() {
+    if name.current_generation() && !name.burstable() && name.root != MAC_INSTANCE_FAMILY_PREFIX {
         strategies.push("cluster".to_string());
     }
     strategies.push("partition".to_string());
@@ -3060,10 +3056,14 @@ pub(super) fn placement_group_strategies(name: &InstanceTypeName<'_>) -> Vec<Str
     strategies
 }
 
-/// The boot modes the instance type supports: "Graviton instance types support UEFI
-/// only", the Intel and AMD Nitro types support both, and the pre-Nitro types only the
-/// legacy BIOS (EC2 User Guide, "Boot modes").
+/// The boot modes the instance type supports: an EC2 Mac boots its own firmware, which AWS
+/// publishes as the legacy BIOS mode whichever silicon the host carries; "Graviton instance
+/// types support UEFI only", the Intel and AMD Nitro types support both, and the pre-Nitro
+/// types only the legacy BIOS (EC2 User Guide, "Boot modes").
 pub(super) fn supported_boot_modes(architecture: &str, nitro: bool) -> Vec<String> {
+    if architecture.ends_with("_mac") {
+        return vec!["legacy-bios".to_string()];
+    }
     if architecture.starts_with("arm64") {
         return vec!["uefi".to_string()];
     }
@@ -3212,6 +3212,53 @@ pub(super) fn network_performance(baseline_centi: i64, peak_centi: i64) -> Strin
 /// whichever family and whichever size, rather than a per-type published count.
 pub(super) const PRE_ENA_QUEUES_PER_INTERFACE: i32 = 1;
 
+/// The fewest ENA queues one interface is given by default: the adapter presents a queue pair
+/// to a guest however few vCPUs it has, so even a one-vCPU size is given this many.
+pub(super) const MIN_ENA_QUEUES_PER_INTERFACE: i32 = 2;
+
+/// The most ENA queues one interface is given by DEFAULT: the queues the adapter hands an
+/// interface without being reconfigured, which is where the per-vCPU count below stops
+/// (`NetworkInfo$FlexibleEnaQueuesSupport` is what says a type's count can be changed, and
+/// `NetworkCardInfo$MaximumEnaQueueCountPerInterface` what it can be changed to).
+pub(super) const MAX_DEFAULT_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The ENA queues one interface of an ENA type the catalog publishes no count for is given by
+/// default: a queue pair per vCPU, never fewer than [`MIN_ENA_QUEUES_PER_INTERFACE`] and never
+/// more than the [`MAX_DEFAULT_ENA_QUEUES_PER_INTERFACE`] the adapter hands out by default.
+///
+/// AWS reports the member for EVERY instance type, so it is answered for every type rather
+/// than left absent: a published count where the catalog holds the type's row
+/// ([`PublishedInstanceTypeFacts::ena_queues_per_interface`]), one queue on a type that
+/// predates the adapter ([`PRE_ENA_QUEUES_PER_INTERFACE`]), and this otherwise.
+pub(super) fn default_ena_queues_per_interface(vcpus: i32) -> i32 {
+    vcpus.clamp(
+        MIN_ENA_QUEUES_PER_INTERFACE,
+        MAX_DEFAULT_ENA_QUEUES_PER_INTERFACE,
+    )
+}
+
+/// The Gigabit figure the row's published "Network performance" column names, and whether the
+/// column names it as the figure the type SUSTAINS rather than one it bursts up to: `25
+/// Gigabit` is sustained, `Up to 25 Gigabit` is a ceiling, and a column published as words
+/// alone (`Moderate`, `High`) names no figure at all.
+///
+/// The text and the two Gbps figures of one type are ONE published fact read three ways
+/// (`NetworkInfo$NetworkPerformance`, `NetworkCardInfo$BaselineBandwidthInGbps` and
+/// `$PeakBandwidthInGbps`), so a row that publishes the text alone still fixes what its card
+/// may report: no card can peak above the ceiling its own column names, and a card whose
+/// column names a sustained figure carries exactly that figure.
+pub(super) fn published_network_figure_gbps(
+    facts: &PublishedInstanceTypeFacts,
+) -> Option<(f64, bool)> {
+    let column = facts.network_performance?;
+    let (ceiling, figure) = match column.strip_prefix("Up to ") {
+        Some(rest) => (true, rest),
+        None => (false, column),
+    };
+    let gigabit: f64 = figure.strip_suffix(" Gigabit")?.parse().ok()?;
+    Some((gigabit, !ceiling))
+}
+
 /// The interface type every network card takes: an ordinary network interface, the one kind
 /// that may be attached to any card — one value of the modelled `NetworkCardInterfaceType`.
 const INTERFACE_TYPE_INTERFACE: &str = "interface";
@@ -3249,34 +3296,50 @@ const INTERFACE_TYPE_EFA_ONLY: &str = "efa-only";
 /// What a card reports about its ENA QUEUES is what the type's row publishes: the queues one
 /// interface is given by default, and — where the row carries them — the queues the whole card
 /// holds, the most one interface may be given and the interfaces the card takes beyond the ones
-/// the type publishes. A card of a type whose row publishes none of those reports them absent
-/// rather than invented.
+/// the type publishes. A card of a type whose row publishes no DEFAULT queue count reports the
+/// count its adapter hands an interface ([`default_ena_queues_per_interface`]), AWS reporting
+/// that member for every instance type; the queue LIMITS, which AWS reports only for the types
+/// that publish them, stay absent.
 pub(super) fn network_cards(
     name: &InstanceTypeName<'_>,
     sixteenths: u32,
     cards: i32,
     maximum_network_interfaces: i32,
     efa_interfaces: i32,
+    vcpus: i32,
     facts: Option<&'static PublishedInstanceTypeFacts>,
 ) -> Vec<NetworkCardInfo> {
     let published_performance =
         facts.and_then(PublishedInstanceTypeFacts::published_network_performance);
     let published_performance = published_performance.as_deref();
     let published_bandwidth = facts.and_then(|facts| facts.network_bandwidth_gbps);
+    // The figure the row's published column NAMES, where it names one: a row that publishes
+    // the column's text and no Gbps pair still fixes what its card may report, the text and
+    // the figures being one published fact.
+    let published_column = facts.and_then(published_network_figure_gbps);
     let (baseline, peak) = network_bandwidth_centi_gbps(name, sixteenths);
     let count = i64::from(cards.max(1));
     let per_card_baseline = (baseline / count).max(1);
     let per_card_peak = (peak / count).max(per_card_baseline);
     let interfaces_per_card = (maximum_network_interfaces / cards.max(1)).max(1);
+    let derived_baseline_gbps = per_card_baseline as f64 / CENTI_GBPS as f64;
+    let derived_peak_gbps = per_card_peak as f64 / CENTI_GBPS as f64;
     // The bandwidth of ONE card: the figure the catalog publishes for the type, which is what
     // EACH of its cards carries — a card of a multi-card type is the whole instance's network
-    // adapter rather than a share of it — else this size's share of its host.
-    let (per_card_baseline_gbps, per_card_peak_gbps) = match published_bandwidth {
-        Some((baseline_gbps, peak_gbps)) => (baseline_gbps, peak_gbps),
-        None => (
-            per_card_baseline as f64 / CENTI_GBPS as f64,
-            per_card_peak as f64 / CENTI_GBPS as f64,
-        ),
+    // adapter rather than a share of it — else the figure its published column names, and else
+    // this size's share of its host.
+    let (per_card_baseline_gbps, per_card_peak_gbps) = match (published_bandwidth, published_column)
+    {
+        (Some((baseline_gbps, peak_gbps)), _) => (baseline_gbps, peak_gbps),
+        // A column that names the figure the type SUSTAINS: the card carries that whole figure,
+        // sustained and reached alike, there being no larger allocation to burst into.
+        (None, Some((gigabit, true))) if cards <= 1 => (gigabit, gigabit),
+        // A column that names a CEILING: the card sustains its share of the host and reaches
+        // the ceiling its own column names, never above it.
+        (None, Some((gigabit, false))) if cards <= 1 => {
+            (derived_baseline_gbps.min(gigabit), gigabit)
+        }
+        (None, _) => (derived_baseline_gbps, derived_peak_gbps),
     };
     // And the text of the figures that card just reported: the published column's own text
     // where the card carries the published figure, else the text of the share it carries.
@@ -3290,17 +3353,20 @@ pub(super) fn network_cards(
         interface_types.push(INTERFACE_TYPE_EFA_ONLY.to_string());
     }
     // "The default number of the ENA queues for each interface"
-    // (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the figure the catalog publishes for
-    // the type's adapter; for a type that predates the Elastic Network Adapter, the one queue
-    // its device presents ([`PRE_ENA_QUEUES_PER_INTERFACE`]); and nothing at all for an ENA type
-    // whose published queue counts this emulator does not hold — an absent member rather than an
-    // invented one.
-    let default_queues = facts
-        .and_then(|facts| facts.ena_queues_per_interface)
-        .or_else(|| {
-            (reported_ena_support(name, facts) == ENA_SUPPORT_UNSUPPORTED)
-                .then_some(PRE_ENA_QUEUES_PER_INTERFACE)
-        });
+    // (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`), which AWS reports for every instance
+    // type: the figure the catalog publishes for the type's adapter; for a type that predates
+    // the Elastic Network Adapter, the one queue its device presents
+    // ([`PRE_ENA_QUEUES_PER_INTERFACE`]); and for every other type the default the adapter hands
+    // an interface ([`default_ena_queues_per_interface`]).
+    let default_queues = Some(
+        facts
+            .and_then(|facts| facts.ena_queues_per_interface)
+            .or_else(|| {
+                (reported_ena_support(name, facts) == ENA_SUPPORT_UNSUPPORTED)
+                    .then_some(PRE_ENA_QUEUES_PER_INTERFACE)
+            })
+            .unwrap_or_else(|| default_ena_queues_per_interface(vcpus)),
+    );
     // The queue LIMITS of that adapter, where the type's row publishes them: a card holds the
     // queues its row states and gives one interface at most the count it states, and a row that
     // publishes no ceiling leaves both members absent.
@@ -3631,6 +3697,7 @@ pub fn instance_type_info(instance_type: &str) -> Option<InstanceTypeInfo> {
                 cards,
                 record.maximum_network_interfaces,
                 efa_interfaces,
+                record.default_vcpus,
                 facts,
             )),
             ipv4_addresses_per_interface: Some(record.ipv4_addresses_per_interface),
@@ -3807,8 +3874,8 @@ pub fn instance_type_info(instance_type: &str) -> Option<InstanceTypeInfo> {
         // "Indicates whether reboot migration during a user-initiated reboot is supported"
         // (`$RebootMigrationSupport`): the migration moves a running instance to another
         // host, which is the hypervisor's to do, so every Nitro type but a bare metal one
-        // supports it — except where the catalog publishes that the type's own hardware does
-        // not.
+        // supports it — except where the catalog publishes the type's own answer, which is how
+        // a whole host that IS migrated, and a pre-Nitro type that is, report it.
         reboot_migration_support: Some(supported_or_not(
             facts
                 .and_then(|facts| facts.reboot_migration_supported)

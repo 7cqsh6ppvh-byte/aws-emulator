@@ -307,15 +307,15 @@ async fn adapter_interface_and_host_features_are_published_per_type() {
 
     // Whether the type HAS an EBS-optimized mode, and the one network card it carries: the
     // Xen families' mode is on at every size, and their one card carries the whole instance's
-    // published network figure, while the Nitro family's card also publishes the ENA queues
-    // each of its interfaces is given.
+    // published network figure, while every card publishes the ENA queues each of its
+    // interfaces is given — the count its row publishes, or the one its adapter hands out.
     for (instance_type, ebs_optimized, card_baseline, queues) in [
         ("m5d.large", "default", 0.75, Some(8.0)),
         ("m5d.12xlarge", "default", 12.0, Some(8.0)),
         ("m5d.metal", "default", 25.0, Some(8.0)),
-        ("x1.16xlarge", "default", 10.0, None),
-        ("x1.32xlarge", "default", 25.0, None),
-        ("x1e.32xlarge", "default", 25.0, None),
+        ("x1.16xlarge", "default", 10.0, Some(8.0)),
+        ("x1.32xlarge", "default", 25.0, Some(8.0)),
+        ("x1e.32xlarge", "default", 25.0, Some(8.0)),
     ] {
         let case = instance_type;
         let body = described_instance_type(case, &router, REGION, instance_type).await;

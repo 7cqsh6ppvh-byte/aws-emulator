@@ -472,9 +472,10 @@ async fn accelerators_and_host_features_are_published_per_type() {
     // Rows: the host features, each a flag a client branches on, over the families above —
     // Dedicated Hosts offered on a burstable family and not on a storage family, CloudWatch
     // action based recovery on a bare metal size, hibernation refused by a family the
-    // prerequisites do not name, and neither reboot migration nor a PTP clock on hardware
-    // that has neither. A type with an Elastic Fabric Adapter is offered one at the sizes AWS
-    // publishes it for, not at every large size.
+    // prerequisites do not name, reboot migration refused by the families whose rows publish it
+    // refused and offered on the burstable one, and no PTP clock on hardware that has none. A
+    // type with an Elastic Fabric Adapter is offered one at the sizes AWS publishes it for, not
+    // at every large size.
     let feature_rows = [
         ("t3.micro", "dedicatedHostsSupported", "true"),
         ("t3.2xlarge", "dedicatedHostsSupported", "true"),
@@ -487,7 +488,7 @@ async fn accelerators_and_host_features_are_published_per_type() {
         ("t3.large", "hibernationSupported", "true"),
         ("d3en.12xlarge", "rebootMigrationSupport", "unsupported"),
         ("m6idn.16xlarge", "rebootMigrationSupport", "unsupported"),
-        ("t3.nano", "rebootMigrationSupport", "unsupported"),
+        ("t3.nano", "rebootMigrationSupport", "supported"),
         ("d3en.12xlarge", "phcSupport", "unsupported"),
         ("f2.48xlarge", "phcSupport", "unsupported"),
         ("m6idn.16xlarge", "efaSupported", "false"),

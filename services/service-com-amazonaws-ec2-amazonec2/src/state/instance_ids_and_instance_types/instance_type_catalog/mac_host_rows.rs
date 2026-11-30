@@ -18,9 +18,12 @@
 //! (the attachment totals) and the "IP addresses per network interface per instance type"
 //! table (the interface and address limits).
 //!
-//! The packets of a session ARE copied on these hosts: the mirroring is done by the Nitro
-//! controller the Mac is attached to rather than by a hypervisor under the guest, which is why
-//! every row publishes Traffic Mirroring even though each host is a bare metal instance.
+//! The packets of a session are NOT copied on a Mac host: Traffic Mirroring is done by the
+//! Nitro card an instance's network hangs off and under its guest, and a Mac host's network is
+//! the Mac's own, whichever silicon it carries. A Mac runs on a Dedicated Host, which a reboot
+//! cannot move the instance off, so no row publishes reboot migration, while the Nitro
+//! controller a Mac is attached to does carry the local PTP hardware clock. Each host's
+//! processor publishes the frequency its own silicon reaches, the Apple ones included.
 
 use super::*;
 
@@ -35,63 +38,73 @@ pub(super) static MAC_HOST_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .shared_ebs_attachments(16)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
         .processor("Intel", 3.2),
     // mac2 — the Apple M1 host. Every Apple silicon Mac host publishes the same EBS figures
-    // (10,000 Mbps and 55,000 IOPS, dedicated rather than burst) and the same network, and the
-    // M1 and M2 hosts publish 32 ENA queues per interface.
+    // (10,000 Mbps and 55,000 IOPS, dedicated rather than burst) and the same network, carries
+    // the local PTP hardware clock on its Nitro controller, and publishes the frequency its own
+    // chip reaches; the M1 and M2 hosts publish 32 ENA queues per interface.
     PublishedInstanceTypeFacts::of("mac2.metal")
         .ebs(MAC_EBS_MBPS, MAC_EBS_IOPS, MAC_EBS_MBPS, MAC_EBS_IOPS)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M1_SUSTAINED_GHZ)
         .ena_queues(MAC2_ENA_QUEUES_PER_INTERFACE),
     // mac2-m1ultra — the Apple M1 Ultra host.
     PublishedInstanceTypeFacts::of("mac2-m1ultra.metal")
         .ebs(MAC_EBS_MBPS, MAC_EBS_IOPS, MAC_EBS_MBPS, MAC_EBS_IOPS)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M1_SUSTAINED_GHZ)
         .ena_queues(MAC2_ENA_QUEUES_PER_INTERFACE),
     // mac2-m2 — the Apple M2 host.
     PublishedInstanceTypeFacts::of("mac2-m2.metal")
         .ebs(MAC_EBS_MBPS, MAC_EBS_IOPS, MAC_EBS_MBPS, MAC_EBS_IOPS)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M2_SUSTAINED_GHZ)
         .ena_queues(MAC2_ENA_QUEUES_PER_INTERFACE),
     // mac2-m2pro — the Apple M2 Pro host.
     PublishedInstanceTypeFacts::of("mac2-m2pro.metal")
         .ebs(MAC_EBS_MBPS, MAC_EBS_IOPS, MAC_EBS_MBPS, MAC_EBS_IOPS)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M2_SUSTAINED_GHZ)
         .ena_queues(MAC2_ENA_QUEUES_PER_INTERFACE),
-    // mac-m3ultra — the Apple M3 Ultra host, the one Mac host that carries a local Precision
-    // Time Protocol hardware clock.
+    // mac-m3ultra — the Apple M3 Ultra host.
     PublishedInstanceTypeFacts::of("mac-m3ultra.metal")
         .ebs(MAC_EBS_MBPS, MAC_EBS_IOPS, MAC_EBS_MBPS, MAC_EBS_IOPS)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .processor(APPLE_SILICON, M3_ULTRA_SUSTAINED_GHZ)
         .host_features(false, true),
     // mac-m4 — the Apple M4 host, which presents its internal 1,900 GB SSD to the guest as a
     // local instance store device and encrypts the traffic between instances in transit. The
@@ -102,10 +115,12 @@ pub(super) static MAC_HOST_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(1, MAC_INSTANCE_STORE_GB)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M4_SUSTAINED_GHZ)
         .encryption_in_transit(true),
     // mac-m4pro — the Apple M4 Pro host, with the same local SSD and in-transit encryption as
     // the M4 one.
@@ -115,10 +130,12 @@ pub(super) static MAC_HOST_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(1, MAC_INSTANCE_STORE_GB)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M4_PRO_SUSTAINED_GHZ)
         .encryption_in_transit(true),
     // mac-m4max — the Apple M4 Max host, whose EBS volumes are limited to 10 attachments and
     // whose interfaces are given 8 ENA queues each.
@@ -127,12 +144,37 @@ pub(super) static MAC_HOST_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .shared_ebs_attachments(10)
         .network(MAC_NETWORK_PERFORMANCE)
         .network_bandwidth(MAC_NETWORK_GBPS, MAC_NETWORK_GBPS)
-        .traffic_mirroring(true)
+        .traffic_mirroring(false)
         .interfaces(MAC_NETWORK_INTERFACES)
         .ipv4_per_interface(MAC_IPV4_ADDRESSES_PER_INTERFACE)
         .ipv4_per_secondary_interface(MAC_IPV4_ADDRESSES_PER_SECONDARY_INTERFACE)
+        .host_features(false, true)
+        .processor(APPLE_SILICON, M4_MAX_SUSTAINED_GHZ)
         .ena_queues(MAC_M4_ENA_QUEUES_PER_INTERFACE),
 ];
+
+/// Who makes the silicon of an Apple silicon Mac host, as `ProcessorInfo$Manufacturer`
+/// publishes it.
+const APPLE_SILICON: &str = "Apple";
+
+/// The frequency, in GHz, the Apple M1 silicon reaches, as
+/// `ProcessorInfo$SustainedClockSpeedInGhz` publishes it for the hosts built on it.
+const M1_SUSTAINED_GHZ: f64 = 3.2;
+
+/// The same for the Apple M2 silicon.
+const M2_SUSTAINED_GHZ: f64 = 3.5;
+
+/// The same for the Apple M3 Ultra silicon.
+const M3_ULTRA_SUSTAINED_GHZ: f64 = 4.0;
+
+/// The same for the Apple M4 silicon.
+const M4_SUSTAINED_GHZ: f64 = 4.4;
+
+/// The same for the Apple M4 Pro silicon, which clocks above the plain M4.
+const M4_PRO_SUSTAINED_GHZ: f64 = 4.5;
+
+/// The same for the Apple M4 Max silicon, whose many cores clock below both of them.
+const M4_MAX_SUSTAINED_GHZ: f64 = 4.0;
 
 /// The EBS bandwidth, in Mbps, an Apple silicon Mac host's Nitro controller dedicates to it.
 ///

@@ -60,7 +60,7 @@ fn card(member: &str) -> [&str; 4] {
 const FIGURE_TOLERANCE: f64 = 0.0001;
 
 /// Rule 1, over four families on three hosts and both ends of each ladder, plus a type whose
-/// published count the catalog does not hold.
+/// published count the catalog does not hold, which reports its adapter's default instead.
 #[tokio::test]
 async fn an_interface_is_given_the_ena_queues_its_type_publishes() {
     let router = emulator();
@@ -81,8 +81,9 @@ async fn an_interface_is_given_the_ena_queues_its_type_publishes() {
         // The general purpose family of that same host is given FEWER queues at its narrow
         // sizes, which is why the count is a published figure rather than one per host.
         ("m5.large", Some(2)),
-        // And a type the catalog holds no published count for reports the member absent.
-        ("mac-m4.metal", None),
+        // And a type the catalog holds no published count for reports the count its adapter
+        // hands an interface by default, the member being one AWS reports for every type.
+        ("mac-m4.metal", Some(8)),
     ];
 
     for (instance_type, queues) in cases {

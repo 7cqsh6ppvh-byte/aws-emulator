@@ -797,14 +797,6 @@ impl PublishedInstanceTypeFacts {
         self
     }
 
-    /// The type's EBS volumes SHARE their limit with its network interfaces and its instance
-    /// store devices, where the published figure itself is not recorded yet, which leaves the
-    /// limit the one the derivation above counts.
-    const fn shared_attachment_limit(mut self) -> Self {
-        self.attachment_limit_type = Some(SHARED_ATTACHMENT_LIMIT);
-        self
-    }
-
     /// The most network interfaces the type can have attached, where AWS's figure for it is
     /// its own rather than the one its step of the size ladder publishes.
     const fn interfaces(mut self, interfaces: i32) -> Self {
@@ -1168,6 +1160,14 @@ const C5N_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// hold a dedicated share of the host, and the bare metal size whose guest drives that adapter
 /// directly, included.
 const C5N_FULL_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// "The network performance" every size of the T3 family publishes: the sizes share one host's
+/// adapter, so the column reads the same at every step of the ladder.
+const T3_NETWORK_PERFORMANCE: &str = "Up to 5 Gigabit";
+
+/// The Gigabit that adapter carries, which is the figure every size of the family can reach:
+/// the one ceiling behind the `Up to` of the column above.
+const T3_ADAPTER_PEAK_GBPS: f64 = 5.0;
 
 /// The published hardware facts of the instance types recorded so far, one row per type.
 ///
@@ -4392,63 +4392,65 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // EBS figures do not follow the size ladder: they double up to `large` and then stop, so
     // `large`, `xlarge` and `2xlarge` share one row, and `large` takes 12 private addresses
     // per interface rather than the 10 the ladder's step publishes. Dedicated Hosts ARE
-    // offered on the family.
+    // offered on the family. Every size shares one host's adapter and publishes the same
+    // ceiling ([`T3_ADAPTER_PEAK_GBPS`], the figure its column's `Up to` names), over its own
+    // step of the published baseline ladder, which doubles from 32 Megabit at the `nano`.
     PublishedInstanceTypeFacts::of("t3.nano")
         .ebs(43, 250, 2_085, 11_800)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.032, T3_ADAPTER_PEAK_GBPS)
         .interfaces(2)
         .ipv4_per_interface(2)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.micro")
         .ebs(87, 500, 2_085, 11_800)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.064, T3_ADAPTER_PEAK_GBPS)
         .interfaces(2)
         .ipv4_per_interface(2)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.small")
         .ebs(174, 1_000, 2_085, 11_800)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.128, T3_ADAPTER_PEAK_GBPS)
         .interfaces(3)
         .ipv4_per_interface(4)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.medium")
         .ebs(347, 2_000, 2_085, 11_800)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.256, T3_ADAPTER_PEAK_GBPS)
         .interfaces(3)
         .ipv4_per_interface(6)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.large")
         .ebs(695, 4_000, 2_780, 15_700)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(0.512, T3_ADAPTER_PEAK_GBPS)
         .interfaces(3)
         .ipv4_per_interface(12)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.xlarge")
         .ebs(695, 4_000, 2_780, 15_700)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(1.024, T3_ADAPTER_PEAK_GBPS)
         .interfaces(4)
         .ipv4_per_interface(15)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.2xlarge")
         .ebs(695, 4_000, 2_780, 15_700)
-        .network("Up to 5 Gigabit")
+        .network(T3_NETWORK_PERFORMANCE)
+        .network_bandwidth(2.048, T3_ADAPTER_PEAK_GBPS)
         .interfaces(4)
         .ipv4_per_interface(15)
         .processor("Intel", 2.5)
-        .dedicated_hosts(true)
-        .host_features(false, false),
+        .dedicated_hosts(true),
     // X2iedn — memory optimized for in-memory databases, 3rd generation Intel Xeon Scalable
     // (Ice Lake) at a sustained 3.5 GHz, 32 GiB of memory per vCPU, and ONE local NVMe device
     // up to the 16xlarge size and two above it, each size's devices being the share of the

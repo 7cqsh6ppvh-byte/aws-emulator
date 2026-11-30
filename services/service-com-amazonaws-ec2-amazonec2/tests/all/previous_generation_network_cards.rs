@@ -8,14 +8,17 @@
 //!
 //! 1. A type's network figures are the ones its own hardware publishes, not a share of a
 //!    later generation's host: the card of a size reports the figure that size sustains — its
-//!    own step of the family's published baseline ladder — and the whole figure of the one
-//!    adapter its family's sizes share as the figure it can reach, at EVERY size, including a
-//!    size that holds the whole host.
+//!    own published figure rather than a multiple of a narrower size's — beside the ceiling
+//!    that size reaches, which is the whole figure of the adapter its family's sizes share
+//!    wherever the size reaches it, the bare metal size included, and the size's own narrower
+//!    published ceiling where it does not.
 //! 2. A card's `networkPerformance` is the published column of the type it belongs to, which
 //!    is the same text the type itself reports.
 //! 3. `defaultEnaQueueCountPerInterface` is reported for every type: the published count of
-//!    the adapter's queues on a type that HAS an Elastic Network Adapter, and the single queue
-//!    the device presents on a type that predates it (`enaSupport` `unsupported`).
+//!    the adapter's queues where the catalog holds one, the single queue the device presents on
+//!    a type that predates the Elastic Network Adapter (`enaSupport` `unsupported`) unless its
+//!    own count is published, and the count the adapter hands an interface by default — a queue
+//!    pair per vCPU, between two and eight — on every other type.
 //!
 //! The rows are read back through the operation end to end, one ec2Query call per type, the
 //! way `ec2_query` drives every suite in this crate.
@@ -55,7 +58,8 @@ type NetworkCase<'a> = (&'a str, f64, f64, &'a str);
 /// The rows span the class along what the rule generalises over: the smallest and the largest
 /// size of a ladder (the bare metal size included), a family whose column reads in words at
 /// one size and in Gigabit at another, a family whose sizes never reach the adapter's figure
-/// and one whose largest sizes do, and three different adapter figures.
+/// and one whose largest sizes do, a size whose published ceiling is narrower than its host
+/// adapter's, and four different adapter figures.
 #[tokio::test]
 async fn a_network_card_reports_its_own_hosts_figures() {
     let router = emulator();
@@ -69,14 +73,15 @@ async fn a_network_card_reports_its_own_hosts_figures() {
         ("a1.4xlarge", 5.0, 10.0, "Up to 10 Gigabit"),
         ("a1.metal", 5.0, 10.0, "Up to 10 Gigabit"),
         // C1 and C3 — pre-Nitro Xen hosts, whose column carries the published words and whose
-        // card carries the size's step of the baseline ladder beside the adapter's own 10
-        // Gigabit, of which one instance sustains at most five.
-        ("c1.medium", 0.5, 10.0, "Moderate"),
-        ("c1.xlarge", 1.25, 10.0, "High"),
-        ("c3.large", 0.75, 10.0, "Moderate"),
-        ("c3.xlarge", 1.25, 10.0, "Moderate"),
-        ("c3.2xlarge", 2.5, 10.0, "High"),
-        ("c3.4xlarge", 5.0, 10.0, "High"),
+        // card carries the two Gigabit figures published for the type itself: the figure it
+        // sustains, and the ceiling it reaches, which is its own narrow one on the smallest
+        // size of each ladder and the host adapter's 10 Gigabit above it.
+        ("c1.medium", 0.3, 1.2, "Moderate"),
+        ("c1.xlarge", 1.0, 10.0, "High"),
+        ("c3.large", 0.5, 1.2, "Moderate"),
+        ("c3.xlarge", 0.7, 10.0, "Moderate"),
+        ("c3.2xlarge", 1.0, 10.0, "High"),
+        ("c3.4xlarge", 2.0, 10.0, "High"),
         ("c3.8xlarge", 5.0, 10.0, "10 Gigabit"),
         // The burstable families: one baseline ladder doubling from 32 Megabit, under the one
         // adapter figure each family's sizes share.
@@ -121,25 +126,27 @@ async fn a_network_card_reports_its_own_hosts_figures() {
 /// Rule 3: the queues one interface is given, over the two kinds of adapter.
 ///
 /// The rows differ along what the rule generalises over: a type whose row publishes its
-/// adapter's queue count, a type with an adapter whose count this catalog does not hold, and
+/// adapter's queue count, a type with an adapter whose count the catalog does not hold, and
 /// types from two different pre-ENA families and two different sizes, whose interfaces are not
-/// ENA ones at all.
+/// ENA ones at all — among them one whose own published count is above the single queue the
+/// others report.
 #[tokio::test]
 async fn an_interface_reports_the_queues_its_adapter_gives_it() {
     let router = emulator();
     // (the type, its `enaSupport`, the queues one of its interfaces is given)
     let cases: [(&str, &str, Option<i32>); 8] = [
-        // Pre-ENA Xen families: one queue per interface, whichever family and size.
+        // Pre-ENA Xen families: one queue per interface, whichever family and size, unless the
+        // type's own published count says otherwise.
         ("c1.medium", "unsupported", Some(1)),
-        ("c1.xlarge", "unsupported", Some(1)),
-        ("c3.large", "unsupported", Some(1)),
-        ("c3.8xlarge", "unsupported", Some(1)),
+        ("c1.xlarge", "unsupported", Some(4)),
+        ("c3.large", "unsupported", Some(8)),
+        ("c3.8xlarge", "unsupported", Some(8)),
         ("m3.xlarge", "unsupported", Some(1)),
         ("t2.small", "unsupported", Some(1)),
-        // An ENA type whose published queue count the catalog holds, and one whose it does
-        // not: the figure, and an absent member rather than an invented one.
+        // An ENA type whose published queue count the catalog holds, and one whose count comes
+        // from the family's own adapter row instead.
         ("m5.large", "required", Some(2)),
-        ("a1.large", "required", None),
+        ("a1.large", "required", Some(8)),
     ];
 
     for (instance_type, ena_support, queues) in cases {
