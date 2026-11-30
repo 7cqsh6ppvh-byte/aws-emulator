@@ -71,6 +71,27 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     // epoch addresses.
     ("date_parse", ColumnType::Timestamp),
     ("from_unixtime", ColumnType::Timestamp),
+    // The COLLECTION readings of the same reference whose own signature fixes a type whatever
+    // collection they are given (see [`super::trino_collections`]): `cardinality(x) → bigint`
+    // and `array_position(x, element) → bigint` answer a count and a position,
+    // `contains(x, element) → boolean` a truth value, and `array_join(x, delimiter) → varchar`
+    // the elements written out as text. A reading whose result is one ELEMENT of the
+    // collection, or a collection of its own, is deliberately absent: its type is the
+    // element's, which the values the engine produced already report.
+    ("cardinality", ColumnType::BigInt),
+    ("array_position", ColumnType::BigInt),
+    ("contains", ColumnType::Boolean),
+    ("array_join", ColumnType::VarChar),
+    // The readings of those same chapters whose result is itself a COLLECTION — `array_sort`,
+    // `array_distinct` and `slice` answer an array of their argument's elements, and
+    // `map_keys(x) → array(K)` and `map_values(x) → array(V)` answer the halves of a map's
+    // entries — so each is typed, and its values rendered, as the array it is (see
+    // [`super::ColumnType::Array`]).
+    ("array_sort", ColumnType::Array),
+    ("array_distinct", ColumnType::Array),
+    ("slice", ColumnType::Array),
+    ("map_keys", ColumnType::Array),
+    ("map_values", ColumnType::Array),
 ];
 
 /// The aggregate and window functions whose result type is their ARGUMENT's, so a call of
@@ -205,6 +226,15 @@ fn fixed_type_of(expression: &Expr, source_types: &SourceColumnTypes) -> Option<
         Expr::Function(function) => fixed_result_type(function)
             .or_else(|| argument_typed_result(function, source_types)),
         Expr::Cast { data_type, .. } => cast_type(data_type),
+        // A projected COLUMN REFERENCE whose declared type is a COLLECTION reports that
+        // collection type: the engine holds such a column as the document the stored object
+        // carried it in, so its own declaration of that column names character data where the
+        // catalog declared a collection (see [`super::LocalColumn::reported`]). Every other
+        // reference is left to the engine's declaration, which already names its type.
+        Expr::Identifier(..) | Expr::CompoundIdentifier(..) => {
+            declared_column_type(expression, source_types)
+                .filter(|declared| matches!(declared, ColumnType::Array))
+        }
         Expr::Value(value) => matches!(value.value, SqlValue::Boolean(..))
             .then_some(ColumnType::Boolean),
         // Every operator below answers a truth value: the comparisons, the logical

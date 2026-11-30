@@ -815,7 +815,10 @@ async fn refusals_name_what_was_asked_for() {
                 "TableName": "events"
             }),
             "MetadataException",
-            "no_such_db",
+            // The read of ONE table answers either absence of its address in the
+            // metastore's fixed entity sentence, which names neither the table nor the
+            // database asked for — the same sentence the row below asserts.
+            ::service_com_amazonaws_glue_awsglue::state::messages::TABLE_ENTITY_NOT_FOUND,
         ),
         (
             "a table the database does not hold",

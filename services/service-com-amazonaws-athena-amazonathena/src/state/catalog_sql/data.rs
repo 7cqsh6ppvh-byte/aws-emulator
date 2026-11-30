@@ -195,6 +195,9 @@ impl MetadataColumn {
         LocalColumn {
             name: self.name().to_string(),
             declared: self.declared(),
+            // Each of these carries a scalar the engine's own declaration names, so none of
+            // them reports a type of its own.
+            reported: None,
         }
     }
 }
@@ -748,6 +751,10 @@ impl DataSource {
             self.columns.get(*position).map(|column| LocalColumn {
                 name: column.name.clone(),
                 declared: engine_type(&column.data_type),
+                // A column of a COLLECTION type is held as the document the object carried it
+                // as, and reported as a value of the collection type the catalog declared
+                // (`hive_types::array_type_name`).
+                reported: hive_types::array_type_name(&column.data_type),
             })
         };
         let hidden = || metadata.iter().map(|column| column.local());
@@ -1683,6 +1690,9 @@ pub fn metadata_table(
             .map(|(name, declared)| LocalColumn {
                 name: (*name).to_string(),
                 declared: engine_type(declared),
+                // Every column of a metadata table is a scalar the engine's own declaration
+                // names, so none of them reports a type of its own.
+                reported: None,
             })
             .collect(),
         rows,

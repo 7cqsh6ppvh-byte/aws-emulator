@@ -150,6 +150,31 @@ pub fn is_nested(declared: &str) -> bool {
     matches!(reads(declared, 0), Some(Read::Elements))
 }
 
+/// The name Athena's SQL reports for a value of a column declared as an ARRAY, or `None` for
+/// every other declaration.
+///
+/// A collection or record type's full SQL name is written out of its element types, which
+/// [`reported_type`] does not render — but a value of such a column IS reported and RENDERED
+/// as a value of its collection type, so what the collection IS has to be readable. This
+/// answers that for the one collection whose rendering a recorded answer fixes: a list of
+/// elements, which Athena reports under the type's own name
+/// (`super::super::query_engine::ColumnType::Array`).
+#[must_use]
+pub fn array_type_name(declared: &str) -> Option<&'static str> {
+    if !is_nested(declared) {
+        return None;
+    }
+    // The reading above establishes that the text names a collection; which one it names is
+    // its HEAD, the word in front of the element list.
+    let text = declared.to_ascii_lowercase();
+    let head = text.split('<').next()?.trim().to_string();
+    (head == ARRAY_TYPE).then_some(ARRAY_TYPE)
+}
+
+/// Athena's own name for the collection type whose values are a list of elements, which is
+/// also the Hive name a column of one is declared under ([`ELEMENT_TYPES`]).
+pub const ARRAY_TYPE: &str = "array";
+
 /// What reading one type text established.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Read<'t> {

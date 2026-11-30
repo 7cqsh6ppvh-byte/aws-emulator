@@ -286,6 +286,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(execute) if !execute.arguments.is_empty() => execute.arguments.clone(),
             _ => execution_parameters.clone(),
         };
+        // A bound value is ANALYSED as well as bound: Athena analyses the statement it is
+        // going to run together with the values bound into it, and a value that cannot stand
+        // where its placeholder sits fails that analysis rather than being read as whatever a
+        // coercing engine makes of it (see [`catalog_sql::bound_parameters`]). The SUBMISSION
+        // is still accepted — `ExecutionParameters` is a modelled member carrying values, not
+        // statement text — so the failure belongs to the execution this call mints, which
+        // settles FAILED carrying the analysis's own reason.
+        let bound_value_refusal = catalog_sql::bound_parameters::analysis_failure(
+            &query_string,
+            parsed.as_deref(),
+            execute.as_ref(),
+            &bound_parameters,
+        );
 
         // What RUNS, and what reading it established: the statement the submission carried,
         // read off the parse already made of it, or the one the prepared statement it named
@@ -689,10 +702,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 engine_time: Duration::ZERO,
                 planning_time: Duration::ZERO,
             },
-            (None, None) => match reading.statements {
+            (None, None) => match (bound_value_refusal, reading.statements) {
+                // A value bound into the statement failed Athena's ANALYSIS of it, so nothing
+                // is planned and no engine runs: the execution reports the analysis's own
+                // refusal, exactly as a statement its type analysis refuses does.
+                (Some(failure), _) => query_engine::Completion {
+                    outcome: failure.outcome(),
+                    engine_time: Duration::ZERO,
+                    planning_time: Duration::ZERO,
+                },
                 // One statement, or text this parser could not read at all — in which case
                 // the engine is the one that reports why.
-                Some(1) | None => {
+                (None, Some(1) | None) => {
                     let sql = statement_sql.clone();
                     let parameters = bound_parameters.clone();
                     let engine = ::std::sync::Arc::clone(&self.engine);
@@ -736,7 +757,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // A query execution runs ONE statement, so text carrying another count is a
                 // query that fails rather than one that runs its first statement and drops
                 // the rest.
-                Some(count) => query_engine::Completion {
+                (None, Some(count)) => query_engine::Completion {
                     outcome: query_engine::Outcome::Failed {
                         message: one_statement_only(count),
                         reason: None,

@@ -13,11 +13,17 @@
 //! the same absent address is reported in the same words whichever read was asked, apart
 //! from the per-call request id.
 //!
+//! Which SENTENCE is relayed is the one the CALL that read the address answered with: a read
+//! that addresses a DATABASE (`GetDatabase`, the listing of its tables) calls the catalog's
+//! own database read, whose miss names the database asked for, while the read of ONE table
+//! calls the catalog's own table read, which answers either absence of its address — the
+//! database as much as the table — in one fixed entity sentence naming neither.
+//!
 //! The suite beside this one ([`crate::relayed_catalog_refusals`]) drives the two reads the
 //! recorded cases exercise, `GetTableMetadata` and `ListTableMetadata`. This one adds the
 //! THIRD read that resolves a database through the same call, `GetDatabase`, and asserts the
-//! agreement between the three — so a read that drifts back onto wording of its own, or onto
-//! a clause of its own, fails here.
+//! agreement between the reads that address a database — so a read that drifts back onto
+//! wording of its own, or onto a clause of its own, fails here.
 //!
 //! Rows differ along what the rule generalises over: which read relayed the call, how the
 //! catalog was addressed (its own name, that name lowercased, a registered `GLUE` catalog
@@ -71,9 +77,26 @@ fn request(operation: &str, catalog: &str, database: &str) -> Value {
     }
 }
 
-/// The reads that resolve a database by calling the Data Catalog: the two the recorded cases
-/// exercise and the read of the database record itself.
-const RELAYING_READS: [&str; 3] = ["GetDatabase", "GetTableMetadata", "ListTableMetadata"];
+/// The reads that ADDRESS A DATABASE through the Data Catalog: the read of the database
+/// record itself, and the listing of the tables it holds. Each one calls the catalog's own
+/// database read, so each relays that read's miss — the sentence naming the database asked
+/// for.
+const DATABASE_READS: [&str; 2] = ["GetDatabase", "ListTableMetadata"];
+
+/// The read that addresses ONE TABLE, which calls the catalog's own table read: its miss is
+/// the fixed entity sentence that names no entity of the request, whichever step of the
+/// address was absent.
+const SINGLE_TABLE_READ: &str = "GetTableMetadata";
+
+/// The sentence the CATALOG answered the call `operation` made, which is what that read
+/// relays: the database miss for a read that addressed the database, and the table read's own
+/// entity sentence for the read of one table.
+fn relayed_sentence(operation: &str, database: &str) -> String {
+    if operation == SINGLE_TABLE_READ {
+        return crate::relayed_catalog_refusals::TABLE_MISS.to_string();
+    }
+    database_miss(database)
+}
 
 /// Drive one read of an absent database and assert the relayed refusal, answering with the
 /// message carrying its request id replaced by a fixed token — so two reads of the same
@@ -96,7 +119,8 @@ async fn relayed_miss(
         "case {case:?}: expected MetadataException, got {body}"
     );
     let refusal = message(&body);
-    let request_id = relayed_request_id(case, &refusal, &database_miss(database));
+    let request_id =
+        relayed_request_id(case, &refusal, &relayed_sentence(operation, database));
     refusal.replace(&request_id, "<request id>")
 }
 
@@ -142,10 +166,11 @@ async fn every_metadata_read_relays_a_database_miss_inside_the_clause() {
 
     for (why, database) in absent {
         for (addressed, catalog) in catalogs {
-            // Every read of this one address, compared against one another: the clause is
-            // one renderer's, so the reads agree apart from each call's own request id.
+            // Every read that ADDRESSES the database, compared against one another: the
+            // clause is one renderer's and the call behind them is one read, so they agree
+            // apart from each call's own request id.
             let mut reported: Vec<(&str, String)> = Vec::new();
-            for operation in RELAYING_READS {
+            for operation in DATABASE_READS {
                 let case = format!("{operation}, {why}, through {addressed}");
                 let refusal = relayed_miss(&router, &case, operation, catalog, database).await;
                 reported.push((operation, refusal));
@@ -158,6 +183,16 @@ async fn every_metadata_read_relays_a_database_miss_inside_the_clause() {
                      reads must relay one message, got {refusal:?} and {first:?}"
                 );
             }
+            // The read of ONE table relays the same clause around the sentence ITS call
+            // answered, which names no entity of the request at all.
+            let case = format!("{SINGLE_TABLE_READ}, {why}, through {addressed}");
+            let refusal =
+                relayed_miss(&router, &case, SINGLE_TABLE_READ, catalog, database).await;
+            assert!(
+                !refusal.contains(database),
+                "case {case:?}: the table read's relayed sentence must name no entity of \
+                 the request, got {refusal:?}"
+            );
         }
     }
 }

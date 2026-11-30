@@ -29,6 +29,8 @@
 //! that failure class, with the identifiers and the line and column taken from the
 //! submitted statement.
 
+/// The values BOUND to a submitted statement's placeholders, as Athena's analysis reads them.
+pub mod bound_parameters;
 /// The objects under a catalog table's location, as the rows they hold.
 pub mod data;
 /// The statements the Data Catalog performs.
@@ -447,6 +449,20 @@ impl Failure {
         Self::user(format!(
             "{TYPE_MISMATCH}: line {}:{}: '{}' {OPERATOR_NOT_APPLICABLE} {}, {}",
             at.line, at.column, mismatch.operator, mismatch.left, mismatch.right
+        ))
+    }
+
+    /// The statement applies a LOGICAL CONNECTIVE to a term that is not a truth value.
+    ///
+    /// The same class [`Self::type_mismatch`] reports and the same locator, worded the way
+    /// Athena's engine words a logical expression it cannot apply: the `TYPE_MISMATCH: `
+    /// prefix, the `line <l>:<c>: ` locator, the sentence [`LOGICAL_TERM_NOT_BOOLEAN`] and the
+    /// parenthesised `actual: ` clause are fixed text, and the type inside that clause is the
+    /// one the term the statement wrote actually has.
+    pub fn logical_term_not_boolean(at: Position, actual: &str) -> Self {
+        Self::user(format!(
+            "{TYPE_MISMATCH}: line {}:{}: {LOGICAL_TERM_NOT_BOOLEAN} (actual: {actual})",
+            at.line, at.column
         ))
     }
 
@@ -2151,6 +2167,11 @@ const TYPE_MISMATCH: &str = "TYPE_MISMATCH";
 /// ([`Failure::type_mismatch`]).
 const OPERATOR_NOT_APPLICABLE: &str = "cannot be applied to";
 
+/// What Athena's message for a LOGICAL CONNECTIVE applied to a term that is not a truth value
+/// states: the sentence its engine words that condition in, followed by the parenthesised
+/// clause naming the type the term actually has ([`Failure::logical_term_not_boolean`]).
+const LOGICAL_TERM_NOT_BOOLEAN: &str = "Logical expression term must evaluate to a boolean";
+
 /// What Athena's message for a CAST it could not perform opens with: the class of a value
 /// that is not a value of the type the cast names. The engine itself raises the message, in
 /// those words (`super::query_engine::strict_casts`); this is where the CLASS it belongs to
@@ -3045,6 +3066,15 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
             .unwrap_or(Position::START);
         return Err(Failure::type_mismatch(at, &found));
     }
+    // A LOGICAL CONNECTIVE applied to a term that is not a truth value is judged here for the
+    // same reason: a connective is defined over truth values alone, and this engine would
+    // otherwise read a number or a text as one and keep or drop rows by it.
+    if let Some(found) = expression_types::logical_term(&statement, &column_types) {
+        return Err(Failure::logical_term_not_boolean(
+            found.at.unwrap_or(Position::START),
+            &found.actual,
+        ));
+    }
     expression_types::resolve(&mut statement, &column_types);
     // A reading INTO a column the catalog declares as a STRUCTURE is resolved here for the
     // same reason: the engine holds such a value as the document the object carried it as,
@@ -3497,6 +3527,9 @@ fn reporting_table(
                 } else {
                     "string"
                 }),
+                // Every column of a reporting table is a scalar the engine's own
+                // declaration names, so none of them reports a type of its own.
+                reported: None,
             })
             .collect(),
         rows,

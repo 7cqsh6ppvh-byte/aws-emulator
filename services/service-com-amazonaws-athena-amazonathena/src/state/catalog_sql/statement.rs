@@ -129,14 +129,21 @@ impl Position {
 
     /// Where `ident` appears in the submitted text.
     fn of(ident: &Ident) -> Self {
-        let start = ident.span.start;
+        Self::at_span(ident.span).unwrap_or(Self::START)
+    }
+
+    /// Where the node the parser recorded `span` for starts in the submitted text, or `None`
+    /// for a node it recorded no span for — which locates nothing.
+    #[must_use]
+    pub fn at_span(span: ::sqlparser::tokenizer::Span) -> Option<Self> {
+        let start = span.start;
         if start.line == 0 {
-            return Self::START;
+            return None;
         }
-        Self {
+        Some(Self {
             line: start.line,
             column: start.column,
-        }
+        })
     }
 }
 
@@ -946,6 +953,27 @@ pub fn parse_statements(sql: &str) -> Option<Vec<SqlStatement>> {
                 .try_with_sql(sql)
                 .and_then(|mut parser| parser.parse_statements())
         })
+        .ok()
+}
+
+/// The EXPRESSION `sql` names, or `None` for text that names none of this grammar.
+///
+/// Read under exactly the bounds a submitted statement is read under ([`parse_statements`]),
+/// because the text is the same kind of thing: a value a caller supplied, whose tree is walked
+/// and dropped recursively. The TOKENS are counted first on a flat pass
+/// ([`MAX_STATEMENT_TOKENS`], the bound that caps the tree's DEPTH, which a left-associative
+/// chain grows at constant parser depth) and the parse is held to [`MAX_PARSER_RECURSION`]. So
+/// a value past either bound is not read here at all, which for a bound parameter means it
+/// binds as the text it is (`super::super::query_engine::bound_parameter`).
+#[must_use]
+pub fn parse_expression(sql: &str) -> Option<Expr> {
+    if token_count(sql)? > MAX_STATEMENT_TOKENS {
+        return None;
+    }
+    Parser::new(&GenericDialect {})
+        .with_recursion_limit(MAX_PARSER_RECURSION)
+        .try_with_sql(sql)
+        .and_then(|mut parser| parser.parse_expr())
         .ok()
 }
 

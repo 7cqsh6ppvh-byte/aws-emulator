@@ -49,6 +49,10 @@ mod table_functions;
 /// The AGGREGATES of Athena's own SQL library this engine has no implementation of.
 mod trino_aggregates;
 
+/// The COLLECTION readings of that same library — what a whole array or map answers — which
+/// this engine has no implementation of either.
+mod trino_collections;
+
 /// The DATE/TIME readings of that same library this engine has no implementation of.
 mod trino_datetime;
 
@@ -105,6 +109,10 @@ const TYPE_VARCHAR: (&str, i32, i32) = ("varchar", 2_147_483_647, 0);
 const TYPE_STRING: (&str, i32, i32) = ("string", 0, 0);
 /// Athena's type name for a binary column; see [`TYPE_INTEGER`].
 const TYPE_VARBINARY: (&str, i32, i32) = ("varbinary", 1_073_741_824, 0);
+/// Athena's type name for a column whose values are a LIST OF ELEMENTS: the collection type's
+/// own name. A value of one is neither a number nor a text, so it declares no digits of its
+/// own and reports no precision, as the date/time types do ([`TYPE_DATE`]).
+const TYPE_ARRAY: (&str, i32, i32) = ("array", 0, 0);
 /// The type name reported for a column the engine produced no typed value for — a
 /// projection of `NULL`, or a column of a result set with no rows at all, neither of
 /// which carries a type to report; see [`TYPE_INTEGER`].
@@ -382,6 +390,14 @@ impl Database {
         // [`trino_aggregates`], [`trino_datetime`]).
         trino_aggregates::register_trino_aggregates(&connection)?;
         trino_datetime::register_trino_datetime(&connection)?;
+
+        // The COLLECTION readings of that library, registered for the same reason: a whole
+        // array or map is carried in this engine as the document the stored object held it as,
+        // and this engine's own library has no function that answers over one — so a statement
+        // that calls one is refused as naming a function that does not exist unless the
+        // reading is there to compute over the values that document holds (see
+        // [`trino_collections`]).
+        trino_collections::register_trino_collections(&connection)?;
 
         // Default-deny: every action a query legitimately needs is named, and anything
         // else — including an action a future engine version introduces — is refused.
@@ -728,8 +744,15 @@ pub struct LocalColumn {
     /// The column name.
     pub name: String,
     /// The type the engine holds it as, which is also the type a result set reports for
-    /// it.
+    /// it unless [`Self::reported`] names another.
     pub declared: &'static str,
+    /// The ATHENA type a value of this column reports, where that is not the type the
+    /// engine holds it as: a column of a COLLECTION type is held as the document the stored
+    /// object carried it as — character data to the engine — while what Athena reports for
+    /// it, and renders its values as, is the collection type's own
+    /// (`super::catalog_sql::hive_types::array_type_name`). `None` for a column whose engine
+    /// declaration already names its type.
+    pub reported: Option<&'static str>,
 }
 
 /// Run `sql` over `objects`: materialise each one in the engine database, then run the
@@ -908,7 +931,10 @@ fn source_column_types(objects: &[LocalObject]) -> SourceColumnTypes {
             .map(|column| {
                 (
                     column.name.to_ascii_lowercase(),
-                    ColumnType::declared(column.declared),
+                    // The type the CATALOG declares, which for a collection column is not
+                    // the type the engine holds its document as
+                    // ([`LocalColumn::reported`]).
+                    ColumnType::declared(column.reported.unwrap_or(column.declared)),
                 )
             })
             .collect()
@@ -1337,16 +1363,17 @@ fn execute_once(
 /// literal syntax written here — and binds as the value that literal denotes. Anything
 /// that is not a literal binds as the text the caller sent. Nothing is interpolated into
 /// the SQL: the value is BOUND, so a parameter can never add syntax to the statement.
+///
+/// The reading is the BOUNDED one every caller-supplied text of this crate is read through
+/// (`super::catalog_sql::statement::parse_expression`): the tokens are counted on a flat pass
+/// and the parse is held to a recursion limit, so a value cannot recurse the reader, the walk
+/// or the tree's own drop off the stack. A value past those bounds binds as its text.
 fn bound_parameter(parameter: &str) -> rusqlite::types::Value {
     use ::sqlparser::ast::{Expr, UnaryOperator, Value as SqlValue};
     use rusqlite::types::Value;
 
     let text = || Value::Text(parameter.to_string());
-    let dialect = ::sqlparser::dialect::GenericDialect {};
-    let Ok(expression) = ::sqlparser::parser::Parser::new(&dialect)
-        .try_with_sql(parameter)
-        .and_then(|mut parser| parser.parse_expr())
-    else {
+    let Some(expression) = super::catalog_sql::statement::parse_expression(parameter) else {
         return text();
     };
     // A negative number parses as a negation of a positive one, so the sign is read off
@@ -1436,7 +1463,17 @@ fn rendered(value: rusqlite::types::ValueRef<'_>, reported: Option<ColumnType>) 
         // `{:?}` keeps the fractional part of a whole double (`1.0`, not `1`), which is
         // how an approximate-numeric value is told from an exact one.
         ValueRef::Real(double) => Some(format!("{double:?}")),
-        ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Text(bytes) => {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            // A COLLECTION's value is carried as the document the stored object held it as,
+            // and reported as a value of its own type: the elements between brackets,
+            // separated by a comma and a space (see [`trino_collections::rendered_array`]).
+            // A document that does not read as one is reported as it stands.
+            if reported == Some(ColumnType::Array) {
+                return Some(trino_collections::rendered_array(&text).unwrap_or(text));
+            }
+            Some(text)
+        }
         ValueRef::Blob(bytes) => Some(hex::encode(bytes)),
     }
 }
@@ -1471,6 +1508,10 @@ enum ColumnType {
     VarChar,
     /// Binary data.
     VarBinary,
+    /// A LIST OF ELEMENTS: the collection type whose values this engine carries as the
+    /// document the stored object held them as, and which a result set reports and renders as
+    /// a value of that collection type (see [`trino_collections`]).
+    Array,
 }
 
 impl ColumnType {
@@ -1479,6 +1520,12 @@ impl ColumnType {
     /// [`ColumnType::widened`]).
     fn declared(declared: &str) -> Option<Self> {
         let declared = declared.to_ascii_lowercase();
+        // A COLLECTION is named first: what Athena reports for such a column is the
+        // collection type's own name, whatever storage class the engine holds its document in
+        // (see [`LocalColumn::reported`]).
+        if declared == TYPE_ARRAY.0 {
+            return Some(Self::Array);
+        }
         // The declaration is matched the way SQLite's own type affinity reads it: by the
         // substring that names the type family.
         if declared.contains("bool") {
@@ -1552,6 +1599,9 @@ impl ColumnType {
             Self::Date | Self::Time | Self::Timestamp => 5,
             Self::VarBinary => 6,
             Self::VarChar => 7,
+            // A collection's values are carried as the document they were stored as, which
+            // character data holds; no value this engine produced is ever OBSERVED as one.
+            Self::Array => 8,
         }
     }
 
@@ -1568,6 +1618,7 @@ impl ColumnType {
             Self::Boolean => TYPE_BOOLEAN,
             Self::VarChar => TYPE_VARCHAR,
             Self::VarBinary => TYPE_VARBINARY,
+            Self::Array => TYPE_ARRAY,
         }
     }
 }

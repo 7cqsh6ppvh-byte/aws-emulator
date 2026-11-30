@@ -30,7 +30,7 @@ use ::sqlparser::ast::{
 };
 
 use super::hive_types;
-use super::statement::DeclaredColumn;
+use super::statement::{DeclaredColumn, Position};
 
 /// The function whose answer is the TYPE of its one argument, as Athena's SQL names it.
 const TYPE_OF: &str = "typeof";
@@ -165,6 +165,90 @@ fn literal_type(value: &SqlValue) -> Option<String> {
                 Err(_) => digits.parse::<i64>().ok().map(|_| "bigint".to_string()),
             }
         }
+        _ => None,
+    }
+}
+
+/// A TERM of a logical expression whose type is not a boolean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicalTerm {
+    /// The type the term has, as the catalog or the term's own text fixes it.
+    pub actual: String,
+    /// Where the term was written, for a term the parse recorded a span for.
+    pub at: Option<Position>,
+}
+
+/// The FIRST term of a logical expression in `node` whose type is not a boolean, or `None`
+/// where every such term is one.
+///
+/// What is judged is what the CATALOG and the statement's own literals fix: a logical
+/// connective — `AND`, `OR`, `XOR` and the negation — is defined over TRUTH VALUES alone, so a
+/// statement that applies one to a term of another type is a failure of Athena's type
+/// analysis rather than a query whose engine reads that term as a truth value. A term whose
+/// type neither the catalog nor the text fixes is judged against nothing: nothing here invents
+/// a type.
+///
+/// Taken over any node of a parse, because the terms this judges are written in two places: in
+/// the statement that was planned, and in the VALUES bound to its placeholders, which Athena
+/// analyses as the arguments of the execution it runs (see [`super::bound_parameters`]).
+#[must_use]
+pub fn logical_term<N: ::sqlparser::ast::Visit>(
+    node: &N,
+    types: &ColumnTypes,
+) -> Option<LogicalTerm> {
+    use ::sqlparser::ast::{BinaryOperator, UnaryOperator};
+
+    let mut found: Option<LogicalTerm> = None;
+    let judge = |found: &mut Option<LogicalTerm>, term: &Expr| {
+        if found.is_some() {
+            return;
+        }
+        let Some(named) = type_of(term, types) else {
+            return;
+        };
+        if family(&named) == Family::Boolean {
+            return;
+        }
+        *found = Some(LogicalTerm {
+            actual: named,
+            at: term_position(term),
+        });
+    };
+    let _ = ::sqlparser::ast::visit_expressions(node, |expression: &Expr| {
+        if found.is_some() {
+            return ControlFlow::<()>::Break(());
+        }
+        match expression {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And | BinaryOperator::Or | BinaryOperator::Xor,
+                right,
+            } => {
+                judge(&mut found, left);
+                judge(&mut found, right);
+            }
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => judge(&mut found, expr),
+            _ => {}
+        }
+        if found.is_some() {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    found
+}
+
+/// Where one term was written, for a term the parse recorded a span for: a reference to a
+/// column, a literal, and the expressions those sit inside.
+fn term_position(expression: &Expr) -> Option<Position> {
+    match expression {
+        Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => term_position(inner),
+        Expr::Identifier(ident) => Position::at_span(ident.span),
+        Expr::CompoundIdentifier(parts) => Position::at_span(parts.first()?.span),
+        Expr::Value(value) => Position::at_span(value.span),
         _ => None,
     }
 }

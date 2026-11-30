@@ -201,6 +201,10 @@ async fn a_catalog_miss_is_relayed_inside_the_caught_exception_clause() {
             }),
             TABLE_MISS.to_string(),
         ),
+        // A SINGLE-TABLE read of a database the catalog does not hold relays the SAME
+        // entity sentence an absent table does: the call is the catalog's own read of one
+        // table, which answers either absence in one fixed sentence naming no entity of the
+        // request, so the read names the database nowhere in its refusal.
         (
             "an absent database, single-table read",
             "GetTableMetadata",
@@ -209,7 +213,7 @@ async fn a_catalog_miss_is_relayed_inside_the_caught_exception_clause() {
                 "DatabaseName": "absent_relay_db",
                 "TableName": SEEDED_TABLE
             }),
-            database_miss("absent_relay_db"),
+            TABLE_MISS.to_string(),
         ),
         (
             "an absent database named in mixed case, single-table read",
@@ -219,7 +223,7 @@ async fn a_catalog_miss_is_relayed_inside_the_caught_exception_clause() {
                 "DatabaseName": "AbsentRelayDb",
                 "TableName": SEEDED_TABLE
             }),
-            database_miss("AbsentRelayDb"),
+            TABLE_MISS.to_string(),
         ),
         (
             "an absent database, listing",
