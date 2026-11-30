@@ -9,6 +9,34 @@ Issue-Key: rds__s3.cli-rds-export-invalid-bucket-name-negative|_start_export_tas
 Issue-Key: rds__s3.rds-export-task-wrong-bucket-negative|_start_export_task_expect_error#11|Timeout|time.sleep(interval_s)
 Issue-Commit: b5561aeb006573d7ba21a8a050e5e0c3f04cb6be
 
+## Fix record
+
+- Cause 1: FIXED in the current code base — `StartExportTask` resolves the destination bucket
+  (that the object store holds one of that name, and holds it in the call's Region) before it
+  judges what the export role may DO there, so a destination that cannot be found is the
+  modelled `InvalidS3BucketFault` with the documented sentence whatever the role's policies are
+  scoped to; the role's TRUST is the one question answered ahead of the destination. That order
+  is pinned by
+  `services/service-com-amazonaws-rds-amazonrdsv19/tests/all/export_destination_resolution_order.rs`,
+  and this change adds the axis that suite leaves out —
+  `tests/all/export_destination_name_form.rs`: a value that is no general-purpose bucket name at
+  all is decided from the REQUEST alone, so it is the destination's own fault even ahead of the
+  trust question, where a well-formed name the store holds nothing under is not. Replay keys
+  `rds-snapshot-export-task-wrong-bucket-arn-negative|run#11` and
+  `cfn-deploy-rds-s3-export-bucket-missing-negative|run#21` report fixed.
+- Cause 2: DECLINED — measured against the assembled emulator, the statuses these checks wait
+  on do advance and the refusals are answered on the start call: `CreateDBInstance` answers
+  `creating` and `DescribeDBInstances` reports `available` ~0.3 s later with no further call,
+  `CreateDBSnapshot` likewise, and `StartExportTask` answers in ~25 ms — for the
+  `rds-export-task-wrong-bucket-negative` shape with exactly `IamRoleMissingPermissions` /
+  "The IAM role <role arn> isn't authorized to call s3:GetBucketLocation on the S3 bucket
+  <bucket>.". What exhausts the replay's 60 s per-check cap is the checks' own 30 s poll
+  intervals over the two statuses that are non-terminal on their first read — the DB instance's
+  provisioning and the export task's `STARTING` → `IN_PROGRESS` → `COMPLETE` progression —
+  which is 60 s of the checks' own sleeping. Both are non-terminal in AWS and pinned as such
+  here (`tests/all/snapshot_export_lifecycle_settlement.rs`, `tests/all/export_task_lifecycle.rs`,
+  `tests/all/derived_resource_readiness.rs`), so neither can be reported terminal to win the cap.
+
 # rds__s3: 2 net-new causes — StartExportTask refuses a nonexistent destination bucket with IamRoleMissingPermissions instead of InvalidS3BucketFault, and two export checks still reach no graded assertion inside the budget
 
 > _Note: this issue was identified against the code base at commit `b5561aeb006573d7ba21a8a050e5e0c3f04cb6be`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
