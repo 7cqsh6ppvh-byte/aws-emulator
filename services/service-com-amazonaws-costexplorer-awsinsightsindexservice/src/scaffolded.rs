@@ -183,6 +183,13 @@ impl SerializableStruct for ValidationException {
 /// `@httpError 404`).
 const UNKNOWN_MONITOR_EXCEPTION: &str = crate::ops::types::UnknownMonitorException::shape_name();
 
+/// The wire error code of the refusal every operation that resolves a subscription
+/// reference answers with, taken from the generated shape rather than retyped
+/// (`smithy_query(query="shape", shape="UnknownSubscriptionException")`: errorKind client,
+/// `@httpError 404`).
+const UNKNOWN_SUBSCRIPTION_EXCEPTION: &str =
+    crate::ops::types::UnknownSubscriptionException::shape_name();
+
 /// The wire error code of the refusal every operation that resolves an ARN against a
 /// registry answers when the ARN names no resource the account holds, taken from the
 /// generated shape rather than retyped (`smithy_query(query="shape",
@@ -193,14 +200,24 @@ const RESOURCE_NOT_FOUND_EXCEPTION: &str =
 /// The modelled errors THIS service serves at HTTP 400 rather than at the status their own
 /// `@httpError` declares — the dangling-reference refusals, whose recorded wire status is
 /// 400 for every operation that raises them.
-const SERVED_AT_BAD_REQUEST: [&str; 2] = [UNKNOWN_MONITOR_EXCEPTION, RESOURCE_NOT_FOUND_EXCEPTION];
+///
+/// These three are every error this service models at `@httpError 404`: each one says a
+/// reference the request carried resolves to no resource the account holds — a cost anomaly
+/// monitor, a cost anomaly subscription, or an ARN naming nothing — so the set is the whole
+/// dangling-reference family rather than a chosen subset of it.
+const SERVED_AT_BAD_REQUEST: [&str; 3] = [
+    UNKNOWN_MONITOR_EXCEPTION,
+    UNKNOWN_SUBSCRIPTION_EXCEPTION,
+    RESOURCE_NOT_FOUND_EXCEPTION,
+];
 
 /// The status THIS service serializes the modelled error `shape_name` at, given the
 /// `modelled` status its own `@httpError` declares.
 ///
 /// Cost Explorer answers a request whose reference resolves to no resource the account
-/// holds — a cost anomaly monitor it does not hold, or an ARN naming nothing — with HTTP
-/// **400**, not the 404 those shapes carry: recorded wire behaviour, with the body's
+/// holds — a cost anomaly monitor it does not hold, a cost anomaly subscription it does not
+/// hold, or an ARN naming nothing — with HTTP **400**, not the 404 those shapes carry:
+/// recorded wire behaviour, with the body's
 /// `__type` and message exactly the ones the refusing operation builds — so the error
 /// identity stays the model's and only the status is the service's. The difference is
 /// observable: a 404 from a JSON-protocol endpoint reads to SDK retry middleware and HTTP

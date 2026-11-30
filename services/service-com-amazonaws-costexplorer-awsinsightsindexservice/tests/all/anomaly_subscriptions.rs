@@ -954,10 +954,13 @@ async fn a_read_asked_wrongly_is_refused() {
     }
 }
 
-/// The status Cost Explorer serves an unknown-subscription refusal at, which is the one
-/// `UnknownSubscriptionException` declares (`smithy_query(query="shape",
-/// shape="UnknownSubscriptionException")`: errorKind client, `@httpError 404`).
-const UNKNOWN_SUBSCRIPTION_STATUS: u16 = 404;
+/// The status Cost Explorer serves an unknown-subscription refusal at — not the 404 the
+/// shape declares (`smithy_query(query="shape", shape="UnknownSubscriptionException")`:
+/// errorKind client, `@httpError 404`). The service answers a reference that resolves to no
+/// resource the account holds as a client-input refusal, whichever registry it resolved the
+/// reference against; [`crate::unknown_monitor_references`] asserts that rule over the
+/// whole family.
+const UNKNOWN_SUBSCRIPTION_STATUS: u16 = 400;
 
 /// The bare id an ARN carries: the last segment of its resource portion. Computed here from
 /// the ARN the test sent, so the assertion does not borrow the service's own helper.
@@ -1207,7 +1210,8 @@ async fn a_deleted_subscription_is_no_longer_held_by_the_account() {
 /// RULE: a delete may only be made against a subscription the account holds, so one whose
 /// `SubscriptionArn` resolves to nothing — including an ARN an earlier delete already
 /// removed, which is why the delete is not idempotent — is refused
-/// `UnknownSubscriptionException` at the status the shape declares, carrying the service's
+/// `UnknownSubscriptionException` at the status this service serves a dangling reference at,
+/// carrying the service's
 /// fixed "no subscription present" sentence over the bare id component of the value the
 /// request named, and removes nothing.
 ///

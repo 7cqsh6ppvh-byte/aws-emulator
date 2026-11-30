@@ -48,11 +48,12 @@ const FREQUENCIES: [&str; 3] = ["DAILY", "IMMEDIATE", "WEEKLY"];
 /// ANOMALY_TOTAL_IMPACT_ABSOLUTE and ANOMALY_TOTAL_IMPACT_PERCENTAGE").
 const THRESHOLD_PERCENTAGE_DIMENSION: &str = "ANOMALY_TOTAL_IMPACT_PERCENTAGE";
 
-/// The status Cost Explorer serves an unknown-subscription refusal at: the one
+/// The status Cost Explorer serves an unknown-subscription refusal at — not the 404
 /// `UnknownSubscriptionException` declares
 /// (`smithy_query(query="shape", shape="UnknownSubscriptionException")`: errorKind client,
-/// `@httpError 404`).
-const UNKNOWN_SUBSCRIPTION_STATUS: u16 = 404;
+/// `@httpError 404`); see [`crate::unknown_monitor_references`], which asserts that rule
+/// over every dangling reference this service refuses.
+const UNKNOWN_SUBSCRIPTION_STATUS: u16 = 400;
 
 /// The status Cost Explorer serves an unknown-monitor refusal at — not the 404 the shape's
 /// `@httpError` declares; see [`crate::unknown_monitor_references`], which asserts that

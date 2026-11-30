@@ -11,7 +11,10 @@
 //!   its required list;
 //! * an operation that resolves a monitor ARN and finds no monitor refuses with
 //!   `UnknownMonitorException` at HTTP 400, carrying Cost Explorer's fixed "no monitor
-//!   present" sentence over the bare monitor id of the ARN the request named.
+//!   present" sentence over the bare monitor id of the ARN the request named;
+//! * and that status is the service's answer for the WHOLE dangling-reference family: every
+//!   refusal that says a reference the request carried resolves to no resource the account
+//!   holds is served at HTTP 400, whichever registry it was resolved against.
 //!
 //! Every test drives the service over its real wire protocol through the shared
 //! [`crate::harness`], so nothing here reaches past the HTTP surface a client sees.
@@ -32,6 +35,20 @@ const EMAIL_ADDRESS: &str = "cost.ops@example.com";
 /// shape="UnknownMonitorException")`); the service answers the dangling monitor reference
 /// as a client-input refusal instead.
 const UNKNOWN_MONITOR_STATUS: u16 = 400;
+
+/// The status Cost Explorer serves EVERY refusal that says a reference the request carried
+/// resolves to no resource the account holds at, whichever registry it was resolved against
+/// and whichever of the three shapes the model declares at `@httpError 404` carries it —
+/// `UnknownMonitorException`, `UnknownSubscriptionException` and `ResourceNotFoundException`
+/// (`smithy_query(query="shape",
+/// shape="UnknownMonitorException,UnknownSubscriptionException,ResourceNotFoundException")`:
+/// errorKind client, `@httpError 404` each).
+const DANGLING_REFERENCE_STATUS: u16 = 400;
+
+/// The only value `CostCategoryRuleVersion` admits (`smithy_query(query="shape",
+/// shape="CostCategoryRuleVersion")`), needed by the cost category update row below because
+/// `RuleVersion` and `Rules` are required members of that request.
+const RULE_VERSION: &str = "CostCategoryExpression.v1";
 
 /// Create one customer managed cost anomaly monitor and answer with its ARN.
 ///
@@ -529,4 +546,230 @@ async fn a_filter_naming_removed_monitors_still_reports_the_survivors() {
         "the reads must leave the registry holding exactly the monitors no delete removed, got \
          {all}"
     );
+}
+
+/// One refused request: which operation, what it sent, and the modelled error shape whose
+/// `__type` the answer must carry.
+struct DanglingReference {
+    case: String,
+    operation: &'static str,
+    body: Value,
+    shape: &'static str,
+}
+
+/// A `CostCategoryRule` assigning `value` to this account, so the cost category update row
+/// satisfies `Rules`, a required member of that request.
+fn cost_category_rule(value: &str) -> Value {
+    json!({
+        "Value": value,
+        "Type": "REGULAR",
+        "Rule": {
+            "Dimensions": {
+                "Key": "LINKED_ACCOUNT",
+                "Values": [engine::emulator_account_id()],
+                "MatchOptions": ["EQUALS"],
+            }
+        }
+    })
+}
+
+/// Every operation that resolves a MONITOR reference, driven with `arn` naming no monitor.
+fn monitor_reference_rows(how: &str, arn: &str) -> Vec<DanglingReference> {
+    vec![
+        DanglingReference {
+            case: format!("a monitor {how}, DeleteAnomalyMonitor"),
+            operation: "DeleteAnomalyMonitor",
+            body: json!({"MonitorArn": arn}),
+            shape: "UnknownMonitorException",
+        },
+        DanglingReference {
+            case: format!("a monitor {how}, UpdateAnomalyMonitor"),
+            operation: "UpdateAnomalyMonitor",
+            body: json!({"MonitorArn": arn, "MonitorName": "would-be-renamed"}),
+            shape: "UnknownMonitorException",
+        },
+        DanglingReference {
+            case: format!("a monitor {how}, CreateAnomalySubscription"),
+            operation: "CreateAnomalySubscription",
+            body: subscription_body("dangling-monitor-reference", &[arn.to_string()]),
+            shape: "UnknownMonitorException",
+        },
+    ]
+}
+
+/// Every operation that resolves a SUBSCRIPTION reference, driven with `arn` naming no
+/// subscription.
+fn subscription_reference_rows(how: &str, arn: &str) -> Vec<DanglingReference> {
+    vec![
+        DanglingReference {
+            case: format!("a subscription {how}, DeleteAnomalySubscription"),
+            operation: "DeleteAnomalySubscription",
+            body: json!({"SubscriptionArn": arn}),
+            shape: "UnknownSubscriptionException",
+        },
+        DanglingReference {
+            case: format!("a subscription {how}, UpdateAnomalySubscription"),
+            operation: "UpdateAnomalySubscription",
+            body: json!({"SubscriptionArn": arn, "Frequency": "WEEKLY"}),
+            shape: "UnknownSubscriptionException",
+        },
+    ]
+}
+
+/// Every operation that resolves an ARN against a registry by ARN alone, driven with `arn`
+/// naming nothing the account holds.
+fn arn_registry_rows(how: &str, arn: &str, cost_category: bool) -> Vec<DanglingReference> {
+    let mut rows = vec![
+        DanglingReference {
+            case: format!("{how}, ListTagsForResource"),
+            operation: "ListTagsForResource",
+            body: json!({"ResourceArn": arn}),
+            shape: "ResourceNotFoundException",
+        },
+        DanglingReference {
+            case: format!("{how}, TagResource"),
+            operation: "TagResource",
+            body: json!({"ResourceArn": arn, "ResourceTags": [{"Key": "Team", "Value": "cost-ops"}]}),
+            shape: "ResourceNotFoundException",
+        },
+        DanglingReference {
+            case: format!("{how}, UntagResource"),
+            operation: "UntagResource",
+            body: json!({"ResourceArn": arn, "ResourceTagKeys": ["Team"]}),
+            shape: "ResourceNotFoundException",
+        },
+    ];
+    if cost_category {
+        rows.extend([
+            DanglingReference {
+                case: format!("{how}, DescribeCostCategoryDefinition"),
+                operation: "DescribeCostCategoryDefinition",
+                body: json!({"CostCategoryArn": arn}),
+                shape: "ResourceNotFoundException",
+            },
+            DanglingReference {
+                case: format!("{how}, DeleteCostCategoryDefinition"),
+                operation: "DeleteCostCategoryDefinition",
+                body: json!({"CostCategoryArn": arn}),
+                shape: "ResourceNotFoundException",
+            },
+            DanglingReference {
+                case: format!("{how}, UpdateCostCategoryDefinition"),
+                operation: "UpdateCostCategoryDefinition",
+                body: json!({
+                    "CostCategoryArn": arn,
+                    "RuleVersion": RULE_VERSION,
+                    "Rules": [cost_category_rule("Engineering")],
+                }),
+                shape: "ResourceNotFoundException",
+            },
+        ]);
+    }
+    rows
+}
+
+/// RULE: a refusal that says a reference the request carried resolves to no resource the
+/// account holds is served by this service at HTTP 400, whichever registry the reference was
+/// resolved against and whichever of the error shapes the model declares at `@httpError 404`
+/// carries it — the error identity stays the model's (`__type` and the message the refusing
+/// operation builds), only the status is the service's.
+///
+/// The table spans the three dangling-reference shapes the model declares
+/// (`UnknownMonitorException`, `UnknownSubscriptionException`, `ResourceNotFoundException`),
+/// every implemented operation that raises one of them — a delete, an update, a read and a
+/// create that only references the resource — the four resource kinds a reference can name
+/// (monitor, subscription, cost category, and a resource type that carries no tags), and
+/// both ways a reference comes to resolve to nothing: never created, or removed by an
+/// earlier delete.
+#[tokio::test]
+async fn every_dangling_reference_refusal_is_served_as_a_bad_request() {
+    let emulator = Emulator::start();
+    let account = engine::emulator_account_id();
+
+    // A monitor and a subscription this account held until a delete removed them, so the
+    // "removed by an earlier delete" rows name ARNs that resolved a moment earlier. The
+    // subscription goes first: a monitor's delete leaves the subscriptions that alerted on
+    // it in place.
+    let removed_monitor = create_monitor(&emulator, "removed-monitor").await;
+    let removed_subscription = create_subscription(
+        &emulator,
+        "removed-subscription",
+        std::slice::from_ref(&removed_monitor),
+    )
+    .await;
+    emulator
+        .ok(
+            "DeleteAnomalySubscription",
+            &json!({"SubscriptionArn": removed_subscription}),
+        )
+        .await;
+    emulator
+        .ok(
+            "DeleteAnomalyMonitor",
+            &json!({"MonitorArn": removed_monitor}),
+        )
+        .await;
+
+    // A well-formed ARN of this account under the given resource type, naming nothing: it
+    // satisfies `Arn`'s modelled pattern, so it reaches the handler of every operation
+    // however tightly the member constrains the value.
+    let never_minted = |resource: &str| {
+        format!("arn:aws:ce::{account}:{resource}/00000000-0000-8000-8000-000000000000")
+    };
+
+    let mut rows: Vec<DanglingReference> = Vec::new();
+    for (how, arn) in [
+        ("that was never created", never_minted("anomalymonitor")),
+        ("an earlier delete removed", removed_monitor.clone()),
+    ] {
+        rows.extend(monitor_reference_rows(how, &arn));
+        rows.extend(arn_registry_rows(
+            &format!("a monitor {how}"),
+            &arn,
+            false,
+        ));
+    }
+    for (how, arn) in [
+        ("that was never created", never_minted("anomalysubscription")),
+        ("an earlier delete removed", removed_subscription.clone()),
+    ] {
+        rows.extend(subscription_reference_rows(how, &arn));
+        rows.extend(arn_registry_rows(
+            &format!("a subscription {how}"),
+            &arn,
+            false,
+        ));
+    }
+    rows.extend(arn_registry_rows(
+        "a cost category that was never created",
+        &never_minted("costcategory"),
+        true,
+    ));
+    // A resource type of this service that carries no tags at all, so no registry can ever
+    // resolve it.
+    rows.extend(arn_registry_rows(
+        "a resource type that holds no resources",
+        &never_minted("costallocationtag"),
+        false,
+    ));
+
+    for row in &rows {
+        let DanglingReference {
+            case,
+            operation,
+            body,
+            shape,
+        } = row;
+        let (status, answered) = emulator.call(operation, body).await;
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (DANGLING_REFERENCE_STATUS, *shape),
+            "case {case:?}: expected {DANGLING_REFERENCE_STATUS} {shape}, got {status}: \
+             {answered}"
+        );
+        assert!(
+            !error_message(&answered).is_empty(),
+            "case {case:?}: the refusal keeps the message the operation builds, got {answered}"
+        );
+    }
 }
