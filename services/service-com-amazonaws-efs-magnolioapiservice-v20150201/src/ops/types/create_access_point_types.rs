@@ -36,10 +36,3 @@ pub struct AccessPointLimitExceeded {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.efs#ThrottlingException")]
-#[derive(Debug, Clone, Default)]
-pub struct ThrottlingException {
-    pub error_code: Option<String>,
-    pub message: Option<String>,
-}
-

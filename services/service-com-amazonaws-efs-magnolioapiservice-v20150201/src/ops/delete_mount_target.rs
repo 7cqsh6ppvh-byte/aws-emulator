@@ -118,6 +118,7 @@ pub enum DeleteMountTargetErrorModeled {
     DependencyTimeout(DependencyTimeout),
     InternalServerError(InternalServerError),
     MountTargetNotFound(MountTargetNotFound),
+    ThrottlingException(ThrottlingException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it

@@ -12,17 +12,18 @@
 //! `@pattern` constraints already, including the ones on members nested inside an input
 //! structure. It compiles a `@pattern` with the `regex` crate, which has no look-around,
 //! and treats an expression it CANNOT compile as matching every value — so a member whose
-//! modelled expression carries a negative look-ahead reaches a handler unchecked. Two of
-//! this service's string shapes are written that way:
+//! modelled expression carries a negative look-ahead reaches a handler unchecked. ONE of
+//! this service's string shapes is written that way:
 //!
 //! * `Path` ([`ROOT_DIRECTORY_PATH_PATTERN`]), the root directory an access point
 //!   exposes: the look-ahead is what makes the path absolute and bounds it at four
-//!   subdirectories;
-//! * `TagKey` ([`TAG_KEY_PATTERN`]), every tag key this service stores: the look-ahead is
-//!   what excludes the namespace AWS keeps for its own tags, and the character class is
-//!   the rest of the expression.
+//!   subdirectories.
 //!
-//! The expressions are EVALUATED here, by an engine that supports the look-around they are
+//! Every other expression of this service — `TagKey`'s character class included — the walk
+//! compiles and enforces itself, so nothing here measures it a second time: the ONE place a
+//! modelled constraint is applied is the one that can apply it.
+//!
+//! The expression is EVALUATED here, by an engine that supports the look-around it is
 //! written with, so the rule applied and the constraint a refusal reports cannot drift
 //! from the model. Nothing else about the refusal is restated: the clause, the member path
 //! and the envelope are the framework's own ([`Violation`], [`path`], [`envelope`]), so a
@@ -30,7 +31,7 @@
 
 use ::aws_smithy_schema_server::constraints::{envelope, path, Violation, ViolationKind};
 
-use crate::ops::types::{RootDirectory, Tag};
+use crate::ops::types::RootDirectory;
 
 /// `RootDirectory$Path`'s modelled expression, as the model writes it — the one a refusal
 /// REPORTS.
@@ -39,13 +40,6 @@ use crate::ops::types::{RootDirectory, Tag};
 /// boundary) and this `@pattern`. Its `(?!\.)` look-ahead is why the boundary cannot
 /// compile it.
 const ROOT_DIRECTORY_PATH_PATTERN: &str = r"^(\/|(\/(?!\.)+[^$#<>;`|&?{}^*/\n]+){1,4})$";
-
-/// `TagKey`'s modelled expression, as the model writes it — the one a refusal REPORTS.
-///
-/// SOURCE: `smithy_query(query="shape",shape="TagKey")` — `@length 1..128` (enforced at
-/// the boundary) and this `@pattern`. Its leading `(?![aA]{1}[wW]{1}[sS]{1}:)` look-ahead
-/// is why the boundary cannot compile it.
-const TAG_KEY_PATTERN: &str = r"^(?![aA]{1}[wW]{1}[sS]{1}:)([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$";
 
 /// [`ROOT_DIRECTORY_PATH_PATTERN`] as it is EVALUATED: the model's expression with the `+`
 /// that REPEATS its zero-width look-ahead dropped.
@@ -59,26 +53,18 @@ const ROOT_DIRECTORY_PATH_EXPRESSION: &str = r"^(\/|(\/(?!\.)[^$#<>;`|&?{}^*/\n]
 /// The most clauses one refusal built here carries, and the most violations collected to
 /// build it.
 ///
-/// A clause is collected per ill-formed ELEMENT of a caller-supplied list, and neither
-/// list this module scans is modelled with a `@length` bound on the collection — so the
-/// element count is the caller's, and with no ceiling here one request body would be
-/// echoed back as a response sized by it, many times over. The collectors below stop
-/// pulling elements at this count and [`constraint_refusal`] truncates to it, so the
-/// request is refused all the same and both the memory and the message are bounded by a
-/// constant. The framework's own accumulating walk stops at the same count, for the same
-/// reason, so a refusal measured here is no larger than one measured at the boundary.
+/// An operation may collect violations across several members, so with no ceiling here one
+/// request body would be echoed back as a response sized by it. [`constraint_refusal`]
+/// truncates to this count, so the request is refused all the same and the message is
+/// bounded by a constant. The framework's own accumulating walk stops at the same count,
+/// for the same reason, so a refusal measured here is no larger than one measured at the
+/// boundary.
 const MAX_VIOLATIONS: usize = 100;
 
 /// The member names the paths below are spelled from, as the model declares them.
 const ROOT_DIRECTORY_MEMBER: &str = "RootDirectory";
 /// See [`ROOT_DIRECTORY_MEMBER`].
 const PATH_MEMBER: &str = "Path";
-/// See [`ROOT_DIRECTORY_MEMBER`].
-const TAGS_MEMBER: &str = "Tags";
-/// See [`ROOT_DIRECTORY_MEMBER`].
-const KEY_MEMBER: &str = "Key";
-/// See [`ROOT_DIRECTORY_MEMBER`].
-const TAG_KEYS_MEMBER: &str = "TagKeys";
 
 /// Whether `value` satisfies `RootDirectory$Path`'s modelled expression.
 fn root_directory_path_is_well_formed(value: &str) -> bool {
@@ -86,18 +72,12 @@ fn root_directory_path_is_well_formed(value: &str) -> bool {
     matches(&COMPILED, ROOT_DIRECTORY_PATH_EXPRESSION, value)
 }
 
-/// Whether `value` satisfies `TagKey`'s modelled expression.
-fn tag_key_is_well_formed(value: &str) -> bool {
-    static COMPILED: ::std::sync::OnceLock<::fancy_regex::Regex> = ::std::sync::OnceLock::new();
-    matches(&COMPILED, TAG_KEY_PATTERN, value)
-}
-
 /// Whether `value` satisfies `expression`, compiling it once into `slot`.
 ///
-/// A match ERROR (the engine's backtrack limit) is read as "does not match": both members
-/// are bounded by a `@length` maximum the boundary already enforced (100 and 128
-/// characters), so no value that reaches here can approach that limit, and refusing a
-/// value the service cannot prove legal is the side that never stores an unvalidated one.
+/// A match ERROR (the engine's backtrack limit) is read as "does not match": the member is
+/// bounded by a `@length` maximum the boundary already enforced (100 characters), so no
+/// value that reaches here can approach that limit, and refusing a value the service cannot
+/// prove legal is the side that never stores an unvalidated one.
 ///
 /// `expect` is right on the compilation: every expression passed here is a constant of
 /// this module, so a failure to compile is a fault in this file rather than anything a
@@ -151,55 +131,6 @@ pub fn root_directory_violations(root_directory: Option<&RootDirectory>) -> Vec<
     )]
 }
 
-/// Every `@pattern` violation among the KEYS of a caller-supplied `Tags` list, at the
-/// paths the framework's walk spells for a list element's member
-/// (`tags.<1-based position>.member.key`).
-///
-/// A tag VALUE's expression carries no look-around, so the boundary enforces it already
-/// and nothing is re-checked here.
-///
-/// At most [`MAX_VIOLATIONS`] clauses are collected, and the scan stops with them: the
-/// element count is the caller's, so neither the walk nor the message it builds may be
-/// sized by the request.
-pub fn tag_violations(tags: &[Tag]) -> Vec<Violation> {
-    tags.iter()
-        .enumerate()
-        .filter(|(_, tag)| !tag_key_is_well_formed(&tag.key))
-        .take(MAX_VIOLATIONS)
-        .map(|(index, tag)| {
-            pattern_violation(
-                path::join(&[
-                    path::member(TAGS_MEMBER),
-                    path::element(index + 1),
-                    path::member(KEY_MEMBER),
-                ]),
-                &tag.key,
-                TAG_KEY_PATTERN,
-            )
-        })
-        .collect()
-}
-
-/// Every `@pattern` violation in a caller-supplied `TagKeys` list, at the paths the
-/// framework's walk spells for a list element (`tagKeys.<1-based position>.member`).
-///
-/// Bounded by [`MAX_VIOLATIONS`], for the reason [`tag_violations`] states.
-pub fn tag_key_list_violations(tag_keys: &[String]) -> Vec<Violation> {
-    tag_keys
-        .iter()
-        .enumerate()
-        .filter(|(_, key)| !tag_key_is_well_formed(key))
-        .take(MAX_VIOLATIONS)
-        .map(|(index, key)| {
-            pattern_violation(
-                path::join(&[path::member(TAG_KEYS_MEMBER), path::element(index + 1)]),
-                key,
-                TAG_KEY_PATTERN,
-            )
-        })
-        .collect()
-}
-
 /// The `ValidationException` sentence for `violations`, or `None` when the request broke
 /// none of the constraints this module applies.
 ///
@@ -207,9 +138,8 @@ pub fn tag_key_list_violations(tag_keys: &[String]) -> Vec<Violation> {
 /// `1 validation error detected: <clause>`, or
 /// `N validation errors detected: <clause>; <clause>`.
 ///
-/// At most [`MAX_VIOLATIONS`] clauses are worded, whatever the caller sent and whatever an
-/// operation collected across several members, so the sentence is bounded by a constant
-/// rather than by the request.
+/// At most [`MAX_VIOLATIONS`] clauses are worded, whatever an operation collected across
+/// several members, so the sentence is bounded by a constant rather than by the request.
 pub fn constraint_refusal(violations: &[Violation]) -> Option<String> {
     let carried = violations.len().min(MAX_VIOLATIONS);
     envelope(&violations[..carried])

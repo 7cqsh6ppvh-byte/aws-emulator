@@ -9,20 +9,22 @@
 //! with HTTP 400 `ValidationException` carrying AWS's validation sentence, so a refused
 //! request stores nothing.
 //!
-//! Two of this service's string shapes are written with a negative look-ahead, and they
-//! are the two this suite drives the rule over:
+//! Two of this service's string shapes used to be written with a negative look-ahead, and
+//! ONE still is — which is the one this suite drives the rule over on the handler's side:
 //!
 //! * `RootDirectory$Path` — `smithy_query(query="shape",shape="Path")`: `@length 1..100`
 //!   and the `@pattern` spelled in [`PATH_PATTERN`], whose look-ahead is what makes the
 //!   path absolute and bounds it at four subdirectories;
 //! * `TagKey` — `smithy_query(query="shape",shape="TagKey")`: `@length 1..128` and the
-//!   `@pattern` spelled in [`TAG_KEY_PATTERN`], whose look-ahead excludes the namespace
-//!   AWS keeps for its own tags and whose character class is the rest of the expression.
+//!   `@pattern` spelled in [`TAG_KEY_PATTERN`], a plain character class the walk compiles
+//!   and enforces itself. The expression no longer carries the look-ahead that excluded
+//!   the namespace AWS keeps for its own tags, so the keys that expression refuses are the
+//!   ones holding a character the class excludes, wherever the key carries them.
 //!
 //! Every rule is asserted over a TABLE spanning what the expression generalises over
 //! (absolute versus relative, the subdirectory count at the published maximum and one
-//! past it, each character the class excludes, the reserved prefix and its near misses,
-//! the member path's 1-based element position) rather than on the one recorded request,
+//! past it, each character the class excludes, where in the key it sits, the member path's
+//! 1-based element position) rather than on the one recorded request,
 //! and the constraints the walk DOES measure — `CreationInfo$Permissions`'s pattern,
 //! `OwnerUid`/`OwnerGid`'s range, `Path`'s own length bounds — are pinned beside them, so
 //! a caller cannot tell which side of the boundary refused the request.
@@ -53,7 +55,7 @@ const PATH_PATTERN: &str = r"^(\/|(\/(?!\.)+[^$#<>;`|&?{}^*/\n]+){1,4})$";
 /// `com.amazonaws.efs#TagKey`'s `@pattern`, from
 /// `smithy_query(query="shape",shape="TagKey")`; see [`PATH_PATTERN`] for why it is
 /// spelled out.
-const TAG_KEY_PATTERN: &str = r"^(?![aA]{1}[wW]{1}[sS]{1}:)([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$";
+const TAG_KEY_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$";
 
 /// `com.amazonaws.efs#Permissions`' `@pattern`, from
 /// `smithy_query(query="shape",shape="Permissions")` — an octal mode, so no digit 8 or 9.
@@ -412,24 +414,13 @@ async fn the_nested_constraints_the_request_walk_measures_are_refused_the_same_w
 }
 
 // ---------------------------------------------------------------------------
-// `TagKey`: the other expression the walk cannot compile.
+// `TagKey`: the character class every tag key of this service satisfies.
 // ---------------------------------------------------------------------------
 
-/// The tag keys the expression REFUSES: the reserved namespace in every casing of its
-/// three letters, and each character the class excludes.
+/// The tag keys the expression REFUSES: a key holding a character the class excludes, at
+/// each position of the key a character can sit at.
 fn refused_tag_keys() -> Vec<(&'static str, String)> {
-    let mut rows: Vec<(&'static str, String)> = vec![
-        ("the reserved namespace", "aws:owner".to_string()),
-        (
-            "the reserved namespace upper-cased",
-            "AWS:owner".to_string(),
-        ),
-        (
-            "the reserved namespace mixed-cased",
-            "aWs:owner".to_string(),
-        ),
-        ("the reserved prefix alone", "aws:".to_string()),
-    ];
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
     // The model's class `[\p{L}\p{Z}\p{N}_.:/=+\-@]` admits letters, separators, numbers
     // and that punctuation; a key holding anything else fails the expression.
     for excluded in [
@@ -440,11 +431,14 @@ fn refused_tag_keys() -> Vec<(&'static str, String)> {
             format!("tag{excluded}key"),
         ));
     }
+    rows.push(("an excluded character first", "*tagkey".to_string()));
+    rows.push(("an excluded character last", "tagkey*".to_string()));
     rows
 }
 
-/// The tag keys the expression ADMITS, including the near misses of the look-ahead: it
-/// reserves the three letters FOLLOWED BY A COLON, anchored at the start of the key.
+/// The tag keys the expression ADMITS: every kind of character the class carries, and the
+/// near misses of the look-ahead the expression no longer has — the three letters AWS
+/// reserves its own namespace with are letters of the class like any others.
 fn admitted_tag_keys() -> Vec<(&'static str, &'static str)> {
     vec![
         ("the Name tag", "Name"),
@@ -618,67 +612,77 @@ async fn a_request_breaking_several_constraints_is_refused_in_one_envelope() {
     let efs = Emulator::new();
     let fs = efs.available_file_system("many-violations").await;
 
-    // Two members of one request, each outside the expression of its own shape. The walk
-    // visits the input's members in the order the shape declares them, so the clauses are
-    // reported in that order and the count prefix is plural.
-    let reply = efs
+    // Two elements of ONE list, each outside the expression of its shape, so the positions
+    // in the member paths differ and the count prefix is plural.
+    let both_keys = efs
         .create_access_point(json!({
             "ClientToken": "many-1",
             "FileSystemId": fs,
-            "RootDirectory": { "Path": "relative" },
-            "Tags": [{ "Key": "aws:owner", "Value": "v" }],
-        }))
-        .await;
-    let expected = envelope(&[
-        clause(
-            "tags.1.member.key",
-            "aws:owner",
-            &pattern_requirement(TAG_KEY_PATTERN),
-        ),
-        clause(
-            "rootDirectory.path",
-            "relative",
-            &pattern_requirement(PATH_PATTERN),
-        ),
-    ]);
-    assert_refused("a bad tag key and a bad root directory", &reply, &expected);
-
-    // Two elements of ONE list, so the positions in the member paths differ.
-    let both_keys = efs
-        .create_access_point(json!({
-            "ClientToken": "many-2",
-            "FileSystemId": fs,
             "Tags": [
-                { "Key": "aws:one", "Value": "v" },
-                { "Key": "ok", "Value": "v" },
                 { "Key": "bad*key", "Value": "v" },
+                { "Key": "ok", "Value": "v" },
+                { "Key": "worse#key", "Value": "v" },
             ],
         }))
         .await;
     let expected_keys = envelope(&[
         clause(
             "tags.1.member.key",
-            "aws:one",
+            "bad*key",
             &pattern_requirement(TAG_KEY_PATTERN),
         ),
         clause(
             "tags.3.member.key",
-            "bad*key",
+            "worse#key",
             &pattern_requirement(TAG_KEY_PATTERN),
         ),
     ]);
     assert_refused("two bad keys in one list", &both_keys, &expected_keys);
 
+    // A member the WALK measures and one only the handler can: the walk refuses the
+    // request on the tag key before the handler measures the path, so the sentence carries
+    // the clause the walk measured and the request still stores nothing.
+    let reply = efs
+        .create_access_point(json!({
+            "ClientToken": "many-2",
+            "FileSystemId": fs,
+            "RootDirectory": { "Path": "relative" },
+            "Tags": [{ "Key": "bad*key", "Value": "v" }],
+        }))
+        .await;
+    let expected = envelope(&[clause(
+        "tags.1.member.key",
+        "bad*key",
+        &pattern_requirement(TAG_KEY_PATTERN),
+    )]);
+    assert_refused("a bad tag key and a bad root directory", &reply, &expected);
+
+    // The path alone is still measured, by the side that can compile its expression.
+    let path_only = efs
+        .create_access_point(json!({
+            "ClientToken": "many-3",
+            "FileSystemId": fs,
+            "RootDirectory": { "Path": "relative" },
+            "Tags": [{ "Key": "ok", "Value": "v" }],
+        }))
+        .await;
+    let expected_path = envelope(&[clause(
+        "rootDirectory.path",
+        "relative",
+        &pattern_requirement(PATH_PATTERN),
+    )]);
+    assert_refused("a bad root directory alone", &path_only, &expected_path);
+
     assert!(
         stored_paths(&efs, &fs).await.is_empty(),
-        "neither refusal may leave an access point behind"
+        "no refusal may leave an access point behind"
     );
 }
 
-/// The most clauses a refusal built in the handler carries. A clause is collected per
-/// ill-formed ELEMENT and the modelled `Tags` list declares no `@length` bound on the
-/// collection, so without this ceiling the response would be sized by the request; the
-/// framework's own accumulating walk stops at the same count.
+/// The most clauses one refusal carries. A clause is collected per ill-formed ELEMENT and
+/// the modelled `Tags` list declares no `@length` bound on the collection, so without this
+/// ceiling the response would be sized by the request; the accumulating walk in front of
+/// every handler stops at this count, as does the refusal the handler builds itself.
 const MAX_CLAUSES: usize = 100;
 
 #[tokio::test]
@@ -689,7 +693,7 @@ async fn a_refusal_carries_at_most_the_bounded_number_of_clauses() {
     // Four times the ceiling, every element ill-formed: the sentence must state the
     // bounded count and carry exactly that many clauses, not one per element.
     let tags: Vec<(String, String)> = (0..MAX_CLAUSES * 4)
-        .map(|index| pair(&format!("aws:{index}"), "v"))
+        .map(|index| pair(&format!("bad*{index}"), "v"))
         .collect();
     let reply = efs
         .create_access_point(json!({

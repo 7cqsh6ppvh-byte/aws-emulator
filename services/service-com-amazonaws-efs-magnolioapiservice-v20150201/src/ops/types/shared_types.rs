@@ -84,6 +84,13 @@ pub struct InternalServerError {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.efs#ThrottlingException")]
+#[derive(Debug, Clone, Default)]
+pub struct ThrottlingException {
+    pub error_code: Option<String>,
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.efs#FileSystemDescription")]
 #[derive(Debug, Clone)]
 pub struct CreateFileSystemOutput {
@@ -165,6 +172,7 @@ pub struct CreateMountTargetOutput {
     pub availability_zone_id: Option<String>,
     pub availability_zone_name: Option<String>,
     pub vpc_id: Option<String>,
+    pub status_message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.efs#SecurityGroupLimitExceeded")]
@@ -304,6 +312,10 @@ pub const IP_ADDRESS_TYPE_VALUES: &[&str] = &["DUAL_STACK", "IPV4_ONLY", "IPV6_O
 
 /// The values `LifeCycleState` accepts on the wire.
 pub const LIFE_CYCLE_STATE_VALUES: &[&str] = &["available", "creating", "deleted", "deleting", "error", "updating"];
+
+
+/// The values `NetworkOrigin` accepts on the wire.
+pub const NETWORK_ORIGIN_VALUES: &[&str] = &["AWS_NETWORK", "EXTERNAL_NETWORK"];
 
 
 /// The values `PerformanceMode` accepts on the wire.

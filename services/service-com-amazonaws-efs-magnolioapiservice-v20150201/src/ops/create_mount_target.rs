@@ -200,6 +200,7 @@ pub enum CreateMountTargetErrorModeled {
     SecurityGroupLimitExceeded(SecurityGroupLimitExceeded),
     SecurityGroupNotFound(SecurityGroupNotFound),
     SubnetNotFound(SubnetNotFound),
+    ThrottlingException(ThrottlingException),
     UnsupportedAvailabilityZone(UnsupportedAvailabilityZone),
 }
 

@@ -123,6 +123,7 @@ pub enum ModifyMountTargetSecurityGroupsErrorModeled {
     MountTargetNotFound(MountTargetNotFound),
     SecurityGroupLimitExceeded(SecurityGroupLimitExceeded),
     SecurityGroupNotFound(SecurityGroupNotFound),
+    ThrottlingException(ThrottlingException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it

@@ -113,6 +113,7 @@ pub enum DeleteReplicationConfigurationErrorModeled {
     FileSystemNotFound(FileSystemNotFound),
     InternalServerError(InternalServerError),
     ReplicationNotFound(ReplicationNotFound),
+    ThrottlingException(ThrottlingException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it

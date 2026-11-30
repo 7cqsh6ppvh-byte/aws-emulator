@@ -214,16 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = efs::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
-        // The modelled constraints the walk in front of this handler could not enforce,
-        // measured before anything is read or written: `RootDirectory$Path`'s and
-        // `TagKey`'s expressions both carry a look-ahead the walk's regex engine cannot
-        // compile, and it treats an expression it cannot compile as matching every value
-        // (see `crate::state::model_patterns`). The violations are collected in the order
-        // the walk itself visits the input's members, and reported in ONE envelope, so a
-        // caller cannot tell which side of the boundary measured the value.
+        // The one modelled constraint the walk in front of this handler could not enforce,
+        // measured before anything is read or written: `RootDirectory$Path`'s expression
+        // carries a look-ahead the walk's regex engine cannot compile, and it treats an
+        // expression it cannot compile as matching every value (see
+        // `crate::state::model_patterns`). The refusal is the framework's own envelope, so
+        // a caller cannot tell which side of the boundary measured the value.
         let tags = input.tags.clone().unwrap_or_default();
-        let mut violations = efs::tag_violations(&tags);
-        violations.extend(efs::root_directory_violations(input.root_directory.as_ref()));
+        let violations = efs::root_directory_violations(input.root_directory.as_ref());
         if let Some(message) = efs::constraint_refusal(&violations) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }

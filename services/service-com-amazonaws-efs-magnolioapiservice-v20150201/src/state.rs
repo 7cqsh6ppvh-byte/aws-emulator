@@ -23,9 +23,7 @@ use std::time::{Duration, SystemTime};
 /// instead. Re-exported by name, so a handler reaches them beside the rest of this module
 /// and the surface this module owns stays visible.
 mod model_patterns;
-pub use model_patterns::{
-    constraint_refusal, root_directory_violations, tag_key_list_violations, tag_violations,
-};
+pub use model_patterns::{constraint_refusal, root_directory_violations};
 
 /// What a file system HOLDS: the POSIX tree a client that has mounted it reads and writes,
 /// and the view an access point gives one.
@@ -157,6 +155,16 @@ pub const IP_ADDRESS_TYPE_IPV4_ONLY: &str = "IPV4_ONLY";
 pub const IP_ADDRESS_TYPE_IPV6_ONLY: &str = "IPV6_ONLY";
 /// See [`IP_ADDRESS_TYPE_IPV4_ONLY`].
 pub const IP_ADDRESS_TYPE_DUAL_STACK: &str = "DUAL_STACK";
+
+/// The `NetworkOrigin` values of the modelled enum
+/// (`smithy_query(query="shape",shape="NetworkOrigin")` -> AWS_NETWORK |
+/// EXTERNAL_NETWORK), which say where a client of a mount session connects from.
+/// `CreateMountSessionRequest$NetworkOrigin`: "Indicates whether the client connects to the
+/// file system from within the Amazon Web Services Cloud (AWS_NETWORK). External network
+/// (EXTERNAL_NETWORK) connections are not supported."
+pub const NETWORK_ORIGIN_AWS: &str = "AWS_NETWORK";
+/// See [`NETWORK_ORIGIN_AWS`].
+pub const NETWORK_ORIGIN_EXTERNAL: &str = "EXTERNAL_NETWORK";
 
 /// The region an unsigned request (one carrying no SigV4 credential scope) is
 /// attributed to.
@@ -616,6 +624,12 @@ impl MountTarget {
             availability_zone_id: Some(self.availability_zone_id.clone()),
             availability_zone_name: Some(self.availability_zone_name.clone()),
             vpc_id: Some(self.vpc_id.clone()),
+            // `MountTargetDescription$StatusMessage` gives "details about the current
+            // lifecycle state of the mount target, such as the reason a mount target is in
+            // the error state. This field is returned only when a message is available."
+            // Every mount target this store brings up reaches `available`, so no such
+            // detail exists and the member stays out of the description.
+            status_message: None,
         }
     }
 }
@@ -1146,7 +1160,21 @@ pub fn availability_zone_id(az_name: &str) -> String {
         ),
         None => (az_name, 1),
     };
-    format!("{}-az{index}", region_abbreviation(region))
+    format!("{}{AZ_ID_INFIX}{index}", region_abbreviation(region))
+}
+
+/// What separates the Region abbreviation of an Availability Zone ID from the zone's own
+/// number, as [`availability_zone_id`] builds it.
+const AZ_ID_INFIX: &str = "-az";
+
+/// Whether `zone_id` names an Availability Zone OF `region`: an Availability Zone ID is
+/// that Region's abbreviation followed by the zone's number ([`availability_zone_id`]), so
+/// a zone of any other Region carries another abbreviation and a value that is no zone ID
+/// at all carries none.
+pub fn zone_of_region(zone_id: &str, region: &str) -> bool {
+    zone_id
+        .strip_prefix(&region_abbreviation(region))
+        .is_some_and(|rest| rest.starts_with(AZ_ID_INFIX))
 }
 
 /// The Region abbreviation an Availability Zone ID is prefixed with: the leading

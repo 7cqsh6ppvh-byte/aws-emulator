@@ -257,6 +257,18 @@ impl Emulator {
         self.send("POST", "/2015-02-01/mount-targets", Some(body)).await
     }
 
+    /// `POST /2015-02-01/file-systems/{FileSystemId}/mount-sessions`, the modelled
+    /// `CreateMountSession` binding. The label takes an id or a file-system ARN, so the
+    /// value is percent-encoded nowhere: both forms are sent as the caller wrote them.
+    pub async fn create_mount_session(&self, id: &str, body: Value) -> Reply {
+        self.send(
+            "POST",
+            &format!("/2015-02-01/file-systems/{id}/mount-sessions"),
+            Some(body),
+        )
+        .await
+    }
+
     /// `PUT /2015-02-01/mount-targets/{MountTargetId}/security-groups`, the modelled
     /// `ModifyMountTargetSecurityGroups` binding.
     pub async fn modify_mount_target_security_groups(&self, id: &str, body: Value) -> Reply {
