@@ -81,6 +81,7 @@ use std::sync::Arc;
 
 pub mod authorization;
 pub mod cbor_error_envelope;
+pub mod cbor_request_types;
 pub mod decimal_floats;
 pub mod published_pattern;
 pub mod query_compatible_errors;

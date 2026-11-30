@@ -449,6 +449,11 @@ pub mod catalog_table_rows;
 /// protocol beside another reports an error's text in one member whichever wire carried the
 /// call.
 pub mod cbor_error_detail_member;
+/// Whether a CBOR item can be READ into a member the model types a given way, and whether an
+/// `rpcv2Cbor` request body carries an item at a member that cannot read it — the CBOR
+/// counterpart of [`json_wire_values`], for every service whose deserialization layer tells a
+/// value that never became a value from one that was read and then broke a rule.
+pub mod cbor_wire_values;
 /// The ONE clock an emulated service's clock-owed transitions are decided against — the due
 /// instants a transient status is recorded with and the comparisons that materialise them —
 /// for every service that reports one, so a caller can hold a span open or cross it instead

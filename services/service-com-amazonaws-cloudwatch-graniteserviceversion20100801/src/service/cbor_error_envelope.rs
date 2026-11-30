@@ -49,10 +49,13 @@
 //! routing table names for the request, so the framework still owns the whole deserialize ->
 //! validate -> handle -> serialize sequence.
 //!
-//! A FOURTH layer answers on this route without any operation of this service being named: the
-//! PROTOCOL in front of the service, which refuses a request naming an operation this service
-//! does not have — or, since this route names the service in its path, naming another service —
-//! and a request it cannot FRAME at all. Such a refusal belongs to no shape of the API model,
+//! A FOURTH layer refuses a request the service's API never gets to answer: the PROTOCOL in
+//! front of it, which refuses a request naming an operation this service does not have — or,
+//! since this route names the service in its path, naming another service — a request it cannot
+//! FRAME at all, and a body it cannot READ into the input of the operation the request named
+//! ([`super::cbor_request_types`], whose refusal travels through the framework's own
+//! transport-level class, [`UNREADABLE_REQUEST_CLASS`]). Such a refusal belongs to no shape of
+//! the API model,
 //! so the class a client resolves it to is that framework's own
 //! ([`PROTOCOL_LEVEL_CLASSES`], named in full by [`naming_the_protocol_level_class`]), and the
 //! one this layer makes itself is the request this route cannot read
@@ -312,10 +315,30 @@ pub fn completing_the_cbor_envelope(mut resp: RtResponse) -> RtResponse {
     if named.is_empty() || NOT_A_SERVICE_CLASS.contains(&named.as_str()) {
         return resp;
     }
-    let shape_id = shape_id_of(&named, class_of(&named));
-    let message = entries
-        .iter()
-        .find_map(|(key, value)| message_member(key).map(|member| (member, value.as_str())));
+    // A request the protocol in front of the service could not READ is refused by that
+    // framework rather than by this API: the class is the framework's own, and it states NO
+    // sentence — what the layer below wrote beside it is a codec's internal diagnostic, which
+    // is not what a client of this route is answered with. Every class of this service's own
+    // API carries the message its shape wrote.
+    //
+    // That holds for EVERY condition the framework words under this one local name, not only
+    // the body it could not read into an operation's input: the name is the framework's
+    // catch-all for a transport-level failure of this route (a body it cannot process, a
+    // malformed transfer encoding, a header it cannot represent), the recording shows this
+    // class carrying no sentence, and a sentence one of those conditions states is that
+    // framework's own prose rather than anything AWS answers here. The one framing condition
+    // this route DOES word a sentence for is answered ahead of the framework's sequence and
+    // keeps it ([`unframable_request_refusal`]).
+    let (shape_id, message) = if named == UNREADABLE_REQUEST_CLASS {
+        (SERIALIZATION_EXCEPTION.to_string(), None)
+    } else {
+        (
+            shape_id_of(&named, class_of(&named)),
+            entries.iter().find_map(|(key, value)| {
+                message_member(key).map(|member| (member, value.as_str()))
+            }),
+        )
+    };
     let Some(body) = envelope_body(&shape_id, message) else {
         return resp;
     };
@@ -403,14 +426,17 @@ const PROTOCOL_LEVEL_CLASSES: &[(&str, &str)] = &[
         "UnknownOperationError",
         "com.amazon.coral.service#UnknownOperationException",
     ),
-    (
-        "BadRequestException",
-        SERIALIZATION_EXCEPTION,
-    ),
+    (UNREADABLE_REQUEST_CLASS, SERIALIZATION_EXCEPTION),
 ];
 
 /// The class a request this route cannot read at all is refused under.
 const SERIALIZATION_EXCEPTION: &str = "com.amazon.coral.service#SerializationException";
+
+/// The LOCAL name the framework in front of the service writes for a request it could not
+/// READ: the name it answers every transport-level failure of this route under, which includes
+/// a body the codec could not turn into the input of the operation the request named
+/// (`super::cbor_request_types`).
+const UNREADABLE_REQUEST_CLASS: &str = "BadRequestException";
 
 /// `resp` — a refusal the PROTOCOL in front of this service made — with its class named as
 /// this route names a protocol-level class ([`PROTOCOL_LEVEL_CLASSES`]), or `resp` itself when

@@ -34,6 +34,17 @@
 //! header is what discriminates, and a request to that path without it is as unrouted as one
 //! to any other path.
 //!
+//! The CBOR route is served through one more layer of its own: the codec that reads a request
+//! on it is the route's own codec with the READING layer's single refusal in front of it
+//! ([`super::cbor_request_types`]), so a body member whose CBOR item the modelled member it is
+//! bound to is never read from is refused as the serialization failure it is rather than as a
+//! statement about a value. It is substituted HERE because this is where the protocol one
+//! request is served in is chosen, and the framework's own per-request sequence asks that
+//! protocol to read the body against the operation's input schema — which is what makes the
+//! decision available for every operation without naming one. The envelope stays the one the
+//! generated entry declares for that protocol, so nothing about how a failure is rendered
+//! changes here.
+//!
 //! The second half is the request id: AWS answers a failed `awsQuery` call with
 //! `<ErrorResponse><Error>…</Error><RequestId>…</RequestId></ErrorResponse>`, the failure's
 //! counterpart of the `ResponseMetadata/RequestId` a success carries, and it names the request of
@@ -191,12 +202,20 @@ fn names_a_protocol(req: &RtRequest) -> bool {
 /// request-id envelope writer can wrap this one, or this one that writer, in either order.
 pub struct TheProtocolOfTheRequest<D> {
     inner: D,
+    /// The codec a call on the CBOR route is read with: that route's own codec, with the
+    /// reading layer's refusal in front of it ([`super::cbor_request_types`]). Held here
+    /// because the protocol a request is served in is handed out as a borrow of this
+    /// definition, so the layer that reads one has to live as long as the definition does.
+    reading_cbor: super::cbor_request_types::ReadingTheCborRequest,
 }
 
 impl<D: ErasedServiceDefinition> TheProtocolOfTheRequest<D> {
     /// Wrap a definition — the generated entry, or another wrapper around it.
     pub fn new(inner: D) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            reading_cbor: super::cbor_request_types::ReadingTheCborRequest::new(),
+        }
     }
 }
 
@@ -248,7 +267,14 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for TheProtocolOfTheReq
         if !names_a_protocol(req) {
             return WireProtocol::unrecognised();
         }
-        self.inner.wire_protocol(req)
+        let serving = self.inner.wire_protocol(req);
+        // A call on the CBOR route is read through that route's own reading layer, paired with
+        // the envelope the generated entry declares for it: the refusal that layer makes is a
+        // protocol-level one, and every answer is still rendered by the entry's own protocol.
+        if is_a_cbor_call(req) && !serving.is_unrecognised() {
+            return WireProtocol::new(&self.reading_cbor, serving.envelope());
+        }
+        serving
     }
 }
 

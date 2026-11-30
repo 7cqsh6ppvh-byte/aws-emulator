@@ -1014,7 +1014,11 @@ fn cbor_entries_at(
 
 /// Whether the CBOR map the decoder is reading ends here, `read` entries in — consuming the
 /// break item of an indefinite-length one. `None` when the bytes end mid-map.
-fn cbor_map_ends(
+///
+/// `pub(crate)` because the rule that judges the ITEM each of a body's members carries walks the
+/// same map ([`crate::cbor_wire_values`]), and the two must not come to read a definite or an
+/// indefinite map differently.
+pub(crate) fn cbor_map_ends(
     decoder: &mut ::aws_smithy_cbor::Decoder<'_>,
     declared: Option<u64>,
     read: u64,
