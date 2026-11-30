@@ -32,6 +32,47 @@ Expected (AWS): denied token -> HTTP 403, body {"Message":"User is not authorize
 
 Actual (emulator): no verdict. Suite output for apigateway__lambda__logs.apigw-lambda-authorizer-deny-blocks-backend-invocation is exactly `[mismatch] ... Error: Check timed out after 60.0s`. The stage never reached any of 200/401/403 for the denied request inside the harness budget (the check's own poll deadline for that first beat is 150 s), so no status, body, access-log record or absence window was ever graded.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. A `CUSTOM`-authorized method of a deployed stage is decided by the policy its
+`TOKEN` authorizer's function returned for the value the request carried at the authorizer's
+`identitySource`, evaluated against the ARN of the method addressed, and the decision is taken
+BEFORE the integration is dispatched: `403` with API Gateway's explicit-deny sentence and
+`AccessDeniedException` in `x-amzn-errortype` for a matched `Deny`, `403` with the
+no-matching-allow sentence for a policy that admits the method nowhere, `401`
+`{"message":"Unauthorized"}` for a request carrying nothing at the identity source, and the
+integration's own `200` for an allowing token — with the backing function never run for any
+refused request. The gate is `src/service/invoke.rs` (`authorization_refusal` ->
+`custom_authorizer`, then `lambda_proxy`), and the stage's record of the answer is written by
+`src/service/invoke/stage_logs.rs`.
+
+The report's own expected body is the one place it disagrees with the recordings: it quotes
+`{"Message":"User is not authorized to access this resource with an explicit deny"}`, while the
+checks that assert that body verbatim expect `... with an explicit deny in an identity-based
+policy` (quoted as the EXPECTED value in
+`20261109T152222Z-apigateway-cloudwatch-lambda-updatestage-refuses-a-real-method.md`,
+`20261113T004030Z-apigateway-2-net-new-causes-the-explicit-deny.md` and
+`20261116T072308Z-apigateway-cloudwatch-lambda-a-rest-stage-behind-a.md`). The recording is
+followed over the report's narrative, so the longer sentence stands.
+
+Added for this report, because the level at which "the check reaches no verdict" is a question
+about WHEN the evidence exists rather than about what it says:
+`tests/all/stage_authorizer_evidence_is_complete_when_the_client_is_answered.rs` — one read, with
+nothing awaited and nothing slept, of both groups straight after each answer, over six rows
+spanning the decision classes and both addressings of a deployed stage. It pins that a stage owes
+nothing to a later clock: one access-log record per answered request (its status, the id the
+answer reported and the stage-qualified path) and a run of the backing function only for a
+request the authorizer admitted, all readable on the client's very next call. The whole scenario
+— two Python functions created and `Active`, six served invokes, three Lambda runs and every log
+delivery — completes in about 3 s.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose recorded failure site is the check's fixed-window absence watch (`_stays_absent`, at
+`time.sleep(interval_s)`) — a span the check sleeps out whatever the emulator answers, while the
+same check's first bounded wait carries a 150 s deadline of its own, longer than the 60 s cap it
+is killed at.
+
 ## Steps to Reproduce
 1. Create two Python Lambdas: an authorizer returning {principalId, policyDocument:{Statement:[{Action:"execute-api:Invoke", Effect: "Allow" if authorizationToken=="allow-me" else "Deny", Resource: event["methodArn"]}]}}, and a backend proxy function that prints "BACKEND-INVOKED <marker>" and returns 200.
 2. apigateway CreateRestApi; CreateAuthorizer(type=TOKEN, authorizerUri=the authorizer function's invocation ARN, identitySource=method.request.header.Authorization, authorizerResultTtlInSeconds=0); lambda AddPermission for apigateway.amazonaws.com on both functions.

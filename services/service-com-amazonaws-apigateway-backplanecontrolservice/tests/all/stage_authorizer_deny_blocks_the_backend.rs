@@ -61,8 +61,13 @@ pub(crate) const STAGE: &str = "test";
 pub(crate) const RESOURCE_PATH: &str = "secure";
 
 /// The two functions: the one the authorizer names, and the one behind the method.
+///
+/// The backend's name is `pub(crate)` for the reason [`REGION`] states: the sibling suite that
+/// asserts WHEN this stage's evidence becomes readable
+/// ([`crate::stage_authorizer_evidence_is_complete_when_the_client_is_answered`]) reads the
+/// function's own log group, which is named after it.
 const AUTHORIZER_FUNCTION: &str = "token-authorizer";
-const BACKEND_FUNCTION: &str = "secured-backend";
+pub(crate) const BACKEND_FUNCTION: &str = "secured-backend";
 
 /// The role a created function names. No IAM store is mounted here, so it is a value the
 /// create carries rather than a record this suite relies on.
@@ -95,7 +100,9 @@ const WAIT: Duration = Duration::from_secs(30);
 const LOOK: Duration = Duration::from_millis(50);
 
 /// The line the backend prints, which is what a run of it leaves in its own log group.
-const BACKEND_MARKER: &str = "BACKEND-INVOKED";
+///
+/// `pub(crate)` for the reason [`BACKEND_FUNCTION`] states.
+pub(crate) const BACKEND_MARKER: &str = "BACKEND-INVOKED";
 
 /// The sentence a call the returned policy explicitly DENIES is refused with.
 pub(crate) const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an \
