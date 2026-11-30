@@ -166,15 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every operation). The message is built from the request's own identifier, in
         // this operation's own construction.
         //
-        // The same Region scope every connection lookup applies, spelled with the
-        // store's own predicate so this field borrow keeps one rule: a
-        // connection created through another Region's endpoint is not one this
-        // endpoint can update.
-        let Some(stored) = store
-            .connections
-            .get_mut(&input.identifier)
-            .filter(|stored| crate::state::visible_in(stored, &region))
-        else {
+        // Scoped to the Region this request was signed for by the store's ONE
+        // resolution for the operations that mutate the record they resolve
+        // (`connection_in_mut`, which `DeleteConnection` and
+        // `AcceptConnectionProposal` resolve through too): a connection created
+        // through another Region's endpoint is not one this endpoint can update, and
+        // a later change to that resolution reaches every writer at once.
+        let Some(stored) = store.connection_in_mut(&region, &input.identifier) else {
             return Err(
                 UpdateConnectionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
