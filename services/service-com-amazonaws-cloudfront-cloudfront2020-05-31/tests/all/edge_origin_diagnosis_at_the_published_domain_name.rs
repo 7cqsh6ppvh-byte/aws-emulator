@@ -117,11 +117,15 @@ fn allowing_the_read_and_listing(bucket: &str, arn: &str) -> String {
 /// status codes: 200, 203, 204, 206, 300, 301, 302, 303, 304, 307, 308, 404, 405, 410, 414, and
 /// 501": an answer carrying one of them reports WHICH of the origin and the cache produced it,
 /// and every other error answer reports only that it is an error.
+///
+/// `pub(crate)`: the sibling suite whose fault lives in the DISTRIBUTION's own configuration
+/// ([`crate::edge_origin_access_repaired_by_an_update`]) observes the same pair of answers at
+/// the same address, so it reads them off through these declarations rather than a second copy.
 #[derive(Debug, Clone, Copy)]
-struct OriginError {
-    status: u16,
-    code: &'static str,
-    x_cache: &'static str,
+pub(crate) struct OriginError {
+    pub(crate) status: u16,
+    pub(crate) code: &'static str,
+    pub(crate) x_cache: &'static str,
 }
 
 /// One row: an origin bucket, the object that belongs in it, what the bucket's policy grants,
@@ -319,7 +323,9 @@ async fn repair(emulator: &Emulator, row: &Prepared) {
 }
 
 /// Assert that `answer` is the object the origin holds, served by the edge for this request.
-fn assert_serves_the_object(answer: &Answered, case: &str, leg: &str, body: &str) {
+///
+/// `pub(crate)` for the reason [`OriginError`] is.
+pub(crate) fn assert_serves_the_object(answer: &Answered, case: &str, leg: &str, body: &str) {
     assert_eq!(
         answer.status, 200,
         "case {case:?} ({leg}): expected the origin's object through the edge, got {} with {:?}",
@@ -339,7 +345,9 @@ fn assert_serves_the_object(answer: &Answered, case: &str, leg: &str, body: &str
 }
 
 /// Assert that `answer` is the ORIGIN's own error for this request, relayed by the edge.
-fn assert_relays_the_origin_error(
+///
+/// `pub(crate)` for the reason [`OriginError`] is.
+pub(crate) fn assert_relays_the_origin_error(
     answer: &Answered,
     case: &str,
     leg: &str,
