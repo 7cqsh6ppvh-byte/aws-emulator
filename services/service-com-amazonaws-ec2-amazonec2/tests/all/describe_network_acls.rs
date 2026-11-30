@@ -80,15 +80,19 @@ struct ReportedEntry {
 }
 
 /// One reported network ACL, as the members the tables assert on.
+///
+/// `pub(crate)`, with the members a SIBLING suite of this one test target reads, so a suite that
+/// has to resolve which ACL governs a subnet reads one reported ACL through this reading rather
+/// than through a second copy of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ReportedAcl {
-    network_acl_id: String,
+pub(crate) struct ReportedAcl {
+    pub(crate) network_acl_id: String,
     vpc_id: String,
     owner_id: String,
     is_default: String,
     entries: Vec<ReportedEntry>,
     /// Each association as `(associationId, subnetId)`.
-    associations: Vec<(String, String)>,
+    pub(crate) associations: Vec<(String, String)>,
     /// Each tag as `(key, value)`.
     tags: Vec<(String, String)>,
 }
@@ -1344,7 +1348,11 @@ async fn dry_run_reports_the_permitted_outcome_without_describing() {
 // ---------------------------------------------------------------------------
 
 /// A VPC created over the wire, by id.
-async fn create_vpc(router: &MultiServiceRouter, case: &str, cidr_block: &str) -> String {
+///
+/// `pub(crate)`, like the three helpers below it and [`acl_of_subnet`], so a sibling suite of this
+/// one test target builds the same estate — a VPC, a subnet of it, an ACL of that VPC and the
+/// subnet moved onto it — through these calls rather than through a second copy of them.
+pub(crate) async fn create_vpc(router: &MultiServiceRouter, case: &str, cidr_block: &str) -> String {
     let (status, body) =
         super::ec2_query::call(router, REGION, "CreateVpc", &[param("CidrBlock", cidr_block)]).await;
     assert_eq!(
@@ -1356,7 +1364,7 @@ async fn create_vpc(router: &MultiServiceRouter, case: &str, cidr_block: &str) -
 
 /// A subnet of `vpc_id` created over the wire, by id. A created subnet is associated with the
 /// ACL its VPC came with, which is the association each journey below moves.
-async fn create_subnet(
+pub(crate) async fn create_subnet(
     router: &MultiServiceRouter,
     case: &str,
     vpc_id: &str,
@@ -1372,7 +1380,7 @@ async fn create_subnet(
 }
 
 /// A network ACL created over the wire in `vpc_id`, carrying `tags`, by id.
-async fn create_acl(
+pub(crate) async fn create_acl(
     router: &MultiServiceRouter,
     case: &str,
     vpc_id: &str,
@@ -1447,7 +1455,7 @@ async fn create_entry(
 
 /// `ReplaceNetworkAclAssociation` over the wire, answering "the ID of the new association"
 /// (`ReplaceNetworkAclAssociationResult$NewAssociationId`).
-async fn replace_association(
+pub(crate) async fn replace_association(
     router: &MultiServiceRouter,
     case: &str,
     association_id: &str,
@@ -1473,7 +1481,11 @@ async fn replace_association(
 /// ACL governs a subnet: `DescribeNetworkAcls` narrowed by the documented
 /// `association.subnet-id` filter. A subnet is associated with exactly one ACL, so a report
 /// naming any other number of them is the failure.
-async fn acl_of_subnet(router: &MultiServiceRouter, case: &str, subnet_id: &str) -> ReportedAcl {
+pub(crate) async fn acl_of_subnet(
+    router: &MultiServiceRouter,
+    case: &str,
+    subnet_id: &str,
+) -> ReportedAcl {
     let params = filters(&[("association.subnet-id", &[subnet_id])]);
     let (status, body) = describe(router, &params).await;
     assert_eq!(

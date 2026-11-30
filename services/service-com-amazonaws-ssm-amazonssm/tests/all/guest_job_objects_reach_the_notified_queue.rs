@@ -281,19 +281,17 @@ async fn ran(emulator: &Emulator, case: &str, instance: &str, commands: &[&str])
     finished(emulator, case, &command_id, instance).await
 }
 
-/// Receive from `url` until `wanted` keys have a record each, or the budget runs out — answering
-/// the record per key.
+/// Receive from `url` until `wanted` records have arrived, or the budget runs out — answering
+/// them in the order the queue handed them over.
 ///
-/// Each record is deleted as it is taken, so a queue that published one message per write is
-/// drained by this and a second record for the same key would still be found.
-async fn drained(
-    emulator: &Emulator,
-    case: &str,
-    url: &str,
-    wanted: usize,
-) -> BTreeMap<String, Value> {
+/// Each message is deleted as it is taken, so a record is answered once however many messages one
+/// receive hands over: a standard queue delivers whatever is visible when it is asked, and each
+/// event is published on its own, so HOW MANY of them one receive carries is nothing a reader can
+/// decide. A caller that has to see several records therefore asks for the number of RECORDS it
+/// needs and tells them apart itself.
+async fn drained_records(emulator: &Emulator, case: &str, url: &str, wanted: usize) -> Vec<Value> {
     let deadline = Instant::now() + BUDGET;
-    let mut records: BTreeMap<String, Value> = BTreeMap::new();
+    let mut records: Vec<Value> = Vec::new();
     loop {
         let answered = emulator
             .sqs(
@@ -314,14 +312,7 @@ async fn drained(
                     panic!("case {case:?}: a published message carries the event document, got {message}")
                 });
             for record in body["Records"].as_array().unwrap_or(&Vec::new()) {
-                let key = record["s3"]["object"]["key"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                assert!(
-                    records.insert(key.clone(), record.clone()).is_none(),
-                    "case {case:?}: expected ONE record per write, got a second for {key:?}"
-                );
+                records.push(record.clone());
             }
             if let Some(handle) = message["ReceiptHandle"].as_str() {
                 emulator
@@ -338,11 +329,53 @@ async fn drained(
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected {wanted} record(s), got {:?}",
-            records.keys().collect::<Vec<_>>()
+            "case {case:?}: expected {wanted} record(s), got {records:?}"
         );
         tokio::time::sleep(LOOK_AGAIN).await;
     }
+}
+
+/// The same drain for a set of writes of DISTINCT keys: `wanted` records, answered as the record
+/// per key — and ONE record per write, which is what a queue the bucket notifies of each write
+/// publishes.
+async fn drained(
+    emulator: &Emulator,
+    case: &str,
+    url: &str,
+    wanted: usize,
+) -> BTreeMap<String, Value> {
+    let mut records: BTreeMap<String, Value> = BTreeMap::new();
+    for record in drained_records(emulator, case, url, wanted).await {
+        let key = record["s3"]["object"]["key"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            records.insert(key.clone(), record).is_none(),
+            "case {case:?}: expected ONE record per write, got a second for {key:?}"
+        );
+    }
+    records
+}
+
+/// The one record of `records` that names `key` under `event_name`, or a panic naming the case:
+/// the two events one key's own overwrite and removal publish are told apart by the event each
+/// one is published under, whichever order or batch the queue handed them over in.
+fn record_of(case: &str, records: &[Value], key: &str, event_name: &str) -> Value {
+    let found: Vec<&Value> = records
+        .iter()
+        .filter(|record| {
+            record["s3"]["object"]["key"].as_str() == Some(key)
+                && record["eventName"].as_str() == Some(event_name)
+        })
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "case {case:?}: expected ONE {event_name} record for {key:?}, got {found:?} out of \
+         {records:?}"
+    );
+    found[0].clone()
 }
 
 /// RULE: the objects a guest job writes are real objects of the bucket, and each write publishes
@@ -484,21 +517,20 @@ async fn the_objects_a_guest_job_writes_reach_the_bucket_and_the_notified_queue(
         "case {case:?}: the overwrite and the delete must be served, got {again}"
     );
 
-    let overwritten = drained(&emulator, case, &url, 1).await;
-    let record = overwritten
-        .get(&key)
-        .unwrap_or_else(|| panic!("case {case:?}: no record for the overwrite: {overwritten:?}"));
+    // The second pass publishes TWO records for that one key — the overwrite's and the removal's
+    // — each as its own message, so both are drained here and each is then picked out by the
+    // event it is published under rather than by the order or the batch the queue handed them
+    // over in.
+    let second_pass = drained_records(&emulator, case, &url, 2).await;
+    let record = record_of(case, &second_pass, &key, OBJECT_PUT);
     let overwrote = record["s3"]["object"]["sequencer"]
         .as_str()
         .unwrap_or_default()
         .to_string();
     assert_eq!(
-        (
-            record["eventName"].as_str(),
-            record["s3"]["object"]["size"].as_u64(),
-        ),
-        (Some(OBJECT_PUT), Some("overwritten".len() as u64)),
-        "case {case:?}: expected the overwrite's own event and bytes, got {record}"
+        record["s3"]["object"]["size"].as_u64(),
+        Some("overwritten".len() as u64),
+        "case {case:?}: expected the overwrite's own bytes, got {record}"
     );
     assert!(
         overwrote > wrote,
@@ -506,15 +538,7 @@ async fn the_objects_a_guest_job_writes_reach_the_bucket_and_the_notified_queue(
          {overwrote:?}"
     );
 
-    let removed = drained(&emulator, case, &url, 1).await;
-    let record = removed
-        .get(&key)
-        .unwrap_or_else(|| panic!("case {case:?}: no record for the delete: {removed:?}"));
-    assert_eq!(
-        record["eventName"].as_str(),
-        Some(OBJECT_DELETE),
-        "case {case:?}: expected the event a delete publishes, got {record}"
-    );
+    let record = record_of(case, &second_pass, &key, OBJECT_DELETE);
     assert!(
         record["s3"]["object"]["size"].is_null() && record["s3"]["object"]["eTag"].is_null(),
         "case {case:?}: a removal names no bytes of an object that is gone, got {record}"
