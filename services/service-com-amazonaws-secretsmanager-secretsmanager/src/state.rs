@@ -1092,8 +1092,7 @@ pub const SECRET_NAME_EXTRA_CHARS: &str = "/_+=.@-";
 
 /// How many characters the identifier of one rotation is: `RotationTokenType`'s own minimum
 /// (`@length` 36..256, this service's Smithy model), which is the width of the identifier
-/// form Secrets Manager mints a rotation under — eight, four, four, four and twelve
-/// hexadecimal characters joined by hyphens.
+/// Secrets Manager mints a rotation under.
 pub const ROTATION_TOKEN_CHARS: usize = 36;
 
 /// The `InvalidParameterException` message a `RotationToken` outside that form is refused
@@ -1105,19 +1104,27 @@ pub const INVALID_ROTATION_TOKEN_MESSAGE: &str = "Invalid rotation token value f
 ///
 /// "A unique identifier that indicates the source of the request"
 /// (`PutSecretValueRequest$RotationToken`, this service's Smithy model): the identifier is
-/// one Secrets Manager itself mints for a rotation, so a value that is not of that form
-/// identifies no rotation whatever its length and character set — which is a parameter the
-/// service cannot use rather than a shape constraint. The modelled `@length` minimum and
-/// character set ([`ROTATION_TOKEN_CHARS`], `^[a-zA-Z0-9\-]+$`) admit the form and are
-/// checked at the request boundary; this is the form itself.
+/// one Secrets Manager itself mints for a rotation, and the identifier it mints is
+/// [`ROTATION_TOKEN_CHARS`] characters wide — `RotationTokenType`'s own `@length` minimum. A
+/// value of another width identifies no rotation whatever its character set, which is a
+/// parameter the service cannot use rather than a shape constraint.
 ///
-/// Recorded behaviour shows a token that satisfies that length and character set and is not
-/// an identifier being refused; WHICH forms are identifiers is read off the modelled minimum
-/// — the width of the identifier form — rather than from a recording of each width, so a
-/// token of another width is refused under the same rule.
+/// The WIDTH is the whole of the form. Nothing narrower is read off a token of that width:
+/// `RotationTokenType` publishes `^[a-zA-Z0-9\-]+$` (checked at the request boundary) and
+/// states no narrower alphabet and no placement for the hyphens it admits, and recorded
+/// behaviour shows a token of that width which is no hyphen-grouped hexadecimal identifier
+/// being SERVED — so every value the modelled character set puts at that width is an
+/// identifier, and only a token of another width is refused.
+///
+/// The width is not the member's whole admitted range either: recorded behaviour refuses a
+/// token the member's bounds and character set DO admit at a greater width
+/// (`issues/things-that-do-not-work/\
+/// 20261127T124058Z-secretsmanager-semantic-value-validation-is-absent-so-schema.md`, cause
+/// 3, the step after the served one), which is what pins the rule to one width rather than
+/// to `@length` 36..256.
 #[must_use]
 pub fn is_valid_rotation_token(token: &str) -> bool {
-    token.len() == ROTATION_TOKEN_CHARS && ::uuid::Uuid::try_parse(token).is_ok()
+    token.chars().count() == ROTATION_TOKEN_CHARS
 }
 
 /// Whether `name` is a secret name this service accepts.

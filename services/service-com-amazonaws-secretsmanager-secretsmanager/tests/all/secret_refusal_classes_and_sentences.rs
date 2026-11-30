@@ -60,6 +60,10 @@ use service_com_amazonaws_secretsmanager_secretsmanager::state::{
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The `VersionIdsToStages` map `DescribeSecret` reports, read the one way this crate's
+/// test target reads it.
+use crate::secret_client_request_token::staging_map;
+
 /// A SigV4 header naming `secretsmanager` in `us-west-2`; the router routes on the credential
 /// scope and the emulator verifies signatures only when an authenticator is registered, which
 /// this harness does not do.
@@ -2189,54 +2193,11 @@ async fn a_pattern_clause_quotes_the_expression_the_service_publishes() {
         "case {case:?}: expected the refused write to leave the value as it was, got {read}"
     );
 
-    // A token the model's length and character set DO admit, but that is not the form a
-    // rotation's identifier has, is the service's own parameter refusal — and stores
-    // nothing either. The rows run over the forms such a token takes.
-    let shaped_wrong: Vec<(String, String)> = vec![
-        (
-            format!("a token of {ROTATION_TOKEN_CHARS} characters that is not an identifier"),
-            run("a", ROTATION_TOKEN_CHARS),
-        ),
-        (
-            "a token with the hyphens in the wrong places".to_string(),
-            format!("{}-{}", run("a", 20), run("b", 15)),
-        ),
-        (
-            "a token longer than an identifier".to_string(),
-            run("a", ROTATION_TOKEN_CHARS * 2),
-        ),
-    ];
-    for (case, rotation_token) in &shaped_wrong {
-        let answered = err(
-            &router,
-            "PutSecretValue",
-            json!({
-                "SecretId": "patterns",
-                "SecretString": "replaced",
-                "ClientRequestToken": token(case),
-                "RotationToken": rotation_token,
-            }),
-            case,
-        )
-        .await;
-        refused(case, answered, PARAMETER, INVALID_ROTATION_TOKEN_MESSAGE);
-        let read = ok(
-            &router,
-            "GetSecretValue",
-            json!({"SecretId": "patterns"}),
-            case,
-        )
-        .await;
-        assert_eq!(
-            read.get("SecretString").and_then(Value::as_str),
-            Some(stored),
-            "case {case:?}: expected the refused write to stake no version, got {read}"
-        );
-    }
-
-    // A token OF that form is accepted, and the write it carries stores its value. The
-    // form is eight, four, four, four and twelve hexadecimal characters joined by hyphens.
-    let case = "a token of the form a rotation's identifier has";
+    // A token the model's character set DOES admit, at the width a rotation's identifier
+    // has, is served and the write it carries stores its value — the character set is the
+    // whole of what the pattern rule decides. WHICH widths the service admits is driven in
+    // `a_rotation_token_is_judged_by_the_width_of_the_identifier`.
+    let case = "a token at the width a rotation's identifier has";
     let minted = "0123abcd-4567-89ef-0123-456789abcdef";
     assert_eq!(
         minted.len(),
@@ -2417,6 +2378,214 @@ async fn an_enum_clause_states_the_sort_by_set_in_the_services_order() {
             listed_names(&listed),
             vec![name.to_string()],
             "case {case:?}: expected the created secret to be listed, got {listed}"
+        );
+    }
+}
+
+/// The published maximum of `RotationTokenType` (`@length` 36..256, `@pattern`
+/// `^[a-zA-Z0-9\-]+$`, `@sensitive`, this service's Smithy model). Its published MINIMUM is
+/// the width of the identifier one rotation is known by, held as `ROTATION_TOKEN_CHARS`.
+const ROTATION_TOKEN_MAX: usize = 256;
+
+/// The staging label the version a secret currently serves holds, and the one the version it
+/// displaced holds (`SecretVersionStagesType`, this service's Smithy model).
+const CURRENT_STAGE: &str = "AWSCURRENT";
+const PREVIOUS_STAGE: &str = "AWSPREVIOUS";
+
+/// THE RULE: a `RotationToken` names one rotation, and the identifier Secrets Manager mints
+/// for a rotation is `ROTATION_TOKEN_CHARS` characters wide — so the WIDTH is the whole of
+/// the form the service reads off the value. Every value the member's own character set puts
+/// at that width is served, and the put mints its version and moves `AWSCURRENT` onto it
+/// (demoting the version it was taken from to `AWSPREVIOUS`); a schema-legal value of any
+/// OTHER width names no rotation and is the parameter refusal, which stores nothing; and a
+/// width outside the member's published bounds is the constraint refusal.
+///
+/// The rows run over what the rule generalises over: WHICH characters of the admitted set
+/// fill a token of the identifier's width (one repeated letter, digits only, mixed case and
+/// digits, hyphen-grouped hexadecimal, hyphens where no identifier groups them, hyphens at
+/// both ends), and the token's WIDTH — the identifier's own, one past it, well past it, each
+/// published bound of `RotationTokenType` and one character past each.
+#[tokio::test]
+async fn a_rotation_token_is_judged_by_the_width_of_the_identifier() {
+    let router = emulator();
+    // Every token here is exactly `ROTATION_TOKEN_CHARS` characters of
+    // `RotationTokenType`'s own set (`^[a-zA-Z0-9\-]+$`); they differ only in which.
+    let accepted: Vec<(&str, String)> = vec![
+        ("one repeated letter", run("a", ROTATION_TOKEN_CHARS)),
+        ("digits only", run("7", ROTATION_TOKEN_CHARS)),
+        (
+            "mixed case and digits",
+            "AbC0dEf1GhI2jKl3MnO4pQr5StU6vWx7Yz89".to_string(),
+        ),
+        (
+            "hyphen-grouped hexadecimal",
+            "0123abcd-4567-89ef-0123-456789abcdef".to_string(),
+        ),
+        (
+            "hyphens where no identifier groups them",
+            format!("{}-{}", run("a", 20), run("b", 15)),
+        ),
+        (
+            "hyphens at both ends",
+            format!("-{}-", run("c", ROTATION_TOKEN_CHARS - 2)),
+        ),
+    ];
+    for (index, (shape, rotation_token)) in accepted.iter().enumerate() {
+        let case =
+            format!("a put under a token of {ROTATION_TOKEN_CHARS} characters, {shape}");
+        assert_eq!(
+            rotation_token.chars().count(),
+            ROTATION_TOKEN_CHARS,
+            "case {case:?}: expected a token of {ROTATION_TOKEN_CHARS} characters, got {}",
+            rotation_token.chars().count()
+        );
+        let name = format!("rotation-token-served-{index}");
+        let prior = create(&router, &name, &case).await;
+        let version = token(&format!("served-{index}"));
+        let answered = ok(
+            &router,
+            "PutSecretValue",
+            json!({
+                "SecretId": name.clone(),
+                "SecretString": "rotated",
+                "ClientRequestToken": version.clone(),
+                "RotationToken": rotation_token,
+            }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            answered.get("Name").and_then(Value::as_str),
+            Some(name.as_str()),
+            "case {case:?}: expected the secret's name reported, got {answered}"
+        );
+        assert_eq!(
+            answered.get("VersionId").and_then(Value::as_str),
+            Some(version.as_str()),
+            "case {case:?}: expected the version the caller named, got {answered}"
+        );
+        assert_eq!(
+            answered.get("VersionStages"),
+            Some(&json!([CURRENT_STAGE])),
+            "case {case:?}: expected the new version staked {CURRENT_STAGE}, got {answered}"
+        );
+        let arn = answered
+            .get("ARN")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            arn.starts_with("arn:aws:secretsmanager:") && arn.contains(&format!(":secret:{name}-")),
+            "case {case:?}: expected the secret's ARN, got {arn:?}"
+        );
+        // The write moved the labels: the new version serves the secret and the one it
+        // displaced is the roll-back target.
+        let map = staging_map(&router, &name, &case).await;
+        assert_eq!(
+            map.get(&version),
+            Some(&json!([CURRENT_STAGE])),
+            "case {case:?}: expected {CURRENT_STAGE} on {version}, got {map:?}"
+        );
+        assert_eq!(
+            map.get(&prior),
+            Some(&json!([PREVIOUS_STAGE])),
+            "case {case:?}: expected {PREVIOUS_STAGE} on {prior}, got {map:?}"
+        );
+        let read = ok(
+            &router,
+            "GetSecretValue",
+            json!({"SecretId": name.clone()}),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            read.get("SecretString").and_then(Value::as_str),
+            Some("rotated"),
+            "case {case:?}: expected the stored value to be the one written, got {read}"
+        );
+    }
+
+    // A token of a width the member's bounds admit but the identifier does not have names no
+    // rotation: the service's own parameter refusal, which stakes no version.
+    let refused_name = "rotation-token-widths";
+    let held = create(&router, refused_name, "setup").await;
+    for width in [
+        ROTATION_TOKEN_CHARS + 1,
+        ROTATION_TOKEN_CHARS * 2,
+        ROTATION_TOKEN_MAX - 1,
+        ROTATION_TOKEN_MAX,
+    ] {
+        let case = format!("a put under a token of {width} characters");
+        let rotation_token = run("d", width);
+        let answered = err(
+            &router,
+            "PutSecretValue",
+            json!({
+                "SecretId": refused_name,
+                "SecretString": "replaced",
+                "ClientRequestToken": token(&format!("width-{width}")),
+                "RotationToken": rotation_token.clone(),
+            }),
+            &case,
+        )
+        .await;
+        assert!(
+            !answered.1.contains(&rotation_token),
+            "case {case:?}: a sensitive member's value is never echoed, got {:?}",
+            answered.1
+        );
+        refused(&case, answered, PARAMETER, INVALID_ROTATION_TOKEN_MESSAGE);
+        let map = staging_map(&router, refused_name, &case).await;
+        assert_eq!(
+            map.get(&held),
+            Some(&json!([CURRENT_STAGE])),
+            "case {case:?}: expected the refused write to leave {CURRENT_STAGE} on {held}, got \
+             {map:?}"
+        );
+        assert_eq!(
+            map.len(),
+            1,
+            "case {case:?}: expected the refused write to stake no version, got {map:?}"
+        );
+    }
+
+    // A width outside the member's published bounds is the constraint refusal instead, which
+    // states the bound it broke and echoes nothing of a `@sensitive` value.
+    for (width, requirement) in [
+        (
+            ROTATION_TOKEN_CHARS - 1,
+            format!("Member must have length greater than or equal to {ROTATION_TOKEN_CHARS}"),
+        ),
+        (
+            ROTATION_TOKEN_MAX + 1,
+            format!("Member must have length less than or equal to {ROTATION_TOKEN_MAX}"),
+        ),
+    ] {
+        let case = format!("a put under a token of {width} characters");
+        let rotation_token = run("e", width);
+        let answered = err(
+            &router,
+            "PutSecretValue",
+            json!({
+                "SecretId": refused_name,
+                "SecretString": "replaced",
+                "ClientRequestToken": token(&format!("bound-{width}")),
+                "RotationToken": rotation_token.clone(),
+            }),
+            &case,
+        )
+        .await;
+        assert!(
+            !answered.1.contains(&rotation_token),
+            "case {case:?}: a sensitive member's value is never echoed, got {:?}",
+            answered.1
+        );
+        refused(
+            &case,
+            answered,
+            CONSTRAINT,
+            &one_violation(&format!(
+                "Value at 'rotationToken' failed to satisfy constraint: {requirement}"
+            )),
         );
     }
 }
