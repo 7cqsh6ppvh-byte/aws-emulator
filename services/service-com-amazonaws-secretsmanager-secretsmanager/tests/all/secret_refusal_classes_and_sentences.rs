@@ -1799,6 +1799,225 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
     }
 }
 
+/// One character from each class `FilterValueStringType`'s `@pattern` leaves out, read off
+/// the expression the model declares for that shape
+/// (`smithy_query(query="shape",shape="FilterValueStringType")`): it admits the ASCII
+/// alphanumerics, the one space and `:_@/+=.-!`, so the glob and shell metacharacters a
+/// caller reaches for first, the quoting and bracketing punctuation, the ASCII whitespace
+/// that is not that space, and every letter outside ASCII are all outside it.
+const OUTSIDE_THE_FILTER_VALUE_SET: &[(&str, char)] = &[
+    ("an asterisk", '*'),
+    ("a question mark", '?'),
+    ("a hash", '#'),
+    ("a percent sign", '%'),
+    ("an ampersand", '&'),
+    ("an opening parenthesis", '('),
+    ("an opening bracket", '['),
+    ("a closing brace", '}'),
+    ("an angle bracket", '<'),
+    ("a double quote", '"'),
+    ("a single quote", '\''),
+    ("a backtick", '`'),
+    ("a tilde", '~'),
+    ("a caret", '^'),
+    ("a dollar sign", '$'),
+    ("a pipe", '|'),
+    ("a backslash", '\\'),
+    ("a semicolon", ';'),
+    ("a comma", ','),
+    ("a tab", '\t'),
+    ("a newline", '\n'),
+    ("a non-ascii letter", 'ü'),
+    ("an ideograph", '鍵'),
+    ("an emoji", '🔐'),
+];
+
+/// THE RULE: a value that broke a rule the MODEL declares for the member that carried it is
+/// refused by request validation — HTTP 400 `ValidationException`, with the clause naming
+/// that member and the whole set its values have to satisfy — and never with one of the
+/// operation's own modelled parameter errors, which state what the OPERATION could not use.
+/// On the listing's filter values that holds for the `@pattern` half of the declared set
+/// exactly as it does for the `@length` half, so a search value outside the character set is
+/// the same class of refusal as the sibling filter key outside its enumerated set.
+///
+/// The rows run over one character from every class the pattern leaves out, over where in the
+/// value that character sits, over every filter key the model admits, over the position of
+/// the value in its list and of the filter in the filter list, over both sides of the
+/// published length bound, and over the values the set admits — which are served, and still
+/// find the secret after every refusal, since a refused request changed nothing.
+#[tokio::test]
+async fn a_listing_filter_value_outside_its_declared_set_is_the_constraint_refusal() {
+    const NAME: &str = "grammar-clauses";
+    let router = emulator();
+    create(&router, NAME, "setup").await;
+    let clause = |values: &[&str], member: &str| {
+        one_violation(&element_clause(member, values, FILTER_VALUE_SET))
+    };
+
+    // One character outside the set is enough, wherever it sits in the value.
+    for (what, outside) in OUTSIDE_THE_FILTER_VALUE_SET {
+        for (placement, value) in [
+            ("leading", format!("{outside}{NAME}")),
+            ("inside", format!("grammar{outside}clauses")),
+            ("trailing", format!("{NAME}{outside}")),
+            ("alone", outside.to_string()),
+        ] {
+            let case = format!("{what} {placement} in a listing filter value");
+            let answered = err(
+                &router,
+                "ListSecrets",
+                json!({"Filters": [{"Key": "name", "Values": [value.clone()]}]}),
+                &case,
+            )
+            .await;
+            refused(
+                &case,
+                answered,
+                CONSTRAINT,
+                &clause(&[value.as_str()], "filters.1.member.values"),
+            );
+        }
+    }
+
+    // The set belongs to the SHAPE the member targets, so it is the same refusal whichever
+    // filter key the value selects on.
+    for key in FILTER_NAME_STRING_TYPE_VALUES {
+        let case = format!("a glob in a filter value selecting on {key:?}");
+        let value = format!("{NAME}*");
+        let answered = err(
+            &router,
+            "ListSecrets",
+            json!({"Filters": [{"Key": key, "Values": [value.clone()]}]}),
+            &case,
+        )
+        .await;
+        refused(
+            &case,
+            answered,
+            CONSTRAINT,
+            &clause(&[value.as_str()], "filters.1.member.values"),
+        );
+    }
+
+    // Whichever position in the values list, and whichever filter of the list, carried it:
+    // the clause states the filter's own position and quotes the list that filter held.
+    let case = "a glob at a later position in the values list";
+    let answered = err(
+        &router,
+        "ListSecrets",
+        json!({"Filters": [{"Key": "name", "Values": ["fine", "also-fine", "glob*"]}]}),
+        case,
+    )
+    .await;
+    refused(
+        case,
+        answered,
+        CONSTRAINT,
+        &clause(
+            &["fine", "also-fine", "glob*"],
+            "filters.1.member.values",
+        ),
+    );
+    let case = "a glob on the third filter of the list";
+    let answered = err(
+        &router,
+        "ListSecrets",
+        json!({
+            "Filters": [
+                {"Key": "name", "Values": ["fine"]},
+                {"Key": "description", "Values": ["fine too"]},
+                {"Key": "tag-key", "Values": ["glob*"]},
+            ],
+        }),
+        case,
+    )
+    .await;
+    refused(
+        case,
+        answered,
+        CONSTRAINT,
+        &clause(&["glob*"], "filters.3.member.values"),
+    );
+
+    // The length half of the same declared set, on both sides of the published bound: the
+    // maximum itself is served, and one character past it is this very clause — the set the
+    // clause states is the shape's whole set either way, so a value outside the character
+    // set AND past the bound is still one validation error about one member.
+    let at_the_bound = run("x", FILTER_VALUE_MAX);
+    let case = "a filter value at the published length maximum";
+    ok(
+        &router,
+        "ListSecrets",
+        json!({"Filters": [{"Key": "name", "Values": [at_the_bound.clone()]}]}),
+        case,
+    )
+    .await;
+    let past_the_bound = run("x", FILTER_VALUE_MAX + 1);
+    let globbed_past_the_bound = format!("{}*", run("x", FILTER_VALUE_MAX));
+    for (case, value) in [
+        ("a filter value one character past the maximum", &past_the_bound),
+        (
+            "a filter value past the maximum and outside the set",
+            &globbed_past_the_bound,
+        ),
+    ] {
+        let answered = err(
+            &router,
+            "ListSecrets",
+            json!({"Filters": [{"Key": "name", "Values": [value.clone()]}]}),
+            case,
+        )
+        .await;
+        refused(
+            case,
+            answered,
+            CONSTRAINT,
+            &clause(&[value.as_str()], "filters.1.member.values"),
+        );
+    }
+
+    // What the set ADMITS is served, and finds the secret it names: the refusals above
+    // refused the request and changed nothing a later caller sees, and a glob is refused
+    // rather than read as a wildcard, so the exact name is still what selects the secret.
+    // Each row states whether the secret is among the results: its own name selects it, the
+    // empty value excludes nothing, the same name behind the negation mark the model
+    // documents excludes it, and a value naming nothing selects nothing.
+    for (admitted, expected) in [
+        (NAME.to_string(), true),
+        (String::new(), true),
+        (format!("!{NAME}"), false),
+        ("a b:c_d@e/f+g=h.i-j!".to_string(), false),
+        (at_the_bound.clone(), false),
+    ] {
+        let admitted = admitted.as_str();
+        let case = format!("the listing filter value {admitted:?}");
+        let listed = ok(
+            &router,
+            "ListSecrets",
+            json!({"Filters": [{"Key": "name", "Values": [admitted]}]}),
+            &case,
+        )
+        .await;
+        let names: Vec<&str> = listed
+            .get("SecretList")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.get("Name").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The secret's name selects it; a value naming nothing selects nothing, and the
+        // empty value excludes nothing at all.
+        assert_eq!(
+            names.contains(&NAME),
+            expected,
+            "case {case:?}: expected the secret to be listed = {expected}, got {names:?}"
+        );
+    }
+}
+
 /// THE RULE: a pagination token the service cannot resume from is refused as an invalid
 /// pagination token — the class every paginated operation of this service models — while a
 /// token past the length the MODEL declares for one broke a rule the model states about the
