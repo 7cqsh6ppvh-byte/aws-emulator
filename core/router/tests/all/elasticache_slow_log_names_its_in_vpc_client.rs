@@ -103,7 +103,7 @@ const VALUE: &str = "written-inside-the-vpc";
 
 /// The handler the probe runs: pure standard library, speaking RESP itself over a socket it
 /// opens to the address the control plane published for the cache.
-const PROBE_HANDLER: &str = r#"
+pub(crate) const PROBE_HANDLER: &str = r#"
 import socket
 
 # How long the handler waits on its own connection. Generous: what is under test is what the
@@ -199,7 +199,7 @@ async fn form_call(
 }
 
 /// One EC2 action that must succeed, answered with its XML body.
-async fn ec2(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]) -> String {
+pub(crate) async fn ec2(router: &MultiServiceRouter, action: &str, members: &[(&str, &str)]) -> String {
     let (status, body) = form_call(router, "ec2", EC2_API_VERSION, action, members).await;
     assert_eq!(
         status, 200,
@@ -224,7 +224,7 @@ async fn elasticache(
 }
 
 /// One CloudFormation action, answered with its status and XML body.
-async fn cloudformation(
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -264,7 +264,7 @@ async fn logs(router: &MultiServiceRouter, operation: &str, request: Value) -> V
 }
 
 /// One Lambda `restJson1` call, as its status, its headers and its parsed body.
-async fn lambda(
+pub(crate) async fn lambda(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
