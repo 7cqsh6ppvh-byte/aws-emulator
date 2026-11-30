@@ -762,11 +762,21 @@ fn missing_parameter_block(target: &Target) -> Option<&'static str> {
 /// service is one this operation accepts without a role, whether it is invoked
 /// under a resource-based policy or under a role the delivery assumes when one is
 /// given ([`crate::ops::put_events`]'s own reading of the same sentence).
+///
+/// WHOSE ACCOUNT the target's resource belongs to carries the same requirement,
+/// whatever class the target names: the resource-based policies EventBridge relies
+/// on for the rest are the ones of the account the rule lives in, so a target
+/// outside that account is reached only AS the role the target hands it ("you must
+/// specify a `RoleArn` with proper permissions in the `Target` structure",
+/// `Target`) — read through [`super::target_account::names_another_account`], the
+/// one place that answers whose account an ARN names.
 fn target_role_violation(target: &Target) -> Option<String> {
-    if target.role_arn.is_some() || !invoked_under_a_named_role(&target.arn) {
+    if target.role_arn.is_some() {
         return None;
     }
-    Some(format!("RoleArn is required for target {}.", target.arn))
+    let needs_a_role = invoked_under_a_named_role(&target.arn)
+        || super::target_account::names_another_account(&target.arn);
+    needs_a_role.then(|| format!("RoleArn is required for target {}.", target.arn))
 }
 
 /// The target classes EventBridge invokes under the role the target names: the

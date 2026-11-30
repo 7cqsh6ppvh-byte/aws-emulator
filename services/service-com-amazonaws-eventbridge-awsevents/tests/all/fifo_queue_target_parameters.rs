@@ -268,11 +268,14 @@ async fn put_targets_requires_the_message_group_a_fifo_queue_target_is_delivered
             refused: false,
         },
         Row {
+            // Another account's FIFO queue, which carries the role EventBridge
+            // delivers across an account boundary as: what this row is refused for
+            // is the message group alone.
             case: "a FIFO queue of another Region and account",
             id: "t10",
             arn: "arn:aws:sqs:us-west-2:111122223333:tenant-orders.fifo".to_string(),
             sqs_parameters: None,
-            role_arn: None,
+            role_arn: Some(format!("arn:aws:iam::{account}:role/events-invoke")),
             refused: true,
         },
         Row {

@@ -6,7 +6,7 @@
 //! `MultiServiceRouter`, so routing, deserialization, the modelled-constraint
 //! validator, the handler and serialization are all exercised.
 //!
-//! Three rules are asserted here, each over a TABLE spanning its class:
+//! Two rules are asserted here, each over a TABLE spanning its class:
 //!
 //! 1. **A target is refused unless it names what its own resource class can only be
 //!    invoked through.** A class EventBridge addresses through a parameter block
@@ -21,12 +21,7 @@
 //!    name that kind. The refusal is HTTP 400 `ValidationException`, it names the
 //!    member and the `Target$Id` it is about, and NOTHING of the request is stored —
 //!    the rule's target list is read back after every row.
-//! 2. **A target may only name another account's resource where EventBridge
-//!    documents a cross-account destination.** That is the event BUS of another
-//!    account ("set that account's event bus as a target of the rules in your
-//!    account"); every other foreign resource is refused HTTP 400
-//!    `AccessDeniedException`, whose sentence this service reports under `Message`.
-//! 3. **`PutRule` validates the event pattern before it resolves the bus the rule
+//! 2. **`PutRule` validates the event pattern before it resolves the bus the rule
 //!    would live on**, so a pattern the language does not admit is reported as
 //!    `InvalidEventPatternException` whether or not the named bus exists — the
 //!    precedence `CreateArchive` and `UpdateArchive` already follow — and no rule is
@@ -35,9 +30,12 @@
 //! The rows differ along the SERVICE and resource type the ARN names, the block the
 //! entry carries, the VALUES inside it (counts at each published bound and one past
 //! it, the forms a task definition can be referenced by, each launch type), the
-//! ACCOUNT and Region the ARN names, the `Id` the entry carries and the number of
-//! entries in the batch, so every refusal's subject is read off the request rather
-//! than off a constant.
+//! `Id` the entry carries and the number of entries in the batch, so every refusal's
+//! subject is read off the request rather than off a constant.
+//!
+//! Whose ACCOUNT a target's resource may belong to, and the `RoleArn` a target
+//! outside this account carries, is the `cross_account_target_role` suite's own
+//! table.
 
 use std::sync::Arc;
 
@@ -50,9 +48,6 @@ const REGION: &str = "eu-west-2";
 
 /// The event pattern every rule below carries.
 const PATTERN: &str = r#"{"source":["com.demo.orders"]}"#;
-
-/// An account that is not this emulator's own.
-const FOREIGN_ACCOUNT: &str = "111122223333";
 
 /// The emulator: one router carrying only this service over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -611,144 +606,6 @@ async fn a_target_is_refused_unless_it_names_what_its_own_class_is_invoked_throu
             stored, row.stored,
             "case {case:?}: expected the rule to hold {:?}, got {stored:?}",
             row.stored
-        );
-    }
-}
-
-/// One row of the account table: the target entry, and whether the account its ARN
-/// names makes it a target this rule refuses.
-struct AccountRow {
-    case: &'static str,
-    target: Value,
-    refused: bool,
-}
-
-/// What a refusal states for a target in an account EventBridge will not deliver
-/// across to.
-fn cross_account_refusal(arn: &str) -> String {
-    format!(
-        "Access to the resource {arn} is denied. Reason: Adding cross-account target is not \
-         permitted."
-    )
-}
-
-fn account_rows() -> Vec<AccountRow> {
-    let account = account();
-    vec![
-        AccountRow {
-            case: "an ECS cluster of another account",
-            target: json!({
-                "Id": "t1",
-                "Arn": format!("arn:aws:ecs:{REGION}:{FOREIGN_ACCOUNT}:cluster/orders"),
-                "RoleArn": invoke_role(),
-                "EcsParameters": {
-                    "TaskDefinitionArn": format!(
-                        "arn:aws:ecs:{REGION}:{FOREIGN_ACCOUNT}:task-definition/orders:1"
-                    ),
-                },
-            }),
-            refused: true,
-        },
-        AccountRow {
-            case: "a queue of another account",
-            target: json!({
-                "Id": "t2",
-                "Arn": format!("arn:aws:sqs:{REGION}:{FOREIGN_ACCOUNT}:orders"),
-            }),
-            refused: true,
-        },
-        AccountRow {
-            case: "a function of another account",
-            target: json!({
-                "Id": "t3",
-                "Arn": format!("arn:aws:lambda:{REGION}:{FOREIGN_ACCOUNT}:function:orders"),
-            }),
-            refused: true,
-        },
-        AccountRow {
-            // The one cross-account destination `PutTargets` documents.
-            case: "the event bus of another account",
-            target: json!({
-                "Id": "t4",
-                "Arn": format!("arn:aws:events:{REGION}:{FOREIGN_ACCOUNT}:event-bus/partner"),
-                "RoleArn": format!("arn:aws:iam::{account}:role/events-invoke"),
-            }),
-            refused: false,
-        },
-        AccountRow {
-            // Another REGION of the caller's own account is a resource the account
-            // owns: this rule is about whose resource it is.
-            case: "a queue of another Region of this account",
-            target: json!({
-                "Id": "t5",
-                "Arn": format!("arn:aws:sqs:us-west-2:{account}:orders"),
-            }),
-            refused: false,
-        },
-        AccountRow {
-            // An ARN carrying no account at all is nobody's account to be outside
-            // of.
-            case: "an ARN carrying no account",
-            target: json!({ "Id": "t6", "Arn": "arn:aws:s3:::orders-archive" }),
-            refused: false,
-        },
-    ]
-}
-
-#[tokio::test]
-async fn a_target_in_another_account_is_refused_unless_its_class_is_deliverable_across_accounts() {
-    let router = emulator();
-
-    for (index, row) in account_rows().into_iter().enumerate() {
-        let case = row.case;
-        let rule = format!("target-account-{index}");
-        given_rule(&router, case, &rule).await;
-        let arn = row.target["Arn"].as_str().unwrap_or_default().to_string();
-        let id = row.target["Id"].as_str().unwrap_or_default().to_string();
-
-        let (status, body) = call(
-            &router,
-            "PutTargets",
-            &json!({ "Rule": rule, "Targets": [row.target] }),
-        )
-        .await;
-
-        let stored = target_ids(&router, case, &rule).await;
-        if !row.refused {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected the target to be accepted, got {status} {body}"
-            );
-            assert_eq!(
-                stored,
-                vec![id],
-                "case {case:?}: expected the rule to hold the target, got {stored:?}"
-            );
-            continue;
-        }
-
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected the target to be refused, got {status} {body}"
-        );
-        let code = error_code(&body);
-        assert_eq!(
-            code, "AccessDeniedException",
-            "case {case:?}: expected AccessDeniedException, got {code:?} in {body}"
-        );
-        let expected = cross_account_refusal(&arn);
-        let actual = body["Message"].as_str().unwrap_or_default();
-        assert_eq!(
-            actual, expected,
-            "case {case:?}: expected {expected:?} under Message, got {body}"
-        );
-        assert!(
-            body.get("message").is_none(),
-            "case {case:?}: this error's sentence travels under Message alone, got {body}"
-        );
-        assert!(
-            stored.is_empty(),
-            "case {case:?}: a refused target must not be stored, got {stored:?}"
         );
     }
 }
