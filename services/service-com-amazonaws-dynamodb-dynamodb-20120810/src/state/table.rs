@@ -1862,23 +1862,24 @@ impl Table {
     /// arriving while the table still has capacity — its provisioned units each second plus
     /// whatever of them went unused inside [`BURST_CAPACITY_WINDOW`] — is served and charged
     /// what it consumed, and a write arriving with nothing left is throttled rather than
-    /// applied ([`CapacityBudget::take_if_any`]). A table on-demand (`PAY_PER_REQUEST`) is
-    /// provisioned for no capacity to exceed, so every write of one is admitted.
+    /// applied ([`CapacityBudget::take_if_any`]). A table on-demand (`PAY_PER_REQUEST`) has
+    /// no provisioning to exceed and is held instead to the maximum request units in force
+    /// for it, at the same sustained rate ([`Self::write_ceiling`]).
     ///
     /// Only writes are admitted from a budget: a read in this emulator leaves nothing
     /// behind it, so what a later caller is told never depends on how much has been
     /// read.
     pub fn admit_write(&mut self, units: f64, now: SystemTime) -> bool {
-        let Some(provisioned) = self.provisioned_write_rate() else {
-            // On-demand: there is no capacity to exceed, and the write still consumed the
-            // units the response reports, so they are counted either way.
+        let Some((rate, _)) = self.write_ceiling() else {
+            // No ceiling in force at all, and the write still consumed the units the
+            // response reports, so they are counted either way.
             self.pending_consumed
                 .charge(Consumed::Write, units, now);
             return true;
         };
         let admitted =
             self.write_budget
-                .take_if_any(provisioned, BURST_CAPACITY_WINDOW, units, now);
+                .take_if_any(rate, BURST_CAPACITY_WINDOW, units, now);
         if admitted {
             // What a request consumed is what the service publishes as the table's own
             // throughput metric: counted here, where the capacity is taken, so every write
@@ -1898,8 +1899,8 @@ impl Table {
     /// PROVISIONED table serves its provisioned read units each second plus whatever of
     /// them went unused inside [`BURST_CAPACITY_WINDOW`], and a read past that is
     /// refused with `ProvisionedThroughputExceededException` rather than served. A table
-    /// on-demand (`PAY_PER_REQUEST`) is provisioned for no capacity to exceed, so every
-    /// read of one is served.
+    /// on-demand (`PAY_PER_REQUEST`) has no provisioning to exceed and is held instead to
+    /// the maximum read request units in force for it ([`Self::read_ceiling`]).
     ///
     /// What the read SEES is untouched by this: the items, and everything a later caller
     /// reads back, are exactly what they were. What it spends is the capacity the service
@@ -1929,22 +1930,22 @@ impl Table {
         units: f64,
         now: SystemTime,
     ) -> Result<(), ReadThrottle> {
-        let Some(provisioned) = self.provisioned_read_rate() else {
-            // On-demand: there is no capacity to exceed, and the read still consumed the
-            // units the response reports, so they are counted either way.
+        let Some((rate, throttle)) = self.read_ceiling() else {
+            // No ceiling in force at all, and the read still consumed the units the
+            // response reports, so they are counted either way.
             self.charge_read(global_index, units, now);
             return Ok(());
         };
         if self
             .read_budget
-            .take_if_any(provisioned, BURST_CAPACITY_WINDOW, units, now)
+            .take_if_any(rate, BURST_CAPACITY_WINDOW, units, now)
         {
             // See [`Self::admit_write`]: the units a served read consumed are the table's own
             // throughput metric, counted where the capacity is taken.
             self.charge_read(global_index, units, now);
             Ok(())
         } else {
-            Err(ReadThrottle::TableProvisioned)
+            Err(throttle)
         }
     }
 
@@ -1968,16 +1969,16 @@ impl Table {
     /// whether the table HAS capacity, not whether it covers the whole draw, exactly as a
     /// single read's admission asks ([`Self::admit_read`]).
     pub fn read_admits(&self, now: SystemTime) -> Result<(), ReadThrottle> {
-        let Some(provisioned) = self.provisioned_read_rate() else {
+        let Some((rate, throttle)) = self.read_ceiling() else {
             return Ok(());
         };
         if self
             .read_budget
-            .has_capacity(provisioned, BURST_CAPACITY_WINDOW, now)
+            .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
         {
             Ok(())
         } else {
-            Err(ReadThrottle::TableProvisioned)
+            Err(throttle)
         }
     }
 
@@ -1995,17 +1996,40 @@ impl Table {
         }
     }
 
-    /// Admit one ITEM write — a put, an update or a delete of the item whose partition
-    /// key value is `partition` — against BOTH ceilings a write is held to, reporting
-    /// which one refused it.
+    /// The ceiling a READ of this table is admitted from — the units per second in force
+    /// and what a read past it is refused for — or `None` for a table no ceiling bounds.
     ///
-    /// Beneath the table's own provisioned capacity sits the storage layer's
-    /// per-partition-key ceiling ([`PARTITION_WRITE_UNITS_PER_SECOND`]): every item that
-    /// shares a partition key value lives in one partition, so a stream of writes aimed
-    /// at one key is bounded by that partition whatever the table is provisioned for,
-    /// while the same rate spread over many keys is not. The table ceiling is checked
-    /// first, so a table that is out of capacity reports its own provisioning rather
-    /// than blaming the key.
+    /// The read side of [`Self::write_ceiling`], by the same rule: a PROVISIONED table is
+    /// held to the read capacity it is provisioned for, and an ON-DEMAND table to the
+    /// maximum read request units in force for it — `MaxReadRequestUnits` where it carries
+    /// one, else the per-table account-level read quota
+    /// ([`DEFAULT_TABLE_MAX_READ_CAPACITY_UNITS`]).
+    fn read_ceiling(&self) -> Option<(i64, ReadThrottle)> {
+        if let Some(provisioned) = self.provisioned_read_rate() {
+            return Some((provisioned, ReadThrottle::TableProvisioned));
+        }
+        if !self.on_demand() {
+            return None;
+        }
+        Some(self.on_demand_throughput.read_in_force(
+            DEFAULT_TABLE_MAX_READ_CAPACITY_UNITS,
+            ReadThrottle::TableMaxOnDemand,
+            ReadThrottle::TableAccountQuota,
+        ))
+    }
+
+    /// Admit one ITEM write — a put, an update or a delete of the item whose partition
+    /// key value is `partition` — against the ceilings a write of this table is held to,
+    /// reporting which one refused it.
+    ///
+    /// The table's own ceiling is the one its capacity mode gives it ([`Self::write_ceiling`]).
+    /// Beneath it sits the storage layer's per-partition-key ceiling
+    /// ([`PARTITION_WRITE_UNITS_PER_SECOND`]): every item that shares a partition key value
+    /// lives in one partition, so a stream of writes aimed at one key is bounded by that
+    /// partition whatever the table's own ceiling is, while the same rate spread over many
+    /// keys is not. How much BURST stands behind that partition follows the capacity mode
+    /// ([`Self::partition_burst_window`]). The table ceiling is checked first, so a table
+    /// that is out of capacity reports its own rather than blaming the key.
     ///
     /// Neither budget is debited unless BOTH admit the write: a throttled write does no
     /// work, so it consumes no capacity anywhere. What the TABLE's own ceiling asks is
@@ -2045,27 +2069,31 @@ impl Table {
         now: SystemTime,
     ) -> Result<(), WriteThrottle> {
         let total = capacity.total();
-        let provisioned = self.provisioned_write_rate();
-        if let Some(provisioned) = provisioned {
+        let ceiling = self.write_ceiling();
+        let partition_window = self.partition_burst_window();
+        if let Some((rate, throttle)) = ceiling {
             if !self
                 .write_budget
-                .has_capacity(provisioned, BURST_CAPACITY_WINDOW, now)
+                .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
             {
-                return Err(WriteThrottle::TableProvisioned);
+                return Err(throttle);
             }
         }
         // The partition holds the TABLE's items: an index entry this write fans out to
         // is a write to that index's own partitions, so the key's ceiling is measured
         // against the units the table itself took.
-        if !self.key_write_budgets.covers(partition, capacity.table, now) {
+        if !self
+            .key_write_budgets
+            .covers(partition, capacity.table, now, partition_window)
+        {
             return Err(WriteThrottle::KeyRange);
         }
-        if let Some(provisioned) = provisioned {
+        if let Some((rate, _)) = ceiling {
             self.write_budget
-                .take_borrowing(provisioned, BURST_CAPACITY_WINDOW, total, now);
+                .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
         }
         self.key_write_budgets
-            .take(partition, capacity.table, now);
+            .take(partition, capacity.table, now, partition_window);
         Ok(())
     }
 
@@ -2107,12 +2135,13 @@ impl Table {
         capacity: &WriteCapacity,
         now: SystemTime,
     ) {
-        if let Some(provisioned) = self.provisioned_write_rate() {
+        if let Some((rate, _)) = self.write_ceiling() {
             self.write_budget
-                .take_borrowing(provisioned, BURST_CAPACITY_WINDOW, capacity.total(), now);
+                .take_borrowing(rate, BURST_CAPACITY_WINDOW, capacity.total(), now);
         }
+        let partition_window = self.partition_burst_window();
         self.key_write_budgets
-            .take_borrowing(partition, capacity.table, now);
+            .take_borrowing(partition, capacity.table, now, partition_window);
         // The units a refused conditional write consumed are the table's own throughput
         // just as an applied write's are ([`crate::state::consumed_capacity_metrics`]), so
         // a client's capacity graph carries the cost of a lost optimistic-concurrency race.
@@ -2128,12 +2157,16 @@ impl Table {
     /// That is what tells a request worth handing back for a retry from one a retry
     /// could never get through.
     pub fn can_ever_admit_item_write(&self, capacity: &WriteCapacity) -> bool {
-        if let Some(provisioned) = self.provisioned_write_rate() {
-            if capacity.total() > burst_ceiling(provisioned, BURST_CAPACITY_WINDOW) {
+        if let Some((rate, _)) = self.write_ceiling() {
+            if capacity.total() > burst_ceiling(rate, BURST_CAPACITY_WINDOW) {
                 return false;
             }
         }
-        capacity.table <= burst_ceiling(PARTITION_WRITE_UNITS_PER_SECOND, PARTITION_BURST_WINDOW)
+        capacity.table
+            <= burst_ceiling(
+                PARTITION_WRITE_UNITS_PER_SECOND,
+                self.partition_burst_window(),
+            )
     }
 
     /// Admit one item write that must make PROGRESS: the same two ceilings as
@@ -2182,41 +2215,41 @@ impl Table {
         // Neither budget is borrowed from unless BOTH have the room to lend: a write
         // that is refused did no work, so it owes no capacity anywhere.
         let total = capacity.total();
-        let provisioned = self.provisioned_write_rate();
-        if let Some(provisioned) = provisioned {
+        let ceiling = self.write_ceiling();
+        let partition_window = self.partition_burst_window();
+        if let Some((rate, throttle)) = ceiling {
             let covered = match borrowing {
                 Borrowing::BothCeilings => self.write_budget.covers_borrowing(
-                    provisioned,
+                    rate,
                     BURST_CAPACITY_WINDOW,
                     total,
                     now,
                     progress_borrowing_allowance(),
                 ),
-                Borrowing::PartitionCeiling => self.write_budget.covers_within(
-                    provisioned,
-                    BURST_CAPACITY_WINDOW,
-                    total,
-                    now,
-                ),
+                Borrowing::PartitionCeiling => {
+                    self.write_budget
+                        .covers_within(rate, BURST_CAPACITY_WINDOW, total, now)
+                }
             };
             if !covered {
-                return Err(WriteThrottle::TableProvisioned);
+                return Err(throttle);
             }
         }
         if !self.key_write_budgets.covers_borrowing(
             partition,
             capacity.table,
             now,
+            partition_window,
             progress_borrowing_allowance(),
         ) {
             return Err(WriteThrottle::KeyRange);
         }
-        if let Some(provisioned) = provisioned {
+        if let Some((rate, _)) = ceiling {
             self.write_budget
-                .take_borrowing(provisioned, BURST_CAPACITY_WINDOW, total, now);
+                .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
         }
         self.key_write_budgets
-            .take_borrowing(partition, capacity.table, now);
+            .take_borrowing(partition, capacity.table, now, partition_window);
         // See [`Self::admit_item_write`]: a write served by borrowing consumed its units
         // just the same.
         self.pending_consumed.charge_write(capacity, now);
@@ -2234,16 +2267,16 @@ impl Table {
     /// instant, exactly as a single item write's admission asks
     /// ([`Self::admit_item_write`]).
     pub fn write_admits(&self, now: SystemTime) -> Result<(), WriteThrottle> {
-        let Some(provisioned) = self.provisioned_write_rate() else {
+        let Some((rate, throttle)) = self.write_ceiling() else {
             return Ok(());
         };
         if self
             .write_budget
-            .has_capacity(provisioned, BURST_CAPACITY_WINDOW, now)
+            .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
         {
             Ok(())
         } else {
-            Err(WriteThrottle::TableProvisioned)
+            Err(throttle)
         }
     }
 
@@ -2258,9 +2291,9 @@ impl Table {
     /// consumption series here: the surface that settles the figure counts it
     /// (`crate::state::charge_reported_ledger`).
     pub fn charge_write_capacity(&mut self, units: f64, now: SystemTime) {
-        if let Some(provisioned) = self.provisioned_write_rate() {
+        if let Some((rate, _)) = self.write_ceiling() {
             self.write_budget
-                .take_borrowing(provisioned, BURST_CAPACITY_WINDOW, units, now);
+                .take_borrowing(rate, BURST_CAPACITY_WINDOW, units, now);
         }
     }
 
@@ -2275,6 +2308,71 @@ impl Table {
                 Some(throughput.write_capacity_units)
             }
             _ => None,
+        }
+    }
+
+    /// The ceiling a WRITE of this table is admitted from — the units per second in force
+    /// and what a write past it is refused for — or `None` for a table no ceiling bounds.
+    ///
+    /// WHICH ceiling that is follows the table's capacity mode, because each limit type the
+    /// model names belongs to a mode: `ProvisionedThroughputExceeded` is "the request rate
+    /// is exceeding the provisioned throughput capacity (read or write capacity units)
+    /// configured for a table or a global secondary index (GSI) in provisioned capacity
+    /// mode", while an on-demand table's are `MaxOnDemandThroughputExceeded` — "the request
+    /// rate has exceeded the configured maximum throughput limits set for a table or index
+    /// in on-demand capacity mode" — and `AccountLimitExceeded`, "the request rate has
+    /// caused a table or global secondary index (GSI) in on-demand mode to exceed the
+    /// per-table account-level service quotas for read/write throughput in the current
+    /// Amazon Web Services Region" (`ThrottlingReason$reason`).
+    ///
+    /// So a PROVISIONED table is held to the capacity it is provisioned for, and an
+    /// ON-DEMAND one to the maximum request units in force for it: the
+    /// `OnDemandThroughput$MaxWriteRequestUnits` it carries, or, for a table that sets no
+    /// maximum, the per-table account-level write quota
+    /// ([`DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS`]). Either budget accumulates the
+    /// documented burst credit over [`BURST_CAPACITY_WINDOW`], so a table nothing has
+    /// written to admits a bulk load of that window's worth at once and is held to the rate
+    /// from then on.
+    fn write_ceiling(&self) -> Option<(i64, WriteThrottle)> {
+        if let Some(provisioned) = self.provisioned_write_rate() {
+            return Some((provisioned, WriteThrottle::TableProvisioned));
+        }
+        if !self.on_demand() {
+            return None;
+        }
+        Some(self.on_demand_throughput.write_in_force(
+            DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS,
+            WriteThrottle::TableMaxOnDemand,
+            WriteThrottle::TableAccountQuota,
+        ))
+    }
+
+    /// Whether this table is in on-demand (`PAY_PER_REQUEST`) capacity mode, which is what
+    /// decides which ceilings its requests are held to ([`Self::write_ceiling`]).
+    fn on_demand(&self) -> bool {
+        self.billing_mode == BILLING_MODE_PAY_PER_REQUEST
+    }
+
+    /// How much credit the partition behind ONE of this table's partition key values
+    /// accrues: the window its per-partition-key ceiling
+    /// ([`PARTITION_WRITE_UNITS_PER_SECOND`]) is measured over.
+    ///
+    /// The ceiling itself bounds a table in either capacity mode — it is the storage
+    /// layer's, stated per partition — and what the mode decides is the BURST behind it.
+    /// What a burst draws on is capacity that went unused, "up to 300 seconds (5 minutes)
+    /// of unused read and write capacity" (DynamoDB Developer Guide, "Using burst capacity
+    /// effectively"): an ON-DEMAND table has provisioned none of its throughput away, so a
+    /// partition of one accrues that documented window ([`BURST_CAPACITY_WINDOW`]) and a
+    /// one-off bulk load aimed at a single key is absorbed, while a stream that keeps
+    /// asking above the ceiling spends the credit and is paced at the ceiling's own rate. A
+    /// PROVISIONED table's key keeps the window this emulator holds its share to
+    /// ([`PARTITION_BURST_WINDOW`], chosen rather than documented), so what such a table
+    /// admits at one key is exactly what it was.
+    fn partition_burst_window(&self) -> Duration {
+        if self.on_demand() {
+            BURST_CAPACITY_WINDOW
+        } else {
+            PARTITION_BURST_WINDOW
         }
     }
 

@@ -28,12 +28,16 @@
 //! "you cannot specify conditions on individual put and delete requests, and BatchWriteItem
 //! does not return deleted items in the response".
 //!
-//! Each operation is then ADMITTED on its own against the write capacity its table is
-//! provisioned for and against the per-partition-key ceiling beneath it
-//! ([`crate::state::Table::admit_item_write`]): one the throughput component does not
-//! admit is handed back in `UnprocessedItems`, in the form it was sent, and stores
-//! nothing — so a hot partition key is throttled while the same rate spread over many
-//! keys is served. How much capacity a table has left decides HOW MANY of a batch's
+//! Each operation is then ADMITTED on its own against its table's own ceiling — the write
+//! capacity a PROVISIONED table is provisioned for, or the maximum write request units in
+//! force for an ON-DEMAND one — and against the per-partition-key ceiling beneath it
+//! ([`crate::state::Table::admit_item_write`]): one the throughput component does not admit
+//! is handed back in `UnprocessedItems`, in the form it was sent, and stores nothing — so a
+//! provisioned table's hot partition key is throttled while the same rate spread over many
+//! keys is served, and a bulk load inside an on-demand table's maximum throughput lands
+//! whole, since the partition behind one of its keys carries the documented burst credit
+//! ([`crate::state::Table::partition_burst_window`]). How much capacity a table has left
+//! decides HOW MANY of a batch's
 //! requests land, not WHETHER the call gets anything done: while nothing has landed, the
 //! request in hand may be served from capacity BORROWED against the budget's own refill,
 //! and once something has landed the internal per-partition-key ceiling may still lend

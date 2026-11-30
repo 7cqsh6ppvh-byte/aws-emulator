@@ -634,19 +634,23 @@ pub const BURST_CAPACITY_WINDOW: Duration = Duration::from_secs(300);
 /// partition — so this is the ceiling a hot key hits however much capacity its table
 /// has.
 ///
-/// It is an INTERNAL limit of the storage layer rather than a table setting, so it
-/// bounds a table in either capacity mode.
+/// It is an INTERNAL limit of the storage layer rather than a table setting, so it bounds
+/// a table in either capacity mode; what the mode decides is how much credit the partition
+/// accrues behind it ([`Table::partition_burst_window`]).
 pub const PARTITION_WRITE_UNITS_PER_SECOND: i64 = 1000;
 
-/// Over how long a window the per-partition-key ceiling above is measured.
+/// Over how long a window the per-partition-key ceiling above is measured for a table that
+/// PROVISIONS its throughput.
 ///
 /// CHOSEN by this emulator, not documented: the ceiling is stated per second and no
-/// published rule promises a partition-level burst credit (the documented 300-second
-/// credit in [`BURST_CAPACITY_WINDOW`] is a TABLE-level allowance), so the smallest
-/// window the ceiling is stated over is the one enforced. A key is therefore admitted
-/// [`PARTITION_WRITE_UNITS_PER_SECOND`] units of writes in any one second and refused
-/// past that, while a key that has been idle for a second starts again with the whole
-/// ceiling behind it.
+/// published rule promises a partition-level burst credit for the share a provisioned
+/// table's capacity is divided into (the documented 300-second credit in
+/// [`BURST_CAPACITY_WINDOW`] is capacity that went UNUSED), so the smallest window the
+/// ceiling is stated over is the one enforced. A key of such a table is therefore admitted
+/// [`PARTITION_WRITE_UNITS_PER_SECOND`] units of writes in any one second and refused past
+/// that, while a key that has been idle for a second starts again with the whole ceiling
+/// behind it. A key of an ON-DEMAND table accrues the documented window instead
+/// ([`Table::partition_burst_window`]).
 pub const PARTITION_BURST_WINDOW: Duration = Duration::from_secs(1);
 
 /// How far ahead of its own refill a write budget may be drawn when a batch write must
@@ -2030,10 +2034,27 @@ pub enum Borrowing {
 
 /// Why the write path refused a write: WHICH of the ceilings a write is admitted from
 /// was the binding one, which is what the throttle reports back to the caller.
+///
+/// WHICH ceilings a table is held to follows its capacity mode, because the model states
+/// each limit type of a capacity mode of its own: `ProvisionedThroughputExceeded` is "the
+/// request rate is exceeding the provisioned throughput capacity (read or write capacity
+/// units) configured for a table or a global secondary index (GSI) in provisioned capacity
+/// mode", while `MaxOnDemandThroughputExceeded` is "the request rate has exceeded the
+/// configured maximum throughput limits set for a table or index in on-demand capacity
+/// mode" and `AccountLimitExceeded` is "the request rate has caused a table or global
+/// secondary index (GSI) in on-demand mode to exceed the per-table account-level service
+/// quotas for read/write throughput in the current Amazon Web Services Region"
+/// (`ThrottlingReason$reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteThrottle {
     /// The write capacity the TABLE is provisioned for was exhausted.
     TableProvisioned,
+    /// An ON-DEMAND table's own configured maximum was exceeded: the
+    /// `OnDemandThroughput$MaxWriteRequestUnits` it carries.
+    TableMaxOnDemand,
+    /// An ON-DEMAND table with no configured maximum was offered more than the per-table
+    /// account-level write throughput quota ([`DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS`]).
+    TableAccountQuota,
     /// The table had capacity left, but the request rate aimed at this one partition
     /// key value was past the internal partition-level ceiling
     /// ([`PARTITION_WRITE_UNITS_PER_SECOND`]).
@@ -2047,25 +2068,37 @@ impl WriteThrottle {
     pub fn reason(self) -> &'static str {
         match self {
             Self::TableProvisioned => "TableWriteProvisionedThroughputExceeded",
+            Self::TableMaxOnDemand => "TableWriteMaxOnDemandThroughputExceeded",
+            Self::TableAccountQuota => "TableWriteAccountLimitExceeded",
             Self::KeyRange => "TableWriteKeyRangeThroughputExceeded",
         }
     }
 
     /// The sentence DynamoDB states for this refusal: the provisioning one for a table
-    /// that has spent what it is provisioned for, and the hot-key one for a single
-    /// partition key value past the internal ceiling — which is the case that doc points
-    /// a caller at its key design for.
+    /// that has spent what it is provisioned for, and the scaling one for a ceiling
+    /// nothing was provisioned away from — a single partition key value past the internal
+    /// ceiling, or an on-demand table offered more than the maximum throughput in force
+    /// for it ([`CURRENT_CAPACITY_EXCEEDED_MESSAGE`]).
     pub fn message(self) -> &'static str {
         match self {
             Self::TableProvisioned => THROUGHPUT_EXCEEDED_MESSAGE,
-            Self::KeyRange => KEY_RANGE_THROUGHPUT_EXCEEDED_MESSAGE,
+            Self::TableMaxOnDemand | Self::TableAccountQuota | Self::KeyRange => {
+                CURRENT_CAPACITY_EXCEEDED_MESSAGE
+            }
         }
     }
 
     /// The error code a surface that reports a per-slot failure (`BatchStatementError`)
-    /// carries for it.
+    /// carries for it: the provisioned-capacity code for the ceilings a provisioned table
+    /// is held to, and for an on-demand table the code of the limit that bound — the
+    /// account-level quota is a request limit (`RequestLimitExceeded`), a configured
+    /// maximum is throttling (`ThrottlingError`).
     pub fn code(self) -> &'static str {
-        "ProvisionedThroughputExceeded"
+        match self {
+            Self::TableProvisioned | Self::KeyRange => "ProvisionedThroughputExceeded",
+            Self::TableMaxOnDemand => "ThrottlingError",
+            Self::TableAccountQuota => "RequestLimitExceeded",
+        }
     }
 }
 
@@ -2078,6 +2111,12 @@ impl WriteThrottle {
 pub enum ReadThrottle {
     /// The read capacity the TABLE is provisioned for was exhausted.
     TableProvisioned,
+    /// An ON-DEMAND table's own configured maximum was exceeded: the
+    /// `OnDemandThroughput$MaxReadRequestUnits` it carries.
+    TableMaxOnDemand,
+    /// An ON-DEMAND table with no configured maximum was offered more than the per-table
+    /// account-level read throughput quota ([`DEFAULT_TABLE_MAX_READ_CAPACITY_UNITS`]).
+    TableAccountQuota,
 }
 
 impl ReadThrottle {
@@ -2087,22 +2126,31 @@ impl ReadThrottle {
     pub fn reason(self) -> &'static str {
         match self {
             Self::TableProvisioned => "TableReadProvisionedThroughputExceeded",
+            Self::TableMaxOnDemand => "TableReadMaxOnDemandThroughputExceeded",
+            Self::TableAccountQuota => "TableReadAccountLimitExceeded",
         }
     }
 
-    /// The sentence DynamoDB states for this refusal — the same provisioning sentence a
-    /// write past the table's capacity earns, because it is the same ceiling in the other
-    /// direction.
+    /// The sentence DynamoDB states for this refusal — the same sentence a write past the
+    /// same ceiling earns, because it is that ceiling in the other direction
+    /// ([`WriteThrottle::message`]).
     pub fn message(self) -> &'static str {
         match self {
             Self::TableProvisioned => THROUGHPUT_EXCEEDED_MESSAGE,
+            Self::TableMaxOnDemand | Self::TableAccountQuota => {
+                CURRENT_CAPACITY_EXCEEDED_MESSAGE
+            }
         }
     }
 
     /// The error code a surface that reports a per-slot failure (`BatchStatementError`)
-    /// carries for it.
+    /// carries for it, by the rule the write side states ([`WriteThrottle::code`]).
     pub fn code(self) -> &'static str {
-        "ProvisionedThroughputExceeded"
+        match self {
+            Self::TableProvisioned => "ProvisionedThroughputExceeded",
+            Self::TableMaxOnDemand => "ThrottlingError",
+            Self::TableAccountQuota => "RequestLimitExceeded",
+        }
     }
 }
 
@@ -2113,10 +2161,15 @@ pub const THROUGHPUT_EXCEEDED_MESSAGE: &str =
     "The level of configured provisioned throughput for the table was exceeded. Consider \
      increasing your provisioning level with the UpdateTable API.";
 
-/// How a write past the internal per-partition-key ceiling is reported: the sentence
-/// DynamoDB states when the throughput a single key is offered exceeds the capacity of
-/// the partition holding it, which is the diagnosis that refusal carries.
-pub const KEY_RANGE_THROUGHPUT_EXCEEDED_MESSAGE: &str =
+/// How throughput past what the resource can serve AT THIS INSTANT is reported: the
+/// sentence DynamoDB states where nothing was provisioned away and the service is scaling
+/// to meet the offered rate, so the caller's answer is to retry rather than to provision.
+///
+/// It is the sentence of both such ceilings: the throughput a single partition key value
+/// is offered past the capacity of the partition holding it — the case whose diagnosis
+/// points a caller at its key design — and an on-demand table offered more than the
+/// maximum throughput in force for it, which is a maximum rather than a provisioning.
+pub const CURRENT_CAPACITY_EXCEEDED_MESSAGE: &str =
     "Throughput exceeds the current capacity of your table or index. DynamoDB is \
      automatically scaling your table or index so please try again shortly. If exceptions \
      persist, check if you have a hot key.";

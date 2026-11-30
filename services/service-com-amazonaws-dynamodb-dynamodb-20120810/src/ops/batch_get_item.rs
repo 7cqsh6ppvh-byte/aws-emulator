@@ -380,9 +380,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut unprocessed: std::collections::HashMap<String, KeysAndAttributes> =
             std::collections::HashMap::new();
         let mut processed = 0usize;
-        // The resolved name of the first table that ran out of read capacity, which is the
-        // resource a refusal of the whole batch names.
-        let mut throttled_table: Option<String> = None;
+        // The resolved name of the first table that ran out of read capacity, beside the
+        // ceiling that refused it: the resource and the limit type a refusal of the whole
+        // batch names ([`crate::state::ReadThrottle`]).
+        let mut throttled_table: Option<(String, crate::state::ReadThrottle)> = None;
         // What the response carries so far, and whether its budget
         // ([`crate::state::MAX_BATCH_GET_RESPONSE_BYTES`]) has stopped the batch: the
         // ceiling is on the WHOLE response, so it is counted across every table and, once
@@ -510,18 +511,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     withheld.push(key_map.clone());
                     continue;
                 }
-                // Once this table is out of the read capacity it is provisioned for,
-                // the keys it has not reached are HANDED BACK rather than read: "if
-                // DynamoDB returns any unprocessed items, you should retry the batch
-                // operation on those items" (`BatchGetItem$UnprocessedKeys`), which is
-                // how a batch keeps serving what the table's capacity covers.
-                if !withheld.is_empty() || table.admit_read(units, now).is_err() {
+                // Once this table is out of the read capacity in force for it, the keys it
+                // has not reached are HANDED BACK rather than read: "if DynamoDB returns
+                // any unprocessed items, you should retry the batch operation on those
+                // items" (`BatchGetItem$UnprocessedKeys`), which is how a batch keeps
+                // serving what the table's capacity covers. The throttle the ceiling
+                // answered is kept, because it is what a refusal of the whole batch
+                // reports.
+                let throttled = table.admit_read(units, now).err();
+                if !withheld.is_empty() || throttled.is_some() {
                     accesses.push((
                         crate::state::contributor_insights::contributor_keys(table, key_map),
                         crate::state::contributor_insights::Access::Throttled,
                     ));
                     withheld.push(key_map.clone());
-                    throttled_table.get_or_insert_with(|| name.clone());
+                    if let Some(throttle) = throttled {
+                        throttled_table.get_or_insert_with(|| (name.clone(), throttle));
+                    }
                     continue;
                 }
                 accesses.push((
@@ -578,12 +584,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // throughput on all of the tables in the request, then BatchGetItem returns a
         // ProvisionedThroughputExceededException" (the operation's own doc): a batch
         // that got no read done at all is that refusal rather than an empty answer.
-        if let Some(throttled) = throttled_table.filter(|_| processed == 0) {
+        if let Some((throttled, throttle)) = throttled_table.filter(|_| processed == 0) {
             return Err(
                 BatchGetItemErrorModeled::ProvisionedThroughputExceededException(
                     crate::state::read_throughput_exceeded(
                         &crate::state::table_arn(&region, &throttled),
-                        crate::state::ReadThrottle::TableProvisioned,
+                        throttle,
                     ),
                 )
                 .into(),

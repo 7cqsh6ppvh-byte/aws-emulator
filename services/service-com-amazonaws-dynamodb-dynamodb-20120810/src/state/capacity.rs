@@ -221,19 +221,18 @@ pub struct KeyWriteBudgets {
 
 impl KeyWriteBudgets {
     /// Whether the key's own ceiling covers `units` at `now`, without taking them.
+    ///
+    /// `window` is how much credit the partition behind that key accrues, which follows the
+    /// table's capacity mode ([`Table::partition_burst_window`]).
     pub(super) fn covers(
         &self,
         partition: &AttributeValueKey,
         units: f64,
         now: SystemTime,
+        window: Duration,
     ) -> bool {
         self.budgets.get(partition).is_none_or(|budget| {
-            budget.covers_within(
-                PARTITION_WRITE_UNITS_PER_SECOND,
-                PARTITION_BURST_WINDOW,
-                units,
-                now,
-            )
+            budget.covers_within(PARTITION_WRITE_UNITS_PER_SECOND, window, units, now)
         })
     }
 
@@ -250,17 +249,13 @@ impl KeyWriteBudgets {
         partition: &AttributeValueKey,
         units: f64,
         now: SystemTime,
+        window: Duration,
     ) -> bool {
-        self.make_room_for(partition, now);
+        self.make_room_for(partition, now, window);
         self.budgets
             .entry(partition.clone())
             .or_insert_with(|| CapacityBudget::new(now))
-            .take_within(
-                PARTITION_WRITE_UNITS_PER_SECOND,
-                PARTITION_BURST_WINDOW,
-                units,
-                now,
-            )
+            .take_within(PARTITION_WRITE_UNITS_PER_SECOND, window, units, now)
     }
 
     /// Whether that key's budget can serve `units` by borrowing against its own refill,
@@ -270,12 +265,13 @@ impl KeyWriteBudgets {
         partition: &AttributeValueKey,
         units: f64,
         now: SystemTime,
+        window: Duration,
         allowance: f64,
     ) -> bool {
         self.budgets.get(partition).is_none_or(|budget| {
             budget.covers_borrowing(
                 PARTITION_WRITE_UNITS_PER_SECOND,
-                PARTITION_BURST_WINDOW,
+                window,
                 units,
                 now,
                 allowance,
@@ -290,25 +286,26 @@ impl KeyWriteBudgets {
         partition: &AttributeValueKey,
         units: f64,
         now: SystemTime,
+        window: Duration,
     ) {
-        self.make_room_for(partition, now);
+        self.make_room_for(partition, now, window);
         self.budgets
             .entry(partition.clone())
             .or_insert_with(|| CapacityBudget::new(now))
-            .take_borrowing(
-                PARTITION_WRITE_UNITS_PER_SECOND,
-                PARTITION_BURST_WINDOW,
-                units,
-                now,
-            );
+            .take_borrowing(PARTITION_WRITE_UNITS_PER_SECOND, window, units, now);
     }
 
     /// Hold the map at [`MAX_TRACKED_WRITE_KEYS`] entries before an entry for
     /// `partition` is added to it.
-    fn make_room_for(&mut self, partition: &AttributeValueKey, now: SystemTime) {
+    fn make_room_for(
+        &mut self,
+        partition: &AttributeValueKey,
+        now: SystemTime,
+        window: Duration,
+    ) {
         if self.budgets.len() >= MAX_TRACKED_WRITE_KEYS && !self.budgets.contains_key(partition) {
             self.budgets
-                .retain(|_, budget| !budget.refilled(PARTITION_BURST_WINDOW, now));
+                .retain(|_, budget| !budget.refilled(window, now));
             while self.budgets.len() >= MAX_TRACKED_WRITE_KEYS {
                 let Some(oldest) = self
                     .budgets

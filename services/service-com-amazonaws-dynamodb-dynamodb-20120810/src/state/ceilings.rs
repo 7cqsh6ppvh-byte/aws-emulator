@@ -16,6 +16,10 @@
 //! moves. A ceiling that is not set has no maximum, which the description reports as the
 //! same -1 that clears it — and a table with NEITHER ceiling set carries no such setting
 //! at all, so it reports no `OnDemandThroughput` ([`OnDemandCeilings::describe`]).
+//!
+//! What the pair means to a REQUEST is here too: the maximum request units in force for an
+//! on-demand resource, which is what admission holds its requests to
+//! ([`OnDemandCeilings::write_in_force`] / [`OnDemandCeilings::read_in_force`]).
 
 use crate::ops::types::OnDemandThroughput;
 
@@ -89,6 +93,46 @@ impl OnDemandCeilings {
                 ),
             },
         )
+    }
+
+    /// The WRITE ceiling in force for this on-demand resource, and what a request past it
+    /// is refused for ([`in_force`]).
+    pub fn write_in_force<T>(self, quota: i64, configured: T, account_quota: T) -> (i64, T) {
+        in_force(
+            self.max_write_request_units,
+            quota,
+            configured,
+            account_quota,
+        )
+    }
+
+    /// The READ ceiling in force for it, by the same rule ([`in_force`]).
+    pub fn read_in_force<T>(self, quota: i64, configured: T, account_quota: T) -> (i64, T) {
+        in_force(self.max_read_request_units, quota, configured, account_quota)
+    }
+}
+
+/// The ceiling in force for one direction of an ON-DEMAND resource, and what a request
+/// past it is refused for: the maximum the resource CONFIGURES, where it has one no higher
+/// than the quota, and otherwise the account-level quota.
+///
+/// "Sets the maximum number of read and write units for the specified on-demand table"
+/// (the `OnDemandThroughput` doc) is a maximum a caller asks for, while the quota is the
+/// one the account holds without asking — "per table – 40,000 read request units and
+/// 40,000 write request units" ("Service, Account, and Table Quotas in Amazon DynamoDB",
+/// "Throughput default quotas") — so the request rate the resource serves is bounded by
+/// whichever of the two binds, and the refusal names that one: the model states them as
+/// different limit types (`MaxOnDemandThroughputExceeded` and `AccountLimitExceeded` on
+/// `ThrottlingReason$reason`), which is what `configured` and `account_quota` carry here. A
+/// maximum set AT the quota is still the caller's own setting, so it is reported as the
+/// configured one.
+///
+/// One rule for both directions, so a read and a write of one resource cannot resolve
+/// their ceiling differently.
+fn in_force<T>(maximum: Option<i64>, quota: i64, configured: T, account_quota: T) -> (i64, T) {
+    match maximum {
+        Some(maximum) if maximum <= quota => (maximum, configured),
+        _ => (quota, account_quota),
     }
 }
 
