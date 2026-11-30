@@ -4,7 +4,7 @@
 //! IMPLEMENTED: inserts the subnet group into [`crate::state`] keyed by its FOLDED
 //! `SubnetGroupName` (a MemoryDB resource name is a case-insensitive identifier, refused
 //! outright when it breaks the service's name rule) and answers with the stored record —
-//! including the default `Description` the service gives a group created without one — so
+//! carrying a `Description` only when the request supplied one — so
 //! `DescribeSubnetGroups` reports exactly what was persisted. The creation is also
 //! recorded as a `subnet-group` event, which `DescribeEvents` reports.
 //!
@@ -311,12 +311,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let arn = crate::state::subnet_group_arn(&region, &subnet_group_name);
         let group = crate::state::StoredSubnetGroup {
             name: subnet_group_name.clone(),
-            // A group created without a description gets the service's own default
-            // rather than no description at all, so the create and every later describe
-            // report the member.
-            description: input
-                .description
-                .unwrap_or_else(|| crate::state::DEFAULT_SUBNET_GROUP_DESCRIPTION.to_string()),
+            // ONLY a description the caller supplied: a subnet group created without one
+            // HAS none, so the create and every later describe report no `Description`
+            // member at all rather than a value this service invented.
+            description: input.description,
             subnets: placement.subnets,
             vpc_id: placement.vpc_id,
             arn: arn.clone(),

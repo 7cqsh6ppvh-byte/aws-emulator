@@ -19,7 +19,13 @@
 //! * a listing pages over the whole set in name order for any `MaxResults` the service's
 //!   page-size window admits;
 //! * naming a resource that is not in state is the modelled not-found fault, and
-//!   re-creating one that is is the modelled already-exists fault.
+//!   re-creating one that is is the modelled already-exists fault;
+//! * a cluster served WITHOUT in-transit encryption is governed only by the built-in
+//!   `open-access` ACL, so pairing `TLSEnabled=false` with a customer-created ACL is the
+//!   modelled `InvalidParameterValueException` and persists nothing;
+//! * the endpoint a cluster publishes is an address this emulator SERVES: a client that
+//!   dials exactly what the control plane announced speaks RESP there, over the cluster's
+//!   own keyspace, as the user the cluster's ACL admits it as.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +50,48 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// thread rather than awaiting, because the workspace's `tokio` is declared without
 /// the `time` feature (`#[tokio::test]` / `#[tokio::main]` only).
 const PAST_SETTLE: Duration = Duration::from_millis(700);
+
+/// How long a wait for a transition the clock owes may take before the test gives up.
+///
+/// Generous on purpose: what is waited for is a CONDITION the emulator records a due
+/// instant for, so the wait ends as soon as the next poll sees it, and a loaded or slow
+/// host only costs the test another look rather than a failure.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits before looking again.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Poll `DescribeClusters` for the cluster `name` until it reports `status`, as a client
+/// polls for the transition the clock owes it, and answer the body that reported it.
+///
+/// The wait is for the CONDITION rather than for a fixed time: the emulator stores the due
+/// instant and never sleeps, so whichever poll first observes it ends the wait, on a fast
+/// host and a loaded one alike.
+pub(crate) async fn poll_cluster_status(
+    router: &MultiServiceRouter,
+    name: &str,
+    status: &str,
+    case: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let described = ok(
+            router,
+            "DescribeClusters",
+            &json!({ "ClusterName": name }),
+            case,
+        )
+        .await;
+        if described["Clusters"][0]["Status"] == json!(status) {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the cluster must reach {status}, got {described}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
 
 /// The number of hash slots a cluster spreads over its shards (Redis OSS / Valkey
 /// cluster protocol: slots `0..=16383`).
@@ -245,10 +293,13 @@ async fn a_resource_keeps_the_region_it_was_created_in() {
     );
     for shard in shards {
         for node in shard["Nodes"].as_array().expect("Nodes is a list") {
-            let address = node["Endpoint"]["Address"].as_str().unwrap_or_default();
-            assert!(
-                address.ends_with(&format!("memorydb.{REGION}.amazonaws.com")),
-                "case {case:?}: a re-laid node must stay in the cluster's region, got {node}"
+            // A re-laid node is published at the address the cluster's data plane answers
+            // at — the endpoint a client of this cluster already holds — rather than at a
+            // name nothing is listening on. The resize must not move it.
+            assert_eq!(
+                node["Endpoint"], created_endpoint,
+                "case {case:?}: a re-laid node must be published at the address the cluster \
+                 is served at, got {node}"
             );
             assert!(
                 node["AvailabilityZone"]
@@ -353,24 +404,23 @@ async fn the_cluster_lifecycle_is_served_from_persisted_state() {
         "case {case:?}: expected the default port, got {created}"
     );
     let endpoint = created["ClusterEndpoint"]["Address"].clone();
+    // The address the cluster is PUBLISHED at is an address this emulator serves its data
+    // plane at, not a name under MemoryDB's own DNS zone, which resolves to nothing here:
+    // the cluster's own address in the loopback block the core binds its listeners on. That
+    // it is dialled and answers RESP there is
+    // [`a_published_cluster_endpoint_serves_resp_from_the_clusters_own_keyspace`]'s subject.
     assert!(
         endpoint
             .as_str()
-            .is_some_and(|address| address.starts_with("demo.")
-                && address.ends_with(&format!("memorydb.{REGION}.amazonaws.com"))),
-        "case {case:?}: expected a MemoryDB endpoint host, got {endpoint}"
+            .is_some_and(|address| address.parse::<std::net::Ipv4Addr>().is_ok_and(
+                |address| address.is_loopback()
+            )),
+        "case {case:?}: expected an address this emulator serves the cluster at, got {endpoint}"
     );
 
     // The cluster settles to `available` because the clock owed it, with no caller
     // doing anything but looking.
-    std::thread::sleep(PAST_SETTLE);
-    let described = ok(
-        &router,
-        "DescribeClusters",
-        &json!({ "ClusterName": "demo" }),
-        case,
-    )
-    .await;
+    let described = poll_cluster_status(&router, "demo", "available", case).await;
     let described = &described["Clusters"][0];
     assert_eq!(
         described["Status"], "available",
@@ -425,14 +475,7 @@ async fn the_cluster_lifecycle_is_served_from_persisted_state() {
         updated["Cluster"]["Status"], "updating",
         "case {case:?}: an accepted update leaves the cluster updating, got {updated}"
     );
-    std::thread::sleep(PAST_SETTLE);
-    let after = ok(
-        &router,
-        "DescribeClusters",
-        &json!({ "ClusterName": "demo" }),
-        case,
-    )
-    .await;
+    let after = poll_cluster_status(&router, "demo", "available", case).await;
     let after = &after["Clusters"][0];
     assert_eq!(
         after["Description"], "updated",
@@ -1156,4 +1199,904 @@ async fn resolution_and_conflict_faults_come_from_state() {
         "case {:?}: a refused request must not change state, got {clusters}",
         "unchanged"
     );
+}
+
+/// A password that satisfies the service's own password rules, for the ACL users below.
+const PASSWORD: &str = "Aa1!Aa1!Aa1!Aa1!";
+
+/// The access string a user with full access carries.
+const FULL_ACCESS: &str = "on ~* &* +@all";
+
+/// Create a user with [`PASSWORD`] and an ACL holding it, both of which every cluster that
+/// authenticates a client needs.
+async fn acl_with_user(router: &MultiServiceRouter, acl: &str, user: &str, case: &str) {
+    ok(
+        router,
+        "CreateUser",
+        &json!({
+            "UserName": user,
+            "AccessString": FULL_ACCESS,
+            "AuthenticationMode": { "Type": "password", "Passwords": [PASSWORD] },
+        }),
+        case,
+    )
+    .await;
+    ok(
+        router,
+        "CreateACL",
+        &json!({ "ACLName": acl, "UserNames": [user] }),
+        case,
+    )
+    .await;
+}
+
+/// RULE: a MemoryDB cluster served WITHOUT in-transit encryption carries no credential over
+/// that wire, so it is governed only by the service's own built-in `open-access` ACL. A
+/// create that pairs `TLSEnabled=false` with any customer-created ACL is refused with the
+/// modelled `InvalidParameterValueException` (HTTP 400) naming that ACL, whatever its
+/// membership is, and persists nothing; a cluster WITH encryption takes any ACL that
+/// exists, and so does a create that leaves `TLSEnabled` out, because MemoryDB encrypts in
+/// transit unless a request turns it off.
+///
+/// The rows span what the rule generalises over: the `TLSEnabled` member (false, true,
+/// absent), which ACL the create names (a customer ACL with a member, a customer ACL with
+/// none, the built-in one), and how that name is spelled, since a MemoryDB resource name is
+/// a case-insensitive identifier.
+#[tokio::test]
+async fn a_non_tls_cluster_is_served_only_by_the_built_in_open_access_acl() {
+    let router = router();
+    let case = "tls and acl";
+    acl_with_user(&router, "members-acl", "tls-rule-user", case).await;
+    // An ACL with NO users at all: the rule is about the ACL being customer-created, not
+    // about what it holds, so this one is refused on a non-TLS cluster too.
+    ok(
+        &router,
+        "CreateACL",
+        &json!({ "ACLName": "empty-acl" }),
+        case,
+    )
+    .await;
+
+    // (case, the TLSEnabled member, the ACLName as the request spells it, the refusal the
+    // service must answer — `None` for a combination it serves)
+    let rows: [(&str, Option<bool>, &str, Option<&str>); 7] = [
+        (
+            "no TLS with a customer ACL that holds a user",
+            Some(false),
+            "members-acl",
+            Some("members-acl"),
+        ),
+        (
+            "no TLS with a customer ACL that holds none",
+            Some(false),
+            "empty-acl",
+            Some("empty-acl"),
+        ),
+        (
+            "no TLS with a customer ACL named in another letter case",
+            Some(false),
+            "Members-ACL",
+            Some("Members-ACL"),
+        ),
+        ("no TLS with the built-in ACL", Some(false), "open-access", None),
+        (
+            "no TLS with the built-in ACL in another letter case",
+            Some(false),
+            "Open-Access",
+            None,
+        ),
+        ("TLS with a customer ACL", Some(true), "members-acl", None),
+        ("TLSEnabled left out with a customer ACL", None, "members-acl", None),
+    ];
+
+    for (index, (case, tls, acl_name, refused)) in rows.iter().enumerate() {
+        let name = format!("tls-row-{index}");
+        let mut request = json!({
+            "ClusterName": name,
+            "NodeType": "db.t4g.small",
+            "ACLName": acl_name,
+        });
+        if let Some(tls) = tls {
+            request["TLSEnabled"] = json!(tls);
+        }
+        let (status, body) = call(&router, "CreateCluster", &request).await;
+        match refused {
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: this combination must be served, got {status} with {body}"
+            ),
+            Some(named) => {
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (400, "InvalidParameterValueException"),
+                    "case {case:?}: expected the modelled refusal, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_message(&body, case),
+                    format!(
+                        "Custom ACL [{named}] is not supported for non TLS clusters. \
+                         Supported ACLs are [open-access]."
+                    ),
+                    "case {case:?}: the refusal must name the ACL the request asked for, \
+                     got {body}"
+                );
+                // Nothing was persisted, so the cluster the request named is not there.
+                // The status this service answers a fault about an absent resource with is
+                // [`crate::fault_http_status`]'s subject, not this suite's.
+                let (status, body) =
+                    call(&router, "DescribeClusters", &json!({ "ClusterName": name })).await;
+                assert_eq!(
+                    error_code(&body),
+                    "ClusterNotFoundFault",
+                    "case {case:?}: a refused create must persist nothing, got {status} \
+                     with {body}"
+                );
+                assert_eq!(
+                    error_message(&body, case),
+                    format!("Cluster {name} not found."),
+                    "case {case:?}: expected the service's own sentence, got {body}"
+                );
+            }
+        }
+    }
+
+    // The ORDERING: the TLS-less built-in combination is itself served, so a create that
+    // pairs it with a parameter group that does not exist is refused for the parameter
+    // group instead.
+    let case = "no TLS, the built-in ACL and a parameter group that does not exist";
+    let (status, body) = call(
+        &router,
+        "CreateCluster",
+        &json!({
+            "ClusterName": "tls-ordering",
+            "NodeType": "db.t4g.small",
+            "ACLName": "open-access",
+            "TLSEnabled": false,
+            "ParameterGroupName": "no-such-group",
+        }),
+    )
+    .await;
+    assert_eq!(
+        error_code(&body),
+        "ParameterGroupNotFoundFault",
+        "case {case:?}: expected the parameter group refusal, got {status} with {body}"
+    );
+    assert_eq!(
+        error_message(&body, case),
+        "ParameterGroup not found: no-such-group",
+        "case {case:?}: expected the service's own sentence, got {body}"
+    );
+
+    // And the UPDATE reads the same rule, with the flag off the STORED cluster: a non-TLS
+    // cluster cannot be repointed at a customer ACL, while a cluster with encryption can.
+    let case = "repointing a non-TLS cluster at a customer ACL";
+    let (status, body) = call(
+        &router,
+        "UpdateCluster",
+        &json!({ "ClusterName": "tls-row-3", "ACLName": "members-acl" }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "InvalidParameterValueException"),
+        "case {case:?}: expected the modelled refusal, got {status} with {body}"
+    );
+    assert_eq!(
+        error_message(&body, case),
+        "Custom ACL [members-acl] is not supported for non TLS clusters. Supported ACLs \
+         are [open-access].",
+        "case {case:?}: expected the TLS/ACL sentence, got {body}"
+    );
+    let described = ok(
+        &router,
+        "DescribeClusters",
+        &json!({ "ClusterName": "tls-row-3" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described["Clusters"][0]["ACLName"],
+        json!("open-access"),
+        "case {case:?}: a refused repoint must leave the cluster's ACL alone, got {described}"
+    );
+
+    let case = "repointing a cluster with encryption at a customer ACL";
+    let updated = ok(
+        &router,
+        "UpdateCluster",
+        &json!({ "ClusterName": "tls-row-5", "ACLName": "empty-acl" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        updated["Cluster"]["ACLName"],
+        json!("empty-acl"),
+        "case {case:?}: a cluster with encryption takes any ACL that exists, got {updated}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The cluster's DATA PLANE: that the endpoint the control plane publishes is an address
+// this emulator SERVES, and what a client dialling exactly that address is served.
+//
+// A MemoryDB cluster runs in the subnets of its subnet group and is reachable only from
+// INSIDE that VPC, so the client here is the one such an endpoint has: code this emulator
+// itself runs, which opens its connection through the register of the data planes this
+// emulator serves (`service_common::dialable_data_planes`) — exactly as the handler of a
+// function attached to that VPC does. The EXACT published authority has to be open there,
+// asserted before every dial, so an endpoint nothing answers at fails here.
+
+/// A router with just this service mounted, plus the engine handle the register of served
+/// data planes is read through.
+fn served_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// A byte stream a RESP session runs on: the in-process connection to a cluster's data
+/// plane, or the TLS stream over one.
+type Session = Box<dyn Stream>;
+
+/// What a session needs of its connection.
+trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
+/// One RESP reply, as a client reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Resp {
+    Status(String),
+    Error(String),
+    Integer(i64),
+    Bulk(String),
+    Nil,
+    Array(Vec<Resp>),
+}
+
+impl Resp {
+    /// The error code a refusal carries (its first word), or `None` for a success.
+    fn error_code(&self) -> Option<&str> {
+        match self {
+            Self::Error(message) => message.split_whitespace().next(),
+            _ => None,
+        }
+    }
+
+    /// The text of a bulk reply, or the empty string for any other reply.
+    fn text(&self) -> &str {
+        match self {
+            Self::Bulk(text) => text,
+            _ => "",
+        }
+    }
+}
+
+/// Create a cluster, wait until the clock has made it `available`, and answer the endpoint
+/// the control plane publishes for it: `(address, port)`.
+///
+/// The wait POLLS the status the client polls rather than sleeping a fixed time, so it is
+/// over as soon as the transition the clock owed is due.
+async fn available_cluster(
+    router: &MultiServiceRouter,
+    name: &str,
+    extra: &[(&str, Value)],
+    case: &str,
+) -> (String, u16) {
+    let mut request = json!({ "ClusterName": name, "NodeType": "db.t4g.small" });
+    for (member, value) in extra {
+        request[*member] = value.clone();
+    }
+    ok(router, "CreateCluster", &request, case).await;
+    let described = poll_cluster_status(router, name, "available", case).await;
+    let endpoint = &described["Clusters"][0]["ClusterEndpoint"];
+    let address = endpoint["Address"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected an address in {described}"))
+        .to_string();
+    let port = endpoint["Port"]
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or_else(|| panic!("case {case:?}: expected a port in {described}"));
+    (address, port)
+}
+
+/// Open a RESP session on the address the control plane published, from inside the VPC the
+/// cluster was placed in — which is the only vantage point a MemoryDB cluster endpoint is
+/// reachable from, and the one the emulator's own in-VPC compute reaches it from.
+///
+/// `tls` runs the client side of the handshake the core terminates for a cluster with
+/// in-transit encryption.
+async fn open_in_vpc(
+    engine: &engine::InMemoryEngine,
+    case: &str,
+    address: &str,
+    port: u16,
+    tls: bool,
+) -> Session {
+    let planes = service_common::dialable_data_planes::DialablePlanes::of(engine)
+        .expect("the engine vends the register of served data planes");
+    let authority = service_common::data_plane_addressing::host_port_authority(address, port);
+    let served = planes.served_by(&authority);
+    assert_eq!(
+        served.as_deref(),
+        Some("memorydb"),
+        "case {case:?}: the published endpoint {authority} must be open as an address this \
+         service serves a cluster at, got {served:?}"
+    );
+    let dialed = planes.dialable(address, port).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the published endpoint {address}:{port} must be an address this \
+             emulator serves a cluster at"
+        )
+    });
+    let conn = dialed
+        .plane
+        .dial(None)
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: {authority} must answer, got {error}"));
+    match tls {
+        false => Box::new(conn),
+        true => {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+                .with_safe_default_protocol_versions()
+                .expect("the provider supports the default protocol versions")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(AcceptTheEmulatorsCertificate(
+                    provider,
+                )))
+                .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let server_name = rustls::pki_types::ServerName::try_from("localhost")
+                .expect("localhost is a server name");
+            let stream = connector
+                .connect(server_name, Box::new(conn) as Session)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: the cluster's socket must complete a TLS handshake, \
+                         got {error}"
+                    )
+                });
+            Box::new(stream)
+        }
+    }
+}
+
+/// The verifier a client of the emulator's own data plane uses: the certificate is the one
+/// the core generated for its listeners, self-signed and naming loopback, and this client is
+/// the emulator's own test connecting to a plane the same process serves — so there is no
+/// authority to check it against.
+#[derive(Debug)]
+struct AcceptTheEmulatorsCertificate(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptTheEmulatorsCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// Send one command as a RESP array of bulk strings — the form every client library sends —
+/// and read the one reply it is answered with.
+async fn command(case: &str, session: &mut Session, arguments: &[&str]) -> Resp {
+    use tokio::io::AsyncWriteExt;
+    let mut request = format!("*{}\r\n", arguments.len());
+    for argument in arguments {
+        request.push_str(&format!("${}\r\n{argument}\r\n", argument.len()));
+    }
+    session
+        .write_all(request.as_bytes())
+        .await
+        .unwrap_or_else(|error| panic!("case {case}: {arguments:?} must be sent, got {error}"));
+    session
+        .flush()
+        .await
+        .unwrap_or_else(|error| panic!("case {case}: {arguments:?} must be flushed, got {error}"));
+    let _ = &mut *session as &mut dyn Stream;
+    read_reply(case, session, arguments).await
+}
+
+/// Read one reply off the session, as a client's parser does.
+async fn read_reply(case: &str, session: &mut Session, sent: &[&str]) -> Resp {
+    use tokio::io::AsyncReadExt;
+    let marker = read_line(case, session, sent).await;
+    let (kind, rest) = marker.split_at(1);
+    match kind {
+        "+" => Resp::Status(rest.to_string()),
+        "-" => Resp::Error(rest.to_string()),
+        ":" => Resp::Integer(rest.parse().unwrap_or_else(|_| {
+            panic!("case {case}: {sent:?} answered an integer reply, got {marker:?}")
+        })),
+        "$" => match rest.parse::<i64>() {
+            Ok(-1) => Resp::Nil,
+            Ok(length) => {
+                let mut value = vec![0u8; usize::try_from(length).unwrap_or_default() + 2];
+                session.read_exact(&mut value).await.unwrap_or_else(|error| {
+                    panic!("case {case}: {sent:?} must answer {length} bytes, got {error}")
+                });
+                value.truncate(usize::try_from(length).unwrap_or_default());
+                Resp::Bulk(String::from_utf8_lossy(&value).to_string())
+            }
+            Err(_) => panic!("case {case}: {sent:?} answered a bulk reply, got {marker:?}"),
+        },
+        "*" => match rest.parse::<i64>() {
+            Ok(-1) => Resp::Nil,
+            Ok(count) => {
+                let mut elements = Vec::new();
+                for _ in 0..count.max(0) {
+                    elements.push(Box::pin(read_reply(case, session, sent)).await);
+                }
+                Resp::Array(elements)
+            }
+            Err(_) => panic!("case {case}: {sent:?} answered an array reply, got {marker:?}"),
+        },
+        _ => panic!("case {case}: {sent:?} must be answered a RESP reply, got {marker:?}"),
+    }
+}
+
+/// One `\r\n`-terminated line off the session.
+async fn read_line(case: &str, session: &mut Session, sent: &[&str]) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut line = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        let read = session
+            .read(&mut byte)
+            .await
+            .unwrap_or_else(|error| panic!("case {case}: {sent:?} must be answered, got {error}"));
+        assert_eq!(
+            read, 1,
+            "case {case}: {sent:?} must be answered, the session ended after {line:?}"
+        );
+        if byte[0] == b'\n' {
+            break;
+        }
+        if byte[0] != b'\r' {
+            line.push(byte[0]);
+        }
+    }
+    String::from_utf8_lossy(&line).to_string()
+}
+
+/// Wait until the clock has settled the user `user` back to `active`, which is what an
+/// `UpdateUser` leaves owed — polling the status a client polls rather than sleeping a
+/// fixed time.
+async fn wait_user_active(router: &MultiServiceRouter, user: &str, case: &str) {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let described = ok(router, "DescribeUsers", &json!({ "UserName": user }), case).await;
+        if described["Users"][0]["Status"] == json!("active") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the user must settle back to active, got {described}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// One row of the served-cluster table: the cluster to stand up, and the engine identity
+/// its own wire must report.
+struct Served {
+    case: &'static str,
+    /// What the create adds beside the identity, the ACL and the engine.
+    extra: &'static [(&'static str, &'static str)],
+    /// The engine `Cluster$Engine` reports, which is what the wire must name.
+    engine: &'static str,
+    /// The version `Cluster$EngineVersion` reports, which is what the wire must report.
+    version: &'static str,
+    /// Whether the cluster is served TLS-from-the-first-byte (`TLSEnabled`).
+    tls: bool,
+}
+
+const SERVED: &[Served] = &[
+    Served {
+        case: "a Valkey cluster with in-transit encryption",
+        extra: &[],
+        engine: "valkey",
+        version: "7.3",
+        tls: true,
+    },
+    Served {
+        case: "a Redis OSS cluster with in-transit encryption",
+        extra: &[],
+        engine: "redis",
+        version: "7.1",
+        tls: true,
+    },
+    Served {
+        case: "a Valkey cluster served in the clear",
+        extra: &[],
+        engine: "valkey",
+        version: "7.2",
+        tls: false,
+    },
+    Served {
+        case: "a cluster on a port of its own, served in the clear",
+        extra: &[("Port", "11211")],
+        engine: "redis",
+        version: "6.2",
+        tls: false,
+    },
+];
+
+/// RULE: the endpoint a cluster publishes is an address this emulator ANSWERS on: a client
+/// that dials exactly what `DescribeClusters` announced — nothing resolving or re-spelling
+/// it on the way — speaks RESP there, over that cluster's own keyspace, and the engine
+/// identity the session is told is the one the control plane reports for the cluster.
+///
+/// The rows span what the rule generalises over: the engine and version the cluster runs,
+/// whether the wire is encrypted (`TLSEnabled`), and the port the cluster's own `Port`
+/// names.
+#[tokio::test]
+async fn a_published_cluster_endpoint_serves_resp_from_the_clusters_own_keyspace() {
+    let (router, engine) = served_router();
+    for (index, row) in SERVED.iter().enumerate() {
+        let Served {
+            case,
+            extra,
+            engine: want_engine,
+            version: want_version,
+            tls,
+        } = row;
+        let name = format!("served-{index}");
+        let mut members: Vec<(&str, Value)> = vec![
+            ("ACLName", json!("open-access")),
+            ("Engine", json!(want_engine)),
+            ("EngineVersion", json!(want_version)),
+            ("TLSEnabled", json!(tls)),
+        ];
+        members.extend(
+            extra
+                .iter()
+                .map(|(member, value)| (*member, json!(value.parse::<i64>().unwrap_or_default()))),
+        );
+        let (address, port) = available_cluster(&router, &name, &members, case).await;
+        // The port the cluster's own `Port` names is the port a client is told the engine
+        // listens on.
+        let expected_port: u64 = extra
+            .iter()
+            .find(|(member, _)| *member == "Port")
+            .and_then(|(_, value)| value.parse().ok())
+            .unwrap_or(6379);
+        assert_eq!(
+            u64::from(port), expected_port,
+            "case {case:?}: the published port must be the port the engine listens on"
+        );
+
+        let mut session = open_in_vpc(&engine, case, &address, port, *tls).await;
+        assert_eq!(
+            command(case, &mut session, &["PING"]).await,
+            Resp::Status("PONG".to_string()),
+            "case {case:?}: the cluster must answer a PING on the address it published"
+        );
+        // The keyspace is this cluster's own: what the session wrote is what it reads.
+        assert_eq!(
+            command(case, &mut session, &["SET", "greeting", "hello"]).await,
+            Resp::Status("OK".to_string()),
+            "case {case:?}: a SET on the published endpoint must be accepted"
+        );
+        assert_eq!(
+            command(case, &mut session, &["GET", "greeting"]).await,
+            Resp::Bulk("hello".to_string()),
+            "case {case:?}: a GET must answer what the SET wrote"
+        );
+        assert_eq!(
+            command(case, &mut session, &["GET", "never-written"]).await,
+            Resp::Nil,
+            "case {case:?}: a key the cluster does not hold answers the null reply"
+        );
+
+        // The engine identity the session is told is the one the control plane reports.
+        let hello = command(case, &mut session, &["HELLO", "2"]).await;
+        let Resp::Array(fields) = &hello else {
+            panic!("case {case:?}: HELLO must answer a map, got {hello:?}");
+        };
+        let field = |wanted: &str| {
+            fields
+                .chunks(2)
+                .find(|pair| pair.first().map(Resp::text) == Some(wanted))
+                .and_then(|pair| pair.get(1).cloned())
+        };
+        assert_eq!(
+            field("server").as_ref().map(Resp::text),
+            Some(*want_engine),
+            "case {case:?}: HELLO must name the engine the control plane reports, got {hello:?}"
+        );
+        assert_eq!(
+            field("version").as_ref().map(Resp::text),
+            Some(*want_version),
+            "case {case:?}: HELLO must name the engine version the control plane reports, \
+             got {hello:?}"
+        );
+        let info = command(case, &mut session, &["INFO", "server"]).await;
+        let info = info.text().to_string();
+        assert!(
+            info.contains(&format!("server_name:{want_engine}")),
+            "case {case:?}: INFO must name the engine, got {info:?}"
+        );
+        assert!(
+            info.contains(&format!("redis_version:{want_version}")),
+            "case {case:?}: INFO must report the engine version, got {info:?}"
+        );
+
+        // A command the engine does not carry is answered as unknown rather than guessed
+        // at or silently accepted.
+        let unknown = command(case, &mut session, &["NOSUCHCOMMAND", "a"]).await;
+        assert_eq!(
+            unknown.error_code(),
+            Some("ERR"),
+            "case {case:?}: a command this engine does not serve must be refused, got \
+             {unknown:?}"
+        );
+        assert!(
+            matches!(&unknown, Resp::Error(message) if message.contains("unknown command")),
+            "case {case:?}: expected the engine's own unknown-command refusal, got {unknown:?}"
+        );
+    }
+
+    // Each cluster's keyspace is its OWN: the key one of them holds is not the key another
+    // answers.
+    let case = "one cluster's keyspace is not another's";
+    let (address, port) = {
+        let described = ok(
+            &router,
+            "DescribeClusters",
+            &json!({ "ClusterName": "served-2" }),
+            case,
+        )
+        .await;
+        let endpoint = described["Clusters"][0]["ClusterEndpoint"].clone();
+        (
+            endpoint["Address"].as_str().unwrap_or_default().to_string(),
+            u16::try_from(endpoint["Port"].as_u64().unwrap_or_default()).unwrap_or_default(),
+        )
+    };
+    let mut session = open_in_vpc(&engine, case, &address, port, false).await;
+    assert_eq!(
+        command(case, &mut session, &["GET", "greeting"]).await,
+        Resp::Bulk("hello".to_string()),
+        "case {case:?}: this cluster holds what its own session wrote"
+    );
+    assert_eq!(
+        command(case, &mut session, &["EXISTS", "written-nowhere"]).await,
+        Resp::Integer(0),
+        "case {case:?}: a key no session wrote here is not held"
+    );
+}
+
+/// RULE: the ACL the control plane attached to a cluster is what its data plane enforces: a
+/// session on a cluster whose ACL holds no usable `default` user is served nothing until it
+/// authenticates as a user that ACL holds, a wrong credential authenticates nobody, and the
+/// access string of the user it authenticated as decides which commands it may run — read
+/// off the store on every command, so an `UpdateUser` that narrows it is in force on the
+/// sessions opened after it.
+#[tokio::test]
+async fn a_clusters_acl_decides_what_its_data_plane_serves() {
+    let (router, engine) = served_router();
+    let case = "acl enforcement";
+    acl_with_user(&router, "enforced-acl", "enforced-user", case).await;
+    let (address, port) = available_cluster(
+        &router,
+        "enforced",
+        &[
+            ("ACLName", json!("enforced-acl")),
+            ("Engine", json!("valkey")),
+            ("TLSEnabled", json!(true)),
+        ],
+        case,
+    )
+    .await;
+
+    let mut session = open_in_vpc(&engine, case, &address, port, true).await;
+    // The cluster's ACL holds no user a session may act as without a credential, so
+    // nothing is served until it authenticates.
+    for attempt in [vec!["PING"], vec!["SET", "k", "v"], vec!["GET", "k"]] {
+        let answered = command(case, &mut session, &attempt).await;
+        assert_eq!(
+            answered.error_code(),
+            Some("NOAUTH"),
+            "case {case:?}: {attempt:?} before an AUTH must be refused, got {answered:?}"
+        );
+    }
+    // A wrong password, and a user the ACL does not hold, authenticate nobody.
+    for (who, secret) in [
+        ("enforced-user", "Zz9!Zz9!Zz9!Zz9!"),
+        ("not-a-member", PASSWORD),
+    ] {
+        let answered = command(case, &mut session, &["AUTH", who, secret]).await;
+        assert_eq!(
+            answered.error_code(),
+            Some("WRONGPASS"),
+            "case {case:?}: AUTH {who} with the wrong credential must be refused, got \
+             {answered:?}"
+        );
+    }
+    assert_eq!(
+        command(case, &mut session, &["AUTH", "enforced-user", PASSWORD]).await,
+        Resp::Status("OK".to_string()),
+        "case {case:?}: the ACL's own user with its own password must be authenticated"
+    );
+    assert_eq!(
+        command(case, &mut session, &["SET", "acl:key", "first"]).await,
+        Resp::Status("OK".to_string()),
+        "case {case:?}: a user with full access may write"
+    );
+    assert_eq!(
+        command(case, &mut session, &["GET", "acl:key"]).await,
+        Resp::Bulk("first".to_string()),
+        "case {case:?}: and read what it wrote"
+    );
+
+    // The access string NARROWED: the same user may no longer run the command it took
+    // away, and may still run the others.
+    ok(
+        &router,
+        "UpdateUser",
+        &json!({ "UserName": "enforced-user", "AccessString": "on ~* &* +@all -set" }),
+        case,
+    )
+    .await;
+    let mut session = open_in_vpc(&engine, case, &address, port, true).await;
+    assert_eq!(
+        command(case, &mut session, &["AUTH", "enforced-user", PASSWORD]).await,
+        Resp::Status("OK".to_string()),
+        "case {case:?}: narrowing an access string must not stop the user authenticating"
+    );
+    let refused = command(case, &mut session, &["SET", "acl:key", "second"]).await;
+    assert_eq!(
+        refused,
+        Resp::Error(
+            "NOPERM User enforced-user has no permissions to run the 'set' command".to_string()
+        ),
+        "case {case:?}: the command the access string took away must be refused, got \
+         {refused:?}"
+    );
+    assert_eq!(
+        command(case, &mut session, &["GET", "acl:key"]).await,
+        Resp::Bulk("first".to_string()),
+        "case {case:?}: the commands it still holds must keep working, and the refused \
+         write must have changed nothing"
+    );
+
+    // And RESTORED: the same session's successor may write again.
+    wait_user_active(&router, "enforced-user", case).await;
+    ok(
+        &router,
+        "UpdateUser",
+        &json!({ "UserName": "enforced-user", "AccessString": FULL_ACCESS }),
+        case,
+    )
+    .await;
+    let mut session = open_in_vpc(&engine, case, &address, port, true).await;
+    assert_eq!(
+        command(case, &mut session, &["AUTH", "enforced-user", PASSWORD]).await,
+        Resp::Status("OK".to_string()),
+        "case {case:?}: the user must still authenticate once its access string is restored"
+    );
+    assert_eq!(
+        command(case, &mut session, &["SET", "acl:key", "second"]).await,
+        Resp::Status("OK".to_string()),
+        "case {case:?}: restoring the access string must let the write through again"
+    );
+}
+
+/// RULE: a cluster's data plane lives exactly as long as the cluster. A cluster the account
+/// no longer holds serves nothing at the address it published, so that address is not one
+/// this emulator reports as served any more.
+#[tokio::test]
+async fn a_deleted_cluster_serves_nothing_at_the_address_it_published() {
+    let (router, engine) = served_router();
+    let case = "a deleted cluster";
+    let (address, port) = available_cluster(
+        &router,
+        "ephemeral",
+        &[("ACLName", json!("open-access")), ("TLSEnabled", json!(false))],
+        case,
+    )
+    .await;
+    let mut session = open_in_vpc(&engine, case, &address, port, false).await;
+    assert_eq!(
+        command(case, &mut session, &["PING"]).await,
+        Resp::Status("PONG".to_string()),
+        "case {case:?}: the cluster must answer while it exists"
+    );
+
+    ok(
+        &router,
+        "DeleteCluster",
+        &json!({ "ClusterName": "ephemeral" }),
+        case,
+    )
+    .await;
+    let planes = service_common::dialable_data_planes::DialablePlanes::of(engine.as_ref())
+        .expect("the engine vends the register of served data planes");
+    let authority = service_common::data_plane_addressing::host_port_authority(&address, port);
+    assert_eq!(
+        planes.served_by(&authority),
+        None,
+        "case {case:?}: the address a deleted cluster published must be served by nothing"
+    );
+    assert!(
+        planes.dialable(&address, port).is_none(),
+        "case {case:?}: no connection may be opened to a deleted cluster's address"
+    );
+
+    // The socket itself is released with the cluster, so the sockets this emulator holds
+    // open stay bounded by the clusters the account has: a cluster deleted while its
+    // create was still standing the socket up — the delete imposes no status precondition,
+    // so it removes one that is still `creating` — leaves no plane behind either.
+    let planes_held = |case: &str| {
+        let held = engine
+            .state::<service_com_amazonaws_memorydb_amazonmemorydb::state::ComAmazonawsMemorydbAmazonmemorydbState>();
+        let open = held.lock().data_planes.len();
+        assert_eq!(
+            open, 0,
+            "case {case:?}: a cluster that is gone must hold no socket, got {open} open"
+        );
+    };
+    planes_held(case);
+
+    let case = "a cluster deleted while it was still creating";
+    ok(
+        &router,
+        "CreateCluster",
+        &json!({
+            "ClusterName": "short-lived",
+            "NodeType": "db.t4g.small",
+            "ACLName": "open-access",
+        }),
+        case,
+    )
+    .await;
+    ok(
+        &router,
+        "DeleteCluster",
+        &json!({ "ClusterName": "short-lived" }),
+        case,
+    )
+    .await;
+    planes_held(case);
 }

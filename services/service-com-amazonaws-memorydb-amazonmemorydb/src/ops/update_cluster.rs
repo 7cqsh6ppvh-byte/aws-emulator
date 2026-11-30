@@ -368,6 +368,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into());
             }
+            // And the repoint is held to the same TLS/ACL rule the create is: a cluster
+            // served in the clear is governed only by the built-in `open-access` ACL, so
+            // a repoint at a customer-created one is refused rather than leaving the
+            // cluster in a combination the service does not serve. The flag is the
+            // STORED cluster's, because `UpdateCluster` has no `TLSEnabled` member.
+            let tls_enabled = crate::state::tls_enabled_or_default(
+                state
+                    .clusters
+                    .get(&cluster_name)
+                    .and_then(|cluster| cluster.tls_enabled),
+            );
+            if let Some(message) = crate::state::tls_acl_rejection(
+                tls_enabled,
+                input.acl_name.as_deref().unwrap_or(acl_name),
+            ) {
+                return Err(UpdateClusterErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
         }
         // And so must a new parameter group, resolved through the same rule
         // `CreateCluster` resolves `ParameterGroupName` with: a repoint at a group that
@@ -496,7 +518,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // until the clock owes it `available` again.
         cluster.status = crate::state::cluster_status::UPDATING.to_string();
         cluster.settles_at = Some(now + crate::state::SETTLE_AFTER);
-        let response = cluster.to_api(true);
+        // A reshape re-lays the cluster's nodes, so each new node is published at the
+        // address the cluster's data plane answers at — the endpoint a client of this
+        // cluster already holds — rather than at a name nothing is listening on.
+        if reshape {
+            crate::state::publish_cluster_endpoint(&mut state, &cluster_name);
+        }
+        let response = state
+            .clusters
+            .get(&cluster_name)
+            .map(|cluster| cluster.to_api(true));
         // The change this call made, recorded against the cluster it changed, so
         // `DescribeEvents` reports it.
         state.record_event(
@@ -504,8 +535,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &cluster_name,
             crate::state::EventKind::Modified,
         );
-        Ok(UpdateClusterOutput {
-            cluster: Some(response),
-        })
+        Ok(UpdateClusterOutput { cluster: response })
     }
 }

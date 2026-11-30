@@ -16,7 +16,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +32,19 @@ hex = { workspace = true }
 # (`state::subnet_placement`). No network client feature: the transport is the emulator's
 # own.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The register of the data planes this emulator serves, and the one reading of the address a
+# core listener is dialable at: a cluster's `ClusterEndpoint` is published out of them
+# (`state::cluster_data_plane`), so what the control plane announces is an address a client
+# of this emulator really reaches the cluster at.
+service-common = { path = "../common" }
+# The RESP wire a MemoryDB cluster's own clients speak, and the engine behind it. The
+# protocol framing, the command catalog, the bounded keyspace and the reading of a Valkey /
+# Redis OSS ACL access string are implemented ONCE in this tree — in the ElastiCache crate's
+# data plane (`src/state/cache_data_plane/{resp_frame,commands,keyspace,access_control}.rs`)
+# — and MemoryDB serves that same engine over that same wire, so this crate's data plane
+# drives those four modules rather than carrying a second copy of them. Every MemoryDB fact
+# a session is judged by (the cluster, its ACL, its users) is read from THIS crate's store.
+service-com-amazonaws-elasticache-amazonelasticachev9 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -41,6 +54,12 @@ emulator-core-build-support = { workspace = true }
 # codec uses: the wire suite writes and reads the bodies of this service's Smithy RPC v2
 # CBOR framing with it, so no second CBOR implementation enters the tree.
 aws-smithy-cbor = "0.62.2"
+# The data-plane suite drives a real RESP client against a cluster's own data plane in ONE
+# process: `rustls` / `tokio-rustls` run the client side of the TLS a cluster with
+# in-transit encryption is served over, which the core terminates. Both are the versions
+# this workspace already builds.
+rustls = { workspace = true }
+tokio-rustls = "0.26"
 
 [lints]
 workspace = true

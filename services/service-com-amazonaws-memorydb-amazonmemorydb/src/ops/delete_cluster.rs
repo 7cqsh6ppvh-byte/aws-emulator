@@ -230,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Its tags go with it: a tag store keyed by an ARN nothing resolves would be
         // read by a later `ListTags` for a resource that no longer exists.
         state.tags.remove(&cluster.arn);
+        // And so does the socket it was served on: the port closes and every connection
+        // on it is severed, because a deleted cluster answers no client
+        // ([`crate::state::cluster_data_plane`]).
+        crate::state::close_cluster_data_plane(&mut state, &cluster_name);
         let response = cluster.to_api(true);
         // The change this call made, recorded against the cluster it removed, so
         // `DescribeEvents` reports it.

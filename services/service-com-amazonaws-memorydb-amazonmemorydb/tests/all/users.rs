@@ -129,6 +129,9 @@ impl Harness {
                     access_string: user.access_string.to_string(),
                     authentication_type: user.authentication_type.to_string(),
                     password_count: user.password_count,
+                    // A seeded user's credentials are not under test here: no session
+                    // authenticates as one, so it holds no password digest.
+                    password_digests: Vec::new(),
                     // Seeded users are written already in the status the row names, so
                     // the clock owes none of them a transition.
                     settles_at: None,

@@ -11,7 +11,8 @@
 //!
 //! * `CreateSubnetGroup` persists the group and answers the stored record: `Name` folded
 //!   to lower case (a MemoryDB resource name is a case-insensitive identifier),
-//!   `Description` as given or the service's default when none was given, `Subnets`
+//!   `Description` ONLY where the request supplied one — a group created without one has
+//!   none, so no member is reported for it — `Subnets`
 //!   carrying the identifiers the request listed in the order it listed them, and an `ARN`
 //!   of the form that service's own ARNs take, scoped to the region the request was signed
 //!   for;
@@ -138,18 +139,23 @@ fn subnet_group_arn(name: &str) -> String {
 
 /// What the service must report for one case.
 fn expected_group(case: &Case) -> Value {
-    json!({
+    let mut group = json!({
         "Name": case.stored_name,
-        // A group created without a `Description` carries the service's own default
-        // (a single space), not an absent member.
-        "Description": case.description.unwrap_or(" "),
         "Subnets": case
             .subnet_ids
             .iter()
             .map(|identifier| json!({ "Identifier": identifier }))
             .collect::<Vec<Value>>(),
         "ARN": subnet_group_arn(case.stored_name),
-    })
+    });
+    // ONLY a description the request supplied. A group created WITHOUT one has none, so
+    // the member is absent from every answer about it rather than carrying a value the
+    // service invented — which is what lets a client tell "no description" from a
+    // description that is the empty string, the row below it.
+    if let Some(description) = case.description {
+        group["Description"] = json!(description);
+    }
+    group
 }
 
 /// `SubnetGroups[*].Name` of a `DescribeSubnetGroups` body, in answer order.
@@ -235,6 +241,98 @@ async fn a_created_subnet_group_is_reported_by_a_later_describe() {
         expected,
         "the listing must report every stored group in name order, got {described}"
     );
+}
+
+/// RULE: an optional `Description` is reported only where the resource HAS one. A subnet
+/// group created without the member has no description, so every answer about it — the
+/// create's, the update's and the describe's — carries no `Description` at all; one created
+/// or updated WITH the member reports exactly the text that was supplied, the empty string
+/// included, so a client can tell "no description" from "a description that is empty".
+///
+/// The rows span what the rule generalises over: the value the create supplied (none, text,
+/// the empty string), and then, on each of them, an update that supplies none (which
+/// changes nothing about the member) and an update that supplies one (which sets it).
+#[tokio::test]
+async fn a_description_is_reported_only_where_the_group_has_one() {
+    let router = router();
+    // (case, the Description the create sends, what every read of the group must report)
+    let rows: [(&str, Option<&str>, Option<&str>); 3] = [
+        ("no description at all", None, None),
+        ("a description of its own", Some("the private tier"), Some("the private tier")),
+        ("the empty description", Some(""), Some("")),
+    ];
+    for (case, supplied, expected) in rows {
+        let name = format!("described-{}", case.replace(' ', "-"));
+        let mut body = json!({
+            "SubnetGroupName": name,
+            "SubnetIds": ["subnet-0123456789abcdef0"],
+        });
+        if let Some(description) = supplied {
+            body["Description"] = json!(description);
+        }
+        let created = ok(&router, "CreateSubnetGroup", &body, case).await;
+        assert_eq!(
+            created["SubnetGroup"].get("Description").map(Value::as_str),
+            expected.map(Some),
+            "case {case:?}: the create must report {expected:?}, got {created}"
+        );
+
+        // The same answer from the reader, out of what the create persisted.
+        let described = ok(
+            &router,
+            "DescribeSubnetGroups",
+            &json!({ "SubnetGroupName": name }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["SubnetGroups"][0]
+                .get("Description")
+                .map(Value::as_str),
+            expected.map(Some),
+            "case {case:?}: a describe must report {expected:?}, got {described}"
+        );
+
+        // An update that supplies NO description changes nothing about the member: an
+        // absent one stays absent, and a stored one is kept.
+        let updated = ok(
+            &router,
+            "UpdateSubnetGroup",
+            &json!({ "SubnetGroupName": name, "SubnetIds": ["subnet-1a2b3c4d"] }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            updated["SubnetGroup"].get("Description").map(Value::as_str),
+            expected.map(Some),
+            "case {case:?}: an update that supplies no description must leave {expected:?}, \
+             got {updated}"
+        );
+
+        // And an update that DOES supply one sets it, whichever value the group held.
+        let set = ok(
+            &router,
+            "UpdateSubnetGroup",
+            &json!({ "SubnetGroupName": name, "Description": "set by the update" }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            set["SubnetGroup"]["Description"], json!("set by the update"),
+            "case {case:?}: an update must report the description it set, got {set}"
+        );
+        let described = ok(
+            &router,
+            "DescribeSubnetGroups",
+            &json!({ "SubnetGroupName": name }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["SubnetGroups"][0]["Description"], json!("set by the update"),
+            "case {case:?}: the update must be what a later describe reports, got {described}"
+        );
+    }
 }
 
 /// A refused create writes nothing, and the refusal is the modelled fault for the rule

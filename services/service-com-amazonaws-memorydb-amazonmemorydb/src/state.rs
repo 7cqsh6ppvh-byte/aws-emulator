@@ -31,6 +31,15 @@ pub use subnet_placement::{Placement, StoredSubnet, SubnetPlacement, SubnetRefus
 pub mod network_types;
 pub use network_types::{group_network_types, reported_network_types, subnet_network_types};
 
+/// The socket a cluster's own clients speak RESP on, and the address the control plane
+/// publishes for it.
+pub mod cluster_data_plane;
+pub use cluster_data_plane::{
+    authenticate_cluster_user, close_cluster_data_plane, cluster_facts, credential_digest,
+    default_identity, publish_cluster_endpoint, serve_cluster, ClusterDataPlane,
+    ClusterDataPlanes, ClusterFacts, ServedEndpoint,
+};
+
 /// The region an ARN or endpoint carries when the request is unsigned, matching the
 /// region every generated emulator defaults to (see `engine::emulator_arn`).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -1735,11 +1744,6 @@ pub const MIN_ENGINE_VERSION_IAM_AUTH: &str = "7.0";
 /// all.
 pub const DEFAULT_PARAMETER_GROUP_DESCRIPTION: &str = " ";
 
-/// The description MemoryDB gives a SUBNET group created without one, which is the same
-/// single space a parameter group created without one carries
-/// ([`DEFAULT_PARAMETER_GROUP_DESCRIPTION`]): the member is reported rather than left
-/// out, so a describe of the group answers a `Description` either way.
-pub const DEFAULT_SUBNET_GROUP_DESCRIPTION: &str = DEFAULT_PARAMETER_GROUP_DESCRIPTION;
 
 /// The prefix of an Amazon EC2 subnet identifier, which is what a `SubnetIdentifierList`
 /// entry carries (`CreateSubnetGroup$SubnetIds`: "A list of VPC subnet IDs for the subnet
@@ -1876,6 +1880,13 @@ pub struct ComAmazonawsMemorydbAmazonmemorydbState {
     /// whole life. Held separately from `events.len()` so that dropping an event the
     /// retention window has passed never re-uses a pagination key.
     pub next_event_sequence: u64,
+    /// The sockets this emulator serves its clusters' data planes on, one per cluster
+    /// ([`cluster_data_plane`]).
+    ///
+    /// Kept beside the cluster records rather than on them, because a record is a
+    /// cloneable value and a live socket is not. Dropping an entry closes the port and
+    /// severs every connection on it, which is what deleting a cluster does.
+    pub data_planes: ClusterDataPlanes,
 }
 
 impl ComAmazonawsMemorydbAmazonmemorydbState {
@@ -1970,6 +1981,9 @@ impl ComAmazonawsMemorydbAmazonmemorydbState {
                 access_string: DEFAULT_USER_ACCESS_STRING.to_string(),
                 authentication_type: NO_PASSWORD_AUTHENTICATION.to_string(),
                 password_count: None,
+                // The account's own user authenticates without a password, so it holds no
+                // digest of one.
+                password_digests: Vec::new(),
                 // The account's own user is ready before any call, so the clock owes
                 // it no transition.
                 settles_at: None,
@@ -2327,10 +2341,12 @@ pub struct StoredNode {
 #[derive(Debug, Clone)]
 pub struct StoredSubnetGroup {
     pub name: String,
-    /// `SubnetGroup$Description`. NOT optional in the store: a group created without one
-    /// gets the service's own default ([`DEFAULT_SUBNET_GROUP_DESCRIPTION`]), so every
-    /// stored group has a description to report.
-    pub description: String,
+    /// `SubnetGroup$Description` — "A description of the subnet group": OPTIONAL and
+    /// un-defaulted, exactly as the model leaves it. A group created without one HAS no
+    /// description, so [`StoredSubnetGroup::to_api`] reports no member at all rather than
+    /// a value this service invented, and a client can tell "no description" from a
+    /// description a caller really set.
+    pub description: Option<String>,
     /// The subnets the group places a cluster in, as the request listed them, each with
     /// the Availability Zone Amazon EC2 reports it in and the network types the families it
     /// is addressed in support ([`subnet_placement::resolve_subnets`]).
@@ -2348,7 +2364,9 @@ impl StoredSubnetGroup {
     pub fn to_api(&self) -> SubnetGroup {
         SubnetGroup {
             name: Some(self.name.clone()),
-            description: Some(self.description.clone()),
+            // Absent for a group that holds none, so an omitted `Description` reads back
+            // as an absent member on the create, the update and every describe alike.
+            description: self.description.clone(),
             vpc_id: self.vpc_id.clone(),
             subnets: Some(
                 self.subnets
@@ -2444,6 +2462,14 @@ pub struct StoredUser {
     /// `Authentication$PasswordCount`: "The number of passwords belonging to the
     /// user", absent for a user that authenticates without one.
     pub password_count: Option<i32>,
+    /// The DIGEST of each password the user holds ([`credential_digest`]), in the order
+    /// the request listed them.
+    ///
+    /// What a cluster's data plane checks an `AUTH` against: a user that authenticates
+    /// with a password has to be checkable on the wire, and no operation ever reads a
+    /// password back — `PasswordCount` above is all AWS reports about them — so what is
+    /// kept is a one-way digest and never the secret itself.
+    pub password_digests: Vec<String>,
     /// When the clock owes this user [`user_status::ACTIVE`] again, or `None` once it
     /// is settled. Set by the operation that moves the user off `active` (an update
     /// answers with it `modifying`), and materialised by [`settle`].
@@ -2488,6 +2514,25 @@ impl StoredUser {
 }
 
 impl StoredCluster {
+    /// Publish `endpoint` as the address this cluster is reached at: its configuration
+    /// endpoint and every one of its nodes' endpoints.
+    ///
+    /// Called once the socket this emulator serves the cluster on is open
+    /// ([`cluster_data_plane::serve_cluster`]), so what `DescribeClusters` announces is an
+    /// address a connection to this cluster is accepted at rather than a name under
+    /// MemoryDB's own DNS zone, which resolves to nothing here. Every node reports it too,
+    /// because one socket serves the cluster's one keyspace.
+    pub fn publish_served_endpoint(&mut self, endpoint: &ServedEndpoint) {
+        self.endpoint_address = endpoint.host.clone();
+        self.port = endpoint.port;
+        for shard in &mut self.shards {
+            for node in &mut shard.nodes {
+                node.endpoint_address = endpoint.host.clone();
+                node.port = endpoint.port;
+            }
+        }
+    }
+
     /// The modelled `Cluster` for this stored cluster.
     ///
     /// `DescribeClusters$ShowShardDetails` is "An optional flag that can be included
@@ -2676,6 +2721,23 @@ pub enum AuthenticationModeRejection {
     Value(String),
     /// The members supplied cannot hold together.
     Combination(String),
+}
+
+/// The DIGEST of each password an `AuthenticationMode` carries, in the order the request
+/// listed them: what a stored user keeps of its credentials
+/// ([`StoredUser::password_digests`]), and what a cluster's data plane checks an `AUTH`
+/// against.
+///
+/// Read by every write path that takes an `AuthenticationMode` — `CreateUser` and
+/// `UpdateUser` — so a user's credentials on the wire are the ones the last accepted call
+/// set, and the secrets themselves are never stored.
+pub fn password_digests(mode: &AuthenticationMode) -> Vec<String> {
+    mode.passwords
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|password| credential_digest(password))
+        .collect()
 }
 
 /// The `Authentication` a stored user gets from the `AuthenticationMode` a request
@@ -3199,6 +3261,44 @@ pub fn description_rejection(description: Option<&str>) -> Option<String> {
     (description?.chars().count() > MAX_DESCRIPTION_LEN).then(|| {
         format!("Description is too long. Maximum length is {MAX_DESCRIPTION_LEN}")
     })
+}
+
+/// Whether a cluster served WITHOUT in-transit encryption may be governed by the ACL
+/// `acl_name`, and the service's sentence when it may not.
+///
+/// A cluster that speaks to its clients in the clear carries no credential over that wire,
+/// so MemoryDB serves such a cluster only under its own built-in
+/// [`OPEN_ACCESS_ACL_NAME`] ACL: a customer-created ACL on a non-TLS cluster is refused
+/// whatever its membership is, because the rule is about the ACL being the built-in one
+/// and not about the users attached to it. A cluster WITH in-transit encryption takes any
+/// ACL that exists.
+///
+/// Read by every write path that pairs a `TLSEnabled` flag with an `ACLName` — the create
+/// that sets both, and the update that repoints an existing cluster's ACL, which reads the
+/// flag off the stored cluster — so neither can leave a cluster in a combination the
+/// service does not serve. The caller maps the sentence onto its modelled
+/// `InvalidParameterValueException` (HTTP 400). `acl_name` is reported as the request
+/// spelled it, so the caller reads back the value it sent.
+pub fn tls_acl_rejection(tls_enabled: bool, acl_name: &str) -> Option<String> {
+    if tls_enabled || fold_name(acl_name) == OPEN_ACCESS_ACL_NAME {
+        return None;
+    }
+    Some(format!(
+        "Custom ACL [{acl_name}] is not supported for non TLS clusters. Supported ACLs \
+         are [{OPEN_ACCESS_ACL_NAME}]."
+    ))
+}
+
+/// Whether a cluster created with the `TLSEnabled` member `requested` serves its clients
+/// over an encrypted wire.
+///
+/// `CreateCluster$TLSEnabled` is a `BooleanOptional` ("A flag to enable in-transit
+/// encryption on the cluster"), and MemoryDB encrypts in transit unless a request turns it
+/// off — so an absent member is a cluster WITH encryption. The one reading of that
+/// default: the TLS/ACL rule above, the wire the data plane serves
+/// ([`cluster_data_plane`]) and what a describe reports all follow it.
+pub fn tls_enabled_or_default(requested: Option<bool>) -> bool {
+    requested.unwrap_or(true)
 }
 
 /// What the service answers a `UserName` sent together with `Filters` with. Fixed text:

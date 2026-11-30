@@ -422,6 +422,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::fold_name);
 
         let now = std::time::Instant::now();
+        // A handle on the store, kept beside the guard below: the socket this cluster is
+        // served on is opened with NO guard held, and opening it needs the handle.
+        let store = state.clone();
+        // The store is held for exactly this block — every refusal this operation makes
+        // against it, and the insert — and released at its end, because the socket the
+        // cluster is served on is opened with no guard held.
+        {
         let mut state = state.lock();
         state.settle(now);
         // The ACLs the account ALREADY HAD before any call — MemoryDB's built-in
@@ -514,6 +521,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // ... and it has to be an ACL a cluster on THIS wire can be governed by: a
+        // cluster served in the clear carries no credential over it, so only the
+        // built-in `open-access` ACL serves one ([`crate::state::tls_acl_rejection`]).
+        // Decided once the ACL is resolved and before anything is built or inserted, so
+        // a refused combination persists no cluster at all.
+        if let Some(message) = crate::state::tls_acl_rejection(
+            crate::state::tls_enabled_or_default(input.tls_enabled),
+            &input.acl_name,
+        ) {
+            return Err(CreateClusterErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // So must the parameter group the cluster is created with: `ParameterGroupName`
         // names a resource too (it decides which engine settings the cluster runs
         // with), so it is resolved against the store exactly as the ACL above is —
@@ -581,9 +604,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource by. An empty set leaves NO entry, so the cluster starts with exactly
         // the tags this request gave it.
         state.set_tags(&arn, crate::state::tag_map(input.tags.as_ref()));
-        // `CreateCluster` has no `ShowShardDetails` member, so the shards it just laid
-        // out are reported here; `DescribeClusters` gates them on that flag.
-        let response = cluster.to_api(true);
         state.clusters.insert(cluster_name.clone(), cluster);
         // The change this call made, recorded against the cluster it made it to, so
         // `DescribeEvents` reports it.
@@ -592,8 +612,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &cluster_name,
             crate::state::EventKind::Created,
         );
-        Ok(CreateClusterOutput {
-            cluster: Some(response),
-        })
+        }
+        // The socket the cluster's own clients speak RESP on, opened now that the record
+        // is stored: it publishes the address the cluster answers at onto that record, so
+        // the endpoint this create reports is one a connection to the cluster is accepted
+        // at ([`crate::state::cluster_data_plane`]).
+        crate::state::serve_cluster(&*self.engine, &store, &cluster_name).await;
+        // `CreateCluster` has no `ShowShardDetails` member, so the shards it just laid
+        // out are reported here; `DescribeClusters` gates them on that flag. Read back
+        // AFTER the data plane was opened, so the create and every later describe report
+        // the one endpoint.
+        let response = store
+            .lock()
+            .clusters
+            .get(&cluster_name)
+            .map(|cluster| cluster.to_api(true));
+        Ok(CreateClusterOutput { cluster: response })
     }
 }

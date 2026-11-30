@@ -304,10 +304,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             user.access_string = crate::state::normalise_access_string(&access_string);
         }
         if let Some((authentication_type, password_count)) = authentication {
-            // Only the password COUNT is kept: the passwords themselves are secrets
-            // this emulator never stores or returns, exactly as on the create path.
+            // Only the password COUNT and a one-way DIGEST of each password are kept:
+            // the passwords themselves are secrets this emulator never stores or
+            // returns, exactly as on the create path. The digests replace the ones the
+            // user held, because an `AuthenticationMode` replaces its credentials.
             user.authentication_type = authentication_type;
             user.password_count = password_count;
+            user.password_digests = input
+                .authentication_mode
+                .as_ref()
+                .map(crate::state::password_digests)
+                .unwrap_or_default();
         }
 
         // The update is accepted but not finished: the user reports `modifying` until

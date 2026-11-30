@@ -262,7 +262,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each member the request carries replaces what the group held; one it leaves out
         // is not a change, so the stored value stays.
         if let Some(description) = input.description {
-            group.description = description;
+            group.description = Some(description);
         }
         if let Some(placement) = placement {
             group.subnets = placement.subnets;

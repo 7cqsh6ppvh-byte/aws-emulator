@@ -275,6 +275,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             access_string: crate::state::normalise_access_string(&input.access_string),
             authentication_type,
             password_count,
+            // The DIGEST of each password the request gave the user, which is what a
+            // cluster's data plane checks an `AUTH` against. The secrets themselves are
+            // never stored.
+            password_digests: crate::state::password_digests(&input.authentication_mode),
             // Nothing is owed on a user that is already `active`.
             settles_at: None,
             arn: arn.clone(),
