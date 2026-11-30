@@ -241,6 +241,119 @@ pub(crate) fn let_the_clock_catch_up() {
     std::thread::sleep(state::PROVISIONING_DELAY * 2);
 }
 
+/// The DNS namespace Amazon DocumentDB's own endpoints live in, and the one thing a host this
+/// emulator publishes for a resource it SERVES must never be: nothing on the machine this
+/// emulator runs on resolves or answers there.
+///
+/// `pub(crate)` so the suites that assert on a published host name it once rather than each
+/// restating it — `tests/all/cluster_endpoint_own_address.rs` for a cluster's own endpoints and
+/// `tests/all/instance_endpoint_own_address.rs` for its members'.
+pub(crate) const SERVICE_DNS_SUFFIX: &str = "docdb.amazonaws.com";
+
+/// The signing name of the front door this service is a view of, which the register of the
+/// planes this emulator serves in process records as answering at an address this service
+/// opened (`smithy_query(query="service_info")` reports `sigv4Name: rds`, shared by the three
+/// models of that door).
+pub(crate) const SERVED_BY: &str = "rds";
+
+/// One cluster a suite drives: what its `CreateDBCluster` carries, and how its endpoints are
+/// served.
+///
+/// The creation sequence — the parameter group that turns `tls` off, the cluster itself, one
+/// member at a time — is stated ONCE here and shared by every suite that needs a cluster with
+/// members to assert on, rather than copied per suite.
+pub(crate) struct ClusterUnderTest<'a> {
+    /// What a failing assertion names.
+    pub(crate) case: &'a str,
+    /// The cluster's `DBClusterIdentifier`; its members are named after it.
+    pub(crate) identifier: &'a str,
+    /// `Port`, where the create names one; `None` takes the engine's default.
+    pub(crate) port: Option<&'a str>,
+    /// The master user the create carries, as (username, password), for a cluster that
+    /// authenticates one; `None` for a cluster created without credentials.
+    pub(crate) master_user: Option<(&'a str, &'a str)>,
+    /// Whether the cluster's own parameter group turns `tls` off, which serves its endpoints in
+    /// the clear instead of TLS-from-the-first-byte.
+    pub(crate) plaintext: bool,
+}
+
+impl ClusterUnderTest<'_> {
+    /// The identifier of this cluster's `member`-th member, numbered from one — the first
+    /// member a cluster is given is its writer.
+    pub(crate) fn member(&self, member: usize) -> String {
+        format!("{}-{member}", self.identifier)
+    }
+
+    /// The name of the parameter group this cluster carries where it needs one of its own.
+    fn parameter_group(&self) -> String {
+        format!("{}-group", self.identifier)
+    }
+
+    /// Create the cluster — with the parameter group that turns `tls` off where its row asks
+    /// for one — and answer the `CreateDBCluster` response.
+    pub(crate) async fn create(&self, docdb: &Docdb) -> String {
+        let group = self.parameter_group();
+        if self.plaintext {
+            docdb
+                .ok(
+                    self.case,
+                    "CreateDBClusterParameterGroup",
+                    &[
+                        ("DBClusterParameterGroupName", group.as_str()),
+                        ("DBParameterGroupFamily", "docdb5.0"),
+                        ("Description", "tls off"),
+                    ],
+                )
+                .await;
+            docdb
+                .ok(
+                    self.case,
+                    "ModifyDBClusterParameterGroup",
+                    &[
+                        ("DBClusterParameterGroupName", group.as_str()),
+                        ("Parameters.Parameter.1.ParameterName", "tls"),
+                        ("Parameters.Parameter.1.ParameterValue", "disabled"),
+                        ("Parameters.Parameter.1.ApplyMethod", "immediate"),
+                    ],
+                )
+                .await;
+        }
+        let mut params: Vec<(&str, &str)> = vec![
+            ("DBClusterIdentifier", self.identifier),
+            ("Engine", "docdb"),
+        ];
+        if let Some(port) = self.port {
+            params.push(("Port", port));
+        }
+        if let Some((username, password)) = self.master_user {
+            params.push(("MasterUsername", username));
+            params.push(("MasterUserPassword", password));
+        }
+        if self.plaintext {
+            params.push(("DBClusterParameterGroupName", group.as_str()));
+        }
+        docdb.ok(self.case, "CreateDBCluster", &params).await
+    }
+
+    /// Create the member `instance` of this cluster, carrying `extra` beyond the four
+    /// parameters every member's create names, and answer the `CreateDBInstance` response.
+    pub(crate) async fn create_member(
+        &self,
+        docdb: &Docdb,
+        instance: &str,
+        extra: &[(&str, &str)],
+    ) -> String {
+        let mut params: Vec<(&str, &str)> = vec![
+            ("DBInstanceIdentifier", instance),
+            ("DBInstanceClass", "db.r5.large"),
+            ("Engine", "docdb"),
+            ("DBClusterIdentifier", self.identifier),
+        ];
+        params.extend_from_slice(extra);
+        docdb.ok(self.case, "CreateDBInstance", &params).await
+    }
+}
+
 /// Unescape the five XML entities the response serializer emits.
 pub(crate) fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")

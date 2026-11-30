@@ -27,20 +27,14 @@ use ::bson::doc;
 use ::service_common::data_plane_addressing::host_port_authority;
 use ::service_common::dialable_data_planes::DialablePlanes;
 
-use crate::cluster_lifecycle::{count, let_the_clock_catch_up, text, Docdb};
+use crate::cluster_lifecycle::{
+    count, let_the_clock_catch_up, text, ClusterUnderTest, Docdb, SERVED_BY, SERVICE_DNS_SUFFIX,
+};
 use crate::instance_data_plane::{code, ok, Session};
-
-/// The DNS namespace Amazon DocumentDB's own endpoints live in, and the one thing the
-/// published host must NOT be: nothing on the machine this emulator runs on answers there.
-const SERVICE_DNS_SUFFIX: &str = "docdb.amazonaws.com";
 
 /// `CreateDBClusterMessage$Port`: "The port number on which the instances in the cluster
 /// accept connections. Default: 27017" — the port a create that names none publishes.
 const DEFAULT_PORT: &str = "27017";
-
-/// The signing name of the front door this service is a view of, which is what the register of
-/// served planes records as answering at an address this service opened.
-const SERVED_BY: &str = "rds";
 
 /// The master user a cluster under test is created with, where it has one.
 const MASTER_USERNAME: &str = "clusteradmin";
@@ -65,66 +59,31 @@ struct Row {
     members: usize,
 }
 
+/// The cluster `row` describes, as the shared driver takes it
+/// (`crate::cluster_lifecycle::ClusterUnderTest`).
+fn under_test(row: &Row) -> ClusterUnderTest<'static> {
+    ClusterUnderTest {
+        case: row.case,
+        identifier: row.identifier,
+        port: row.port,
+        master_user: row
+            .master_user
+            .then_some((MASTER_USERNAME, MASTER_PASSWORD)),
+        plaintext: row.plaintext,
+    }
+}
+
 /// Create the cluster `row` describes, with its parameter group where it needs one, and let the
 /// clock settle everything it owes.
 async fn create(docdb: &Docdb, row: &Row) {
-    let group = format!("{}-group", row.identifier);
-    if row.plaintext {
-        docdb
-            .ok(
-                row.case,
-                "CreateDBClusterParameterGroup",
-                &[
-                    ("DBClusterParameterGroupName", group.as_str()),
-                    ("DBParameterGroupFamily", "docdb5.0"),
-                    ("Description", "tls off"),
-                ],
-            )
-            .await;
-        docdb
-            .ok(
-                row.case,
-                "ModifyDBClusterParameterGroup",
-                &[
-                    ("DBClusterParameterGroupName", group.as_str()),
-                    ("Parameters.Parameter.1.ParameterName", "tls"),
-                    ("Parameters.Parameter.1.ParameterValue", "disabled"),
-                    ("Parameters.Parameter.1.ApplyMethod", "immediate"),
-                ],
-            )
-            .await;
-    }
-    let mut params: Vec<(&str, &str)> = vec![
-        ("DBClusterIdentifier", row.identifier),
-        ("Engine", "docdb"),
-    ];
-    if let Some(port) = row.port {
-        params.push(("Port", port));
-    }
-    if row.master_user {
-        params.push(("MasterUsername", MASTER_USERNAME));
-        params.push(("MasterUserPassword", MASTER_PASSWORD));
-    }
-    if row.plaintext {
-        params.push(("DBClusterParameterGroupName", group.as_str()));
-    }
-    let created = docdb.ok(row.case, "CreateDBCluster", &params).await;
+    let cluster = under_test(row);
+    let created = cluster.create(docdb).await;
     // The create's own answer carries the endpoints, so it is checked here too: the rule holds
     // of the operation that MINTS the cluster, not only of the read that follows it.
     assert_published(docdb, row.case, "CreateDBCluster", &created, row.port);
     for member in 1..=row.members {
-        let instance = format!("{}-{member}", row.identifier);
-        docdb
-            .ok(
-                row.case,
-                "CreateDBInstance",
-                &[
-                    ("DBInstanceIdentifier", instance.as_str()),
-                    ("DBInstanceClass", "db.r5.large"),
-                    ("Engine", "docdb"),
-                    ("DBClusterIdentifier", row.identifier),
-                ],
-            )
+        cluster
+            .create_member(docdb, &cluster.member(member), &[])
             .await;
     }
     let_the_clock_catch_up();
