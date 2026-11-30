@@ -9,10 +9,16 @@
 //! caller cannot change another caller's answer by reading. Entries are
 //! selected by the consolidated billing family of the requested account (see
 //! [`crate::state::ComAmazonawsBillingAwsbillingState::history_covers_billed_account`]),
-//! the requested billing-month range and the optional `creditId`, reported
-//! newest billing month first, and paged by `maxResults`/`nextToken` — a token
-//! being a position among the entries ONE request selected, so this read takes
-//! one back only from a request that selects the same ones.
+//! the billing months the requested window selects and the optional `creditId`,
+//! reported newest billing month first, and paged by `maxResults`/`nextToken` —
+//! a token being a position among the entries ONE request selected, so this read
+//! takes one back only from a request that selects the same ones.
+//!
+//! The window is HALF-OPEN and selects whole billing periods by their own
+//! start: a billing month is reported when the first instant of its UTC
+//! calendar month falls at or after `startDate` and before `endDate`, so a
+//! `startDate` in the middle of a billing period leaves that period out and an
+//! `endDate` at a month's first instant leaves that month out.
 //!
 //! NOTE: an allocation exists only once a credit has been APPLIED to a
 //! charge on a bill, which the credit-application pass of
@@ -70,15 +76,19 @@
 //!   account ID whose allocation history to retrieve. Must be a 12-digit numeric string.
 //! * `creditId` (Long) — Filters the result to a single credit. When omitted, returns
 //!   allocation entries for all credits.
-//! * `endDate` (Timestamp) **required** — Inclusive end date as Unix epoch seconds.
+//! * `endDate` (Timestamp) **required** — The exclusive end date of the range, in Unix epoch
+//!   seconds. To get one billing month, set startDate to the first day of that month. Then set
+//!   endDate to the first day of the next month. Use 00:00 UTC for both.
 //! * `maxResults` (Integer) — The maximum number of records to return per page. Range: 1 to
 //!   1000. Default: 100.
 //! * `nextToken` (PageToken, len 1..4095, pattern ^[-a-zA-Z0-9+=/_]+$) — Pagination token
 //!   from a previous response. Pass the value returned in nextToken to retrieve the next page
 //!   of results.
-//! * `startDate` (Timestamp) **required** — Inclusive start date as Unix epoch seconds. Must
-//!   be on or before endDate. The range from startDate to endDate cannot exceed 24 billing
-//!   months.
+//! * `startDate` (Timestamp) **required** — The inclusive start date of the range, in Unix
+//!   epoch seconds. This value must be earlier than endDate. You get credit allocations for
+//!   bills whose billing period starts on or after startDate and before endDate. If startDate
+//!   is in the middle of a billing period, that period isn't included. The range can't exceed
+//!   24 calendar months.
 //!
 //! ## Output
 //!
@@ -160,17 +170,17 @@ const DEFAULT_MAX_RESULTS: usize = 100;
 const MIN_MAX_RESULTS: usize = 1;
 const MAX_MAX_RESULTS: usize = 1000;
 
-/// The most billing months a request's date range may span.
+/// The most billing months a request's window may select.
 ///
-/// From the `startDate` doc: "The range from `startDate` to `endDate` cannot
-/// exceed 24 billing months." A range's width in billing months is the
-/// DISTANCE between the months its two bounds fall in — a range inside one
-/// month is 0 months wide, and one from a month to the same month a year later
-/// is 12 — so a distance of 24 is a range of exactly 24 billing months and is
-/// accepted, and anything wider is refused. The looser of the two readings of
-/// that sentence is deliberate: refusing a range the service accepts would
-/// reject a caller AWS answers.
-const MAX_BILLING_MONTHS_SPANNED: i32 = 24;
+/// From the `startDate` doc: "The range can't exceed 24 calendar months." The
+/// window selects whole billing months (see [`selected_key_range`]), so the
+/// bound is counted over the months it SELECTS rather than over the distance
+/// between the two instants that spelled it: the documented one-month recipe —
+/// a month's first instant to the next month's — selects one, and a window
+/// selecting a 25th month is refused however its bounds sit inside their own
+/// months. Counting the distance instead would accept a window that selects 25
+/// months whenever its `endDate` takes its own month in.
+const MAX_BILLING_MONTHS_SELECTED: i32 = 24;
 
 /// Refuse a request member as invalid, in the modeled `ValidationException`
 /// shape (HTTP 400) this operation declares.
@@ -207,12 +217,12 @@ const SCOPE_CREDIT_FILTER: &str = "credit filter";
 /// `nextToken` carries for them: both ends, since both decide which allocations
 /// the walk holds.
 ///
-/// It is the RESOLVED month range rather than the two timestamps that spelled
-/// it, because the walk seeks the keys of whole billing months: two requests
-/// whose bounds fall in the same two months select the very same allocations, so
-/// one resumes the other's walk.
-fn billing_month_range_scope(start_month: &str, end_month: &str) -> String {
-    format!("{start_month}..{end_month}")
+/// It is the RESOLVED key range of the selected billing months rather than the
+/// two timestamps that spelled it, because the walk seeks the keys of whole
+/// billing months: two requests whose bounds select the same months select the
+/// very same allocations, so one resumes the other's walk.
+fn billing_month_range_scope(lower: &str, upper: &str) -> String {
+    format!("{lower}..{upper}")
 }
 
 /// The credit the request narrows the history to, as the scope field a
@@ -269,10 +279,21 @@ fn resume_key(
     }
 }
 
-/// The billing month a request `Timestamp` falls in, as the modeled
-/// `BillingMonth` `YYYY-MM` string paired with that month's index (the count of
-/// whole calendar months before it, so two timestamps' months can be
-/// subtracted).
+/// Where one bound of the requested window falls on the billing calendar.
+struct WindowBound {
+    /// The billing month the instant is in, as the modeled `BillingMonth`
+    /// `YYYY-MM` string.
+    month: String,
+    /// That month's index: the count of whole calendar months before it, so two
+    /// bounds' months can be subtracted.
+    index: i32,
+    /// Whether the instant IS that month's first instant, rather than one in
+    /// the middle of it. It decides whether the month is one the window selects
+    /// — see [`selected_key_range`].
+    at_month_start: bool,
+}
+
+/// Where a request `Timestamp` falls on the billing calendar.
 ///
 /// AWS bills on UTC calendar months, so the instant is read off the UTC civil
 /// calendar — `Format::DateTime` renders RFC 3339 in UTC,
@@ -285,7 +306,7 @@ fn resume_key(
 /// assumption behind [`crate::state::CreditAllocation::month_key_bounds`]
 /// requires. The caller refuses such a `Timestamp` rather than seeking a key
 /// range the store's ordering does not define.
-fn billing_month_of(at: &::aws_smithy_types::DateTime) -> Option<(String, i32)> {
+fn window_bound(at: &::aws_smithy_types::DateTime) -> Option<WindowBound> {
     let rendered = at
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .ok()?;
@@ -296,7 +317,66 @@ fn billing_month_of(at: &::aws_smithy_types::DateTime) -> Option<(String, i32)> 
     }
     let year: i32 = rendered.get(0..4)?.parse().ok()?;
     let month: i32 = rendered.get(5..7)?.parse().ok()?;
-    Some((rendered.get(0..7)?.to_string(), year * 12 + month - 1))
+    // The month's own first instant comes from the same civil-calendar
+    // arithmetic every billing period of this service is read with.
+    let begins = crate::state::first_instant_of(year, month)?;
+    Some(WindowBound {
+        month: crate::state::billing_month_of(year, month),
+        index: crate::state::month_index((year, month)),
+        // The month's first instant to the second, and no fraction of one past
+        // it: anything else is an instant in the middle of the month.
+        at_month_start: at.secs() == begins.secs() && at.subsec_nanos() == 0,
+    })
+}
+
+/// How many billing months the window selects, as the bound the `startDate`
+/// doc states is counted (see [`MAX_BILLING_MONTHS_SELECTED`]): the count of
+/// months from the first one the window takes in to the last, which is zero or
+/// less for a window that selects none.
+///
+/// `None` for two bounds far enough apart to overflow the count, which the
+/// four-digit year [`window_bound`] requires rules out — the arithmetic says so
+/// rather than relying on it.
+fn selected_month_count(start: &WindowBound, end: &WindowBound) -> Option<i32> {
+    let first_selected = start.index.checked_add(i32::from(!start.at_month_start))?;
+    let last_selected = end.index.checked_sub(i32::from(end.at_month_start))?;
+    last_selected
+        .checked_sub(first_selected)?
+        .checked_add(1)
+}
+
+/// The half-open range of `credit_allocations` keys the requested window
+/// selects: the lowest key of the first billing month it selects, and the first
+/// key above the last one.
+///
+/// A billing period is one UTC calendar month and the window names the periods
+/// whose own START it holds — "credit allocations for bills whose billing period
+/// starts on or after `startDate` and before `endDate`", and "if `startDate` is
+/// in the middle of a billing period, that period isn't included" — so the month
+/// `startDate` falls in belongs to the range only when `startDate` is that
+/// month's first instant, and the month `endDate` falls in belongs to it only
+/// when `endDate` is past that month's first instant. Each end of the range is
+/// therefore one of its month's own key bounds: the month's lower bound to take
+/// the month in, its upper bound (the lowest key above every key of that month
+/// and below every key of a later one) to leave it out. A window that holds no
+/// month's first instant yields an EMPTY range, which selects nothing rather
+/// than the months its two bounds sit in.
+fn selected_key_range(start: &WindowBound, end: &WindowBound) -> (String, String) {
+    let (start_lower, start_upper) =
+        crate::state::CreditAllocation::month_key_bounds(&start.month);
+    let (end_lower, end_upper) = crate::state::CreditAllocation::month_key_bounds(&end.month);
+    (
+        if start.at_month_start {
+            start_lower
+        } else {
+            start_upper
+        },
+        if end.at_month_start {
+            end_lower
+        } else {
+            end_upper
+        },
+    )
 }
 
 /// Whether the stored `CreditId` names the same credit as the request's
@@ -375,16 +455,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reading the same history see the same answer.
         let state = state.lock();
 
-        let (start_month, start_index) = billing_month_of(&input.start_date)
+        let start = window_bound(&input.start_date)
             .ok_or_else(|| invalid_field("startDate", "must name a representable calendar date"))?;
-        let (end_month, end_index) = billing_month_of(&input.end_date)
+        let end = window_bound(&input.end_date)
             .ok_or_else(|| invalid_field("endDate", "must name a representable calendar date"))?;
-        // The requested window is HALF-OPEN: `endDate` is exclusive, so
-        // `startDate` must be STRICTLY before it and a zero-width range — the
-        // two bounds at one instant — selects nothing and is refused rather
-        // than answered with an empty page. (The `startDate` member doc says
-        // "Must be on or before `endDate`"; the recorded wire behaviour refuses
-        // the equal case, and the wire is what this emulator answers as.)
+        // The window is HALF-OPEN — `endDate` is "the exclusive end date of the
+        // range" and `startDate` "must be earlier than `endDate`" — so the two
+        // bounds at one instant name a window of no width, which holds no
+        // billing period's start, and are refused rather than answered with an
+        // empty page.
         if crate::state::date_time_secs(&input.start_date)
             >= crate::state::date_time_secs(&input.end_date)
         {
@@ -393,19 +472,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "must be strictly before endDate (endDate is exclusive)",
             ));
         }
-        // "The range from `startDate` to `endDate` cannot exceed 24 billing
-        // months" — counted as the distance between the two months, see
-        // MAX_BILLING_MONTHS_SPANNED. `checked_sub` keeps the check exact for
-        // two indices far enough apart to overflow the subtraction.
-        if end_index
-            .checked_sub(start_index)
-            .is_none_or(|spanned| spanned > MAX_BILLING_MONTHS_SPANNED)
+        // "The range can't exceed 24 calendar months" — counted over the
+        // billing months the window selects, see MAX_BILLING_MONTHS_SELECTED,
+        // so the bound and the selection cannot disagree about a month.
+        if selected_month_count(&start, &end)
+            .is_none_or(|months| months > MAX_BILLING_MONTHS_SELECTED)
         {
             return Err(invalid_field(
                 "endDate",
-                "must be within 24 billing months of startDate",
+                "must be within 24 calendar months of startDate",
             ));
         }
+
+        // `credit_allocations` is keyed month-first, so the billing months the
+        // window selects are one contiguous key range: resolve it once, and
+        // walk it rather than scanning the store.
+        let (lower, selected_upper) = selected_key_range(&start, &end);
 
         // The page resumes strictly after the entry the previous page ended on,
         // so an allocation written or removed between pages cannot make the
@@ -418,7 +500,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // point of another selection is refused instead of being applied to
         // this one.
         let page_key = state.page_token_key();
-        let month_range = billing_month_range_scope(&start_month, &end_month);
+        let month_range = billing_month_range_scope(&lower, &selected_upper);
         let credit_filter = credit_filter_scope(input.credit_id);
         let scope = [
             (SCOPE_BILLING_MONTH_RANGE, month_range.as_str()),
@@ -436,13 +518,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_MAX_RESULTS,
         );
 
-        // `credit_allocations` is keyed month-first, so the requested months are
-        // one contiguous key range: seek to it instead of scanning the store,
-        // and stop the range at the previous page's last key. Walking that range
-        // in REVERSE is the documented output order, `billingMonth` descending.
-        // One extra match is read to learn whether a further page exists.
-        let (lower, _) = crate::state::CreditAllocation::month_key_bounds(&start_month);
-        let (_, end_upper) = crate::state::CreditAllocation::month_key_bounds(&end_month);
+        // Stop the range at the previous page's last key. Walking it in REVERSE
+        // is the documented output order, `billingMonth` descending. One extra
+        // match is read to learn whether a further page exists.
+        //
         // The range end is exclusive, so resuming AT the previous page's last
         // key reports every entry strictly before it and nothing twice. The
         // cursor travels with the selection it is a cut point of, so one that
@@ -450,8 +529,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // inside it — a token of any other selection is refused above — and the
         // comparison only ever narrows the range's upper end.
         let upper = match resume_after {
-            Some(after) if after < end_upper => after,
-            _ => end_upper,
+            Some(after) if after < selected_upper => after,
+            _ => selected_upper,
         };
         let mut page: Vec<(&String, &crate::state::CreditAllocation)> = Vec::new();
         if lower < upper {

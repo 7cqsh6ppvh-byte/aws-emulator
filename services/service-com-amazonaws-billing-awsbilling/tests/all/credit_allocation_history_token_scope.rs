@@ -200,13 +200,15 @@ async fn a_token_resumes_only_a_request_that_selects_the_same_allocations() {
             Owed::Resumes,
         ),
         (
-            // The walk seeks whole billing months, so two windows whose bounds
-            // fall in the same two months select the very same entries.
-            "the walked months spelled by other instants inside them",
+            // The walk seeks whole billing months, so two windows that select
+            // the same months select the very same entries: the end bound is
+            // free to move anywhere past the last selected month's first
+            // instant and inside that month.
+            "the walked months spelled by another end instant inside the end month",
             json!({
                 "accountId": ACCOUNT_ID,
-                "startDate": at(2025, 1, 31, 23),
-                "endDate": at(2025, 2, 2, 0),
+                "startDate": at(2025, 1, 1, 0),
+                "endDate": at(2025, 2, 27, 12),
             }),
             Owed::Resumes,
         ),

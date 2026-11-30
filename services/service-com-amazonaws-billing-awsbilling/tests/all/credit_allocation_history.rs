@@ -5,9 +5,9 @@
 //! Every assertion here is about the RULE the operation follows: it REPORTS the
 //! credit allocations persisted in
 //! `ComAmazonawsBillingAwsbillingState::credit_allocations` — those of the
-//! account asked about, whose `billingMonth` lies in the inclusive range of
-//! billing months the two request timestamps fall in, and whose credit the
-//! optional `creditId` names — newest billing month first, paged by
+//! account asked about, whose billing month is one the half-open window
+//! `startDate`..`endDate` selects by that month's own first instant, and whose
+//! credit the optional `creditId` names — newest billing month first, paged by
 //! `maxResults`/`nextToken`, and it writes nothing.
 //!
 //! The emulator runs no billing pipeline, so nothing applies a credit to a bill
@@ -19,6 +19,10 @@
 //! zeros), service name, currency, whether a description is carried, whether the
 //! bill is estimated, the position of the range bounds inside their months, the
 //! width of the range, and the page size.
+//!
+//! WHICH billing months a window selects is the subject of
+//! `credit_allocation_window_months.rs`; the rows here read the same rule off
+//! the entries a few windows report.
 
 use std::sync::Arc;
 
@@ -443,22 +447,23 @@ async fn a_date_range_selects_the_billing_months_it_covers() {
             ],
         ),
         (
-            "one month, both bounds mid-month: a billing month is the unit",
+            // A window inside one month holds no billing period's start, so it
+            // selects no month at all: "if startDate is in the middle of a
+            // billing period, that period isn't included".
+            "both bounds mid-month, inside one month",
             at(2025, 2, 14, 12),
             at(2025, 2, 14, 12) + 1,
-            vec![
-                ("2025-02".into(), "0042".into(), "Amazon Simple Storage Service".into()),
-                ("2025-02".into(), "7".into(), "AWS Lambda".into()),
-            ],
+            vec![],
         ),
         (
-            "two months, both bounds mid-month",
+            // The same rule across a month boundary: only February's own first
+            // instant falls in this window, so January is left out.
+            "both bounds mid-month, across a month boundary",
             at(2025, 1, 15, 6),
             at(2025, 2, 3, 1),
             vec![
                 ("2025-02".into(), "0042".into(), "Amazon Simple Storage Service".into()),
                 ("2025-02".into(), "7".into(), "AWS Lambda".into()),
-                ("2025-01".into(), "7".into(), "Amazon Elastic Compute Cloud".into()),
             ],
         ),
         (
@@ -484,8 +489,7 @@ async fn a_date_range_selects_the_billing_months_it_covers() {
             vec![],
         ),
         (
-            // The published bound: "the range from startDate to endDate cannot
-            // exceed 24 billing months".
+            // The published bound: "the range can't exceed 24 calendar months".
             "the widest accepted range, 24 billing months apart",
             at(2024, 6, 15, 0),
             at(2026, 6, 15, 0),
@@ -700,8 +704,9 @@ async fn a_request_outside_the_documented_rules_is_refused_and_persists_nothing(
             Some("startDate"),
         ),
         (
-            // The boundary of that same rule: a zero-width range selects no
-            // instant at all, so it is refused rather than answered empty.
+            // The boundary of that same rule: `startDate` "must be earlier
+            // than endDate", so a window of no width is refused rather than
+            // answered empty.
             "startDate equal to endDate",
             json!({
                 "accountId": ACCOUNT_ID,
@@ -722,8 +727,8 @@ async fn a_request_outside_the_documented_rules_is_refused_and_persists_nothing(
             Some("startDate"),
         ),
         (
-            // "The range from startDate to endDate cannot exceed 24 billing
-            // months": 25 months apart is one past the bound.
+            // "The range can't exceed 24 calendar months": 25 months apart is
+            // one past the bound.
             "a range 25 billing months wide",
             json!({
                 "accountId": ACCOUNT_ID,
