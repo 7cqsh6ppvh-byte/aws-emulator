@@ -976,16 +976,32 @@ impl StoredConfigurationCheckOperation {
     /// compares against, or `None` when this record has no such attribute.
     ///
     /// The names are the string-valued members the model gives
-    /// `ConfigurationCheckOperation` — `Id`, `ApplicationId`, `Status`,
-    /// `ConfigurationCheckId` — which is the shape that listing returns, so a filter
-    /// names something the response itself reports. See
-    /// [`CONFIGURATION_CHECK_FILTER_NAMES`].
+    /// `ConfigurationCheckOperation` — `Id`, `ApplicationId`, `Status`, `StatusMessage`,
+    /// `ConfigurationCheckId`, `ConfigurationCheckName`,
+    /// `ConfigurationCheckDescription` — which is the shape that listing returns, so a
+    /// filter names something the response itself reports. See
+    /// [`CONFIGURATION_CHECK_FILTER_NAMES`], the catalogue the listing admits, which
+    /// holds exactly these names.
+    ///
+    /// Each value is the one [`Self::view`] reports for that member of THIS record, read
+    /// from the same place it reads it — the catalogue entry for the check this run
+    /// performs for the two prose members — so a filter can never select a row by a
+    /// value the row does not carry. A member the record reports nothing for (a run with
+    /// no `StatusMessage`, a check the catalogue does not hold) has no such attribute, so
+    /// no filter on it matches that row.
     pub fn filter_attribute(&self, name: &str) -> Option<&str> {
         match name {
             "Id" => Some(self.id.as_str()),
             "ApplicationId" => Some(self.application_id.as_str()),
             "Status" => Some(self.status.as_str()),
+            "StatusMessage" => self.status_message.as_deref(),
             "ConfigurationCheckId" => Some(self.check_id.as_str()),
+            "ConfigurationCheckName" => {
+                configuration_check_entry(&self.check_id).map(|entry| entry.name)
+            }
+            "ConfigurationCheckDescription" => {
+                configuration_check_entry(&self.check_id).map(|entry| entry.description)
+            }
             _ => None,
         }
     }

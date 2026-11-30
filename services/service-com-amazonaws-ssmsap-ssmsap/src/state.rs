@@ -1198,9 +1198,11 @@ impl StoredApplication {
     /// The value a `ListApplications` filter whose `Name` is `name` compares against,
     /// or `None` when this application has no such attribute.
     ///
-    /// The names are the members the model gives `ApplicationSummary` — `Id`,
-    /// `DiscoveryStatus`, `Type`, `Arn` — which is the shape `ListApplications`
-    /// returns, so a filter names something the response itself reports.
+    /// The names are the string-valued members the model gives `ApplicationSummary` —
+    /// `Id`, `DiscoveryStatus`, `Type`, `Arn` — which is the shape `ListApplications`
+    /// returns, so a filter names something the response itself reports and compares
+    /// against the very value that row carries. See [`FILTER_NAMES`], the catalogue the
+    /// listing admits, which holds exactly these names.
     pub fn filter_attribute(&self, name: &str) -> Option<&str> {
         match name {
             "Id" => Some(self.id.as_str()),
@@ -1825,8 +1827,10 @@ impl StoredOperation {
     /// The names are the identifying and status members the model gives `Operation` —
     /// `Id`, `Type`, `Status`, `ResourceType`, `ResourceId`, `ResourceArn` — which is the
     /// shape that listing returns, so a filter names something the response itself
-    /// reports, the same way [`StoredConfigurationCheckOperation::filter_attribute`] does
-    /// for the configuration check listing. See [`OPERATION_FILTER_NAMES`].
+    /// reports and compares against the very value that row carries, the same way
+    /// [`StoredConfigurationCheckOperation::filter_attribute`] does for the configuration
+    /// check listing. See [`OPERATION_FILTER_NAMES`], the catalogue the listing admits,
+    /// which holds exactly these names and no more.
     pub fn filter_attribute(&self, name: &str) -> Option<&str> {
         match name {
             "Id" => Some(self.id.as_str()),
@@ -4052,22 +4056,38 @@ pub fn applications_quota_message(count: usize) -> String {
     )
 }
 
-/// The `Name` values a `ListApplications` filter may carry: the members the model
-/// gives `ApplicationSummary`, which is the shape the listing returns. Filter names
-/// are case-sensitive, as `Filter$Name`'s documentation states.
+/// The `Name` values a `ListApplications` filter may carry: the string-valued members
+/// the model gives `ApplicationSummary`, which is the shape the listing returns — every
+/// one of them, so a filter names something the response itself reports and a
+/// `Filter$Value` can be compared against it (`ApplicationSummary$Tags` is a map, so no
+/// single value of the row answers such a filter). Filter names are case-sensitive, as
+/// `Filter$Name`'s documentation states. See [`StoredApplication::filter_attribute`].
 pub const FILTER_NAMES: &[&str] = &["Id", "DiscoveryStatus", "Type", "Arn"];
 
 /// The `Name` values a `ListConfigurationCheckOperations` filter may carry: the
 /// string-valued members the model gives `ConfigurationCheckOperation`, which is the
-/// shape that listing returns. Filter names are case-sensitive, as `Filter$Name`'s
-/// documentation states. See [`StoredConfigurationCheckOperation::filter_attribute`].
-pub const CONFIGURATION_CHECK_FILTER_NAMES: &[&str] =
-    &["Id", "ApplicationId", "Status", "ConfigurationCheckId"];
+/// shape that listing returns — every one of them, spelled and ordered as that shape
+/// declares them (`smithy_query(query="shape",
+/// shape="ConfigurationCheckOperation")`), so every value a reported row carries can be
+/// filtered by and none of them is refused as unknown. Filter names are case-sensitive,
+/// as `Filter$Name`'s documentation states. See
+/// [`StoredConfigurationCheckOperation::filter_attribute`], which compares against the
+/// very value the row reports for the member named here.
+pub const CONFIGURATION_CHECK_FILTER_NAMES: &[&str] = &[
+    "Id",
+    "ApplicationId",
+    "Status",
+    "StatusMessage",
+    "ConfigurationCheckId",
+    "ConfigurationCheckName",
+    "ConfigurationCheckDescription",
+];
 
 /// The `Name` values a `ListOperations` filter may carry: the identifying and status
-/// members the model gives `Operation`, which is the shape that listing returns. Filter
-/// names are case-sensitive, as `Filter$Name`'s documentation states. See
-/// [`StoredOperation::filter_attribute`].
+/// members the model gives `Operation`, which is the shape that listing returns — its
+/// `StatusMessage` is deliberately not among them, so this catalogue claims no wider a
+/// basis than the six names it holds. Filter names are case-sensitive, as
+/// `Filter$Name`'s documentation states. See [`StoredOperation::filter_attribute`].
 pub const OPERATION_FILTER_NAMES: &[&str] = &[
     "Id",
     "Type",

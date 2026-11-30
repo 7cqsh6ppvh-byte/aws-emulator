@@ -33,12 +33,12 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
     CONFIGURATION_CHECK_TYPE_VALUES, FILTER_OPERATOR_VALUES,
 };
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    application_not_found_message, CONFIGURATION_CHECK_FILTER_NAMES, MAX_PAGE_SIZE,
-    TRANSITION_SPAN,
+    application_not_found_message, CONFIGURATION_CHECK_FILTER_NAMES, FILTER_VALUE_MAX_LENGTH,
+    MAX_PAGE_SIZE, TRANSITION_SPAN,
 };
 
 use crate::application_lifecycle::{Emulator, Reply};
-use crate::configuration_checks::{read_record, settle, started, string_field};
+use crate::configuration_checks::{field, read_record, settle, started, string_field};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
 /// The application the rows are started against.
@@ -267,7 +267,11 @@ async fn filters_narrow_the_listing_by_the_members_it_reports() {
         let read = read_record(&emulator.get_check(&id).await);
         let mut values: BTreeMap<&str, String> = BTreeMap::new();
         for name in CONFIGURATION_CHECK_FILTER_NAMES {
-            values.insert(name, string_field(&read, name));
+            // A member the record reports NOTHING for is left out rather than recorded as
+            // an empty string: it has no such attribute, so no filter on it matches.
+            if let Some(value) = field(&read, name).and_then(Value::as_str) {
+                values.insert(name, value.to_string());
+            }
         }
         attributes.insert(id, values);
     }
@@ -282,6 +286,20 @@ async fn filters_narrow_the_listing_by_the_members_it_reports() {
         .next()
         .cloned()
         .expect("the catalogue started at least one record");
+    // The prose the record reports for the check it ran, read off the reader: the name is
+    // short enough to compare whole, the description is longer than the modelled
+    // `Filter$Value` bound, so it is compared by its leading characters.
+    let some_attributes = attributes.get(&some_id).cloned().unwrap_or_default();
+    let some_check_name = some_attributes
+        .get("ConfigurationCheckName")
+        .cloned()
+        .expect("the record reports the name of the check it ran");
+    let some_description_prefix: String = some_attributes
+        .get("ConfigurationCheckDescription")
+        .expect("the record reports the description of the check it ran")
+        .chars()
+        .take(FILTER_VALUE_MAX_LENGTH)
+        .collect();
 
     let mut cases = vec![
         // One check, exactly.
@@ -358,6 +376,37 @@ async fn filters_narrow_the_listing_by_the_members_it_reports() {
             operator: "LessThanOrEquals",
             value: some_id.clone(),
         },
+        // The prose members the listing reports beside the identifiers: the name of one
+        // check exactly, a name no check carries, and the description compared by its
+        // leading characters because it is longer than the modelled value bound.
+        FilterCase {
+            name: "ConfigurationCheckName",
+            operator: "Equals",
+            value: some_check_name.clone(),
+        },
+        FilterCase {
+            name: "ConfigurationCheckName",
+            operator: "Equals",
+            value: "Not A Catalogued Check".to_string(),
+        },
+        FilterCase {
+            name: "ConfigurationCheckDescription",
+            operator: "GreaterThanOrEquals",
+            value: some_description_prefix.clone(),
+        },
+        FilterCase {
+            name: "ConfigurationCheckDescription",
+            operator: "LessThanOrEquals",
+            value: some_description_prefix.clone(),
+        },
+        // `StatusMessage` explains a non-success status, so a settled run reports none:
+        // the filter is served and selects nothing, since nothing matches an attribute a
+        // record does not report.
+        FilterCase {
+            name: "StatusMessage",
+            operator: "Equals",
+            value: "any status message at all".to_string(),
+        },
     ];
     // Every operator the model declares is exercised, and every member this service
     // filters this listing by: the rows are read against the catalogues, so one added to
@@ -429,10 +478,11 @@ async fn assert_filter_selects(
         .iter()
         .filter(|(_, values)| {
             filters.iter().all(|filter| {
-                let actual = values
-                    .get(filter.name)
-                    .map(String::as_str)
-                    .unwrap_or_default();
+                // A record that reports no value for the member the filter names has no
+                // such attribute, which nothing matches.
+                let Some(actual) = values.get(filter.name).map(String::as_str) else {
+                    return false;
+                };
                 filter.value.split(',').any(|wanted| match filter.operator {
                     "Equals" => actual == wanted,
                     "GreaterThanOrEquals" => actual >= wanted,
