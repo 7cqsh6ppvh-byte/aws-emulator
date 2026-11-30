@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDBProxyEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDBProxyEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Takes away an endpoint a caller ADDED to an RDS proxy: the address that endpoint published
+//! stops serving sessions and the endpoint leaves this service, while the proxy and its own
+//! default endpoint stay as they are. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDBProxyEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The delete is ACCEPTED rather than instantaneous — the endpoint reports `deleting` and the
+//! clock owes its removal — so a caller that reads it straight afterwards still sees it on its
+//! way out, and the name resolves no endpoint once that removal is due.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +141,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDBProxyEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDBProxyEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let region =
+            crate::state::request_region(ctx).map_err(DeleteDBProxyEndpointError::validation)?;
+        // "The name of the DB proxy endpoint to delete" — length- and pattern-bounded by the
+        // model, so reaching here means it satisfies both.
+        let named = input.db_proxy_endpoint_name;
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a delete nothing performed.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // The transitions the clock already made due — owed at this instant whether or not
+        // anybody called — so the state this delete is judged against is the current one.
+        store.settle_due_transitions(&region);
+
+        // The endpoint this call ADDRESSES, resolved first: RDS is regional, so only the
+        // region the request was signed for is in scope, and the endpoints a caller created
+        // are the ones a caller can take away.
+        let key = (region.clone(), named.clone());
+        let Some(endpoint) = store.db_proxy_custom_endpoints.get(&key) else {
+            // "RDS automatically creates one endpoint for each DB proxy" and that endpoint
+            // carries the proxy's own name, so a name that resolves a PROXY names an endpoint
+            // that does exist — the default one. It is the proxy's own address rather than a
+            // resource a caller created, so it is not a caller's to take away: it leaves with
+            // the proxy, which is what `DeleteDBProxy` removes.
+            if let Some(proxy) = store.db_proxies.get(&key) {
+                return Err(
+                    DeleteDBProxyEndpointErrorModeled::InvalidDBProxyEndpointStateFault(
+                        InvalidDBProxyEndpointStateFault {
+                            message: Some(crate::state::db_proxy_default_endpoint_message(
+                                &named,
+                                &proxy.name,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // "The DB proxy endpoint doesn't exist": a name that resolves neither an added
+            // endpoint nor a proxy's default one has nothing to delete.
+            return Err(DeleteDBProxyEndpointErrorModeled::DBProxyEndpointNotFoundFault(
+                DBProxyEndpointNotFoundFault {
+                    message: Some(crate::state::db_proxy_endpoint_not_found_message(&named)),
+                },
+            )
+            .into());
+        };
+        let proxy_key = (region.clone(), endpoint.db_proxy_name.clone());
+        // "You can't perform this operation while the DB proxy endpoint is in a particular
+        // state": the one state a delete cannot be taken in is a removal that is already
+        // running — the endpoint's own, or the one a proxy on its way out carries it into —
+        // because there is nothing left for a second delete to accept.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDBProxyEndpoint"))
+        // Every OTHER status accepts the delete, an endpoint still coming up included, for the
+        // reason `DeleteDBProxy` accepts one against a proxy that is not up: were being ready
+        // a precondition, an endpoint that never becomes ready (`incompatible-network`,
+        // `insufficient-resource-limits`) could never be removed at all.
+        if endpoint.is_deleting(store.db_proxies.get(&proxy_key)) {
+            return Err(
+                DeleteDBProxyEndpointErrorModeled::InvalidDBProxyEndpointStateFault(
+                    InvalidDBProxyEndpointStateFault {
+                        message: Some(
+                            crate::state::db_proxy_endpoint_already_deleting_message(
+                                &named,
+                                crate::state::DB_PROXY_ENDPOINT_STATUS_DELETING,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The delete is ACCEPTED here: the endpoint reports `deleting` from now on, serves no
+        // further session, and leaves the store once the clock owes its removal — which drops
+        // the listener it published, closing its port and severing every session on it. A key
+        // this handler resolved and a lookup under it can only disagree if the record is not
+        // where the resolve said it was, which answers the modelled not-found fault rather
+        // than a panic in a request path.
+        let Some(record) = store.db_proxy_custom_endpoints.get_mut(&key) else {
+            return Err(DeleteDBProxyEndpointErrorModeled::DBProxyEndpointNotFoundFault(
+                DBProxyEndpointNotFoundFault {
+                    message: Some(crate::state::db_proxy_endpoint_not_found_message(&named)),
+                },
+            )
+            .into());
+        };
+        record.begin_deletion();
+        // Projected from the STORED record and the proxy beside it, so what this delete
+        // answers is what a read of the same endpoint reports until the removal comes due.
+        let deleting = store
+            .db_proxy_custom_endpoints
+            .get(&key)
+            .map(|stored| stored.to_wire(store.db_proxies.get(&proxy_key)));
+        Ok(DeleteDBProxyEndpointOutput {
+            db_proxy_endpoint: deleting,
+        })
     }
 }

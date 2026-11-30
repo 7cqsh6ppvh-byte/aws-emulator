@@ -104,6 +104,41 @@ pub const DB_PROXY_ENDPOINT_QUOTA_PER_PROXY: usize = 20;
 pub const DB_PROXY_ENDPOINT_QUOTA_MESSAGE: &str =
     "The DB proxy already has the maximum number of endpoints.";
 
+/// The message an `InvalidDBProxyEndpointStateFault` carries where the endpoint a call
+/// addresses is already on its way OUT of the service — "you can't perform this operation
+/// while the DB proxy endpoint is in a particular state" — so there is nothing left for a
+/// second delete of it to accept.
+///
+/// It is the sentence `DeleteDBProxy` answers a second delete of a proxy with, about the
+/// endpoint instead: the fixed text names the resource and states that its removal is already
+/// running, and the variable parts are the `DBProxyEndpointName` the REQUEST carried and the
+/// status the endpoint reports while it leaves, so a caller sees both what it asked for and
+/// what the service is already doing with it.
+///
+/// It lives here rather than in one handler because every endpoint operation that a removal in
+/// progress leaves nothing to do answers the same one sentence, so none of them can drift from
+/// the others.
+pub fn db_proxy_endpoint_already_deleting_message(named: &str, status: &str) -> String {
+    format!("DB proxy endpoint {named} is already being deleted (status {status})")
+}
+
+/// The message an `InvalidDBProxyEndpointStateFault` carries where the endpoint a call
+/// addresses is the DEFAULT one: "RDS automatically creates one endpoint for each DB proxy"
+/// (`DBProxyEndpoint`), and that endpoint is the proxy's own address rather than a resource a
+/// caller created, so it is not a caller's to take away — "you can delete a proxy endpoint
+/// that you created" (Amazon RDS User Guide, "Working with RDS Proxy endpoints"), while the
+/// default one leaves with the proxy it belongs to, which is what `DeleteDBProxy` takes away.
+///
+/// The fixed text states that cause; the variable parts are the `DBProxyEndpointName` the
+/// REQUEST carried and the name of the proxy whose default endpoint it is, read off the stored
+/// proxy.
+pub fn db_proxy_default_endpoint_message(named: &str, proxy_name: &str) -> String {
+    format!(
+        "DB proxy endpoint {named} is the default endpoint of DB proxy {proxy_name} and cannot \
+         be deleted"
+    )
+}
+
 /// The message a `DBProxyEndpointAlreadyExistsFault` carries for a name the account already
 /// holds an endpoint under: the fault reports that "the specified DB proxy endpoint name
 /// must be unique for all DB proxy endpoints owned by your Amazon Web Services account in
@@ -210,6 +245,26 @@ impl DbProxyCustomEndpointRecord {
         false
     }
 
+    /// Whether this endpoint is already on its way OUT of the service: its own delete has been
+    /// accepted, or the proxy it belongs to is leaving and takes its endpoints along — the one
+    /// reading [`Self::to_wire`] reports the endpoint's status by, so what a caller is told
+    /// about the endpoint and what a second call on it is refused for cannot disagree.
+    pub fn is_deleting(&self, proxy: Option<&DbProxyRecord>) -> bool {
+        self.status == DB_PROXY_ENDPOINT_STATUS_DELETING
+            || proxy.is_some_and(DbProxyRecord::is_deleting)
+    }
+
+    /// Accept a delete: the endpoint reports [`DB_PROXY_ENDPOINT_STATUS_DELETING`] from now on,
+    /// and the clock owes its removal from the store, after which every read of the name is the
+    /// modelled `DBProxyEndpointNotFoundFault` — the signal a client polls for. Nothing sleeps:
+    /// the due instant is stored and materialised by
+    /// [`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions`], which drops the listener
+    /// this endpoint published with the record.
+    pub fn begin_deletion(&mut self) {
+        self.status = DB_PROXY_ENDPOINT_STATUS_DELETING.to_string();
+        self.pending_status = Some(PendingStatus::removal_in_a_moment());
+    }
+
     /// `DBProxyEndpointArn`, from the stored region and name.
     pub fn arn(&self) -> String {
         db_proxy_endpoint_arn(&self.region, &self.name)
@@ -269,9 +324,10 @@ impl DbProxyCustomEndpointRecord {
     /// created it, and "RDS automatically creates one endpoint for each DB proxy" — that
     /// other one ([`default_proxy_endpoint`]) is the default.
     pub fn to_wire(&self, proxy: Option<&DbProxyRecord>) -> DBProxyEndpoint {
-        let status = match proxy {
-            Some(proxy) if proxy.is_deleting() => DB_PROXY_ENDPOINT_STATUS_DELETING.to_string(),
-            _ => self.status.clone(),
+        let status = if self.is_deleting(proxy) {
+            DB_PROXY_ENDPOINT_STATUS_DELETING.to_string()
+        } else {
+            self.status.clone()
         };
         DBProxyEndpoint {
             db_proxy_endpoint_name: Some(self.name.clone()),
