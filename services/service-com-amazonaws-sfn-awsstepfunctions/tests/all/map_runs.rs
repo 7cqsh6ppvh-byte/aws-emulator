@@ -8,8 +8,9 @@
 //! 1. `ListMapRuns` reports, for the execution its `executionArn` names, one Map Run
 //!    per Distributed Map state that execution's run entered — each with its own
 //!    `mapRun` ARN built from the state machine's name and the state's label, the
-//!    execution it belongs to, the LABELED ARN of the child state machine it executed
-//!    (the parent's ARN carrying that same label), the instant its state was entered,
+//!    execution it belongs to, the ARN of the state machine whose execution entered
+//!    the state (unqualified — the label stays in the Map Run's own ARN), the instant
+//!    its state was entered,
 //!    and a `stopDate` only once its items are no longer owed to the clock — paged by
 //!    `maxResults`/`nextToken`; an inline `Map` starts no Map Run, and a request
 //!    naming no execution of this endpoint's region is refused with this operation's
@@ -346,10 +347,11 @@ async fn list_map_runs_reports_the_map_runs_the_execution_started() {
                     "case {case:?}: a Map Run names the execution that started it, got {map_run:?}"
                 );
                 assert_eq!(
-                    string(map_run, "stateMachineArn"),
-                    format!("{machine}/{label}"),
-                    "case {case:?}: a Map Run names the state machine that was executed \
-                     — the labeled child machine of its own Map state — got {map_run:?}"
+                    &string(map_run, "stateMachineArn"),
+                    machine,
+                    "case {case:?}: a Map Run names the state machine whose execution \
+                     entered the Map state — the label stays in its own ARN — got \
+                     {map_run:?}"
                 );
                 assert!(
                     map_run.get("startDate").is_some_and(|date| !date.is_null()),

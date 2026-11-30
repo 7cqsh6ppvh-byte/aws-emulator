@@ -1,27 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a Distributed Map state's Map Run and its CHILD state machine are named by.
+//! WHAT a Distributed Map state's Map Run and the state machine it runs are named by.
 //!
-//! One concern, held in one file: a Distributed Map state runs its items on a state
-//! machine of its own — the `ItemProcessor` — and that child state machine has an
-//! identity the API reports.
+//! One concern, held in one file: a Distributed Map state runs its items as child
+//! workflow executions of the `ItemProcessor` it declares, and the `Map` state those
+//! runs came from has an identity the API reports.
 //!
 //! * its LABEL is "a user-defined or an auto-generated string that identifies a `Map`
 //!   state" (`MapRunLabel`): the `Label` the state declares, and an identifier this
-//!   service generates for a state that declares none;
-//! * its ARN is the parent state machine's ARN with that label after a `/` — "the
-//!   following qualified state machine ARN refers to a Distributed Map state with a
-//!   label `mapStateLabel` in a state machine named `myStateMachine`:
-//!   `arn:partition:states:region:account-id:stateMachine:myStateMachine/mapStateLabel`"
-//!   (`StartExecution`) — which is the ARN of the state machine the Map Run EXECUTED,
-//!   so every member that reports that state machine carries it;
-//! * its DEFINITION is the `ItemProcessor`'s own state list, and its TYPE is the
-//!   `ExecutionType` that processor's `ProcessorConfig` runs its child workflow
-//!   executions as, which is what `DescribeStateMachine` reports for the labeled ARN.
+//!   service generates for a state that declares none. That label is what the API puts
+//!   the identity in — the Map Run's own ARN
+//!   (`mapRun:<stateMachineName>/<label>:<id>`, [`super::map_run_arn`]), the ARN of
+//!   every child workflow execution the run dispatched, and the `label` member
+//!   `DescribeStateMachineForExecution` and `DescribeStateMachine` report. It is never
+//!   part of a STATE MACHINE ARN a report names: the state machine of a Map Run, and of
+//!   each child workflow execution it dispatched, is the unqualified state machine whose
+//!   execution entered the `Map` state, which the Map Run and the execution records both
+//!   carry;
+//! * a LABELED state machine ARN (`stateMachine:<name>/<label>`) is a qualified ARN a
+//!   request may address `DescribeStateMachine` by — `label` "is present only if the
+//!   stateMachineArn specified in input is a qualified state machine ARN" — and what it
+//!   resolves to is the `ItemProcessor` of the `Map` state that label identifies
+//!   ([`child_state_machine`]);
+//! * that processor's DEFINITION is its own state list, and its TYPE is the
+//!   `ExecutionType` its `ProcessorConfig` runs the child workflow executions as, which
+//!   is what `DescribeStateMachine` reports for the labeled ARN.
 //!
-//! The label is derived ONCE here ([`map_state_label`]) and the ARNs are rendered from
-//! it ([`child_state_machine_arn`], [`super::map_run_arn`]), so the label a Map Run's
-//! own ARN carries and the label of the child state machine it ran can never disagree.
+//! The label is derived ONCE here ([`map_state_label`]), so the label a Map Run's own
+//! ARN carries, the label the ARNs of its children carry and the label a report names
+//! can never disagree.
 //!
 //! What a search of a caller's definition costs is bounded here as well
 //! ([`MAX_SCAN_BYTES`], [`MAX_NESTING`]).
@@ -78,42 +85,6 @@ pub fn map_state_label(machine_name: &str, state_name: &str, declared: Option<&s
         )
         .to_string(),
     }
-}
-
-/// The ARN of the CHILD state machine a Distributed Map state labelled `label` of the
-/// state machine `parent_arn` runs: that ARN with the label after a `/`.
-///
-/// This is the state machine the Map Run EXECUTED, which is what `ListMapRuns` reports
-/// for a Map Run ("the Amazon Resource Name (ARN) of the executed state machine") and
-/// what the child workflow executions it started ran. The parent's own unqualified ARN
-/// stays the one the store keys the state machine by, so this is DERIVED wherever the
-/// child is reported rather than stored in its place.
-pub fn child_state_machine_arn(parent_arn: &str, label: &str) -> String {
-    format!("{parent_arn}/{label}")
-}
-
-/// The ARN of the state machine that RAN the execution whose state machine is
-/// `parent_arn` and whose Map Run (if any) is `map_run_arn`.
-///
-/// A child workflow execution of a Distributed Map state ran on the Map state's own
-/// child state machine — its own ARN says so, carrying `<parent name>/<label>` where
-/// every other execution carries the state machine's name — so "the state machine that
-/// ran the execution" is that labeled ARN, while an execution no Map Run dispatched ran
-/// on the state machine itself. The label comes out of the Map Run's own ARN
-/// ([`label_of`]), which the execution record carries.
-pub fn executed_state_machine_arn(parent_arn: &str, map_run_arn: Option<&str>) -> String {
-    match map_run_arn.and_then(label_of) {
-        Some(label) => child_state_machine_arn(parent_arn, label),
-        None => parent_arn.to_string(),
-    }
-}
-
-/// The label a Map Run's ARN carries: the `<label>` of
-/// `mapRun:<state machine name>/<label>:<id>` ([`super::map_run_arn`]).
-pub fn label_of(map_run_arn: &str) -> Option<&str> {
-    let (resource, _id) = map_run_arn.rsplit_once(':')?;
-    let (_machine, label) = resource.rsplit_once('/')?;
-    Some(label).filter(|label| !label.is_empty())
 }
 
 /// The CHILD state machine a labeled state machine ARN names: what

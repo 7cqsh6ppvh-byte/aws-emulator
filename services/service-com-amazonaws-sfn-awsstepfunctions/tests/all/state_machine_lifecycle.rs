@@ -355,12 +355,13 @@ pub(crate) async fn settled_execution(
 }
 
 /// The label a Map Run's ARN carries: the `<label>` of
-/// `mapRun:<state machine name>/<label>:<id>`, which is the field the ARN of the child
-/// state machine that Map Run executed carries too.
+/// `mapRun:<state machine name>/<label>:<id>`, which is the field the ARNs of the child
+/// workflow executions that Map Run started carry too.
 ///
 /// `pub(crate)`, not private: `tests/all/main.rs` is this binary's crate root, and the
-/// suites that assert the label rule — `map_runs`, `distributed_map_children` and
-/// `map_run_child_state_machine` — read it out of an ARN through this one helper.
+/// suites that assert the label rule — `map_runs`, `distributed_map_children`,
+/// `map_run_child_state_machine` and `map_run_executed_state_machine` — read it out of
+/// an ARN through this one helper.
 pub(crate) fn map_run_label(case: &str, map_run_arn: &str) -> String {
     map_run_arn
         .rsplit_once(':')
