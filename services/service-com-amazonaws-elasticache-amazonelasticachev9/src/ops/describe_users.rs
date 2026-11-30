@@ -79,6 +79,15 @@
 //!   widened in through `extra_errors` (see below): the SERVICE models it and ElastiCache
 //!   answers it for a `MaxRecords` that cannot be a page size or a `Marker` it did not mint,
 //!   which the model's `errors` list for this operation omits.
+//!
+//! ## How this read reads `UserId`
+//!
+//! The id is RESOLVED rather than held to the form `UserId` models: an id that form excludes
+//! is an id no user of the account carries, so it is answered with the `UserNotFoundFault`
+//! above — the error this operation models for exactly that, and the one a client reads an id
+//! back for. The member therefore carries `skip_validation` (see
+//! `super::types::describe_users_types`), and the operations that NAME a user keep the form
+//! rule (`crate::service::pattern_value`).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -237,6 +246,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // With `UserId` the answer is that one user, or the modelled not-found;
         // pagination does not apply to a single-resource lookup.
         if let Some(user_id) = input.user_id.as_deref() {
+            // The FORM of the id is not a rule of this read (see
+            // `super::types::describe_users_types`, whose `skip_validation`
+            // keeps the member's modelled constraints off the boundary walk):
+            // an id outside it is an id no user carries, which is what the
+            // modelled not-found below reports. What IS applied before the
+            // lookup is the one thing left of the member's own window — a
+            // member that arrived with no value at all names no user to resolve.
+            if let Some(message) =
+                crate::service::identifier_length_rules::user_id_lookup_refusal(user_id)
+            {
+                return Err(invalid_parameter_value(message));
+            }
             let key = user_id.to_ascii_lowercase();
             let Some(user) = store.users.get(&key) else {
                 return Err(DescribeUsersErrorModeled::UserNotFoundFault(

@@ -59,9 +59,15 @@ struct WordedMember {
 
 /// Every member of this API whose `@pattern` refusal ElastiCache words itself.
 ///
-/// `userId` is `CreateUser`, `ModifyUser`, `DeleteUser` and `DescribeUsers`'s `UserId` — the
-/// four members targeting the `UserId` shape, whose pattern carries the form rule
+/// `userId` is `CreateUser`, `ModifyUser` and `DeleteUser`'s `UserId` — the members targeting
+/// the `UserId` shape whose form this service states, whose pattern carries the form rule
 /// [`INVALID_USER_ID_FORM`] states.
+///
+/// `DescribeUsers`' own `UserId` is deliberately out of reach of this table: that READ
+/// resolves the id it was given and answers the modelled `UserNotFoundFault` for an id no
+/// user carries, so the member keeps its constraints off the boundary walk altogether
+/// (`skip_validation` on `crate::ops::types::describe_users_types::DescribeUsersInput`) and no
+/// pattern violation is ever raised for it.
 ///
 /// The user-id LIST members (`CreateUserGroup$UserIds`, `ModifyUserGroup$UserIdsToAdd` /
 /// `UserIdsToRemove`) are deliberately absent: their handlers RESOLVE each id against the

@@ -92,9 +92,12 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         let dns_token = self.mint_dns_token();
         let (endpoint_address, reader_endpoint_address) =
             ServerlessCacheRecord::endpoint_addresses(&new.name, &dns_token, &new.region);
-        // The ports the cache's two endpoints answer on: the ports the engine behind a
-        // serverless cache listens on ([`serverless_endpoint_ports`]), which are the engine's
-        // and so the same for every cache running it.
+        // The ports the record starts with: the ports the engine behind a serverless cache
+        // listens on ([`serverless_endpoint_ports`]). They are what a cache this emulator
+        // serves no data plane for keeps, beside the DNS name above; a cache it DOES serve has
+        // the address and the port of each role's own socket written over them once those
+        // sockets are open (`cache_data_plane::serve_serverless_cache`), because an endpoint is
+        // an address a connection to the cache is accepted at.
         let (endpoint_port, reader_endpoint_port) = serverless_endpoint_ports(&new.engine);
         let record = ServerlessCacheRecord {
             arn: serverless_cache_arn(&new.region, &new.name),

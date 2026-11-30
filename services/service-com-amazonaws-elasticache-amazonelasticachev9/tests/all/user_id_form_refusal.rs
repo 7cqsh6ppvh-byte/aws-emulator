@@ -2,12 +2,20 @@
 
 //! What ElastiCache answers a `UserId` the member's modelled form excludes, over the wire.
 //!
-//! The rule under test: a value a member's modelled `@pattern` excludes is refused as the bad
-//! parameter value the API models for that operation — HTTP 400, `InvalidParameterValue` —
-//! carrying the sentence the service words for that member, not the generic
-//! constraint-validation code no operation of this service declares. A client branching on the
-//! modelled `InvalidParameterValueException` has to match the malformed-identifier case, or
-//! its repair logic is dead code.
+//! The rules under test, which split along what the call DOES with the id:
+//!
+//! * an operation that NAMES a user refuses a value the member's modelled `@pattern` excludes as
+//!   the bad parameter value the API models for it — HTTP 400, `InvalidParameterValue` —
+//!   carrying the sentence the service words for that member, not the generic
+//!   constraint-validation code no operation of this service declares. A client branching on the
+//!   modelled `InvalidParameterValueException` has to match the malformed-identifier case, or
+//!   its repair logic is dead code.
+//! * the READ that resolves one does not hold the id to that form at all: it looks the id up and
+//!   answers the `UserNotFoundFault` it models — HTTP 404, `UserNotFound`, `User <UserId> not
+//!   found.` — for any id the account holds no user for, whatever its shape. That is what makes
+//!   a read the way a client establishes that a user is ABSENT: `DescribeUsers` models no
+//!   `InvalidParameterValue` at all, so an id refused under that code is outside the error set a
+//!   delete-until-gone loop or a rejected-create cleanup path treats as "nothing is there".
 //!
 //! `UserId` is the member this API expresses that way: it targets a shape carrying
 //! `@pattern("^[a-zA-Z][a-zA-Z0-9\\-]*$")` (`smithy_query(query="shape", shape="UserId")`), and
@@ -50,9 +58,13 @@ const MALFORMED: &[(&str, &str)] = &[
     ("a colon", "user:one"),
 ];
 
-/// Every operation that carries `UserId` as a member of its own, with the rest of a request
-/// that operation needs so the call reaches the member rather than being refused for something
-/// it is missing.
+/// Every operation that NAMES a user through a `UserId` member of its own, with the rest of a
+/// request that operation needs so the call reaches the member rather than being refused for
+/// something it is missing.
+///
+/// `DescribeUsers` is deliberately absent: that operation RESOLVES the id instead of naming a
+/// user, and what it answers for an id outside the form is
+/// [`the_read_resolves_a_user_id_whatever_its_form`]'s subject.
 const OPERATIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "CreateUser",
@@ -65,7 +77,6 @@ const OPERATIONS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("ModifyUser", &[("AccessString", "on ~* +@all")]),
     ("DeleteUser", &[]),
-    ("DescribeUsers", &[]),
 ];
 
 /// The user id both halves of the positive control use: letters, a digit and a hyphen, which
@@ -108,6 +119,73 @@ async fn a_create_the_form_rule_refuses_stores_no_user() {
             page.body
         );
     }
+}
+
+#[tokio::test]
+async fn the_read_resolves_a_user_id_whatever_its_form() {
+    let emulator = Emulator::new();
+
+    // Every id the form excludes is an id the account holds no user for, and the read says so:
+    // the modelled not-found, naming the id exactly as the request sent it.
+    for &(how, value) in MALFORMED {
+        let case = format!("DescribeUsers with {how} ({value:?})");
+        let answered = emulator
+            .call("DescribeUsers", &params(&[("UserId", value)]))
+            .await;
+        assert_refusal(
+            &case,
+            &answered,
+            404,
+            "UserNotFound",
+            &format!("User {value} not found."),
+        );
+    }
+
+    // The account's own users are not what decides that: a read of a malformed id answers the
+    // same not-found while the account holds users the read DOES report, and the probes leave
+    // what it holds untouched.
+    let mut pairs = params(&[("UserId", WELL_FORMED)]);
+    pairs.extend(params(OPERATIONS[0].1));
+    let created = emulator.call("CreateUser", &pairs).await;
+    assert_eq!(
+        created.status, 200,
+        "the control user must be stored, got {} {}",
+        created.status, created.body
+    );
+    for &(how, value) in MALFORMED {
+        let case = format!("DescribeUsers with {how} ({value:?}) beside a stored user");
+        let answered = emulator
+            .call("DescribeUsers", &params(&[("UserId", value)]))
+            .await;
+        assert_refusal(
+            &case,
+            &answered,
+            404,
+            "UserNotFound",
+            &format!("User {value} not found."),
+        );
+    }
+    let page = emulator.call("DescribeUsers", &params(&[])).await;
+    assert_eq!(
+        page.all("UserId"),
+        vec![state::DEFAULT_USER_ID, WELL_FORMED],
+        "the reads of malformed ids must have changed nothing the account holds, got {}",
+        page.body
+    );
+
+    // The one thing left of the member's own window: `UserId` is `@length(min: 1)`, so a member
+    // that arrived with no value at all names no user to resolve, and it is the bad parameter
+    // value this service words for a parameter that arrived empty.
+    let blank = emulator
+        .call("DescribeUsers", &params(&[("UserId", "")]))
+        .await;
+    assert_refusal(
+        "DescribeUsers with a blank id",
+        &blank,
+        400,
+        "InvalidParameterValue",
+        "The parameter UserId must be provided and must not be blank.",
+    );
 }
 
 #[tokio::test]

@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#DescribeUsersMessage")]
+// `skip_validation = ["UserId"]`: this READ resolves the id it is given instead of holding
+// it to the modelled `UserId` form (`@length(min: 1)` and `^[a-zA-Z][a-zA-Z0-9\-]*$`). An id
+// the form excludes is simply an id no user of the account carries, and the operation models
+// `UserNotFoundFault` for exactly that — it models no `InvalidParameterValue` at all — so a
+// client can use the read to establish that a user is ABSENT. The boundary walk would refuse
+// such an id before the handler ran, under a code no operation of this service models. The
+// handler applies what is left of the member's own window (`crate::service::
+// identifier_length_rules::user_id_lookup_refusal`); the operations that NAME a user keep the
+// form rule (`crate::service::pattern_value`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#DescribeUsersMessage",
+    skip_validation = ["UserId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeUsersInput {
     pub engine: Option<String>,

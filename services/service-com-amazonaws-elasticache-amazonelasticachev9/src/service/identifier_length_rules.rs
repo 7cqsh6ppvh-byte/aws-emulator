@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The identifier-length rules this service applies BEFORE it resolves the resource an
-//! identifier names, for the two members more than one handler validates.
+//! The identifier rules this service applies BEFORE it resolves the resource an identifier
+//! names, for the members more than one handler validates.
 //!
 //! A value longer than the bound the service documents for a member names no resource the
 //! service could ever have stored, so such a request is refused as the bad parameter value
@@ -79,6 +79,25 @@ pub fn replication_group_id_prose_refusal(replication_group_id: &str) -> Option<
 /// The refusal carries the service's own wording, which states the bound loosely; the BOUND
 /// is the documented maximum rather than that sentence read literally.
 pub const MAX_USER_GROUP_ID_LEN: usize = 40;
+
+/// Why `user_id` cannot name a user on an operation that RESOLVES one, or `None` when it
+/// can.
+///
+/// `UserId` is `@length(min: 1)` — every user id has at least one character — so a request
+/// that carried the member with no value named no user at all, and it is refused as the bad
+/// parameter value it is, in the sentence this service words for a parameter that arrived
+/// empty (the same sentence its other members state that in, see
+/// `crate::state::migrations`).
+///
+/// The FORM of a non-empty id is NOT a rule of such an operation: ElastiCache resolves the
+/// id it was given and reports a user it holds none for as the modelled not-found, which is
+/// what makes a read the way a client establishes that a user is absent. The operations that
+/// NAME a user state the form rule instead ([`crate::service::pattern_value`]).
+pub fn user_id_lookup_refusal(user_id: &str) -> Option<String> {
+    user_id
+        .is_empty()
+        .then(|| "The parameter UserId must be provided and must not be blank.".to_string())
+}
 
 /// Why `user_group_id` cannot name a user group, or `None` when it can.
 ///

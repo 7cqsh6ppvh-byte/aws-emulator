@@ -8,13 +8,13 @@
 //!   so the `DescribeServerlessCaches` poll a client runs next answers it — with the
 //!   transient status first and the settled one once the clock owes it — instead of
 //!   refusing a cache the same session created;
-//! * every endpoint that cache publishes carries the port the ENGINE listens on for that
-//!   role — its writer endpoint the engine's client port and its reader endpoint the port
-//!   the engine serves reads on — at an address of this emulator's own serving THAT role:
-//!   its writes go to one socket and its reads to a socket of its own, where a session reads
-//!   what the cache holds and writes nothing. So the two endpoints are two addresses a
-//!   client can open a session on, and a cache moved onto another engine publishes that
-//!   engine's ports rather than a port nothing listens at.
+//! * every endpoint that cache publishes is the address and the port of an emulator socket
+//!   serving THAT role — its writes go to one socket and its reads to a socket of its own,
+//!   where a session reads what the cache holds and writes nothing. So the two endpoints are
+//!   two addresses a client can open a session on, and a cache moved onto an engine this
+//!   emulator serves publishes the sockets it gains rather than a pair nothing listens at. A
+//!   cache this emulator serves no wire for keeps the name ElastiCache's own DNS zone would
+//!   carry and the port that engine's clients connect to.
 //!
 //! The tables span what the rules generalise over: the engine the cache runs (one this
 //! emulator serves a RESP data plane for, and one it serves nothing for), whether the cache
@@ -42,11 +42,12 @@ struct EndpointCase {
     /// a RESP data plane of its own, and a Memcached cache is served nothing, so it keeps
     /// the name ElastiCache's own DNS zone would carry.
     served: bool,
-    /// The port the engine's clients write to, which is what the cache's writer endpoint
-    /// publishes (Memcached 11211, Valkey / Redis OSS 6379 — `state::default_port`).
+    /// The port the engine's clients write to, which is what a cache this emulator serves no
+    /// wire for publishes beside its DNS name (Memcached 11211, Valkey / Redis OSS 6379 —
+    /// `state::default_port`).
     engine_port: &'static str,
-    /// The port the engine serves READS on, which is what the cache's reader endpoint
-    /// publishes (`state::serverless_endpoint_ports`).
+    /// The port the engine serves READS on, read the same way as
+    /// [`engine_port`](Self::engine_port) (`state::serverless_endpoint_ports`).
     engine_reader_port: &'static str,
 }
 
@@ -167,8 +168,8 @@ fn assert_endpoints(case: &EndpointCase, where_from: &str, reply: &Reply) {
     let ((writer_address, writer_port), (reader_address, reader_port)) =
         both_endpoints(reply, name);
     if case.served {
-        // An endpoint a service advertises is an address the service answers on, carrying the
-        // port the cache's engine listens on for that role.
+        // An endpoint a service advertises is an address the service ANSWERS on, so each
+        // endpoint carries the address and the port of the socket serving its role.
         assert_own_endpoint(
             name,
             &format!("the writer endpoint ({where_from})"),
@@ -181,18 +182,8 @@ fn assert_endpoints(case: &EndpointCase, where_from: &str, reply: &Reply) {
             &reader_address,
             Some(reader_port.as_str()),
         );
-        for (what, port, expected) in [
-            ("the writer endpoint", &writer_port, case.engine_port),
-            ("the reader endpoint", &reader_port, case.engine_reader_port),
-        ] {
-            assert_eq!(
-                port, expected,
-                "case {name} ({where_from}): {what} must carry the port the engine listens on \
-                 ({expected}), got {port}"
-            );
-        }
         // Two endpoints, not one reported twice: the read role has a socket of its own, as
-        // a serverless cache's reader endpoint does on its own port.
+        // a serverless cache's reader endpoint does.
         assert_ne!(
             (writer_address.as_str(), writer_port.as_str()),
             (reader_address.as_str(), reader_port.as_str()),
@@ -202,19 +193,28 @@ fn assert_endpoints(case: &EndpointCase, where_from: &str, reply: &Reply) {
     } else {
         // A cache this emulator serves no wire for keeps the name ElastiCache's own zone
         // would carry and the port the engine's clients connect to.
-        for (what, address, port) in [
-            ("the writer endpoint", &writer_address, &writer_port),
-            ("the reader endpoint", &reader_address, &reader_port),
+        for (what, address, port, expected) in [
+            (
+                "the writer endpoint",
+                &writer_address,
+                &writer_port,
+                case.engine_port,
+            ),
+            (
+                "the reader endpoint",
+                &reader_address,
+                &reader_port,
+                case.engine_reader_port,
+            ),
         ] {
             assert!(
                 address.starts_with(&format!("{}-", case.name)),
                 "case {name} ({where_from}): {what} must name the cache, got {address:?}"
             );
             assert_eq!(
-                port, case.engine_port,
-                "case {name} ({where_from}): {what} must carry the engine's client port {}, \
-                 got {port}",
-                case.engine_port
+                port, expected,
+                "case {name} ({where_from}): {what} must carry the port the engine listens on \
+                 for its role ({expected}), got {port}"
             );
         }
     }
@@ -345,9 +345,8 @@ async fn a_serverless_cache_moved_onto_a_served_engine_publishes_the_sockets_it_
     assert_endpoints(&unserved, "the poll", &described);
 
     // "Modifies the engine listed in a serverless cache request": the cache now runs an
-    // engine this emulator serves, so it is served — and the endpoints it publishes carry
-    // that engine's ports at addresses this emulator answers on rather than a port nothing
-    // listens at.
+    // engine this emulator serves, so it is served — and the endpoints it publishes are the
+    // sockets it gained rather than a pair nothing listens at.
     let modified = emulator
         .call(
             "ModifyServerlessCache",

@@ -51,24 +51,31 @@ pub const SERVERLESS_CACHE_SNAPSHOT_QUOTA: usize = 300;
 /// [`serverless_endpoint_ports`].
 pub const SERVERLESS_READER_PORT_OFFSET: i32 = 1;
 
-/// The ports the two endpoints of a serverless cache running `engine` answer on: the port
-/// its WRITER endpoint (`ServerlessCache$Endpoint`) carries, and the port its READER
-/// endpoint (`ServerlessCache$ReaderEndpoint`) carries.
+/// The ports the engine behind a serverless cache listens on for its two roles: the port a
+/// client WRITES through (`ServerlessCache$Endpoint`'s role) and the port it READS through
+/// (`ServerlessCache$ReaderEndpoint`'s role).
 ///
-/// `Endpoint$Port` is "the port number that the cache engine is listening on", and the
-/// engine behind a serverless cache listens on the ports that engine always serves: they
-/// are a property of the ENGINE, not of the account, the cache's name or the process
-/// serving it, so a client that captured the pair from one cache reaches the next at the
-/// same pair and a cache keeps it across restarts. Valkey and Redis OSS serve writes on
-/// the engine's client port ([`default_port`], 6379) and reads on the port directly above
-/// it ([`SERVERLESS_READER_PORT_OFFSET`]), which is the pair a Valkey / Redis OSS
-/// serverless cache publishes; Memcached serves its one client port (11211) and has no
-/// port of its own for reads, so both of its endpoints carry that one.
+/// `Endpoint$Port` is "the port number that the cache engine is listening on", and the engine
+/// behind a serverless cache listens on the ports that engine always serves: they are a
+/// property of the ENGINE, not of the account, the cache's name or the process serving it.
+/// Valkey and Redis OSS serve writes on the engine's client port ([`default_port`], 6379) and
+/// reads on the port directly above it ([`SERVERLESS_READER_PORT_OFFSET`]); Memcached serves
+/// its one client port (11211) and has no port of its own for reads, so both of its roles
+/// carry that one.
 ///
-/// What this is NOT is the port the emulator's own listener for the cache was assigned:
-/// that port is the machine's, changes from run to run, and is behind the ADDRESS each
-/// endpoint publishes ([`serve_serverless_cache`]), never in the port a client was told
-/// the engine listens on.
+/// WHERE this figure is read:
+///
+/// * it is the port a client's SECURITY GROUP rule guarding that role names, which is what the
+///   rules on a cache's groups are read against on every connection
+///   ([`cache_data_plane::node_admission`]);
+/// * it is what a cache this emulator serves NO data plane for publishes beside the name
+///   ElastiCache's own DNS zone would give it — a Memcached cache, whose clients speak another
+///   protocol — because there the pair is a name rather than a socket.
+///
+/// What it is NOT is the port a SERVED cache publishes: an endpoint is an address a connection
+/// to the resource is ACCEPTED at, and a connection is accepted only at the port the core
+/// assigned the socket serving that role, so that is the port such a cache's endpoint carries
+/// ([`cache_data_plane::serve_serverless_cache`]).
 #[must_use]
 pub fn serverless_endpoint_ports(engine: &str) -> (i32, i32) {
     let engine = engine.to_ascii_lowercase();
@@ -712,12 +719,13 @@ pub struct ServerlessCacheRecord {
     pub connection_type: String,
     pub endpoint_address: String,
     pub reader_endpoint_address: String,
-    /// The port the cache's WRITER endpoint (`ServerlessCache$Endpoint`) answers on: the
-    /// port the engine behind a serverless cache listens on for writes
+    /// The port the cache's WRITER endpoint (`ServerlessCache$Endpoint`) answers on: the port
+    /// of the socket serving that role, or — for a cache this emulator serves no data plane
+    /// for — the port the engine behind a serverless cache listens on for writes
     /// ([`serverless_endpoint_ports`]).
     pub endpoint_port: i32,
-    /// The port the cache's READER endpoint answers on: the port the engine behind a
-    /// serverless cache serves reads on ([`serverless_endpoint_ports`]).
+    /// The port the cache's READER endpoint answers on, read the same way as
+    /// [`endpoint_port`](Self::endpoint_port) for the read role.
     pub reader_endpoint_port: i32,
     pub arn: String,
     /// The tags `CreateServerlessCache` was given; see

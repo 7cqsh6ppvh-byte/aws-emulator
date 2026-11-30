@@ -908,7 +908,12 @@ async fn a_command_frame_that_is_not_a_flat_multibulk_is_a_protocol_error() {
 /// The access key id of the ACCOUNT credential the IAM tokens below are signed with: the one
 /// [`given_account_access_key`] records, so a token naming it names a credential this emulator
 /// issued.
-const CLIENT_KEY_ID: &str = "AKIAEXAMPLECACHECLIENT";
+///
+/// `pub(crate)` with the two helpers below, for the reason the session client above is: a second
+/// suite about an IAM-authenticated session presents a token signed by the same account
+/// credential rather than carrying a second copy of the grammar
+/// ([`crate::serverless_cache_iam_session_over_tls`]).
+pub(crate) const CLIENT_KEY_ID: &str = "AKIAEXAMPLECACHECLIENT";
 
 /// An access key id of the form a credential carries that the account holds NO record of, so a
 /// token signed with it is signed by nobody this emulator issued a credential to.
@@ -922,7 +927,7 @@ const UNHELD_KEY_ID: &str = "AKIAEXAMPLENOTTHEACCOUNTS";
 ///
 /// The signature itself is not a real one — nothing on a cache's socket verifies one — and
 /// nothing in the token is secret.
-fn iam_token(user: &str, key_id: &str) -> String {
+pub(crate) fn iam_token(user: &str, key_id: &str) -> String {
     format!(
         "rbac-cache/?Action=connect&User={user}\
          &X-Amz-Algorithm=AWS4-HMAC-SHA256\
@@ -939,7 +944,7 @@ fn iam_token(user: &str, key_id: &str) -> String {
 /// tokens above name a key the account really holds: the records are the IAM service's own, in
 /// the same shared engine, which is where the cache's socket resolves the credential a token
 /// names.
-fn given_account_access_key(emulator: &Emulator, key_id: &str) {
+pub(crate) fn given_account_access_key(emulator: &Emulator, key_id: &str) {
     use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 
     let user_name = "cache-client";
