@@ -65,6 +65,7 @@ pub struct EvaluationFormSearchSummary {
     pub auto_evaluation_enabled: bool,
     pub evaluation_form_language: Option<String>,
     pub contact_interaction_type: Option<String>,
+    pub automated_participant_role: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub ai_version: Option<String>,
 }

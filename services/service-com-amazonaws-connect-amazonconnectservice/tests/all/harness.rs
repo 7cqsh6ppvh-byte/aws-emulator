@@ -74,10 +74,22 @@ impl Connect {
     /// The same call as [`Connect::send`], keeping the `x-amzn-errortype` header a
     /// suite needs to tell two modelled errors of the same status apart.
     pub(crate) async fn send_answer(&self, method: &str, uri: &str, body: Option<Value>) -> Answer {
+        self.send_answer_with_headers(method, uri, &[], body).await
+    }
+
+    /// The same call as [`Connect::send_answer`] with extra request headers, for a suite
+    /// that has to put a modelled `@httpHeader` on the wire.
+    pub(crate) async fn send_answer_with_headers(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(String, String)],
+        body: Option<Value>,
+    ) -> Answer {
         let payload = body.map_or_else(Bytes::new, |value| {
             Bytes::from(serde_json::to_vec(&value).expect("serialize the request body"))
         });
-        let request = http::Request::builder()
+        let mut builder = http::Request::builder()
             .method(method)
             .uri(uri)
             .header("host", "connect.amazonaws.com")
@@ -89,7 +101,11 @@ impl Connect {
                      SignedHeaders=host, Signature=abc",
                     self.region
                 ),
-            )
+            );
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let request = builder
             .body(payload)
             .expect("a well-formed test request");
 

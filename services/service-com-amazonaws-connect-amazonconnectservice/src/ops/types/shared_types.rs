@@ -743,6 +743,7 @@ pub struct EvaluationReviewNotificationRecipientValue {
 #[derive(Debug, Clone, Default)]
 pub struct EvaluationFormTargetConfiguration {
     pub contact_interaction_type: String,
+    pub automated_participant_role: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#EvaluationFormLanguageConfiguration")]
@@ -1090,6 +1091,15 @@ pub struct EndAssociatedEmailsActionDefinition {
 #[derive(Debug, Clone, Default)]
 pub struct SubmitAutoEvaluationActionDefinition {
     pub evaluation_form_id: String,
+    pub participant_selection: Option<AutoEvaluationParticipantSelection>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AutoEvaluationParticipantSelection")]
+#[derive(Debug, Clone, Default)]
+pub struct AutoEvaluationParticipantSelection {
+    pub participant_type: String,
+    pub selection_mode: String,
+    pub participant_identifiers: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ExtractInformationActionDefinition")]
@@ -1266,12 +1276,58 @@ pub struct VoiceCallEntryPointParameters {
     pub source_phone_number: Option<String>,
     pub destination_phone_number: Option<String>,
     pub flow_id: Option<String>,
+    pub transcription_language_codes: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ChatEntryPointParameters")]
 #[derive(Debug, Clone, Default)]
 pub struct ChatEntryPointParameters {
     pub flow_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#SyntheticCustomerConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticCustomerConfiguration {
+    pub enabled: bool,
+    pub persona: Option<SyntheticCustomerPersona>,
+    pub scenario: Option<SyntheticCustomerScenario>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#SyntheticCustomerPersona")]
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticCustomerPersona {
+    pub name: Option<String>,
+    pub communication_style: Option<String>,
+    pub language: Option<String>,
+    pub voice: Option<String>,
+    pub voice_engine: Option<String>,
+    pub domain_knowledge: Option<String>,
+    pub emotional_state: Option<String>,
+    pub cooperativeness: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#SyntheticCustomerScenario")]
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticCustomerScenario {
+    pub name: Option<String>,
+    pub goal: Option<String>,
+    pub expected_outcome: Option<String>,
+    pub initial_query: Option<String>,
+    pub stop_conditions: Option<ScenarioStopConditions>,
+    pub known_inputs: Option<Vec<ScenarioKnownInput>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#ScenarioStopConditions")]
+#[derive(Debug, Clone, Default)]
+pub struct ScenarioStopConditions {
+    pub max_turns: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#ScenarioKnownInput")]
+#[derive(Debug, Clone, Default)]
+pub struct ScenarioKnownInput {
+    pub input_name: String,
+    pub input_value: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#InvalidTestCaseException")]
@@ -1879,6 +1935,7 @@ pub struct TestCase {
     pub content: Option<String>,
     pub entry_point: Option<TestCaseEntryPoint>,
     pub initialization_data: Option<String>,
+    pub synthetic_customer_configuration: Option<SyntheticCustomerConfiguration>,
     pub description: Option<String>,
     pub status: Option<String>,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
@@ -2249,6 +2306,14 @@ pub const ATTACHMENT_SCOPE_VALUES: &[&str] = &["CASE", "CHAT", "EMAIL", "TASK"];
 pub const AUTH_CODE_ENTITY_TYPE_VALUES: &[&str] = &["CUSTOMER_PROFILE"];
 
 
+/// The values `AutoEvaluationParticipantSelectionMode` accepts on the wire.
+pub const AUTO_EVALUATION_PARTICIPANT_SELECTION_MODE_VALUES: &[&str] = &["ALL", "SPECIFIC"];
+
+
+/// The values `AutoEvaluationParticipantType` accepts on the wire.
+pub const AUTO_EVALUATION_PARTICIPANT_TYPE_VALUES: &[&str] = &["AI_AGENT", "LEX_BOT"];
+
+
 /// The values `AutoEvaluationStatus` accepts on the wire.
 pub const AUTO_EVALUATION_STATUS_VALUES: &[&str] = &["FAILED", "IN_PROGRESS", "SUCCEEDED"];
 
@@ -2342,7 +2407,7 @@ pub const CONTACT_METRIC_NAME_VALUES: &[&str] = &["ESTIMATED_WAIT_TIME", "POSITI
 
 
 /// The values `ContactParticipantRole` accepts on the wire.
-pub const CONTACT_PARTICIPANT_ROLE_VALUES: &[&str] = &["AGENT", "CUSTOMER", "CUSTOM_BOT", "SYSTEM"];
+pub const CONTACT_PARTICIPANT_ROLE_VALUES: &[&str] = &["AGENT", "AI_AGENT", "CUSTOMER", "CUSTOM_BOT", "LEX_BOT", "SYSTEM"];
 
 
 /// The values `ContactRecordingType` accepts on the wire.
@@ -2422,7 +2487,11 @@ pub const EVALUATION_FORM_A_I_VERSION_STATUS_VALUES: &[&str] = &["ACTIVE", "DEPR
 
 
 /// The values `EvaluationFormAiMetricsField` accepts on the wire.
-pub const EVALUATION_FORM_AI_METRICS_FIELD_VALUES: &[&str] = &["AI_AGENT_MAX_PROMPT_LATENCY", "AI_SESSION_COMPLETENESS_SCORE", "AI_SESSION_FAITHFULNESS_SCORE", "AI_SESSION_GOAL_SUCCESS_RATE", "AI_SESSION_IS_HANDED_OFF", "AI_SESSION_SELF_SERVICE_DURATION", "AI_TOOL_MAX_LATENCY", "AI_TOOL_PARAMETER_ACCURACY", "AI_TOOL_SELECTION_ACCURACY", "AI_TOOL_UTILIZATION_ACCURACY"];
+pub const EVALUATION_FORM_AI_METRICS_FIELD_VALUES: &[&str] = &["AI_AGENT_GOAL_SUCCESS", "AI_AGENT_INVOCATION_SUCCESS", "AI_AGENT_MAX_PROMPT_LATENCY", "AI_SESSION_COMPLETENESS_SCORE", "AI_SESSION_FAITHFULNESS_SCORE", "AI_SESSION_GOAL_SUCCESS_RATE", "AI_SESSION_IS_HANDED_OFF", "AI_SESSION_SELF_SERVICE_DURATION", "AI_TOOL_MAX_LATENCY", "AI_TOOL_PARAMETER_ACCURACY", "AI_TOOL_SELECTION_ACCURACY", "AI_TOOL_UTILIZATION_ACCURACY"];
+
+
+/// The values `EvaluationFormAutomatedParticipantRole` accepts on the wire.
+pub const EVALUATION_FORM_AUTOMATED_PARTICIPANT_ROLE_VALUES: &[&str] = &["AI_AGENT", "LEX_BOT", "SYSTEM"];
 
 
 /// The values `EvaluationFormContactField` accepts on the wire.
@@ -2526,7 +2595,7 @@ pub const EVALUATION_TYPE_VALUES: &[&str] = &["CALIBRATION", "STANDARD"];
 
 
 /// The values `EventSourceName` accepts on the wire.
-pub const EVENT_SOURCE_NAME_VALUES: &[&str] = &["OnAfterCallWorkAvailable", "OnAfterChatWorkAvailable", "OnAlertUpdate", "OnCaseCreate", "OnCaseUpdate", "OnContactEvaluationSubmit", "OnEmailAnalysisAvailable", "OnMetricDataUpdate", "OnPostCallAnalysisAvailable", "OnPostChatAnalysisAvailable", "OnRealTimeCallAnalysisAvailable", "OnRealTimeChatAnalysisAvailable", "OnSalesforceCaseCreate", "OnSchedulePublish", "OnScheduleTimeOffRequestActivity", "OnScheduleUpdate", "OnSlaBreach", "OnZendeskTicketCreate", "OnZendeskTicketStatusUpdate"];
+pub const EVENT_SOURCE_NAME_VALUES: &[&str] = &["OnAIAgentLogAvailable", "OnAfterCallWorkAvailable", "OnAfterChatWorkAvailable", "OnAlertUpdate", "OnCaseCreate", "OnCaseUpdate", "OnContactEvaluationSubmit", "OnEmailAnalysisAvailable", "OnMetricDataUpdate", "OnPostCallAnalysisAvailable", "OnPostChatAnalysisAvailable", "OnRealTimeCallAnalysisAvailable", "OnRealTimeChatAnalysisAvailable", "OnSalesforceCaseCreate", "OnSchedulePublish", "OnScheduleTimeOffRequestActivity", "OnScheduleUpdate", "OnSlaBreach", "OnZendeskTicketCreate", "OnZendeskTicketStatusUpdate"];
 
 
 /// The values `ExecutionRecordStatus` accepts on the wire.
@@ -2710,7 +2779,7 @@ pub const NUMBER_COMPARISON_TYPE_VALUES: &[&str] = &["EQUAL", "GREATER", "GREATE
 
 
 /// The values `NumericQuestionPropertyAutomationLabel` accepts on the wire.
-pub const NUMERIC_QUESTION_PROPERTY_AUTOMATION_LABEL_VALUES: &[&str] = &["AGENT_INTERACTION_AND_HOLD_DURATION", "AGENT_INTERACTION_DURATION", "AI_AGENT_MAX_PROMPT_LATENCY", "AI_SESSION_COMPLETENESS_SCORE", "AI_SESSION_FAITHFULNESS_SCORE", "AI_SESSION_GOAL_SUCCESS_RATE", "AI_SESSION_SELF_SERVICE_DURATION", "AI_TOOL_MAX_LATENCY", "AI_TOOL_PARAMETER_ACCURACY", "AI_TOOL_SELECTION_ACCURACY", "AI_TOOL_UTILIZATION_ACCURACY", "CONTACT_DURATION", "CUSTOMER_HOLD_TIME", "CUSTOMER_SENTIMENT_SCORE_WITHOUT_AGENT", "CUSTOMER_SENTIMENT_SCORE_WITH_AGENT", "LONGEST_HOLD_DURATION", "NON_TALK_TIME", "NON_TALK_TIME_PERCENTAGE", "NUMBER_OF_HOLDS", "NUMBER_OF_INTERRUPTIONS", "OVERALL_AGENT_SENTIMENT_SCORE", "OVERALL_CUSTOMER_SENTIMENT_SCORE"];
+pub const NUMERIC_QUESTION_PROPERTY_AUTOMATION_LABEL_VALUES: &[&str] = &["AGENT_INTERACTION_AND_HOLD_DURATION", "AGENT_INTERACTION_DURATION", "AI_AGENT_CONTEXT_FIDELITY_SCORE", "AI_AGENT_CONVERSATION_TURNS", "AI_AGENT_MAX_PROMPT_LATENCY", "AI_SESSION_COMPLETENESS_SCORE", "AI_SESSION_FAITHFULNESS_SCORE", "AI_SESSION_GOAL_SUCCESS_RATE", "AI_SESSION_SELF_SERVICE_DURATION", "AI_TOOL_MAX_LATENCY", "AI_TOOL_PARAMETER_ACCURACY", "AI_TOOL_SELECTION_ACCURACY", "AI_TOOL_UTILIZATION_ACCURACY", "CONTACT_DURATION", "CUSTOMER_HOLD_TIME", "CUSTOMER_SENTIMENT_SCORE_WITHOUT_AGENT", "CUSTOMER_SENTIMENT_SCORE_WITH_AGENT", "LEX_BOT_INTENTS_SUCCESS_RATE", "LONGEST_HOLD_DURATION", "NON_TALK_TIME", "NON_TALK_TIME_PERCENTAGE", "NUMBER_OF_HOLDS", "NUMBER_OF_INTERRUPTIONS", "OVERALL_AGENT_SENTIMENT_SCORE", "OVERALL_CUSTOMER_SENTIMENT_SCORE"];
 
 
 /// The values `OperationalStatus` accepts on the wire.
@@ -2755,6 +2824,22 @@ pub const PARTICIPANT_TYPE_VALUES: &[&str] = &["AGENT", "ALL", "CUSTOMER", "MANA
 
 /// The values `PerformanceCategoryName` accepts on the wire.
 pub const PERFORMANCE_CATEGORY_NAME_VALUES: &[&str] = &["EXCEEDS_EXPECTATIONS", "NEEDS_IMPROVEMENT"];
+
+
+/// The values `PersonaCommunicationStyle` accepts on the wire.
+pub const PERSONA_COMMUNICATION_STYLE_VALUES: &[&str] = &["CONCISE", "STANDARD", "TERSE", "VERBOSE"];
+
+
+/// The values `PersonaCooperativeness` accepts on the wire.
+pub const PERSONA_COOPERATIVENESS_VALUES: &[&str] = &["COOPERATIVE", "NEUTRAL", "UNCOOPERATIVE"];
+
+
+/// The values `PersonaEmotionalState` accepts on the wire.
+pub const PERSONA_EMOTIONAL_STATE_VALUES: &[&str] = &["ANGRY", "ANXIOUS", "CONFUSED", "FRUSTRATED", "HAPPY", "NEUTRAL"];
+
+
+/// The values `PersonaVoiceEngine` accepts on the wire.
+pub const PERSONA_VOICE_ENGINE_VALUES: &[&str] = &["GENERATIVE", "NEURAL", "STANDARD"];
 
 
 /// The values `PhoneNumberCountryCode` accepts on the wire.
@@ -2839,6 +2924,10 @@ pub const REAL_TIME_CONTACT_ANALYSIS_STATUS_VALUES: &[&str] = &["COMPLETED", "FA
 
 /// The values `RealTimeContactAnalysisSupportedChannel` accepts on the wire.
 pub const REAL_TIME_CONTACT_ANALYSIS_SUPPORTED_CHANNEL_VALUES: &[&str] = &["CHAT", "VOICE"];
+
+
+/// The values `RecordType` accepts on the wire.
+pub const RECORD_TYPE_VALUES: &[&str] = &["COMPLETION", "EXECUTION_START", "INITIATION", "MESSAGE", "OBSERVATION"];
 
 
 /// The values `RecordingStatus` accepts on the wire.
@@ -3018,7 +3107,7 @@ pub const VIEW_TYPE_VALUES: &[&str] = &["AWS_MANAGED", "CUSTOMER_MANAGED"];
 
 
 /// The values `Visibility` accepts on the wire.
-pub const VISIBILITY_VALUES: &[&str] = &["ALL", "ASSIGNED", "NONE"];
+pub const VISIBILITY_VALUES: &[&str] = &["ALL", "ASSIGNED", "NONE", "PUBLIC"];
 
 
 /// The values `VocabularyLanguageCode` accepts on the wire.

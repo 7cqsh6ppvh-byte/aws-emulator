@@ -19,6 +19,7 @@ pub struct UpdateTestCaseInput {
     pub content: Option<String>,
     pub entry_point: Option<TestCaseEntryPoint>,
     pub initialization_data: Option<String>,
+    pub synthetic_customer_configuration: Option<SyntheticCustomerConfiguration>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,

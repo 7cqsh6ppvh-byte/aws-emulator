@@ -17,6 +17,7 @@ pub struct StartContactEvaluationInput {
     pub instance_id: String,
     pub contact_id: String,
     pub evaluation_form_id: String,
+    pub contact_participant: Option<EvaluationContactParticipant>,
     pub auto_evaluation_configuration: Option<AutoEvaluationConfiguration>,
     pub client_token: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,

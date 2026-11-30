@@ -20,6 +20,7 @@ pub struct CreateTestCaseInput {
     pub content: String,
     pub entry_point: Option<TestCaseEntryPoint>,
     pub initialization_data: Option<String>,
+    pub synthetic_customer_configuration: Option<SyntheticCustomerConfiguration>,
     pub status: Option<String>,
     pub test_case_id: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,

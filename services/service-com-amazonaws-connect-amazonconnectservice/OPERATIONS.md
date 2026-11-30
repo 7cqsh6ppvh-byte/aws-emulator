@@ -478,7 +478,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateTestCase
 
 - **Route:** `PUT /test-cases/{InstanceId} -> 200`
-- **Input:** `InstanceId` (string, len 1..250, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z]+-[0-9]{1}:[0-9]{1,20}:instance/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0 …, @httpLabel, required), `Name` (string, len 1.., required), `Description` (string), `Content` (string, required), `EntryPoint` (TestCaseEntryPoint), `InitializationData` (string), `Status` (TestCaseStatus, one of: PUBLISHED | SAVED), `TestCaseId` (string, len 0..500, @httpHeader(x-amz-resource-id)), `Tags` (map<string,string>, len 1..50), `LastModifiedTime` (timestamp, @httpHeader(x-amz-last-modified-time)), `LastModifiedRegion` (string, pattern ^[a-z]{2}(-[a-z]+){1,2}(-[0-9])?$, @httpHeader(x-amz-last-modified-region))
+- **Input:** `InstanceId` (string, len 1..250, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z]+-[0-9]{1}:[0-9]{1,20}:instance/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0 …, @httpLabel, required), `Name` (string, len 1.., required), `Description` (string), `Content` (string, required), `EntryPoint` (TestCaseEntryPoint), `InitializationData` (string), `SyntheticCustomerConfiguration` (SyntheticCustomerConfiguration), `Status` (TestCaseStatus, one of: PUBLISHED | SAVED), `TestCaseId` (string, len 0..500, @httpHeader(x-amz-resource-id)), `Tags` (map<string,string>, len 1..50), `LastModifiedTime` (timestamp, @httpHeader(x-amz-last-modified-time)), `LastModifiedRegion` (string, pattern ^[a-z]{2}(-[a-z]+){1,2}(-[0-9])?$, @httpHeader(x-amz-last-modified-region))
 - **Output:** `TestCaseId` (string, len 0..500), `TestCaseArn` (string)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `DuplicateResourceException (HTTP 409)`, `IdempotencyException (HTTP 409)`, `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `InvalidTestCaseException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`
 
@@ -1790,7 +1790,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `GET /rules/{InstanceId} -> 200`
 - **Traits:** @paginated(inputToken=NextToken, outputToken=NextToken, items=RuleSummaryList)
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `PublishStatus` (RulePublishStatus, one of: DRAFT | PUBLISHED, @httpQuery(publishStatus)), `EventSourceName` (EventSourceName, one of: OnAfterCallWorkAvailable | OnAfterChatWorkAvailable | OnAlertUpdate | OnCaseCreate | OnCaseUpdate | OnContactEvaluationSubmit | OnEmailAnalysisAvailable | OnMetricDataUpdate | OnPostCallAnalysisAvailable | OnPostChatAnalysisAvailable | …, @httpQuery(eventSourceName)), `MaxResults` (integer, range 1..200, @httpQuery(maxResults)), `NextToken` (string, @httpQuery(nextToken))
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `PublishStatus` (RulePublishStatus, one of: DRAFT | PUBLISHED, @httpQuery(publishStatus)), `EventSourceName` (EventSourceName, one of: OnAIAgentLogAvailable | OnAfterCallWorkAvailable | OnAfterChatWorkAvailable | OnAlertUpdate | OnCaseCreate | OnCaseUpdate | OnContactEvaluationSubmit | OnEmailAnalysisAvailable | OnMetricDataUpdate | OnPostCallAnalysisAvailable | …, @httpQuery(eventSourceName)), `MaxResults` (integer, range 1..200, @httpQuery(maxResults)), `NextToken` (string, @httpQuery(nextToken))
 - **Output:** `RuleSummaryList` (list<RuleSummary>, required), `NextToken` (string)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServiceException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -2295,7 +2295,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /contact-evaluations/{InstanceId} -> 200`
 - **Traits:** @idempotent
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `ContactId` (string, len 1..256, required), `EvaluationFormId` (string, len 1..500, required), `AutoEvaluationConfiguration` (AutoEvaluationConfiguration), `ClientToken` (string, len 0..500, @idempotencyToken), `Tags` (map<string,string>, len 1..50)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `ContactId` (string, len 1..256, required), `EvaluationFormId` (string, len 1..500, required), `ContactParticipant` (EvaluationContactParticipant), `AutoEvaluationConfiguration` (AutoEvaluationConfiguration), `ClientToken` (string, len 0..500, @idempotencyToken), `Tags` (map<string,string>, len 1..50)
 - **Output:** `EvaluationId` (string, len 1..500, required), `EvaluationArn` (string, required)
 - **Errors:** `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `ResourceConflictException (HTTP 409)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`
 
@@ -2846,7 +2846,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateTestCase
 
 - **Route:** `POST /test-cases/{InstanceId}/{TestCaseId} -> 200`
-- **Input:** `InstanceId` (string, len 1..250, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z]+-[0-9]{1}:[0-9]{1,20}:instance/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0 …, @httpLabel, required), `TestCaseId` (string, len 0..500, @httpLabel, required), `Content` (string), `EntryPoint` (TestCaseEntryPoint), `InitializationData` (string), `Name` (string, len 1..), `Description` (string), `Status` (TestCaseStatus, one of: PUBLISHED | SAVED), `LastModifiedTime` (timestamp, @httpHeader(x-amz-last-modified-time)), `LastModifiedRegion` (string, pattern ^[a-z]{2}(-[a-z]+){1,2}(-[0-9])?$, @httpHeader(x-amz-last-modified-region))
+- **Input:** `InstanceId` (string, len 1..250, pattern ^(arn:(aws|aws-us-gov):connect:[a-z]{2}-[a-z]+-[0-9]{1}:[0-9]{1,20}:instance/)?[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0 …, @httpLabel, required), `TestCaseId` (string, len 0..500, @httpLabel, required), `Content` (string), `EntryPoint` (TestCaseEntryPoint), `InitializationData` (string), `SyntheticCustomerConfiguration` (SyntheticCustomerConfiguration), `Name` (string, len 1..), `Description` (string), `Status` (TestCaseStatus, one of: PUBLISHED | SAVED), `LastModifiedTime` (timestamp, @httpHeader(x-amz-last-modified-time)), `LastModifiedRegion` (string, pattern ^[a-z]{2}(-[a-z]+){1,2}(-[0-9])?$, @httpHeader(x-amz-last-modified-region))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `DuplicateResourceException (HTTP 409)`, `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `InvalidTestCaseException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -2965,6 +2965,6 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateWorkspaceVisibility
 
 - **Route:** `POST /workspaces/{InstanceId}/{WorkspaceId}/visibility -> 200`
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `WorkspaceId` (string, len 1..256, @httpLabel, required), `Visibility` (Visibility, one of: ALL | ASSIGNED | NONE, required)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `WorkspaceId` (string, len 1..256, @httpLabel, required), `Visibility` (Visibility, one of: ALL | ASSIGNED | NONE | PUBLIC, required)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`

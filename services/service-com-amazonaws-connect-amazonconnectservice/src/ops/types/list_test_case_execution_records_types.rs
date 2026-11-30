@@ -36,5 +36,6 @@ pub struct ExecutionRecord {
     pub status: Option<String>,
     pub timestamp: Option<::aws_smithy_types::DateTime>,
     pub record: Option<String>,
+    pub record_type: Option<String>,
 }
 
