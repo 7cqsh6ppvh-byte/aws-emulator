@@ -40,30 +40,33 @@ const SUBNET_CIDR: &str = "10.92.1.0/24";
 
 /// The address every VPC's own resolver answers at, which is where the guest's resolver
 /// client sends a query of its own.
-const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
+pub(crate) const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
 
 /// The private zone associated with that VPC.
-const ZONE: &str = "example.internal";
+///
+/// `pub(crate)` for the reason [`estate`] is: the suite about what a probe INVOCATION reports
+/// (`tests/all/dns_probe_invocation_result.rs`) asks about the same estate's names.
+pub(crate) const ZONE: &str = "example.internal";
 
 /// The address the zone's own `A` record holds, from the documentation range RFC 5737
 /// reserves.
-const RECORD_ADDRESS: &str = "192.0.2.10";
+pub(crate) const RECORD_ADDRESS: &str = "192.0.2.10";
 
 /// The IPv4 address a name a DNS standard RESERVES for documentation is answered with, which
 /// is the one address this emulator answers such a name at
 /// (`service_common::public_dns_standard::DOCUMENTATION_ADDRESS`).
-const DOCUMENTATION_ADDRESS: &str = "192.0.2.1";
+pub(crate) const DOCUMENTATION_ADDRESS: &str = "192.0.2.1";
 
 /// The name the firewall rule BLOCKS with a record of its own, under a documentation domain
 /// so it names no host of anything.
-const OVERRIDDEN_NAME: &str = "blocked.example.org";
+pub(crate) const OVERRIDDEN_NAME: &str = "blocked.example.org";
 
 /// The name that rule substitutes for it: a reserved documentation domain, which is a name
 /// this emulator can answer an address for.
-const OVERRIDE_TARGET: &str = "example.com";
+pub(crate) const OVERRIDE_TARGET: &str = "example.com";
 
 /// The name the second firewall rule answers as a name that does not exist.
-const ABSENT_NAME: &str = "filtered.example.org";
+pub(crate) const ABSENT_NAME: &str = "filtered.example.org";
 
 /// A public name no zone of the account holds and no standard fixes, so nothing here can
 /// resolve it.
@@ -80,16 +83,20 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SETTLED: &str = "COMPLETE";
 
 /// The estate every case queries from: the node, and the VPC it stands in.
-struct Estate {
-    emulator: Emulator,
-    instance: String,
+pub(crate) struct Estate {
+    pub(crate) emulator: Emulator,
+    pub(crate) instance: String,
 }
 
 /// Build it: a VPC with one subnet, a node whose profile lets its agent register, a private
 /// hosted zone holding a record and an alias to it, and a DNS Firewall rule group — one rule
 /// substituting a record for [`OVERRIDDEN_NAME`], one answering [`ABSENT_NAME`] absent —
 /// associated with the VPC and settled.
-async fn estate(case: &str) -> Estate {
+///
+/// `pub(crate)`: the suite about what a probe INVOCATION reports
+/// (`tests/all/dns_probe_invocation_result.rs`) drives its probes against the same estate, and
+/// a second copy of this build would stand up the VPC, the zone and the firewall a second way.
+pub(crate) async fn estate(case: &str) -> Estate {
     let emulator = Emulator::new();
     let vpc = Emulator::answered(
         &emulator
