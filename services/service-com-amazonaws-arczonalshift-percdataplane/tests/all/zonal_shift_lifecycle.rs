@@ -139,6 +139,44 @@ pub(crate) async fn served(
     (status, class, document)
 }
 
+/// Dispatch a call and read back its status, the `x-amzn-errortype` value VERBATIM, and its
+/// JSON body.
+///
+/// [`refused`] reads the SHAPE out of that header, which is what an SDK resolves an error
+/// class from; this reads the WHOLE value, which is what a client that logs or validates the
+/// header sees — the shape name followed by the locator of the namespace that declares it
+/// (`src/service/error_type_locator.rs`). The header is absent on a success, where the value
+/// is the empty string.
+pub(crate) async fn served_error_type(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (u16, String, serde_json::Value) {
+    let response = router.dispatch(request(method, uri, body)).await;
+    let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let document = match std::str::from_utf8(response.body()) {
+        Ok(text) => text.to_string(),
+        Err(error) => panic!(
+            "{method} {uri}: the answer is not UTF-8 ({error}): {}",
+            String::from_utf8_lossy(response.body())
+        ),
+    };
+    let parsed = if document.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(&document)
+            .unwrap_or_else(|e| panic!("{method} {uri}: body is not JSON ({e}): {document}"))
+    };
+    (status, error_type, parsed)
+}
+
 /// Percent-encode the reserved characters an ARN `resourceIdentifier` or a base64
 /// `nextToken` carries, so each fits the single URI label or query value it is placed
 /// in: `:` and `/` are path/query delimiters, and `+` and `=` are the base64 alphabet's

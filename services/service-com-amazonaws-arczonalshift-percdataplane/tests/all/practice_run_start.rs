@@ -22,9 +22,12 @@
 //!   a blocked date, a blocked window, or a time outside the allowed windows is each
 //!   refused 409 with the `ConflictExceptionReason` the model names for it (the alarms it
 //!   watches are `practice_run_alarm_blockers.rs`);
-//! * the target is authorized before it is resolved, so a `resourceIdentifier` ARC holds
-//!   nothing for is refused 403 `AccessDeniedException`, and `awayFrom` must name an
-//!   Availability Zone the resource is deployed in (400 `ValidationException`).
+//! * the target is authorized before it is resolved, so a `resourceIdentifier` that is not
+//!   shaped like a resource ARN is denied 403 `AccessDeniedException`; an ARN-shaped one ARC
+//!   holds no managed resource for is RESOLVED and reported 404 `ResourceNotFoundException`
+//!   (the table spanning that rule lives in `practice_run_target_not_found.rs`), and
+//!   `awayFrom` must name an Availability Zone the resource is deployed in (400
+//!   `ValidationException`).
 //!
 //! The rows differ along what those rules generalise over: WHICH resource the run is for
 //! (each resource this store is seeded with, and one the service that owns it registered),
@@ -40,12 +43,12 @@ use service_com_amazonaws_arczonalshift_percdataplane::ops::types::{
 };
 use service_com_amazonaws_arczonalshift_percdataplane::state::{
     window_contains, ACTIVE_ZONAL_SHIFT_EXISTS_MESSAGE, INVALID_AVAILABILITY_ZONE_MESSAGE,
-    PRACTICE_CONFIGURATION_MISSING_MESSAGE, PRACTICE_CONFIGURATION_MISSING_REASON,
-    PRACTICE_IN_BLOCKED_DATES_MESSAGE, PRACTICE_IN_BLOCKED_DATES_REASON,
-    PRACTICE_IN_BLOCKED_WINDOWS_MESSAGE, PRACTICE_IN_BLOCKED_WINDOWS_REASON,
+    MANAGED_RESOURCE_NOT_FOUND_MESSAGE, PRACTICE_CONFIGURATION_MISSING_MESSAGE,
+    PRACTICE_CONFIGURATION_MISSING_REASON, PRACTICE_IN_BLOCKED_DATES_MESSAGE,
+    PRACTICE_IN_BLOCKED_DATES_REASON, PRACTICE_IN_BLOCKED_WINDOWS_MESSAGE,
+    PRACTICE_IN_BLOCKED_WINDOWS_REASON,
     PRACTICE_OUTSIDE_ALLOWED_WINDOWS_MESSAGE, PRACTICE_OUTSIDE_ALLOWED_WINDOWS_REASON,
-    PRACTICE_RUN_EXPIRY_WINDOW, TARGET_UNAVAILABLE_MESSAGE, UNSUPPORTED_AZ_REASON,
-    ZONAL_SHIFT_ALREADY_EXISTS_REASON,
+    PRACTICE_RUN_EXPIRY_WINDOW, UNSUPPORTED_AZ_REASON, ZONAL_SHIFT_ALREADY_EXISTS_REASON,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -498,15 +501,18 @@ async fn a_resource_with_no_practice_run_configuration_cannot_be_practiced() {
 }
 
 /// RULE: the target of the call is authorized before it is resolved, so a
-/// `resourceIdentifier` ARC holds no resource for is refused 403 `AccessDeniedException`
-/// stating that the requested resource is unavailable — the one refusal every zonal-shift
-/// mutation keyed by a resource answers, whatever form the identifier took — and `awayFrom`
-/// has to name an Availability Zone the resource is deployed in (400 `ValidationException`,
+/// `resourceIdentifier` that is not shaped like a resource ARN — which matches no resource
+/// ARN an IAM policy could have granted the action on — is denied 403 `AccessDeniedException`
+/// with no reason at all, while an ARN-shaped identifier is resolved and an ARN ARC holds no
+/// managed resource for is reported 404 `ResourceNotFoundException`; and `awayFrom` has to
+/// name an Availability Zone the resource is deployed in (400 `ValidationException`,
 /// `UnsupportedAz`).
 ///
 /// Rows differ along the FORM of the identifier and of the zone: an ARN of a resource
 /// nothing registered, an identifier that is not an ARN at all, a zone the resource is not
-/// deployed in, a zone of another Region, and the resource's own zone in another case.
+/// deployed in, a zone of another Region, and the resource's own zone in another case. The
+/// table over the not-found rule, and over what each refusal STATES, is
+/// `practice_run_target_not_found.rs`'s.
 #[tokio::test]
 async fn an_unheld_target_or_an_undeployed_zone_is_refused() {
     let (router, engine) = emulator();
@@ -519,42 +525,42 @@ async fn an_unheld_target_or_an_undeployed_zone_is_refused() {
         .find(|zone| !zones.contains(zone))
         .expect("a seeded resource spans fewer than six zones");
 
-    // (case, resourceIdentifier, awayFrom, expected status, expected message)
-    let rows: &[(&str, &str, &str, u16, &str)] = &[
+    // (case, resourceIdentifier, awayFrom, expected status, expected message or none)
+    let rows: &[(&str, &str, &str, u16, Option<&str>)] = &[
         (
             "an ARN no service registered",
             "arn:aws:eks:us-east-1:000000000000:cluster/nothing-registered-this",
             &zones[0],
-            403,
-            TARGET_UNAVAILABLE_MESSAGE,
+            404,
+            Some(MANAGED_RESOURCE_NOT_FOUND_MESSAGE),
         ),
         (
             "an identifier that is not a resource ARN",
             "not-an-arn-at-all",
             &zones[0],
             403,
-            TARGET_UNAVAILABLE_MESSAGE,
+            None,
         ),
         (
             "a zone the resource is not deployed in",
             &resource,
             &other_zone,
             400,
-            INVALID_AVAILABILITY_ZONE_MESSAGE,
+            Some(INVALID_AVAILABILITY_ZONE_MESSAGE),
         ),
         (
             "a zone of another Region",
             &resource,
             "usw2-az1",
             400,
-            INVALID_AVAILABILITY_ZONE_MESSAGE,
+            Some(INVALID_AVAILABILITY_ZONE_MESSAGE),
         ),
         (
             "the resource's own zone in upper case",
             &resource,
             "USE1-AZ1",
             400,
-            INVALID_AVAILABILITY_ZONE_MESSAGE,
+            Some(INVALID_AVAILABILITY_ZONE_MESSAGE),
         ),
     ];
     for (case, identifier, away_from, expected_status, expected_message) in rows {
@@ -564,8 +570,9 @@ async fn an_unheld_target_or_an_undeployed_zone_is_refused() {
             "case {case:?}: expected {expected_status}, got {status} {refused}"
         );
         // A denial is the authorization layer's answer and states its text under
-        // `Message`; the zone refusal is the operation's own `ValidationException` and
-        // states it under the modelled `message` (`src/service/denial_envelope.rs`).
+        // `Message`; the not-found report and the zone refusal are the operation's own
+        // modelled errors and state it under the modelled `message`
+        // (`src/service/denial_envelope.rs`).
         let member = if *expected_status == 403 {
             "Message"
         } else {
@@ -573,7 +580,7 @@ async fn an_unheld_target_or_an_undeployed_zone_is_refused() {
         };
         assert_eq!(
             refused[member].as_str(),
-            Some(*expected_message),
+            *expected_message,
             "case {case:?}: expected the sentence for the class at {member}, got {refused}"
         );
         if *expected_status == 400 {

@@ -18,7 +18,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
-    AccessDeniedException, AutoshiftInResource, PracticeRunConfiguration, ZonalShiftInResource,
+    AccessDeniedException, AutoshiftInResource, PracticeRunConfiguration, ResourceNotFoundException,
+    ZonalShiftInResource,
 };
 
 /// The managed resources the services that OWN them have registered with ARC,
@@ -128,13 +129,39 @@ pub const TARGET_UNAVAILABLE_MESSAGE: &str = "Requested resource is not availabl
 /// resolved, so an identifier it cannot attribute to the caller is answered
 /// `AccessDeniedException` — "You do not have sufficient access to perform this
 /// action.", `@error client` with `@httpError 403` and a service-common error of
-/// `PercDataPlane` — and never `ResourceNotFoundException` (404), which would
-/// disclose that the identifier names nothing. Built here, once, so the handlers
-/// cannot drift apart on which branch they take.
+/// `PercDataPlane`. The operations that RESOLVE the named resource and report what they
+/// found answer [`managed_resource_not_found`] (404) instead, which is also per
+/// operation. Built here, once, so the handlers cannot drift apart on which branch they
+/// take.
 #[must_use]
 pub fn target_unavailable() -> AccessDeniedException {
     AccessDeniedException {
         message: Some(TARGET_UNAVAILABLE_MESSAGE.to_string()),
+    }
+}
+
+/// The message ARC answers with when an operation that RESOLVES the resource a
+/// `resourceIdentifier` names holds no managed resource for it.
+///
+/// Entirely fixed text: it names neither the identifier the request carried nor anything
+/// of this account's, so there is no part of it to interpolate.
+pub const MANAGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "The managed resource was not found.";
+
+/// The refusal an operation that RESOLVES the resource a `resourceIdentifier` names
+/// answers when ARC holds no managed resource for it: `ResourceNotFoundException` —
+/// `@error client`, `@httpError 404`, member `message` `@required`, "The input requested a
+/// resource that was not found." — stating [`MANAGED_RESOURCE_NOT_FOUND_MESSAGE`].
+///
+/// WHICH operations resolve-and-report rather than deny is per operation: the
+/// managed-resource read and the practice-run start report the miss, while a traffic-shift
+/// mutation ([`target_unavailable`]), a call on a resource's practice run configuration
+/// ([`not_a_managed_resource`]) and a call keyed by a `zonalShiftId`
+/// ([`identifier_not_attributable`]) each answer the denial their class answers. Built
+/// here, once, so every operation that reports the miss words it the same way.
+#[must_use]
+pub fn managed_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: MANAGED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }
 
@@ -519,10 +546,11 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
     /// The managed resource a TRAFFIC-SHIFT mutation may act on, or the refusal it
     /// answers instead.
     ///
-    /// This is the ordering every such operation shares: the authorization
+    /// This is the ordering a TRAFFIC-SHIFT mutation takes: the authorization
     /// decision on the named target is taken FIRST, so a `resourceIdentifier`
     /// ARC holds no resource for is refused with [`target_unavailable`]
-    /// rather than reported as not found.
+    /// rather than reported as not found. An operation that resolves its target and
+    /// reports what it found takes [`Self::resolved_resource`] instead.
     ///
     /// `published` is what the services that own their resources have registered
     /// ([`published_resources`]), so a resource registered through one of them is as
@@ -537,6 +565,25 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
     ) -> Result<ManagedResource, AccessDeniedException> {
         self.managed_resource(published, resource_identifier)
             .ok_or_else(target_unavailable)
+    }
+
+    /// The managed resource an operation that RESOLVES its target may act on, or the
+    /// refusal it reports instead.
+    ///
+    /// The same resolution as [`Self::authorized_resource`] — this store's own resources
+    /// merged with what the services that own theirs have registered — with the refusal
+    /// the operations that resolve-and-report answer: a `resourceIdentifier` ARC holds no
+    /// managed resource for is reported as [`managed_resource_not_found`] (404) rather
+    /// than denied, which is what the practice-run start and the managed-resource read do.
+    /// WHICH refusal an operation answers is per operation, so each handler selects the
+    /// seam its own class takes.
+    pub fn resolved_resource(
+        &self,
+        published: &[::service_common::arc_managed_resources::RegisteredResource],
+        resource_identifier: &str,
+    ) -> Result<ManagedResource, ResourceNotFoundException> {
+        self.managed_resource(published, resource_identifier)
+            .ok_or_else(managed_resource_not_found)
     }
 
     /// The managed resource a call on a resource's PRACTICE RUN CONFIGURATION may act

@@ -211,17 +211,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // longer applied to the resource — which was owed whether or not anybody read.
         store.expire_due_shifts(SystemTime::now());
 
-        let Some(resource) = store.managed_resource(&published, &input.resource_identifier) else {
-            return Err(GetManagedResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!(
-                        "no managed resource is registered with ARC for resourceIdentifier {}",
-                        input.resource_identifier
-                    ),
-                },
-            )
-            .into());
-        };
+        let resource = store
+            // The one seam that resolves a named resource and reports the miss, so this
+            // read and the practice-run start word a managed-resource miss alike.
+            .resolved_resource(&published, &input.resource_identifier)
+            .map_err(GetManagedResourceErrorModeled::ResourceNotFoundException)?;
 
         Ok(GetManagedResourceOutput {
             arn: Some(resource.arn.clone()),

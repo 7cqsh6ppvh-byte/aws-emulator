@@ -21,6 +21,10 @@
 //! (`crate::state::identifier_not_attributable`). Which of them a given call gets is
 //! `access_denied_precedence.rs`'s, `refusal_disclosure.rs`'s and
 //! `unmanaged_configuration_target.rs`'s subject; here it is one row's expected document.
+//! An operation that RESOLVES the resource it was named and reports the miss — the
+//! managed-resource read, the practice-run start — is denied on an identifier that is not
+//! ARN-shaped and answers `ResourceNotFoundException` (404) for an ARN-shaped one ARC holds
+//! no resource for, which is `practice_run_target_not_found.rs`'s subject.
 //!
 //! The BOUNDARY is asserted too: an error the OPERATION answers — a modelled refusal and
 //! a framework-level one — keeps the protocol's own envelope, `__type` and the modelled
@@ -112,16 +116,16 @@ fn rows() -> Vec<Row> {
             reason: None,
         },
         Row {
-            case: "StartPracticeRun on a resource ARC holds nothing for",
+            case: "StartPracticeRun on an identifier that is not a resource ARN",
             method: "POST",
             uri: "/practiceruns".to_string(),
             body: json!({
-                "resourceIdentifier": UNREGISTERED_ARN,
+                "resourceIdentifier": NON_ARN_IDENTIFIER,
                 "awayFrom": "use1-az1",
                 "comment": "a denied practice run",
             })
             .to_string(),
-            reason: Some(TARGET_UNAVAILABLE_MESSAGE.to_string()),
+            reason: None,
         },
         Row {
             case: "CreatePracticeRunConfiguration for a resource ARC holds nothing for",

@@ -27,10 +27,10 @@
 //! * the DOCUMENT — the error shape's own modelled members and nothing else — is
 //!   [`::service_common::rest_json_error_body`]'s, the tree's one `restJson1` codec of this
 //!   class, which this service HOLDS rather than copies (and which also documents why the
-//!   framework's shared renderer cannot be changed). This service takes it at the one seam it
-//!   owns over the answers it writes, [`smithy_server_runtime::Service::override_protocol`],
-//!   which hands the dispatch walk [`ZonalShiftRestJson`] and so serializes every failure a
-//!   HANDLER raised.
+//!   framework's shared renderer cannot be changed). This service holds it inside
+//!   [`super::served_protocol::ZonalShiftRestJson`], the codec it hands the dispatch walk at
+//!   [`smithy_server_runtime::Service::override_protocol`] — the one seam it owns over the
+//!   answers it writes — so every failure a HANDLER raised is serialized through it.
 //!
 //! NARROWED to [`ACCESS_DENIAL`], by SHAPE NAME: the rule above holds for every operation of
 //! this service that declares that class, however the denial was reached, and is keyed on no
@@ -45,15 +45,12 @@
 //! a refusal rendered BEFORE a handler runs (an absent required member, a value outside a
 //! modelled bound, an unauthenticated caller), which the dispatch walk renders from the
 //! protocol's pre-dispatch ENVELOPE rather than from a response this crate is handed. The
-//! status, every header including `x-amzn-errortype`, request deserialization and the whole
-//! SUCCESS path stay with the framework renderer that owns them.
+//! status, request deserialization and the whole SUCCESS path stay with the framework
+//! renderer that owns them; what this service states about the `x-amzn-errortype` header of
+//! a failure its handlers answer is [`super::error_type_locator`]'s.
 
 /// The error SHAPES this service answers from the layer in front of its operations, and
 /// therefore the ones whose document is that layer's: the access denial every operation of
 /// this service declares (`@error client`, `@httpError 403`).
 pub(super) const ACCESS_DENIAL: &[&str] = &["AccessDeniedException"];
 
-/// This service's wire protocol: `restJson1` exactly as the model declares it, with the
-/// error body this service is recorded answering a denial with (see the module docs). The
-/// shared codec, under the name this service's seam reads it by.
-pub(super) use ::service_common::rest_json_error_body::ServedErrorBodyRestJson as ZonalShiftRestJson;

@@ -37,11 +37,13 @@
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
-//! - `override_protocol` — EDITED HERE. The codec every request is served in: the shared
-//!   `restJson1` codec whose failures carry the error shape's own modelled members and
-//!   nothing else ([`service_common::rest_json_error_body`]), narrowed to the ONE error
-//!   class ARC answers from the layer in front of its operations — the access denial. See
-//!   "How this service answers an access denial" below.
+//! - `override_protocol` — EDITED HERE. The codec every request is served in: the model's
+//!   own `restJson1`, with the two corrections this service's wire carries over the
+//!   framework's rendering of a failure a handler raised — the error body of the ONE class
+//!   ARC answers from the layer in front of its operations, the access denial
+//!   ([`service_common::rest_json_error_body`], narrowed to that class), and the qualified
+//!   form a failure names its error shape in, in `x-amzn-errortype`. See "How this service
+//!   answers an access denial" and [`served_protocol`] below.
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -66,6 +68,16 @@
 //! so the rule holds for every operation of this service that declares the class, however
 //! the denial was reached, and is keyed on no operation, route or request. See
 //! [`denial_envelope`] for the whole of it.
+//!
+//! # How a failure names its error shape
+//!
+//! A `restJson1` client resolves a failure's error shape from the `x-amzn-errortype` header,
+//! and this service's wire names it there in the QUALIFIED form: the shape name, then the
+//! locator of the namespace that DECLARES the shape — its own model's shapes under the
+//! namespace its wire declares them in, the class the layer in front of its operations
+//! answers under that layer's. See [`error_type_locator`] for which namespace covers which
+//! shape, and [`served_protocol`] for the codec that completes it along with the denial
+//! document above.
 //!
 //! # How this service words a refusal
 //!
@@ -111,10 +123,18 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 /// What this service's error body carries for the one class ARC answers from the layer in
-/// front of its operations — the access denial — and the codec it holds for it.
+/// front of its operations — the access denial.
 mod denial_envelope;
 
-use denial_envelope::{ZonalShiftRestJson, ACCESS_DENIAL};
+/// Which namespace qualifies the error shape a failure of this service names in the
+/// `x-amzn-errortype` response header.
+mod error_type_locator;
+
+/// The codec every request of this service is served in, composing the two corrections
+/// above.
+mod served_protocol;
+
+use served_protocol::ZonalShiftRestJson;
 
 /// The wire error code for a request this service refuses as invalid: the shape
 /// `com.amazonaws.arczonalshift#ValidationException`, which every operation of this
@@ -294,7 +314,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            protocol: ZonalShiftRestJson::for_error_classes(ACCESS_DENIAL),
+            protocol: ZonalShiftRestJson::new(),
         }
     }
 }
@@ -308,11 +328,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
-        // The shared codec of this class: the model's own protocol in every respect but
-        // the document of a failure whose error shape this service answers from the layer
-        // in front of its operations — the access denial. See "How this service answers an
-        // access denial" in the module docs. A request's OPERATION is still resolved
-        // through the generated entry's own protocol, so this one carries no routes.
+        // The model's own protocol in every respect but two, each of which is this
+        // service's over the answers it WRITES: the document of a failure whose error shape
+        // this service answers from the layer in front of its operations — the access
+        // denial, see "How this service answers an access denial" in the module docs — and
+        // the qualified form a failure names its error shape in ([`served_protocol`]). A
+        // request's OPERATION is still resolved through the generated entry's own protocol,
+        // so this one carries no routes.
         Some(&self.protocol)
     }
 

@@ -105,9 +105,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    active_zonal_shift_exists, alarms_in_alarm_state, az_group_id, invalid_availability_zone,
-    practice_run_blocker, practice_run_configuration_missing, practice_run_expiry_time, ShiftType,
-    ZonalShift, ZonalShiftStatus,
+    active_zonal_shift_exists, alarms_in_alarm_state, az_group_id, identifier_not_attributable,
+    invalid_availability_zone, names_a_resource_arn, practice_run_blocker,
+    practice_run_configuration_missing, practice_run_expiry_time, ShiftType, ZonalShift,
+    ZonalShiftStatus,
 };
 use std::time::SystemTime;
 
@@ -185,6 +186,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // Authorization on the named target is decided BEFORE the target is resolved:
+        // an identifier that is not shaped like a resource ARN matches no resource ARN
+        // an IAM policy could have granted this action on, so it is denied rather than
+        // looked up, stating nothing about it. Only an attributable identifier reaches
+        // the store below, where a resource ARC holds no record of is reported as not
+        // found — the same ordering the managed-resource read takes.
+        if !names_a_resource_arn(&input.resource_identifier) {
+            return Err(StartPracticeRunErrorModeled::AccessDeniedException(
+                identifier_not_attributable(),
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartPracticeRunError::from(StartPracticeRunErrorModeled::InternalServerException(
                 InternalServerException {
@@ -208,13 +222,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the conflict check below sees the resource as it really is.
             store.expire_due_shifts(now);
 
-            // The caller's authorization on the named target is decided BEFORE the
-            // target is resolved: a resourceIdentifier ARC holds nothing for is refused
-            // 403 AccessDeniedException, disclosing nothing about what exists. One
-            // helper takes this branch for every operation that acts on a target.
+            // ARC words the refusal for a `resourceIdentifier` it holds no managed
+            // resource for PER OPERATION, and a practice-run start RESOLVES its target
+            // and reports what it found: a resource ARC holds none for is reported as
+            // not found, with the one sentence this service words that miss with. The
+            // denial a traffic-shift mutation answers for the same miss is its own.
             let resource = store
-                .authorized_resource(&published, &input.resource_identifier)
-                .map_err(StartPracticeRunErrorModeled::AccessDeniedException)?;
+                .resolved_resource(&published, &input.resource_identifier)
+                .map_err(StartPracticeRunErrorModeled::ResourceNotFoundException)?;
 
             // Traffic can only be moved away from a zone the resource is deployed in.
             // The refusal is the one sentence ARC states for the class, held with the
