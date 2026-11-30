@@ -923,11 +923,10 @@ async fn listing_named_shadows_pages_over_the_stored_names_and_never_the_classic
         }
     }
 
-    // One past each published bound of the modelled range is refused at the boundary.
-    for (case, page_size) in [
-        ("one below the low bound", "0"),
-        ("one above the high bound", "101"),
-    ] {
+    // Below the low bound of the modelled range the request asks for no page at all and is
+    // refused; above the high bound it asks for a bigger page than this listing answers, so
+    // it is served the biggest page the listing has — which for this set is every name.
+    for (case, page_size) in [("one below the low bound", "0")] {
         let answer = harness
             .list_named_shadows("listThing", &format!("?pageSize={page_size}"))
             .await;
@@ -937,6 +936,34 @@ async fn listing_named_shadows_pages_over_the_stored_names_and_never_the_classic
             "case {case:?}: expected 400, got {} with body {}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
+        );
+    }
+    for (case, page_size) in [
+        ("one above the high bound", "101"),
+        ("far above the high bound", "9000"),
+    ] {
+        let answer = harness
+            .list_named_shadows("listThing", &format!("?pageSize={page_size}"))
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case:?}: expected the biggest page this listing answers, got {} with \
+             body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let listed: Vec<String> = answer
+            .json()
+            .get("results")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: no results in body"))
+            .iter()
+            .map(|name| name.as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            listed, sorted,
+            "case {case:?}: expected every name on one page, got {listed:?}"
         );
     }
 

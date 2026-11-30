@@ -70,12 +70,21 @@
 //! ## How a request the front door refuses is worded
 //!
 //! A request the framework refuses before any handler runs — a value outside a modelled
-//! bound, a `@required` member that is absent — is worded by this plane itself, and the
-//! whole of that is [`input_validation`]: the error class and the sentence are chosen at
-//! `override_refusal` and the body and status are completed over the rendered response,
+//! bound, a `@required` member that is absent, a value its modelled type cannot read — is
+//! worded by this plane itself, and the whole of that is [`input_validation`]: the error
+//! class and the sentence are chosen at `override_refusal` and over the rendered response,
 //! because that seam is handed the violations alone. The names this plane addresses a
-//! resource by each have their own fixed sentence there, and every failure body it answers
+//! resource by each have their own fixed sentence there, every value an operation weighs for
+//! itself is stated in that operation's own sentence, and every failure body it answers
 //! carries the `traceId` member beside `message`.
+//!
+//! ## The page a listing is asked for
+//!
+//! One bound the model declares is not a bound on the REQUEST: the largest page the
+//! named-shadow listing answers. A request asking for a bigger page is served that page
+//! rather than refused, which the framework's walk cannot do once the model's own bound has
+//! refused it — so the page is read off the request and capped ahead of the walk
+//! ([`page_bounds`]), in the one seam that runs there.
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
@@ -89,6 +98,10 @@ pub mod authorization;
 /// How this plane words a request the framework refused before any handler ran, and the
 /// envelope every failure it answers is completed in ([`input_validation`]).
 pub mod input_validation;
+
+/// The page a listing is asked for, where the largest page the service answers is a ceiling
+/// on the page rather than a bound on the request ([`page_bounds`]).
+pub mod page_bounds;
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use aws_smithy_schema::{Schema, ShapeType};
@@ -219,7 +232,20 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             // same routing table this gate would, so the whole deserialize -> validate ->
             // handle walk, every handler's answer and every modelled status stay the
             // framework's ([`input_validation`]).
-            input_validation::REFUSAL_ENVELOPE.run(svc, req, ctx).await
+            //
+            // The one thing read off the request first is the PAGE a listing is asked for,
+            // where the largest page the operation answers is a ceiling on the page rather
+            // than a bound on the request ([`page_bounds`]): such a request is served the
+            // page the listing answers, and every other request is served exactly as it
+            // arrived.
+            match page_bounds::capped_page_size(operation, req) {
+                Some(capped) => {
+                    input_validation::REFUSAL_ENVELOPE
+                        .run(svc, &capped, ctx)
+                        .await
+                }
+                None => input_validation::REFUSAL_ENVELOPE.run(svc, req, ctx).await,
+            }
         })
     }
 

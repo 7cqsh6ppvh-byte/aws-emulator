@@ -282,6 +282,91 @@ async fn a_publish_to_the_reserved_namespace_is_refused_and_stores_nothing() {
     }
 }
 
+/// The client id the direct-message cases address, which no session is ever opened for: the
+/// reserved-topic rule holds whatever the connection state of the client the message was
+/// addressed to, so a client id holding no session is the case that proves the request's own
+/// values are weighed first.
+const UNCONNECTED_CLIENT: &str = "unconnected-direct-client";
+
+/// The sentence this plane answers a client id the broker holds no session for with, written
+/// out here rather than taken from the crate so the two answers are told apart by their
+/// wording as well as by their status.
+const CLIENT_NOT_FOUND: &str =
+    "The client ID is not found. Verify that the client is connected and try again";
+
+/// RULE: the reserved `$` namespace belongs to the service on every path that names the topic
+/// a message is DELIVERED to, and the topic a request carries is weighed before the session
+/// the message would be delivered to is resolved — so a reserved topic is the 400 it is
+/// whether or not any client is connected under the client id it addressed, while an ordinary
+/// topic addressed to a client holding no session is the 404 that names the absent client.
+///
+/// The rows are the same reserved topics the publish cases run over, plus the ordinary ones,
+/// so one table states the rule for both delivery paths.
+#[tokio::test]
+async fn a_direct_message_to_the_reserved_namespace_is_refused_before_the_client_is_resolved() {
+    let harness = Harness::new();
+
+    for case in topic_cases() {
+        let answer = harness
+            .send(
+                "POST",
+                &format!("/connections/{UNCONNECTED_CLIENT}/messages?topic={}", case.uri_topic),
+                b"direct-attempt".to_vec(),
+            )
+            .await;
+        if case.reserved {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {:?}: expected the topic to be weighed ahead of the client session \
+                 (400), got {} with body {}",
+                case.name,
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                answer.error_type.as_deref(),
+                Some("InvalidRequestException"),
+                "case {:?}: expected the malformed-request identity, got {:?}",
+                case.name,
+                answer.error_type
+            );
+            assert_eq!(
+                answer.message(),
+                RESERVED_TOPIC_MESSAGE,
+                "case {:?}: expected the reserved-topic sentence, got {}",
+                case.name,
+                answer.text()
+            );
+            continue;
+        }
+        // An ordinary topic passes the topic guard, so the answer is the absent client the
+        // message was addressed to — which is what makes the two cases distinguishable.
+        assert_eq!(
+            answer.status,
+            404,
+            "case {:?}: expected the absent client id (404), got {} with body {}",
+            case.name,
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            answer.error_type.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {:?}: expected the absent-resource identity, got {:?}",
+            case.name,
+            answer.error_type
+        );
+        assert_eq!(
+            answer.message(),
+            CLIENT_NOT_FOUND,
+            "case {:?}: expected the client-not-found sentence, got {}",
+            case.name,
+            answer.text()
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_dollar_outside_the_first_position_is_an_ordinary_topic() {
     let harness = Harness::new();

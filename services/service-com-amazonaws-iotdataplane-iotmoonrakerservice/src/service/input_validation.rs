@@ -19,13 +19,22 @@
 //!     ([`crate::state::INVALID_THING_NAME`]). `UpdateThingShadow`, the document-route
 //!     operation that declares no not-found error at all, has no absent resource to report
 //!     one in, so for it such a name stays the front door's bad request;
-//!   - the named-shadow LISTING route (`/api/things/shadow/…/{thingName}`) addresses no
-//!     resource: it WEIGHS the thing it is asked about and the page it is asked for
-//!     ([`LISTING_STATED_MEMBERS`]), so a value outside the model's bounds is the malformed
-//!     request it is — `InvalidRequestException` (HTTP 400) naming the value the request
-//!     carried ([`crate::state::malformed_thing_name`],
-//!     [`crate::state::invalid_page_size`]), whichever of that member's modelled bounds the
-//!     value broke.
+//!   - a route that WEIGHS a value for itself rather than addressing a resource by it — the
+//!     named-shadow LISTING route (`/api/things/shadow/…/{thingName}`), the PAGE every
+//!     listing is asked for and the WAIT a direct message asks the service for
+//!     ([`STATED_MEMBERS`]) — refuses a value the model does not admit
+//!     as the malformed request it is, `InvalidRequestException` (HTTP 400), in the sentence
+//!     that OPERATION states for that member ([`crate::state::malformed_thing_name`],
+//!     [`crate::state::invalid_page_size`], [`crate::state::invalid_max_results`],
+//!     [`crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS`]), whichever of the member's
+//!     modelled bounds the value broke.
+//! * A request whose value this plane could not READ AT ALL — a query parameter whose text is
+//!   no value of the member's modelled type, which fails while the request is being read and
+//!   so never reaches the constraint walk — is the same malformed request: it is answered under
+//!   this service's own client-input error in that operation's sentence for that member
+//!   ([`stated_unreadable_request`]), never under the framework's synthetic validation shape,
+//!   which this service's model does not declare and no client of it can dispatch on, and
+//!   never in the wording of whatever read the value.
 //! * Each of those sentences states ONE member's rules, so it is stated only where that member
 //!   is the one thing at fault. Every other front-door refusal is this plane's one terse
 //!   sentence
@@ -106,12 +115,30 @@ const CLIENT_ID_MEMBER: &str = "clientId";
 const THING_NAME_MEMBER: &str = "thingName";
 
 /// The operation that lists a thing's named shadows, which is the one route of this plane
-/// that weighs the values a request carries without addressing a resource by them.
+/// that weighs the NAME a request carries without addressing a resource by it.
 const NAMED_SHADOW_LISTING: &str = "ListNamedShadowsForThing";
+
+/// The operation that lists the topics holding a retained message.
+const RETAINED_MESSAGE_LISTING: &str = "ListRetainedMessages";
+
+/// The operation that lists one client's subscriptions.
+const SUBSCRIPTION_LISTING: &str = "ListSubscriptions";
 
 /// The member the named-shadow listing binds its page size as, as a violation's path spells
 /// it: the lowerCamel of its `@httpQuery` `pageSize`.
 const PAGE_SIZE_MEMBER: &str = "pageSize";
+
+/// The member the other two listings bind their page size as, as a violation's path spells
+/// it: the lowerCamel of their `@httpQuery` `maxResults`.
+const MAX_RESULTS_MEMBER: &str = "maxResults";
+
+/// The operation that delivers one message to one client, the one operation of this plane
+/// whose caller states how long the service waits for something.
+const DIRECT_MESSAGE: &str = "SendDirectMessage";
+
+/// The member that wait is bound as: the lowerCamel of `SendDirectMessage`'s `@httpQuery`
+/// `timeout`.
+const TIMEOUT_MEMBER: &str = "timeout";
 
 /// The operations whose `thingName` is resolved to a thing and whose model gives them a
 /// not-found error to report one they cannot resolve with.
@@ -121,25 +148,111 @@ const PAGE_SIZE_MEMBER: &str = "pageSize";
 /// resolves the thing first, and of those these two declare `ResourceNotFoundException` while
 /// `UpdateThingShadow` does not. `ListNamedShadowsForThing` is bound to
 /// `/api/things/shadow/ListNamedShadowsForThing/{thingName}`, which addresses no resource at
-/// all ([`LISTING_STATED_MEMBERS`]).
+/// all ([`STATED_MEMBERS`]).
 const THING_NOT_FOUND_OPERATIONS: &[&str] = &["DeleteThingShadow", "GetThingShadow"];
 
-/// The members the named-shadow listing WEIGHS for itself, each with the sentence it states a
-/// value of that member outside the model's bounds in.
+/// The members an OPERATION of this plane WEIGHS for itself, each with the sentences that
+/// operation states a value of it that the plane will not read in.
 ///
-/// That route addresses no resource, so nothing it is given is reported as an absent one: a
-/// value the model does not admit is the malformed request it is, and the sentence names the
-/// value the request carried so the caller knows which one to change. The listing's third
-/// member, `nextToken`, carries no bound the model states, so the handler weighs it instead
-/// ([`crate::state::INVALID_NEXT_TOKEN`]).
-const LISTING_STATED_MEMBERS: &[StatedMember] = &[
-    (THING_NAME_MEMBER, crate::state::malformed_thing_name),
-    (PAGE_SIZE_MEMBER, crate::state::invalid_page_size),
+/// None of these routes addresses a resource by the value, so nothing they are given is
+/// reported as an absent one: a value the model does not admit is the malformed request it
+/// is. WHICH sentence is the OPERATION's — AWS words the same paging member differently per
+/// operation — so the table is keyed by operation and member together, and the named-shadow
+/// listing's `nextToken`, which carries no bound the model states, is weighed by its handler
+/// instead ([`crate::state::INVALID_NEXT_TOKEN`]).
+///
+/// Source: `smithy_query(query="operation", operation="ListNamedShadowsForThing,
+/// ListRetainedMessages,ListSubscriptions,SendDirectMessage")` for each member's binding,
+/// target type and declared bounds — every member with an `unreadable` sentence below targets
+/// a modelled `integer`, which is what [`reads_as_a_modelled_integer`] tests.
+const STATED_MEMBERS: &[StatedMember] = &[
+    StatedMember {
+        operation: NAMED_SHADOW_LISTING,
+        member: THING_NAME_MEMBER,
+        out_of_bounds: crate::state::malformed_thing_name,
+        unreadable: None,
+    },
+    StatedMember {
+        operation: NAMED_SHADOW_LISTING,
+        member: PAGE_SIZE_MEMBER,
+        out_of_bounds: crate::state::invalid_page_size,
+        unreadable: Some(unreadable_page_size),
+    },
+    StatedMember {
+        operation: RETAINED_MESSAGE_LISTING,
+        member: MAX_RESULTS_MEMBER,
+        out_of_bounds: max_results_out_of_range,
+        unreadable: Some(crate::state::invalid_max_results),
+    },
+    StatedMember {
+        operation: SUBSCRIPTION_LISTING,
+        member: MAX_RESULTS_MEMBER,
+        out_of_bounds: subscription_max_results,
+        unreadable: Some(subscription_max_results),
+    },
+    StatedMember {
+        operation: DIRECT_MESSAGE,
+        member: TIMEOUT_MEMBER,
+        out_of_bounds: invalid_timeout,
+        unreadable: Some(invalid_timeout),
+    },
 ];
 
-/// One member a route states for itself: the member a violation's path spells, and the
-/// sentence a value of it outside the model's bounds is refused in.
-type StatedMember = (&'static str, fn(&str) -> String);
+/// One member one operation states a refusal of for itself.
+struct StatedMember {
+    /// The operation the request was routed to, as the routing table names it.
+    operation: &'static str,
+    /// The member a violation's path spells, which is also the name the request binds the
+    /// value under where the member is bound to the query.
+    member: &'static str,
+    /// The sentence for a value the plane READ and then found outside the model's bounds,
+    /// handed the value the request carried — which a sentence of fixed text ignores.
+    out_of_bounds: fn(&str) -> String,
+    /// The sentence for a query value that is no value of the member's modelled type, handed
+    /// the text the request carried. `None` for a member whose modelled type reads every
+    /// text — a string, which cannot fail to be read.
+    unreadable: Option<fn(&str) -> String>,
+}
+
+/// The retained-message listing's sentence for a `maxResults` outside the modelled range: its
+/// own template, with the fixed phrase that listing states a broken bound in
+/// ([`crate::state::MAX_RESULTS_OUT_OF_RANGE`]) rather than the value, which it does not name
+/// back.
+fn max_results_out_of_range(_value: &str) -> String {
+    crate::state::invalid_max_results(crate::state::MAX_RESULTS_OUT_OF_RANGE)
+}
+
+/// The subscription listing's sentence for a `maxResults` it will not page by, which has no
+/// variable part at all ([`crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS`]).
+fn subscription_max_results(_value: &str) -> String {
+    crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS.to_string()
+}
+
+/// The named-shadow listing's sentence for a `pageSize` it could not read as a page size at
+/// all ([`crate::state::UNREADABLE_PAGE_SIZE`]), which names the member alone — the value it
+/// names back is one it READ ([`crate::state::invalid_page_size`]).
+fn unreadable_page_size(_value: &str) -> String {
+    crate::state::UNREADABLE_PAGE_SIZE.to_string()
+}
+
+/// The direct message's sentence for a `timeout` it will not wait: the two limits the member
+/// documents and nothing of the request ([`crate::state::invalid_timeout`]). The model
+/// declares no bound on that member, so the handler weighs a value it READ
+/// (`crate::state::timeout_refusal`); this states the same sentence for text that is no
+/// integer at all, which never reaches it.
+fn invalid_timeout(_value: &str) -> String {
+    crate::state::invalid_timeout(
+        crate::state::MIN_CONFIRMATION_TIMEOUT_SECONDS,
+        crate::state::MAX_CONFIRMATION_TIMEOUT_SECONDS,
+    )
+}
+
+/// Whether `value` is a value of a modelled `integer` member — the type every member of
+/// [`STATED_MEMBERS`] carrying an `unreadable` sentence targets, read exactly as wide as the
+/// Smithy `integer` the request is deserialized into.
+fn reads_as_a_modelled_integer(value: &str) -> bool {
+    value.parse::<i32>().is_ok()
+}
 
 /// The lowest status a response carries an error envelope under; below it a response is a
 /// success and carries no `message` for a `traceId` to sit beside.
@@ -185,7 +298,8 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// member is the one thing at fault: a refusal even partly about another member is the front
 /// door's. A route that ADDRESSES a resource by a name reports a name it cannot resolve as the
 /// absent resource ([`THING_NOT_FOUND_OPERATIONS`]); a route that WEIGHS the value instead
-/// refuses it as the malformed request it is, naming the value ([`LISTING_STATED_MEMBERS`]).
+/// refuses it as the malformed request it is, in the sentence that operation states for the
+/// member ([`STATED_MEMBERS`]).
 fn stated_member_refusal(violations: &[Violation], operation: Option<&str>) -> Option<Refused> {
     let member = sole_member(violations)?;
     if member == CLIENT_ID_MEMBER {
@@ -200,24 +314,19 @@ fn stated_member_refusal(violations: &[Violation], operation: Option<&str>) -> O
             message: crate::state::INVALID_THING_NAME.to_string(),
         });
     }
-    if operation != Some(NAMED_SHADOW_LISTING) {
-        return None;
-    }
-    let sentence = listing_sentence(member)?;
+    let stated = stated_member(operation?, member)?;
     Some(Refused {
         code: INVALID_REQUEST_EXCEPTION.to_string(),
-        message: sentence(refused_value(violations, member)?),
+        message: (stated.out_of_bounds)(refused_value(violations, member)?),
     })
 }
 
-/// The sentence the named-shadow listing states a value of `member` outside the model's bounds
-/// in, and `None` for a member it is not the route's own to word
-/// ([`LISTING_STATED_MEMBERS`]).
-fn listing_sentence(member: &str) -> Option<fn(&str) -> String> {
-    LISTING_STATED_MEMBERS
+/// The entry `operation` states refusals of `member` in, and `None` for a member that
+/// operation does not word itself ([`STATED_MEMBERS`]).
+fn stated_member(operation: &str, member: &str) -> Option<&'static StatedMember> {
+    STATED_MEMBERS
         .iter()
-        .find(|(named, _sentence)| *named == member)
-        .map(|(_named, sentence)| *sentence)
+        .find(|stated| stated.operation == operation && stated.member == member)
 }
 
 
@@ -258,11 +367,89 @@ fn member_at_fault(violation: &Violation) -> &str {
 /// The [`::service_common::restated_refusal::Restatement`] [`REFUSAL_ENVELOPE`] answers
 /// through: the envelope this plane writes every failure in, over whatever the walk rendered.
 ///
-/// Neither the request nor the words noted at the refusal seam are read: the sentence is
-/// already in the body the framework rendered from the code and message [`stated_refusal`]
-/// chose, and both completions below are decided by the error SHAPE that body names.
-fn stated_envelope(_req: &RtRequest, resp: RtResponse, _noted: Option<String>) -> RtResponse {
-    with_modelled_status(with_trace_id(resp))
+/// The words noted at the refusal seam are not read: the sentence is already in the body the
+/// framework rendered from the code and message [`stated_refusal`] chose. The REQUEST is,
+/// though, for the one class of failure that seam never sees — a request whose value could not
+/// be READ at all, which fails before the constraint walk ([`stated_unreadable_request`]) —
+/// and the two completions after it are decided by the error SHAPE the body names.
+fn stated_envelope(req: &RtRequest, resp: RtResponse, _noted: Option<String>) -> RtResponse {
+    with_modelled_status(with_trace_id(stated_unreadable_request(req, resp)))
+}
+
+/// The status the framework's pre-handler renderer answers a request it could not READ with:
+/// the client-input refusal it is, which is also the status this service's model binds to the
+/// shape it is restated under.
+const UNREADABLE_REQUEST_STATUS: u16 = 400;
+
+/// The member a rendered error envelope of this plane carries its sentence in.
+const MESSAGE_MEMBER: &str = "message";
+
+/// `resp` as this plane states a request whose value it could not READ at all: under this
+/// service's own client-input error, in the sentence the served operation states for the
+/// member at fault ([`STATED_MEMBERS`]), or its one terse sentence where no member it words
+/// itself is the one the request could not be read for.
+///
+/// Such a failure is found while the request is being READ, so it never reaches the constraint
+/// walk and `Service::override_refusal` is never asked about it: the framework renders it under
+/// its own synthetic validation shape, carrying whatever the reader said about the text. That
+/// shape is one this service's model does not declare — so a client of it cannot dispatch on
+/// the failure at all — and the reader's wording is the emulator's internals rather than the
+/// service's contract.
+///
+/// Only that class is touched: a response already naming a shape this service models (every
+/// refusal the seam above worded, and every answer a handler composed) is returned as it was,
+/// as is any failure the renderer answered under another status.
+fn stated_unreadable_request(req: &RtRequest, resp: RtResponse) -> RtResponse {
+    if resp.status().as_u16() != UNREADABLE_REQUEST_STATUS {
+        return resp;
+    }
+    let named = resp
+        .headers()
+        .get(::service_common::error_type_locator::ERROR_TYPE_HEADER)
+        .map(|header| ::service_common::error_type_locator::header_shape_named(header).to_string());
+    let Some(named) = named else {
+        return resp;
+    };
+    if modelled_status(&named).is_some() {
+        // A refusal already stated in one of this service's own shapes.
+        return resp;
+    }
+    let stated = unreadable_value_sentence(req, served_operation().as_deref())
+        .unwrap_or_else(|| crate::state::BAD_REQUEST.to_string());
+    let restated = ::service_common::error_type_locator::with_restated_error_shape(
+        resp,
+        &named,
+        INVALID_REQUEST_EXCEPTION,
+    );
+    ::service_common::error_detail_member::with_restated_detail_member(
+        restated,
+        &modelled_error_shapes(),
+        MESSAGE_MEMBER,
+        MESSAGE_MEMBER,
+        &stated,
+    )
+}
+
+/// The sentence `operation` states for the member of `req` whose value is no value of that
+/// member's modelled type, and `None` when no member that operation words itself carries one
+/// — a request unreadable for something else entirely, which keeps this plane's terse
+/// sentence.
+///
+/// The member is read off the REQUEST LINE, the way the protocol's own query deserializer
+/// binds one (`::service_common::bound_query_parameter`), because a request that could not be
+/// read has no deserialized input to ask: a member bound to a value its modelled type cannot
+/// read is the member the read failed on.
+fn unreadable_value_sentence(req: &RtRequest, operation: Option<&str>) -> Option<String> {
+    let operation = operation?;
+    let query = ::service_common::request_query(req.uri())?;
+    STATED_MEMBERS
+        .iter()
+        .filter(|stated| stated.operation == operation)
+        .find_map(|stated| {
+            let sentence = stated.unreadable?;
+            let bound = ::service_common::bound_query_parameter(query, stated.member)?;
+            (!reads_as_a_modelled_integer(&bound)).then(|| sentence(&bound))
+        })
 }
 
 /// `resp` with the `traceId` member present on its error body.
@@ -478,14 +665,38 @@ mod tests {
                 states_the_value: true,
             },
             StatedCase {
-                // Another operation's paging member is not this one's: it keeps the terse
-                // sentence until its own wording is recorded.
+                // Another operation's paging member, with that operation's own wording: the
+                // retained-message listing names the parameter and the phrase it states a
+                // broken bound in, and not the value.
                 name: "a max results outside its range on a retained-message listing",
                 violations: vec![violation(
                     "maxResults",
                     ViolationKind::MaxValue("200".to_string()),
                 )],
                 operation: Some("ListRetainedMessages"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::invalid_max_results(crate::state::MAX_RESULTS_OUT_OF_RANGE),
+                states_the_value: false,
+            },
+            StatedCase {
+                // The SAME member on another operation, whose wording is its own and has no
+                // variable part at all.
+                name: "a max results below its range on a subscription listing",
+                violations: vec![violation(
+                    "maxResults",
+                    ViolationKind::MinValue("1".to_string()),
+                )],
+                operation: Some("ListSubscriptions"),
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS.to_string(),
+                states_the_value: false,
+            },
+            StatedCase {
+                // A paging member on an operation that states none of its own keeps the terse
+                // sentence.
+                name: "a qos outside its range on a publish",
+                violations: vec![violation("qos", ViolationKind::MaxValue("1".to_string()))],
+                operation: Some("Publish"),
                 code: INVALID_REQUEST_EXCEPTION,
                 message: crate::state::BAD_REQUEST.to_string(),
                 states_the_value: false,
@@ -667,7 +878,7 @@ mod tests {
             ("a not-found rendered at the refusal status", 400, RESOURCE_NOT_FOUND_EXCEPTION, 404),
             ("a bad request rendered at its own status", 400, INVALID_REQUEST_EXCEPTION, 400),
             ("an entity too large", 400, "RequestEntityTooLargeException", 413),
-            ("a shape this service does not model", 400, "ValidationException", 400),
+            ("a server fault", 400, "InternalFailureException", 500),
         ] {
             let answered = stated_envelope(
                 &RtRequest::new(SdkBody::empty()),
@@ -691,6 +902,159 @@ mod tests {
                     .unwrap_or_default(),
                 shape,
                 "case {case:?}: expected the shape the renderer named to be kept"
+            );
+        }
+    }
+
+    /// One failure the framework rendered for a request it could not READ, and what this
+    /// plane answers it with.
+    struct UnreadableCase {
+        name: &'static str,
+        /// The status the renderer answered under.
+        status: u16,
+        /// The error shape the renderer named.
+        shape: &'static str,
+        /// The body it wrote, carrying the reader's own words.
+        body: &'static str,
+        /// The shape this plane answers under, and the sentence it states.
+        code: &'static str,
+        message: String,
+    }
+
+    /// RULE: a failure the framework rendered under a shape this service's model does not
+    /// declare is restated under this service's own client-input error, in a sentence of this
+    /// plane's own — the reader's words never reach the wire — while a failure already named
+    /// in one of the model's shapes is answered exactly as it was rendered. Outside a served
+    /// request no operation states a member's sentence, so the restatement is this plane's
+    /// terse one; WHICH sentence a served operation states is
+    /// [`the_sentence_names_the_member_the_served_operation_weighed`]. The rows span the
+    /// shape the renderer named, the status it answered under, and whether the model declares
+    /// that shape.
+    #[test]
+    fn a_failure_named_in_no_shape_of_this_model_is_restated_in_one_of_its_own() {
+        let rows: Vec<UnreadableCase> = vec![
+            UnreadableCase {
+                name: "the synthetic validation shape, carrying the reader's words",
+                status: UNREADABLE_REQUEST_STATUS,
+                shape: "ValidationException",
+                body: r#"{"__type":"ValidationException","message":"invalid i32 `abc`: invalid digit found in string"}"#,
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::BAD_REQUEST.to_string(),
+            },
+            UnreadableCase {
+                name: "a body the renderer could not frame at all",
+                status: UNREADABLE_REQUEST_STATUS,
+                shape: "SerializationException",
+                body: r#"{"__type":"SerializationException","message":"serde error: whatever"}"#,
+                code: INVALID_REQUEST_EXCEPTION,
+                message: crate::state::BAD_REQUEST.to_string(),
+            },
+            UnreadableCase {
+                name: "a refusal already stated in one of this model's shapes",
+                status: UNREADABLE_REQUEST_STATUS,
+                shape: INVALID_REQUEST_EXCEPTION,
+                body: r#"{"__type":"InvalidRequestException","message":"Invalid pageSize: 0"}"#,
+                code: INVALID_REQUEST_EXCEPTION,
+                message: "Invalid pageSize: 0".to_string(),
+            },
+            UnreadableCase {
+                name: "the scaffold's unimplemented operation, which is no 400",
+                status: 501,
+                shape: "NotImplemented",
+                body: r#"{"__type":"NotImplemented","message":"not implemented in this emulator"}"#,
+                code: "NotImplemented",
+                message: "not implemented in this emulator".to_string(),
+            },
+        ];
+
+        for case in rows {
+            let mut req = RtRequest::new(SdkBody::empty());
+            req.set_uri("/retainedMessage?maxResults=abc")
+                .expect("a target the test states");
+            let answered =
+                stated_unreadable_request(&req, rendered(case.status, case.shape, case.body));
+            assert_eq!(
+                answered
+                    .headers()
+                    .get(::service_common::error_type_locator::ERROR_TYPE_HEADER)
+                    .unwrap_or_default(),
+                case.code,
+                "case {:?}: expected the shape {:?}",
+                case.name,
+                case.code
+            );
+            let document: Value = ::serde_json::from_slice(
+                answered.body().bytes().expect("an in-memory error body"),
+            )
+            .expect("a JSON error body");
+            assert_eq!(
+                document
+                    .get(::service_common::error_type_locator::SHAPE_DISCRIMINATOR)
+                    .and_then(Value::as_str),
+                Some(case.code),
+                "case {:?}: expected the body to name the same shape, got {document:?}",
+                case.name
+            );
+            let stated = document
+                .get(MESSAGE_MEMBER)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(
+                stated, case.message,
+                "case {:?}: expected the sentence {:?}, got {stated:?}",
+                case.name, case.message
+            );
+        }
+    }
+
+    /// RULE: the sentence a request this plane could not read is stated in is the one the
+    /// SERVED operation states for the member at fault, read off the request line.
+    #[test]
+    fn the_sentence_names_the_member_the_served_operation_weighed() {
+        for (case, operation, uri, expected) in [
+            (
+                "the named-shadow listing's page size",
+                Some(NAMED_SHADOW_LISTING),
+                "/api/things/shadow/ListNamedShadowsForThing/thing?pageSize=abc",
+                Some(crate::state::UNREADABLE_PAGE_SIZE.to_string()),
+            ),
+            (
+                "the retained-message listing's max results",
+                Some(RETAINED_MESSAGE_LISTING),
+                "/retainedMessage?maxResults=abc&nextToken=2",
+                Some(crate::state::invalid_max_results("abc")),
+            ),
+            (
+                "the subscription listing's max results",
+                Some(SUBSCRIPTION_LISTING),
+                "/connections/a-client/subscriptions?maxResults=-x",
+                Some(crate::state::INVALID_SUBSCRIPTION_MAX_RESULTS.to_string()),
+            ),
+            (
+                "a max results on the operation that does not bind one",
+                Some(NAMED_SHADOW_LISTING),
+                "/api/things/shadow/ListNamedShadowsForThing/thing?maxResults=abc",
+                None,
+            ),
+            (
+                "a value the member's modelled type reads",
+                Some(RETAINED_MESSAGE_LISTING),
+                "/retainedMessage?maxResults=200",
+                None,
+            ),
+            (
+                "no operation in scope",
+                None,
+                "/retainedMessage?maxResults=abc",
+                None,
+            ),
+        ] {
+            let mut req = RtRequest::new(SdkBody::empty());
+            req.set_uri(uri).expect("a target the test states");
+            let stated = unreadable_value_sentence(&req, operation);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

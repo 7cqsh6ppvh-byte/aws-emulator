@@ -26,12 +26,15 @@
 //!     itself — so there such a name is the malformed request it is: `InvalidRequestException`
 //!     (HTTP 400) with the fixed text `Invalid ThingName: ` and the name the request carried
 //!     in double quotes, whichever of the name's modelled bounds the value broke.
-//! * Every other front-door refusal — a `shadowName`, a `qos`, a `maxResults`, an absent
-//!   member — is this data plane's one terse sentence, the same for every member of every
-//!   operation. The named-shadow listing's `pageSize` is not one of them: that route weighs
-//!   the page size it is given rather than addressing a resource by it, so it states its own
-//!   sentence naming the value the request asked for, as it does for the page token it is
-//!   asked to continue from.
+//! * Every other front-door refusal — a `shadowName`, a `qos`, an absent member — is this data
+//!   plane's one terse sentence, the same for every member of every operation. The PAGE a
+//!   listing is asked for is not one of them: a listing weighs the page size it is given
+//!   rather than addressing a resource by it, so each listing states its OWN sentence for it —
+//!   whether the value was read and found outside the modelled range or could not be read as
+//!   an integer at all — as the named-shadow listing does for the page token it is asked to
+//!   continue from. The last section of this file is that table, over every listing this plane
+//!   serves; the `maxResults` rows among the terse ones are there because more than one member
+//!   was at fault at once.
 //! * No refusal that states one of this plane's own FIXED sentences carries anything of the
 //!   request: not the member at fault, not the bound it crossed, and not the value the caller
 //!   sent. The one exception is the sentence that names the thing name the listing route
@@ -250,30 +253,6 @@ fn refused_cases() -> Vec<RefusedCase> {
             expected: BAD_REQUEST,
             member: "qos",
             value: None,
-        },
-        RefusedCase {
-            name: "a maxResults above its modelled range",
-            method: "GET",
-            uri: "/retainedMessage?maxResults=201".to_string(),
-            body: Vec::new(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "maxResults",
-            value: Some("201".to_string()),
-        },
-        RefusedCase {
-            // The boundary refusal is decided before the handler, so this answers 400
-            // and not the 404 an unknown client id would otherwise get.
-            name: "a maxResults above its modelled range on a client id with no session",
-            method: "GET",
-            uri: "/connections/refusal-client/subscriptions?maxResults=201".to_string(),
-            body: Vec::new(),
-            status: 400,
-            code: INVALID_REQUEST,
-            expected: BAD_REQUEST,
-            member: "maxResults",
-            value: Some("201".to_string()),
         },
         RefusedCase {
             // Two members at fault at once: no ONE name's rules were broken, so the terse
@@ -861,7 +840,9 @@ async fn a_thing_name_the_model_admits_is_listed_and_never_refused() {
 
 /// The published bounds of the listing's page size, as
 /// `smithy_query(query="operation", operation="ListNamedShadowsForThing")` states it
-/// (`pageSize` carries `range {min: 1, max: 100}`).
+/// (`pageSize` carries `range {min: 1, max: 100}`). The FLOOR is a bound on the request and
+/// the ceiling is the largest page the listing answers, so a bigger page than it answers is
+/// served that page rather than refused — the rows below are split on exactly that.
 const PAGE_SIZE_FLOOR: i64 = 1;
 const PAGE_SIZE_CEILING: i64 = 100;
 
@@ -870,12 +851,11 @@ async fn the_listing_route_states_the_page_size_it_will_not_page_by() {
     let harness = Harness::new();
     harness.update("refusalThing", None, state_document()).await;
 
-    // Rows one step outside each published bound, and far outside each.
+    // Rows one step below the floor, and far below it: a page size below the floor asks for
+    // no page at all.
     for (case, page_size) in [
         ("one below the floor", PAGE_SIZE_FLOOR - 1),
         ("far below the floor", -7),
-        ("one above the ceiling", PAGE_SIZE_CEILING + 1),
-        ("far above the ceiling", 10_000),
     ] {
         let answer = harness
             .send(
@@ -912,11 +892,15 @@ async fn the_listing_route_states_the_page_size_it_will_not_page_by() {
         );
     }
 
-    // Each published bound itself, and a size between them, is paged by rather than refused.
+    // Each published bound itself, a size between them, and a page BIGGER than the listing
+    // answers is paged by rather than refused: the ceiling bounds the page the listing
+    // returns, not the page a caller may ask for.
     for (case, page_size) in [
         ("the floor", PAGE_SIZE_FLOOR),
         ("between the bounds", 50),
         ("the ceiling", PAGE_SIZE_CEILING),
+        ("one above the ceiling", PAGE_SIZE_CEILING + 1),
+        ("far above the ceiling", 10_000),
     ] {
         let answer = harness
             .send(
@@ -1030,4 +1014,249 @@ async fn the_listing_route_states_a_page_token_it_did_not_issue() {
         "expected the issued token to continue the listing, got body {}",
         String::from_utf8_lossy(&second.body)
     );
+}
+
+// =============================================================================
+// The PAGE a listing is asked for: the paging member each listing weighs for itself
+// =============================================================================
+
+/// The sentences the three listings state their own paging member in, written out here
+/// rather than taken from the crate so the wording is pinned independently of the renderer
+/// under test. Each listing's wording is its OWN: the same member on two operations is not
+/// stated alike, and one of the three names the value back while the others do not.
+const MAX_RESULTS_OUT_OF_RANGE: &str = "Invalid maxResults value: Invalid max results parameter";
+const SUBSCRIPTION_MAX_RESULTS: &str = "Invalid maxResults value.";
+const UNREADABLE_PAGE_SIZE: &str = "Invalid pageSize";
+
+/// The error shape the framework renders a request it could not READ under, which this
+/// service's model does not declare: it must appear in no answer of this plane, since an
+/// SDK's modelled-error dispatch cannot match it.
+const UNMODELLED_SHAPE: &str = "ValidationException";
+
+/// One listing's paging member, as the model binds and bounds it.
+struct PagingMember {
+    /// The listing, which is what makes each case name unique.
+    operation: &'static str,
+    /// The route the listing is asked on, with no query of its own.
+    uri: &'static str,
+    /// The query parameter the page size is bound to.
+    member: &'static str,
+    /// The published bounds of that member's modelled range.
+    floor: i64,
+    ceiling: i64,
+    /// The status the listing answers a page size INSIDE that range with: the page where it
+    /// can be served, and the handler's own not-found for a client id holding no session —
+    /// which is still proof the page size itself was paged by rather than refused.
+    accepted_status: u16,
+    /// Whether a page size ABOVE the modelled maximum is a bound on the REQUEST, refused, or
+    /// a ceiling on the PAGE, served. The two paging members differ here, so the rows below
+    /// are split on it rather than assuming one answer for both.
+    refuses_above_the_ceiling: bool,
+    /// The sentence this listing states a page size it READ and found outside the range in,
+    /// handed the value the request carried — which a sentence of fixed text ignores.
+    out_of_range: fn(&str) -> String,
+    /// The sentence it states a page size its modelled type cannot read at all in.
+    unreadable: fn(&str) -> String,
+}
+
+/// The paging member of every listing this plane serves, with the bounds and the wording the
+/// model and the service's recorded wire state for each.
+///
+/// Source: `smithy_query(query="operation", operation="ListRetainedMessages,ListSubscriptions,
+/// ListNamedShadowsForThing")` — `maxResults` carries `range {min: 1, max: 200}` on the first
+/// two and `pageSize` carries `range {min: 1, max: 100}` on the third, each bound to the query
+/// and targeting a modelled `integer`.
+fn paging_members() -> Vec<PagingMember> {
+    vec![
+        PagingMember {
+            operation: "ListRetainedMessages",
+            uri: "/retainedMessage",
+            member: "maxResults",
+            floor: 1,
+            ceiling: 200,
+            accepted_status: 200,
+            refuses_above_the_ceiling: true,
+            out_of_range: |_value| MAX_RESULTS_OUT_OF_RANGE.to_string(),
+            unreadable: |value| format!("Invalid maxResults value: {value}"),
+        },
+        PagingMember {
+            operation: "ListSubscriptions",
+            uri: "/connections/refusal-client/subscriptions",
+            member: "maxResults",
+            floor: 1,
+            ceiling: 200,
+            // No session was ever opened for that client id, so a page size the front door
+            // let through reaches the handler's own not-found.
+            accepted_status: 404,
+            refuses_above_the_ceiling: true,
+            out_of_range: |_value| SUBSCRIPTION_MAX_RESULTS.to_string(),
+            unreadable: |_value| SUBSCRIPTION_MAX_RESULTS.to_string(),
+        },
+        PagingMember {
+            operation: "ListNamedShadowsForThing",
+            uri: "/api/things/shadow/ListNamedShadowsForThing/refusalThing",
+            member: "pageSize",
+            floor: 1,
+            ceiling: 100,
+            accepted_status: 200,
+            // The named-shadow listing's ceiling bounds the page it ANSWERS: asked for a
+            // bigger page than it pages by, it answers the biggest page it has.
+            refuses_above_the_ceiling: false,
+            out_of_range: |value| format!("Invalid pageSize: {value}"),
+            unreadable: |_value| UNREADABLE_PAGE_SIZE.to_string(),
+        },
+    ]
+}
+
+/// What a refusal of this plane carries whatever the member at fault: the status, this
+/// service's own client-input error in both places it is named, the sentence, and a
+/// correlation id — and never the shape the framework renders an unreadable request under.
+fn assert_stated_refusal(case: &str, answer: &Answer, expected: &str) {
+    assert_eq!(
+        answer.status,
+        400,
+        "case {case:?}: expected 400, got {} with body {}",
+        answer.status,
+        String::from_utf8_lossy(&answer.body)
+    );
+    assert_eq!(
+        answer.error_type.as_deref(),
+        Some(INVALID_REQUEST),
+        "case {case:?}: expected {INVALID_REQUEST:?} on x-amzn-errortype, got {:?}",
+        answer.error_type
+    );
+    assert_eq!(
+        answer.error_code(),
+        INVALID_REQUEST,
+        "case {case:?}: expected {INVALID_REQUEST:?} in the body, got {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    assert_eq!(
+        message(answer),
+        expected,
+        "case {case:?}: expected the sentence {expected:?}, got {:?}",
+        message(answer)
+    );
+    assert!(
+        !answer.body_without_trace_id().contains(UNMODELLED_SHAPE),
+        "case {case:?}: no answer of this plane names {UNMODELLED_SHAPE:?}, got {}",
+        answer.body_without_trace_id()
+    );
+    let trace = trace_id(answer);
+    assert!(
+        is_uuid_shaped(&trace),
+        "case {case:?}: expected a UUID-shaped traceId, got {trace:?} in body {}",
+        String::from_utf8_lossy(&answer.body)
+    );
+}
+
+#[tokio::test]
+async fn each_listing_states_its_own_sentence_for_a_page_size_outside_its_modelled_range() {
+    let harness = Harness::new();
+    harness.update("refusalThing", None, state_document()).await;
+
+    for member in paging_members() {
+        // Rows differing in which bound the value breaks and how far past it the value is:
+        // one below the floor, far below it, and — for a listing whose ceiling bounds the
+        // request rather than the page — one past the ceiling and far past it.
+        let mut sizes = vec![member.floor - 1, member.floor - 4];
+        if member.refuses_above_the_ceiling {
+            sizes.extend([member.ceiling + 1, member.ceiling * 10]);
+        }
+        for page_size in sizes {
+            let case = format!(
+                "{} with {}={page_size}, outside {}..{}",
+                member.operation, member.member, member.floor, member.ceiling
+            );
+            let answer = harness
+                .send(
+                    "GET",
+                    &format!("{}?{}={page_size}", member.uri, member.member),
+                    &[],
+                    Vec::new(),
+                )
+                .await;
+            let expected = (member.out_of_range)(&page_size.to_string());
+            assert_stated_refusal(&case, &answer, &expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_listing_states_its_own_sentence_for_a_page_size_it_cannot_read() {
+    let harness = Harness::new();
+    harness.update("refusalThing", None, state_document()).await;
+
+    for member in paging_members() {
+        // Rows differing in WHY the text is no value of the member's modelled integer type:
+        // letters, a decimal point, a hexadecimal literal, a thousands separator, and a
+        // number wider than the modelled integer.
+        for page_size in ["abc", "1.5", "0x10", "1%2C000", "2147483648", "ten"] {
+            let case = format!(
+                "{} with {}={page_size}, which is no integer",
+                member.operation, member.member
+            );
+            let answer = harness
+                .send(
+                    "GET",
+                    &format!("{}?{}={page_size}", member.uri, member.member),
+                    &[],
+                    Vec::new(),
+                )
+                .await;
+            // The sentence that names the value names it DECODED, as the deserializer binds
+            // it, so the one percent-encoded row is compared against its decoded form.
+            let decoded = page_size.replace("%2C", ",");
+            let expected = (member.unreadable)(&decoded);
+            assert_stated_refusal(&case, &answer, &expected);
+            // Whatever read the value, its own words stay out of the answer.
+            assert!(
+                !answer.body_without_trace_id().contains("i32"),
+                "case {case:?}: the reader's own words must not reach the wire, got {}",
+                answer.body_without_trace_id()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_size_inside_the_modelled_range_is_paged_by_rather_than_refused() {
+    let harness = Harness::new();
+    harness.update("refusalThing", None, state_document()).await;
+
+    for member in paging_members() {
+        // Both published bounds, a size between them, the listing asked for no page size at
+        // all, and — where the ceiling bounds the page the listing answers rather than the
+        // page a caller may ask for — a page bigger than it answers.
+        let mut sizes = vec![
+            Some(member.floor),
+            Some(member.ceiling),
+            Some((member.floor + member.ceiling) / 2),
+            None,
+        ];
+        if !member.refuses_above_the_ceiling {
+            sizes.extend([Some(member.ceiling + 1), Some(member.ceiling * 10)]);
+        }
+        for page_size in sizes {
+            let case = format!(
+                "{} with {}={page_size:?}, inside {}..{}",
+                member.operation, member.member, member.floor, member.ceiling
+            );
+            let query = match page_size {
+                Some(size) => format!("?{}={size}", member.member),
+                None => String::new(),
+            };
+            let answer = harness
+                .send("GET", &format!("{}{query}", member.uri), &[], Vec::new())
+                .await;
+            assert_eq!(
+                answer.status, member.accepted_status,
+                "case {case:?}: expected the bound itself to reach the handler ({}), got {} \
+                 with body {}",
+                member.accepted_status,
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+        }
+    }
 }

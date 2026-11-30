@@ -238,20 +238,48 @@ pub fn response_topic_refusal(response_topic: Option<&str>) -> Option<String> {
     carries_mqtt_wildcard(topic).then(|| INVALID_RESPONSE_TOPIC.to_string())
 }
 
-/// Why the broker will not publish to `topic`, or `None` when the name is one it will.
+/// The first character of the RESERVED topic namespace. AWS IoT Core keeps every topic
+/// name that begins with `$` for its own system topics (`$aws/…`, and the MQTT-reserved
+/// `$`-space generally) and refuses a client message addressed to one before it reaches
+/// the broker. Only the FIRST character is reserved: a `$` later in a topic name
+/// (`sensors/$batch`) is an ordinary application topic.
+pub const RESERVED_TOPIC_PREFIX: char = '$';
+
+/// The service's fixed refusal of a message addressed to the reserved namespace. Entirely
+/// fixed text: the topic the caller sent is not reflected back.
+pub const RESERVED_TOPIC_MESSAGE: &str = "Topic can't start with $";
+
+/// Whether `topic` names a topic in the reserved `$` namespace, which a client may not
+/// address a message to.
+#[must_use]
+pub fn is_reserved_topic(topic: &str) -> bool {
+    topic.starts_with(RESERVED_TOPIC_PREFIX)
+}
+
+/// Why the broker will not carry a message addressed to `topic`, or `None` when the name is
+/// one it will.
 ///
 /// The rule is the MQTT topic-NAME rule, which holds wherever a topic names the
-/// destination of one message rather than a subscription's filter: a name carrying a
-/// wildcard is a FILTER and not a name at all ([`topic_filter_refusal`]), a name may not
-/// carry more levels than [`MAX_TOPIC_PARTS`], and a name may not be longer than
+/// destination of one message rather than a subscription's filter: a name in the service's
+/// own reserved namespace is not a client's to address ([`is_reserved_topic`]), a name
+/// carrying a wildcard is a FILTER and not a name at all ([`topic_filter_refusal`]), a name
+/// may not carry more levels than [`MAX_TOPIC_PARTS`], and a name may not be longer than
 /// [`MAX_TOPIC_BYTES`]. Each condition has its own message naming its own limit, so a
 /// caller is told which ceiling it crossed; the limits are independent, so a name of legal
 /// depth is still weighed against the byte ceiling.
 ///
-/// This is the rule of the paths that DELIVER a message (`Publish`, `SendDirectMessage`).
-/// A path that only resolves a topic as a store key borrows the IDENTITY rule alone: a
-/// name past one of the two ceilings can hold nothing, so a read of it reports absence.
+/// This is the rule of the paths that DELIVER a message (`Publish`, `SendDirectMessage`),
+/// and it is weighed on the topic the REQUEST carried, before the delivery's destination is
+/// resolved: a malformed topic is a malformed request whether or not any client is
+/// connected to receive it. A path that only resolves a topic as a store key borrows the
+/// IDENTITY rule alone: a name past one of the two ceilings can hold nothing, so a read of
+/// it reports absence.
 pub fn topic_name_refusal(topic: &str) -> Option<String> {
+    // The `$`-prefixed namespace is the service's own, so no message a client addressed to
+    // one ever reaches the broker, a session or the retained-message store.
+    if is_reserved_topic(topic) {
+        return Some(RESERVED_TOPIC_MESSAGE.to_string());
+    }
     // A string carrying an MQTT wildcard is a topic filter and not a topic name.
     if let Some(refusal) = topic_filter_refusal(topic) {
         return Some(refusal);
@@ -289,7 +317,7 @@ pub fn addressed_shadow_name<'a>(thing_name: &'a str, shadow_name: Option<&'a st
 
 /// The first character of the RESERVED shadow-name namespace. This service keeps every
 /// shadow name beginning with `$` for its own use, exactly as it keeps the `$` topic
-/// namespace (`crate::ops::publish::RESERVED_TOPIC_PREFIX`), and refuses a request that
+/// namespace ([`RESERVED_TOPIC_PREFIX`]), and refuses a request that
 /// addresses one — even though the modelled `shadowName` pattern admits `$` as a
 /// character, which makes the namespace the service's rule rather than the model's. Only
 /// the FIRST character is reserved: a `$` later in the name (`fleet$a`) is ordinary.
@@ -435,6 +463,39 @@ pub fn invalid_page_size(page_size: &str) -> String {
     format!("Invalid pageSize: {page_size}")
 }
 
+/// The service's refusal of a `pageSize` the named-shadow listing could not read as a page
+/// size AT ALL — a query value that is not a value of the member's modelled `integer` type.
+///
+/// Entirely fixed text, and deliberately shorter than [`invalid_page_size`]: a value the
+/// listing READ and then found outside the modelled range is named back to the caller,
+/// while text that is no page size at all is answered with the member alone.
+pub const UNREADABLE_PAGE_SIZE: &str = "Invalid pageSize";
+
+/// The service's refusal of a `maxResults` the RETAINED-MESSAGE listing will not page by.
+///
+/// `detail` is what that listing says about the value: [`MAX_RESULTS_OUT_OF_RANGE`] for one
+/// outside the member's modelled range (`range 1..200`,
+/// `smithy_query(query="operation", operation="ListRetainedMessages")`), and the query value
+/// itself for text that is no `maxResults` at all. Fixed text apart from that detail:
+/// `Invalid maxResults value: `.
+pub fn invalid_max_results(detail: &str) -> String {
+    format!("Invalid maxResults value: {detail}")
+}
+
+/// What the retained-message listing says about a `maxResults` it read and found outside the
+/// modelled range: a fixed phrase, carrying nothing of the request — the value is not named
+/// back, only the parameter that was wrong.
+pub const MAX_RESULTS_OUT_OF_RANGE: &str = "Invalid max results parameter";
+
+/// The service's refusal of a `maxResults` the SUBSCRIPTION listing will not page by.
+///
+/// That listing's wording is its own and has no variable part at all — neither the value nor
+/// a detail phrase — so one sentence states a `maxResults` outside the member's modelled
+/// range (`range 1..200`,
+/// `smithy_query(query="operation", operation="ListSubscriptions")`) and text that is no
+/// `maxResults` at all alike. The trailing period is the sentence's.
+pub const INVALID_SUBSCRIPTION_MAX_RESULTS: &str = "Invalid maxResults value.";
+
 /// The service's refusal of a page token the named-shadow listing did not issue.
 ///
 /// `nextToken` carries no bound the model can state — it is this listing's own opaque cursor
@@ -442,6 +503,15 @@ pub fn invalid_page_size(page_size: &str) -> String {
 /// cannot read as a cursor it issued. Entirely fixed text: the token the caller sent is the
 /// caller's own opaque value and is not reflected back.
 pub const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
+
+/// The service's refusal of a page token the RETAINED-MESSAGE listing did not issue, which is
+/// the one word `unknown`.
+///
+/// That listing's cursor is opaque too, and its sentence for one it cannot read is its own:
+/// one word, naming neither the member nor the token nor a bound. Its wording is not
+/// [`INVALID_NEXT_TOKEN`]'s, so the two listings do not share a sentence any more than they
+/// share one for their page size.
+pub const UNKNOWN_NEXT_TOKEN: &str = "unknown";
 
 
 /// The largest page `ListRetainedMessages` answers with, which is also the page size it
@@ -772,6 +842,35 @@ pub fn malformed_thing_name(thing_name: &str) -> String {
     format!("Invalid ThingName: \"{thing_name}\"")
 }
 
+/// The service's fixed refusal of a `userProperties` header that carries no user-property
+/// document. Fixed text: nothing of the header the caller sent is reflected back.
+pub const INVALID_USER_PROPERTIES: &str = "Invalid JSON string for User Properties";
+
+/// Why this service will not read the user properties a request carried, or `None` when it
+/// will — including for a request that carries none at all.
+///
+/// The member is a `@mediaType("application/json")` string bound to a header and documented
+/// as "A JSON string that contains an array of JSON objects … you must encode the JSON string
+/// to base64 format before adding it to the HTTP header" (`PublishRequest$userProperties`,
+/// `SendDirectMessageRequest$userProperties`), so a header value that spells no such array
+/// carries no user property and is the malformed request it is, rather than a message
+/// delivered with the caller's properties silently dropped. The document the message would
+/// carry is read out of the header by the broker's own reader of it
+/// ([`iot_mqtt_broker::wire::protocol::user_properties_of_header`], which is where the two
+/// forms — the document itself and base64 of it — are told apart), and only what that reader
+/// hands back is weighed here. The rule holds wherever a request carries that member, so both
+/// paths that deliver a message weigh it, and it is weighed on the REQUEST, before the
+/// destination the message would be delivered to is resolved.
+pub fn user_properties_refusal(user_properties: Option<&str>) -> Option<String> {
+    let header = user_properties?;
+    let document = iot_mqtt_broker::wire::protocol::user_properties_of_header(header);
+    let spells_a_document = matches!(
+        serde_json::from_str::<Value>(&document),
+        Ok(Value::Array(_))
+    );
+    (!spells_a_document).then(|| INVALID_USER_PROPERTIES.to_string())
+}
+
 /// The service's answer when a `SendDirectMessage` asked for delivery confirmation and the
 /// addressed client holds no connection that could give one.
 ///
@@ -818,6 +917,55 @@ pub const MIN_CONFIRMATION_TIMEOUT_SECONDS: i32 = 1;
 pub const MAX_CONFIRMATION_TIMEOUT_SECONDS: i32 = 15;
 /// See [`MIN_CONFIRMATION_TIMEOUT_SECONDS`].
 pub const DEFAULT_CONFIRMATION_TIMEOUT_SECONDS: i32 = 5;
+
+/// The service's refusal of a `timeout` it will not wait for a delivery confirmation for.
+///
+/// The bound is the one the member DOCUMENTS rather than one the model declares — "Valid
+/// range: 1 to 15 seconds" (`SendDirectMessageRequest$timeout`) carries no `@range` trait —
+/// so it is weighed by the operation that reads the request rather than at the front door,
+/// and the sentence states the two limits it is weighed against. Fixed text apart from
+/// those: the value the caller sent is not named back, and one sentence covers a value
+/// outside the range and text that is no integer at all, since both break the one rule the
+/// member states.
+pub fn invalid_timeout(min_seconds: i32, max_seconds: i32) -> String {
+    format!("Invalid timeout value. Must be an integer between {min_seconds} and {max_seconds}")
+}
+
+/// Why this service will not wait the `timeout` a request carried, or `None` when it will —
+/// including for a request that carries none, which asks for the documented default
+/// ([`confirmation_timeout`]).
+///
+/// `requested` is the text the request BOUND to the member, which is what tells a timeout the
+/// caller asked for from one it left out: the member carries a modelled default of 0, so a
+/// deserialized 0 is both "no timeout" and "a timeout of zero seconds", and only the request
+/// line says which. A value outside the documented range, and text that is no value of the
+/// member's modelled `integer` type, break the same rule and are refused in the same
+/// sentence; the member's own modelled default
+/// ([`UNSPECIFIED_CONFIRMATION_TIMEOUT_SECONDS`]) names no wait at all, so it is the request
+/// that asks for the documented default rather than one outside the range.
+pub fn timeout_refusal(requested: Option<&str>) -> Option<String> {
+    let requested = requested?;
+    let within = requested.parse::<i32>().is_ok_and(|seconds| {
+        seconds == UNSPECIFIED_CONFIRMATION_TIMEOUT_SECONDS
+            || (MIN_CONFIRMATION_TIMEOUT_SECONDS..=MAX_CONFIRMATION_TIMEOUT_SECONDS)
+                .contains(&seconds)
+    });
+    (!within).then(|| {
+        invalid_timeout(
+            MIN_CONFIRMATION_TIMEOUT_SECONDS,
+            MAX_CONFIRMATION_TIMEOUT_SECONDS,
+        )
+    })
+}
+
+/// The value the `timeout` member carries when a request asks for no wait of its own: the
+/// member's modelled default (`default: 0`,
+/// `smithy_query(query="operation", operation="SendDirectMessage")`).
+///
+/// It names no wait at all rather than a wait of zero seconds, which is why a request
+/// carrying it asks for the documented default ([`DEFAULT_CONFIRMATION_TIMEOUT_SECONDS`])
+/// and is not refused against the documented range.
+pub const UNSPECIFIED_CONFIRMATION_TIMEOUT_SECONDS: i32 = 0;
 
 /// The lifecycle disconnect reason a disconnect the SERVICE performed carries — which is
 /// what `DeleteConnection` is, as against a client closing its own connection

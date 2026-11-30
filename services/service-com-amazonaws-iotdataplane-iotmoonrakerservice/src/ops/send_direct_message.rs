@@ -8,7 +8,10 @@
 //! A client id the broker holds no session for has nothing to deliver to, so it is a 404
 //! `ResourceNotFoundException` — the same condition every operation of this family
 //! answers for a client that has never connected. Answering such a call 200 would be
-//! undetected message loss, which is why the not-found case is the first thing decided.
+//! undetected message loss, which is why the not-found case is decided before anything is
+//! delivered — but AFTER the request's own values are weighed: a topic this plane will not
+//! carry (`crate::state::topic_name_refusal`) is a malformed request whatever the
+//! connection state of the client id it addressed.
 //!
 //! Where the message goes is the session's state: a message to an OFFLINE client is
 //! queued on its persistent session (bounded by
@@ -206,6 +209,20 @@ fn delivery_qos(confirmation: bool) -> i32 {
     i32::from(confirmation)
 }
 
+/// The member the wait is bound to, as the model binds it: the `@httpQuery` `timeout`
+/// (`smithy_query(query="operation", operation="SendDirectMessage")`).
+const TIMEOUT_MEMBER: &str = "timeout";
+
+/// The text this request BOUND to `timeout`, or `None` for a request that bound none at all.
+///
+/// Read off the request line the way the protocol's own query deserializer binds a value, so
+/// the guard and the binding cannot disagree about what the client sent — and because the
+/// deserialized member cannot say whether the request carried one: the model gives it a
+/// default of 0.
+fn requested_timeout(query: Option<&str>) -> Option<String> {
+    ::service_common::bound_query_parameter(query?, TIMEOUT_MEMBER)
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for SendDirectMessage<Eng>
 {
@@ -223,7 +240,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::broker(&*self.engine).ok_or_else(|| {
             SendDirectMessageErrorModeled::InternalFailureException(InternalFailureException::new(
                 "An unexpected error has occurred.",
@@ -231,8 +247,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The outbound message's topic is a topic NAME, so it is weighed against the
-        // same rules a publish topic is — see `crate::state::topic_name_refusal`, the one
-        // place that rule lives.
+        // same rules a publish topic is — the reserved `$` namespace, the wildcards that
+        // make a name a filter, and the broker's two ceilings; see
+        // `crate::state::topic_name_refusal`, the one place that rule lives. It is weighed
+        // on the topic the REQUEST carried, ahead of the session the message would be
+        // delivered to, so a malformed topic is the malformed request it is whether or not
+        // any client is connected under the addressed client id.
         if let Some(refusal) = crate::state::topic_name_refusal(&input.topic) {
             return Err(SendDirectMessageErrorModeled::InvalidRequestException(
                 InvalidRequestException::new(refusal),
@@ -250,6 +270,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 InvalidRequestException::new(refusal),
             )
             .into());
+        }
+
+        // The user properties the request carried are a JSON document the service READS, so
+        // a header that spells none carries no property and the request is refused before
+        // the message is handed to any session — rather than delivered with the caller's
+        // properties silently dropped. See `crate::state::user_properties_refusal`.
+        if let Some(refusal) =
+            crate::state::user_properties_refusal(input.user_properties.as_deref())
+        {
+            return Err(SendDirectMessageErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
+        // The wait the caller asked for is weighed against the range the member DOCUMENTS,
+        // which the model declares no `@range` for — so this operation weighs it, on the
+        // text the request bound rather than on the deserialized value, since the member's
+        // modelled default of 0 makes a request that carried no timeout indistinguishable
+        // from one that asked for zero seconds. It is the wait of a DELIVERY CONFIRMATION:
+        // "This parameter is only used when confirmation is set to true. If confirmation is
+        // false, this parameter is ignored" (`SendDirectMessageRequest$timeout`), so a
+        // request that asks for no confirmation asks for no wait and the value is not
+        // weighed at all. See `crate::state::timeout_refusal`.
+        if input.confirmation {
+            if let Some(refusal) = crate::state::timeout_refusal(
+                requested_timeout(ctx.parts().uri.query()).as_deref(),
+            ) {
+                return Err(SendDirectMessageErrorModeled::InvalidRequestException(
+                    InvalidRequestException::new(refusal),
+                )
+                .into());
+            }
         }
 
         let payload = input.payload.unwrap_or_default();

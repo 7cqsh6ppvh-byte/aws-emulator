@@ -161,13 +161,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `nextToken` is this service's own offset into the ordered retained topics, so
-        // a token that is not one is an invalid request rather than an empty page — the
-        // same token form `ListNamedShadowsForThing` continues a page with.
+        // a token that is not one is an invalid request rather than an empty page, stated
+        // in this listing's own sentence for a token it did not issue
+        // (`crate::state::UNKNOWN_NEXT_TOKEN`), which carries nothing of the caller's
+        // opaque cursor.
         let offset = match input.next_token.as_deref() {
             None => 0usize,
             Some(token) => token.parse::<usize>().map_err(|_| {
                 ListRetainedMessagesErrorModeled::InvalidRequestException(
-                    InvalidRequestException::new(format!("the nextToken '{token}' is not valid")),
+                    InvalidRequestException::new(crate::state::UNKNOWN_NEXT_TOKEN),
                 )
             })?,
         };

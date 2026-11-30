@@ -292,11 +292,14 @@ async fn an_empty_listing_pages_and_continues_like_any_other() {
         );
     }
 
-    // A `pageSize` outside the modelled range is still refused by the model's own
-    // bound, emptiness or not — the listing's success is not a licence to accept one.
+    // A `pageSize` BELOW the floor is still refused by the model's own bound, emptiness or
+    // not — the listing's success is not a licence to accept one. A page size above the
+    // modelled maximum is not that: the maximum bounds the page this listing answers, so a
+    // bigger page than it answers is served the biggest page it has, which for an empty
+    // listing is the empty page the rows above assert.
     for (case, page_size) in [
         ("one below the floor", PAGE_SIZE_FLOOR - 1),
-        ("one above the ceiling", PAGE_SIZE_CEILING + 1),
+        ("far below the floor", -9),
     ] {
         let answer = harness
             .list_named_shadows("paged-empty-thing", &format!("?pageSize={page_size}"))

@@ -151,12 +151,27 @@ impl Harness {
     }
 
     async fn send(&self, method: &str, uri: &str, body: Vec<u8>) -> Answer {
-        let request = http::Request::builder()
+        self.send_with_headers(method, uri, &[], body).await
+    }
+
+    /// The same request with the extra headers a row states — the member bindings this
+    /// family carries in HTTP headers rather than in the query.
+    async fn send_with_headers(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Answer {
+        let mut request = http::Request::builder()
             .method(method)
             .uri(uri)
             .header("host", "data-ats.iot.us-east-1.amazonaws.com")
             .header("authorization", AUTHORIZATION)
             .header("content-type", "application/octet-stream");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
         let response = self
             .router
             .dispatch(
@@ -938,6 +953,298 @@ async fn a_send_asking_for_delivery_confirmation_is_not_claimed_to_be_confirmed(
         queue[0].qos, 1,
         "expected a confirmed delivery to use QoS 1, got {}",
         queue[0].qos
+    );
+}
+
+/// The bounds the `timeout` member DOCUMENTS — "Valid range: 1 to 15 seconds"
+/// (`smithy_query(query="doc", shape="SendDirectMessageRequest", member="timeout")`) — and
+/// the sentence this service refuses a wait outside them in, written out here rather than
+/// taken from the crate so both are pinned independently of the handler under test.
+const TIMEOUT_FLOOR: i64 = 1;
+const TIMEOUT_CEILING: i64 = 15;
+const INVALID_TIMEOUT: &str = "Invalid timeout value. Must be an integer between 1 and 15";
+
+/// The direct-message route, with the `timeout` and the `confirmation` the row states and no
+/// other difference.
+fn direct_message_uri(client_id: &str, timeout: Option<&str>, confirmation: bool) -> String {
+    let base = format!(
+        "/connections/{}/messages?topic=orders%2Fnew&confirmation={confirmation}",
+        encode_component(client_id)
+    );
+    match timeout {
+        Some(seconds) => format!("{base}&timeout={seconds}"),
+        None => base,
+    }
+}
+
+/// What the `timeout` a request asks for earns.
+enum Weighed {
+    /// Within the range the member documents, so the service performs the send.
+    Documented,
+    /// Outside that range: refused where the request asks for a delivery confirmation — the
+    /// one thing the member is used for — and ignored where it does not.
+    OutsideTheRange,
+    /// No value of the member's modelled `integer` type at all, so the request cannot be read
+    /// whatever it asked for.
+    Unreadable,
+}
+
+/// RULE: the wait a direct message asks the service for is weighed against the range the
+/// member documents, and a request asking for a delivery confirmation with one outside that
+/// range is refused `InvalidRequestException` (400) in that member's own sentence — before
+/// the client session is resolved, so the answer is the same whether or not the addressed
+/// client holds one. A request that asks for no wait at all, or carries the member's own
+/// modelled default, asks for the documented default; one that asks for no confirmation asks
+/// for no wait, which is the one thing the member is used for, so its value is ignored; and
+/// text that is no integer at all is a request that cannot be read however it was meant.
+///
+/// The rows span both published bounds and a value between them, the modelled default, one
+/// step and far past each bound, text that is no integer at all, the request that names no
+/// timeout — and each of them with and without the confirmation the wait is for.
+#[tokio::test]
+async fn a_direct_message_states_the_wait_it_will_not_perform() {
+    let harness = Harness::new();
+    harness.connect(offline_session("timeout-client", 1_000));
+
+    let rows: Vec<(&str, Option<String>, Weighed)> = vec![
+        (
+            "no timeout at all, which asks for the default",
+            None,
+            Weighed::Documented,
+        ),
+        (
+            "the member's own modelled default, which names no wait",
+            Some("0".to_string()),
+            Weighed::Documented,
+        ),
+        (
+            "the floor of the documented range",
+            Some(TIMEOUT_FLOOR.to_string()),
+            Weighed::Documented,
+        ),
+        (
+            "between the documented bounds",
+            Some("7".to_string()),
+            Weighed::Documented,
+        ),
+        (
+            "the ceiling of the documented range",
+            Some(TIMEOUT_CEILING.to_string()),
+            Weighed::Documented,
+        ),
+        (
+            "one below the floor, past the modelled default",
+            Some("-1".to_string()),
+            Weighed::OutsideTheRange,
+        ),
+        (
+            "far below the floor",
+            Some("-30".to_string()),
+            Weighed::OutsideTheRange,
+        ),
+        (
+            "one above the ceiling",
+            Some((TIMEOUT_CEILING + 1).to_string()),
+            Weighed::OutsideTheRange,
+        ),
+        (
+            "far above the ceiling",
+            Some("900".to_string()),
+            Weighed::OutsideTheRange,
+        ),
+        (
+            "no integer at all",
+            Some("abc".to_string()),
+            Weighed::Unreadable,
+        ),
+        (
+            "a decimal",
+            Some("1.5".to_string()),
+            Weighed::Unreadable,
+        ),
+        (
+            "bound with no value",
+            Some(String::new()),
+            Weighed::Unreadable,
+        ),
+    ];
+
+    for (row, timeout, weighed) in rows {
+        for confirmation in [false, true] {
+            let case = format!("{row}, confirmation={confirmation}");
+            let answer = harness
+                .send(
+                    "POST",
+                    &direct_message_uri("timeout-client", timeout.as_deref(), confirmation),
+                    b"direct".to_vec(),
+                )
+                .await;
+            // A wait the service will not perform is the 400; a wait it will is the send,
+            // and for a client that holds a session but no connection a confirmed send is
+            // the modelled 504 — which is still proof the wait itself was accepted.
+            let refused = match weighed {
+                Weighed::Unreadable => true,
+                Weighed::OutsideTheRange => confirmation,
+                Weighed::Documented => false,
+            };
+            if !refused {
+                let expected = if confirmation { 504 } else { 200 };
+                assert_eq!(
+                    answer.status, expected,
+                    "case {case:?}: expected the documented wait to be performed ({expected}), \
+                     got {} with body {}",
+                    answer.status,
+                    answer.text()
+                );
+                continue;
+            }
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case:?}: expected the malformed request (400), got {} with body {}",
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                answer.error_code(),
+                "InvalidRequestException",
+                "case {case:?}: expected InvalidRequestException, got {}",
+                answer.text()
+            );
+            assert_eq!(
+                answer.message(),
+                INVALID_TIMEOUT,
+                "case {case:?}: expected the sentence {INVALID_TIMEOUT:?}, got {:?}",
+                answer.message()
+            );
+        }
+    }
+
+    // The same refusal for a client id the broker holds no session for: the request's own
+    // values are weighed before the client is resolved, so a permanent request defect is
+    // never reported as a transient connectivity one.
+    let unconnected = harness
+        .send(
+            "POST",
+            &direct_message_uri("no-session-client", Some("900"), true),
+            b"direct".to_vec(),
+        )
+        .await;
+    assert_eq!(
+        unconnected.status,
+        400,
+        "expected the wait to be weighed ahead of the client session, got {} with body {}",
+        unconnected.status,
+        unconnected.text()
+    );
+    assert_eq!(
+        unconnected.message(),
+        INVALID_TIMEOUT,
+        "expected the timeout sentence for a client holding no session, got {:?}",
+        unconnected.message()
+    );
+}
+
+/// The sentence this service refuses a `userProperties` header carrying no user-property
+/// document in, written out here rather than taken from the crate.
+const INVALID_USER_PROPERTIES: &str = "Invalid JSON string for User Properties";
+
+/// RULE: the user properties a request carries are a JSON document the service reads — "A
+/// JSON string that contains an array of JSON objects", base64-encoded for the header
+/// (`smithy_query(query="doc", shape="SendDirectMessageRequest", member="userProperties")`) —
+/// so a header that spells no such document carries no property and the request is refused
+/// `InvalidRequestException` (400) in that member's own sentence, before the client session
+/// is resolved and before anything is delivered. A header that spells one, in its own text or
+/// base64-encoded, is read and the message is delivered.
+///
+/// The rows span the document sent as its own text and base64-encoded, the empty array, and
+/// the forms that spell no document at all: a bare word, a JSON object, a JSON string, a
+/// number, broken JSON and base64 of each.
+#[tokio::test]
+async fn a_direct_message_states_the_user_properties_it_cannot_read() {
+    let harness = Harness::new();
+    harness.connect(offline_session("properties-client", 1_000));
+
+    let document = "[{\"deviceName\": \"alpha\"}, {\"deviceCnt\": \"45\"}]";
+    let encoded = aws_smithy_types::base64::encode(document);
+    let encoded_object = aws_smithy_types::base64::encode("{\"a\": \"b\"}");
+    // (case, the header value, whether the service reads it as a document)
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("the document as its own text", document.to_string(), true),
+        ("the document base64-encoded", encoded, true),
+        ("the empty array, which names no property", "[]".to_string(), true),
+        ("a bare word", "not-json".to_string(), false),
+        ("a JSON object rather than an array", "{\"a\": \"b\"}".to_string(), false),
+        ("a JSON object base64-encoded", encoded_object, false),
+        ("a JSON string rather than an array", "\"alpha\"".to_string(), false),
+        ("a number rather than an array", "45".to_string(), false),
+        ("broken JSON", "[{\"deviceName\":".to_string(), false),
+        ("an empty header", String::new(), false),
+    ];
+
+    for (case, header, read) in rows {
+        let answer = harness
+            .send_with_headers(
+                "POST",
+                &direct_message_uri("properties-client", Some("5"), false),
+                &[("x-amz-mqtt5-user-properties", header.as_str())],
+                b"direct".to_vec(),
+            )
+            .await;
+        if read {
+            assert_eq!(
+                answer.status,
+                200,
+                "case {case:?}: expected a document this service reads to be delivered, got {} \
+                 with body {}",
+                answer.status,
+                answer.text()
+            );
+            continue;
+        }
+        assert_eq!(
+            answer.status,
+            400,
+            "case {case:?}: expected the malformed request (400), got {} with body {}",
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidRequestException",
+            "case {case:?}: expected InvalidRequestException, got {}",
+            answer.text()
+        );
+        assert_eq!(
+            answer.message(),
+            INVALID_USER_PROPERTIES,
+            "case {case:?}: expected the sentence {INVALID_USER_PROPERTIES:?}, got {:?}",
+            answer.message()
+        );
+    }
+
+    // The same refusal for a client id the broker holds no session for, which is what makes
+    // the request's own defect distinguishable from a connectivity one.
+    let unconnected = harness
+        .send_with_headers(
+            "POST",
+            &direct_message_uri("no-session-client", Some("5"), false),
+            &[("x-amz-mqtt5-user-properties", "not-json")],
+            b"direct".to_vec(),
+        )
+        .await;
+    assert_eq!(
+        unconnected.status,
+        400,
+        "expected the properties to be weighed ahead of the client session, got {} with body {}",
+        unconnected.status,
+        unconnected.text()
+    );
+    assert_eq!(
+        unconnected.message(),
+        INVALID_USER_PROPERTIES,
+        "expected the user-properties sentence for a client holding no session, got {:?}",
+        unconnected.message()
     );
 }
 

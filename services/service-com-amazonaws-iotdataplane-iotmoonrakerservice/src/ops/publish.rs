@@ -138,23 +138,11 @@ use super::types::*;
 // `PublishError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdataplane-iotmoonrakerservice.json");
 
-/// The first character of the RESERVED topic namespace. AWS IoT Core keeps every
-/// topic name that begins with `$` for its own system topics (`$aws/…`, and the
-/// MQTT-reserved `$`-space generally) and refuses a client publish to one before the
-/// message reaches the broker. Only the FIRST character is reserved: `$` later in a
-/// topic name (`sensors/$batch`) is an ordinary application topic.
-pub const RESERVED_TOPIC_PREFIX: char = '$';
-
-/// The fixed message this service answers a reserved-topic publish with. The
-/// requirement is the 400 and the `InvalidRequestException` identity; this is the
-/// service's constant wording for it, which carries no request data.
-pub const RESERVED_TOPIC_MESSAGE: &str = "Topic can't start with $";
-
-/// Whether `topic` names a topic in the reserved `$` namespace, which a client may
-/// not publish to.
-pub fn is_reserved_topic(topic: &str) -> bool {
-    topic.starts_with(RESERVED_TOPIC_PREFIX)
-}
+/// The reserved topic NAMESPACE rule, which holds wherever a request names the topic a
+/// message is delivered to — this publish and `SendDirectMessage` alike — and so lives with
+/// the rest of the delivery-topic rule in [`crate::state::topic_name_refusal`]. Re-exported
+/// here because this operation is where the namespace was first stated.
+pub use crate::state::{is_reserved_topic, RESERVED_TOPIC_MESSAGE, RESERVED_TOPIC_PREFIX};
 
 /// The message expiry interval a `messageExpiry` carries to the broker, in SECONDS, or
 /// `None` for a publication that does not expire.
@@ -320,21 +308,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        // The `$`-prefixed namespace is the service's own: a client publish to a topic
-        // whose name starts with `$` is refused, so no reserved topic ever reaches the
-        // broker or the retained-message store.
-        if is_reserved_topic(&input.topic) {
-            return Err(PublishErrorModeled::InvalidRequestException(
-                InvalidRequestException::new(RESERVED_TOPIC_MESSAGE),
-            )
-            .into());
-        }
-
         // MQTT forbids the single-level (`+`) and multi-level (`#`) wildcards in a
-        // PUBLISH topic, and the broker bounds both how many levels a topic name
-        // carries and how long it is. Each condition has its own message naming its own
-        // limit — see `crate::state::topic_name_refusal`, which is the one place that
-        // rule lives.
+        // PUBLISH topic, the `$` namespace is the service's own, and the broker bounds
+        // both how many levels a topic name carries and how long it is. Each condition
+        // has its own message naming its own limit — see
+        // `crate::state::topic_name_refusal`, which is the one place that rule lives.
         if let Some(refusal) = crate::state::topic_name_refusal(&input.topic) {
             return Err(PublishErrorModeled::InvalidRequestException(
                 InvalidRequestException::new(refusal),
@@ -348,6 +326,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // retained-message write and before rule dispatch — so nothing of it is kept. The
         // refusal has its own fixed wording; see `crate::state::response_topic_refusal`.
         if let Some(refusal) = crate::state::response_topic_refusal(input.response_topic.as_deref())
+        {
+            return Err(PublishErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
+        // The user properties the request carried are a JSON document the service READS, so
+        // a header that spells none carries no property and the publish is refused before
+        // anything is delivered or retained — rather than published with the caller's
+        // properties silently dropped. See `crate::state::user_properties_refusal`.
+        if let Some(refusal) =
+            crate::state::user_properties_refusal(input.user_properties.as_deref())
         {
             return Err(PublishErrorModeled::InvalidRequestException(
                 InvalidRequestException::new(refusal),

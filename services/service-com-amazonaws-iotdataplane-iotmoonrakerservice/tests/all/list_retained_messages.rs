@@ -17,9 +17,10 @@
 //!   every retained topic exactly once and the final page carries no token.
 //! * Listing is a REPORT: two listings with nothing published in between are identical,
 //!   and a listing leaves every retained message readable.
-//! * A `maxResults` outside the modelled range is refused by the model's own bound, and
-//!   a `nextToken` that is not one this operation issued is an `InvalidRequestException`
-//!   naming the token rather than a silently empty page.
+//! * A `maxResults` outside the modelled range is refused in this listing's own sentence for
+//!   it, and a `nextToken` that is not one this operation issued is an
+//!   `InvalidRequestException` in this listing's own one-word sentence rather than a silently
+//!   empty page — which carries nothing of the caller's opaque cursor.
 //!
 //! Each table row varies what the rules generalise over — payload size, payload bytes,
 //! QoS, topic depth, topic count, page size, token position — and no row is privileged.
@@ -36,6 +37,11 @@ const MAX_RESULTS_CEILING: i64 = 200;
 
 /// The bottom of that same modelled range.
 const MAX_RESULTS_FLOOR: i64 = 1;
+
+/// The sentence this listing refuses a page token it did not issue in, written out here
+/// rather than taken from the crate so the wording is pinned independently of the handler
+/// under test.
+const UNKNOWN_NEXT_TOKEN: &str = "unknown";
 
 /// One retained message to publish, and what its summary must then report.
 struct RetainedCase {
@@ -458,13 +464,15 @@ async fn a_request_outside_the_modelled_bounds_or_with_an_unissued_token_is_refu
         );
     }
 
-    // A `nextToken` this operation never issued is an invalid request naming the token,
-    // not an empty page.
+    // A `nextToken` this operation never issued is an invalid request, not an empty page,
+    // and the sentence it is refused in is this listing's own: one word, carrying nothing of
+    // the caller's opaque cursor.
     for (case, token) in [
         ("not a number", "not-a-token"),
         ("negative", "-1"),
         ("fractional", "1.5"),
         ("empty", ""),
+        ("a forged base64-looking cursor", "YzJsdGNtVmhiQzFtYjNKbg"),
     ] {
         let answer = list(&harness, &format!("?nextToken={token}")).await;
         assert_eq!(
@@ -486,10 +494,17 @@ async fn a_request_outside_the_modelled_bounds_or_with_an_unissued_token_is_refu
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        assert!(
-            message.contains(token),
-            "case {case:?}: expected the refusal to name the token {token:?}, got {message:?}"
+        assert_eq!(
+            message, UNKNOWN_NEXT_TOKEN,
+            "case {case:?}: expected the sentence {UNKNOWN_NEXT_TOKEN:?}, got {message:?}"
         );
+        if token.len() > 3 {
+            assert!(
+                !String::from_utf8_lossy(&answer.body).contains(token),
+                "case {case:?}: the refusal must not echo the token, got body {}",
+                String::from_utf8_lossy(&answer.body)
+            );
+        }
     }
 
     // The refused requests changed nothing: every retained topic is still listed.
