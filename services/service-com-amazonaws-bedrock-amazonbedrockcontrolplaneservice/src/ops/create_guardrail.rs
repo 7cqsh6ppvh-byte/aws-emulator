@@ -16,6 +16,11 @@
 //! `ValidationException` (HTTP 400), so nothing is created
 //! ([`crate::state::unresolvable_kms_key_id`]).
 //!
+//! `TagList` admits up to 200 entries while one RESOURCE may carry at most
+//! [`crate::state::MAX_TAGS_PER_RESOURCE`], so a request whose own `tags` list is longer is
+//! refused with the modelled `TooManyTagsException` (HTTP 400) — the service's one quota
+//! sentence ([`crate::state::too_many_tags_message`]) — before anything is minted.
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -213,6 +218,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // `TagList` admits up to 200 entries, while one RESOURCE may carry at most
+        // `MAX_TAGS_PER_RESOURCE` — the bound `TooManyTagsException` itself documents — so a
+        // request past it is refused rather than stored, with the one sentence every quota
+        // refusal of this service carries.
+        if input.tags.as_ref().map_or(0, Vec::len) > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(CreateGuardrailErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(crate::state::too_many_tags_message()),
+                    resource_name: None,
+                },
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let token = input.client_request_token;
         // The key the guardrail reports, resolved before this service's own store is

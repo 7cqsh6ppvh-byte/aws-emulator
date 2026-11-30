@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH sentence a `TooManyTagsException` carries, of the two Amazon Bedrock words the
-//! per-resource tag quota with.
+//! WHICH sentence a `TooManyTagsException` carries, of everything Amazon Bedrock could word
+//! the per-resource tag quota with.
 //!
 //! The rule under test, one sentence: **a tagging call refused on the per-resource tag quota
-//! reports the bound it broke — a request whose OWN tag list is longer than one resource may
-//! hold is refused over that list, while a request inside that bound whose RESULTANT tag set
-//! (what the resource already carries together with what the call brings) would be longer is
-//! refused over that resultant set** — both of them HTTP 400 `TooManyTagsException`, with
-//! `resourceName` unset and the bound (`MAX_TAGS`, the "50 tags per resource"
-//! `TooManyTagsException` documents) as the only variable part of either sentence.
+//! states the BOUND it broke — the per-resource tag maximum, and nothing of the request — in
+//! the service's ONE quota sentence, whichever half of the quota the call crossed: its own
+//! tag list being longer than a resource may hold, or only the RESULTANT tag set (what the
+//! resource already carries together with what the call brings) being longer** — HTTP 400
+//! `TooManyTagsException`, with `resourceName` unset and the bound (`MAX_TAGS`, the "50 tags
+//! per resource" `TooManyTagsException` documents) as the sentence's only variable part.
 //!
 //! The rows span what the rule generalises over: how the call breaks the quota (its own list
 //! alone, the resultant set alone, and both at once), by what margin, how many tags the
@@ -19,11 +19,10 @@
 //! two of the alternatives `TaggableResourcesArn` spells). The call that lands exactly ON the
 //! bound is a row too, because a sentence is owed only PAST it.
 //!
-//! Each sentence is spelled out here rather than read off the handler, so a re-wording of
-//! either fails these rows. `crate::tag_quota_refusal_wording` holds the rest of the wire
-//! contract of the refusal and `crate::tag_quota_across_resource_families` the quota
-//! arithmetic; all three drive the shared harness and the shared setup helpers rather than a
-//! second copy of them.
+//! The sentence is spelled out here rather than read off the handler, so a re-wording of it
+//! fails these rows. `crate::tag_quota_refusal_wording` holds the rest of the wire contract of
+//! the refusal and `crate::tag_quota_across_resource_families` the quota arithmetic; all three
+//! drive the shared harness and the shared setup helpers rather than a second copy of them.
 
 use serde_json::{json, Value};
 
@@ -33,18 +32,15 @@ use crate::tagging::{
     given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, MAX_TAGS,
 };
 
-/// The sentence a call whose OWN tag list is past the bound is refused with.
-fn submitted_list_sentence() -> String {
+/// The one sentence a call past the per-resource tag quota is refused with, whichever half of
+/// the quota it crossed.
+fn quota_sentence() -> String {
     format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
 }
 
-/// The sentence a call inside that bound whose RESULTANT tag set would pass it is refused
-/// with.
-fn resultant_set_sentence() -> String {
-    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
-}
-
-/// Which of the two bounds a row breaks, and therefore which sentence it must read.
+/// Which half of the quota a row breaks — the row's own arithmetic, asserted below so a row
+/// that does not reach the bound it claims to break fails loudly — and therefore whether a
+/// refusal is owed at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Broke {
     /// The tag list the request itself carries is longer than one resource may hold.
@@ -203,7 +199,7 @@ async fn a_refused_tagging_call_reports_the_bound_it_broke() {
             batch.push((key.clone(), "a new value".to_string()));
         }
         // The row's own arithmetic, so a row that does not reach the bound it claims to
-        // break fails here rather than silently asserting the other sentence.
+        // break fails here rather than silently asserting no refusal at all.
         let resultant = row.held + row.fresh;
         match row.broke {
             Broke::SubmittedList => assert!(
@@ -228,8 +224,7 @@ async fn a_refused_tagging_call_reports_the_bound_it_broke() {
         let reply = tag(&emu, &arn, owned_tag_list(&batch)).await;
 
         let Some(expected_message) = (match row.broke {
-            Broke::SubmittedList => Some(submitted_list_sentence()),
-            Broke::ResultantSet => Some(resultant_set_sentence()),
+            Broke::SubmittedList | Broke::ResultantSet => Some(quota_sentence()),
             Broke::Nothing => None,
         }) else {
             // Inside the quota: served, and the whole batch is associated.
@@ -264,7 +259,7 @@ async fn a_refused_tagging_call_reports_the_bound_it_broke() {
             "case {case:?}: expected the message {expected_message:?}, got {:?}",
             reply.body
         );
-        // Neither sentence quotes any part of the request back.
+        // The sentence quotes no part of the request back.
         assert_eq!(
             reply.get("resourceName"),
             Value::Null,
