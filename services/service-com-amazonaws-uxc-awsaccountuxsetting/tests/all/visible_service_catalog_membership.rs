@@ -49,22 +49,23 @@ const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 /// The recorded wording of the membership refusal.
 const INVALID_SERVICES: &str = "Invalid services provided";
 
-/// Identifiers that are SigV4 signing names / endpoint prefixes rather than
-/// console service identifiers, so no console service home is published under
-/// them and the catalog does not name them. Their source is the namespace
-/// contrast `service_catalog` states from the `ListServices` doc (the catalog is
-/// the console identifier namespace, not the endpoint-prefix one); each row is
-/// re-checked against the catalog this emulator publishes before it is used.
+/// Identifiers that are SigV4 signing names of a service the published list names
+/// under another identifier, or of a service it does not name at all, so the
+/// catalog does not name them. Their source is the namespace contrast
+/// `service_catalog` states from the `ListServices` doc (the catalog holds the
+/// identifiers the real service publishes for the setting, not every signing name
+/// a client routes with); each row is re-checked against the catalog this emulator
+/// publishes before it is used.
 const ENDPOINT_PREFIXES: &[&str] = &[
     "cognito-idp",
     "logs",
     "monitoring",
-    "elasticmapreduce",
-    "elasticfilesystem",
+    "elasticloadbalancing",
+    "application-autoscaling",
     "execute-api",
     "sts",
     "cassandra",
-    "es",
+    "sso-oidc",
 ];
 
 /// Prime the account with a complete, settable record, and return it as the state

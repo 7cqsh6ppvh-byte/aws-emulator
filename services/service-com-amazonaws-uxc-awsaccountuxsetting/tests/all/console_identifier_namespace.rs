@@ -137,31 +137,37 @@ pub(crate) async fn assert_row(catalog: &[String], row: &Row) {
     );
 }
 
-/// A service whose console home identifier and endpoint prefix are DIFFERENT
-/// strings: the console identifier is the entry, the prefix is not an entry too.
+/// A service whose published identifier and a NEAR SIGNING NAME of it are
+/// different strings: the published identifier is the entry, and a companion or
+/// data-plane signing name of the same service is not an entry too.
 ///
-/// Rows differ along how the two spellings diverge — the console identifier
-/// longer than the prefix (`systems-manager`/`ssm`, `singlesignon`/`sso`,
-/// `directoryservice`/`ds`), one segment and two, an unrelated word
-/// (`keyspaces`/`cassandra`), an abbreviation of the same words, and a SECOND
-/// signing name of one service — its data plane (`sagemaker-runtime`) or a
-/// companion API (`cognito-identity`) — which is no more an entry than the first;
-/// and in size, from the three characters of `emr` to the seventeen of
-/// `sagemaker-runtime`.
+/// Where the published list names a service under BOTH its console word and its
+/// own service code, both are entries and
+/// `a_service_the_published_list_names_twice_has_both_identifiers` owns that; the
+/// rows here are the spellings the published list withholds.
+///
+/// Rows differ along how the two spellings diverge — the published one is the
+/// console word where the withheld one is a companion signing name of the same
+/// service (`systems-manager`/`ssm-incidents`, `singlesignon`/`sso-oidc`,
+/// `directoryservice`/`ds-data`, `emr`/`emr-containers`,
+/// `sagemaker`/`sagemaker-runtime`, `cognito`/`cognito-identity`), an unrelated
+/// word (`keyspaces`/`cassandra`), and a second signing name of a service that is
+/// itself an entry, which is no more an entry than the first; and in size, from
+/// the three characters of `emr` to the seventeen of `sagemaker-runtime`.
 #[tokio::test]
 async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_prefix() {
     let catalog = whole_catalog(&build_router()).await;
 
     let rows: [Row; 8] = [
         Row {
-            case: "AWS Systems Manager",
+            case: "AWS Systems Manager Incident Manager",
             published: "systems-manager",
-            withheld: "ssm",
+            withheld: "ssm-incidents",
         },
         Row {
-            case: "IAM Identity Center",
+            case: "IAM Identity Center's OIDC signing name",
             published: "singlesignon",
-            withheld: "sso",
+            withheld: "sso-oidc",
         },
         Row {
             case: "Amazon SageMaker's runtime signing name",
@@ -179,9 +185,9 @@ async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_pr
             withheld: "cassandra",
         },
         Row {
-            case: "AWS Directory Service",
+            case: "AWS Directory Service Data",
             published: "directoryservice",
-            withheld: "ds",
+            withheld: "ds-data",
         },
         Row {
             case: "Amazon Cognito",
@@ -189,9 +195,9 @@ async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_pr
             withheld: "cognito-idp",
         },
         Row {
-            case: "Amazon EMR",
+            case: "Amazon EMR on EKS",
             published: "emr",
-            withheld: "elasticmapreduce",
+            withheld: "emr-containers",
         },
     ];
 

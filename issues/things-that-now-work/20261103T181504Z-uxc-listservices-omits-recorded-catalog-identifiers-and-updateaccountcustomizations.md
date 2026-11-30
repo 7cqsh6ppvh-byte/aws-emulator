@@ -84,3 +84,65 @@ Emulator source: src/state.rs lines 120-123 (canonical_members, `supplied.sort()
 2. Call replay_wire_corpus() on trace set simparity-wire-aws-v1. Line 1 reports 36 steps / 34 passed / 2 mismatched / score 94.4; the two divergence lines are the ones below.
 3. Cause 1: replay fixture uxc-catalog-list-services, step task#1 - GET /v1/services (ListServices) with the fixture's maxResults - and compare the returned $.services array element-by-element with the recorded page. It diverges at 51 indices starting at $.services[5], where the recorded 'airflow' is absent and the emulator serves 'amazon-mq'; each diverging line names the recorded identifier that is missing.
 4. Cause 2: replay fixture uxc-partial-update-preserves-other-fields, step task#2 - PATCH /v1/account-customizations (UpdateAccountCustomizations), the partial update that does not itself supply visibleServices. The recorded 200 body reports visibleServices as ['s3','ec2']; the emulator answers ['ec2','s3'] because the members were sorted when they were written. Step task#4 (GetAccountCustomizations) of the same fixture passes today and must still pass after the fix.
+
+## Resolution
+
+**Cause 1 - the identifiers the recording NAMES are now catalog entries.** The rule
+`ListServices` follows is that it publishes the identifiers the real service publishes for the
+`visibleServices` setting - "service identifiers that you can use as values for the
+`visibleServices` setting", and that member's own doc sends a caller to `ListServices` "for
+valid service identifiers" - so in this emulator, where the one catalog is both the discovery
+list and the admission list, an identifier the published list names and the seed omits is a
+value a client discovers on the real service and is then REFUSED for when it sets it here.
+Every identifier this issue's replay detail names is therefore now an entry of
+`SEED_SERVICE_CATALOG` in `services/service-com-amazonaws-uxc-awsaccountuxsetting/src/state.rs`
+(ascending and duplicate-free, so paging and the binary-search admission check stay valid):
+`airflow`, `comprehend`, `comprehendmedical`, `connect-health`, `datatransferterminal`,
+`deadline`, `ds`, `elasticfilesystem`, `elasticmapreduce`, `elemental-appliances-software`,
+`elemental-inference`, `end-user-messaging`, `es`, `finops-agent`, `flink`, `qdeveloper`,
+`quick`, `repostspace`, `rosa`, `rtbfabric`, `scn`, `security-ir`, `securityagent`,
+`securityhubcspm`, `servicediscovery`, `settings`, `snowball`, `sqlworkbench`, `ssm` and `sso`.
+Each is reported by `ListServices`, settable as a `visibleServices` value and read back
+(`service_catalog::every_published_identifier_is_reported_settable_and_read_back`).
+
+Five of them are a service's own API service code beside the console word the seed already
+carried (`ds`/`directoryservice`, `elasticmapreduce`/`emr`, `elasticfilesystem`/`efs`,
+`ssm`/`systems-manager`, `sso`/`singlesignon`), so the crate's earlier "one namespace, one
+spelling" rationale was wrong about those five: the published list names both. The rows of
+`console_identifier_namespace`, `service_catalog` and `visible_service_catalog_membership` that
+asserted the opposite were exchanged one for one for companion signing names the published list
+does not name (`ssm-incidents`, `sso-oidc`, `ds-data`, `emr-containers`,
+`elasticloadbalancing`, `application-autoscaling`), so each suite still asserts the same
+two-sided property on the same number of rows, and
+`a_service_the_published_list_names_twice_has_both_identifiers` pins that adding a service code
+never costs the console word beside it. `src/ops/list_services.rs` (paging, tokens) replays
+clean and is untouched.
+
+DECLINED, recorded so a later reader does not re-file it: the exact MEMBERSHIP and SIZE of the
+recorded page beyond the identifiers it names. The replay reports the remaining diverging
+positions by index only and withholds their values, "the available services vary by Amazon Web
+Services partition" (the operation doc) and the published list grows with every launch, so the
+rest of one partition's page on one day is environment data no rule derives: closing it would
+mean inventing identifier strings until one recorded array is fitted. The key
+`uxc|ListServices|2xx->2xx|$.services[*]` therefore still reports positions.
+
+**Cause 2 - the `UpdateAccountCustomizations` echo order: NOT REPRODUCIBLE, and the fixture now
+replays clean.** Measured, as this issue asks, rather than argued: with the write-canonicalizing
+rule in `state::canonical_members` unchanged, `uxc-partial-update-preserves-other-fields`
+replays with outcome `passed` and the replay reports the key
+`uxc|UpdateAccountCustomizations|2xx->2xx|$.visibleServices[*]` as `fixed`, task#2 and task#4
+included. The fourth shape this issue proposes - keep the supplied sequence in state and sort
+only in the `GetAccountCustomizations` serializer - would make the update echo report a stored
+list in the caller's own sequence, which the other recorded update echoes of this corpus
+contradict (`uxc-configure-visible-regions-roundtrip` and both
+`uxc-configure-visible-services-roundtrip` echoes are ascending), so it was not adopted: one
+sequence in the echo and in every later read is also what keeps the operation's `@idempotent`
+exact. `list_setting_order` pins that order over a table of sequences, sizes and duplicates,
+including the pair this issue cites.
+
+**Also in this change:** the checkout's `Cargo.lock` could not be parsed
+(`service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane` was specified nine
+times), and once parseable it resolved `malachite-bigint` 0.15 for `pymath`'s open `malachite-bigint@0`
+requirement, which needs a newer rustc than this toolchain. The duplicate stanzas are gone and
+that transitive crate is pinned to the 0.12 release the workspace already locked, so the
+workspace builds again. No dependency was added and no manifest changed.

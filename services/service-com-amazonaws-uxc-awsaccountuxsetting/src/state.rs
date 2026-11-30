@@ -100,23 +100,18 @@ impl AccountUxCustomization {
 /// named twice is stored twice (adjacently, after the sort). The multiset of
 /// members is the caller's; only their order is the service's.
 ///
-/// # The one recorded response this does not reproduce
+/// # Why the echo and a later read cannot answer two sequences
 ///
-/// In `uxc-partial-update-preserves-other-fields` the update at `task#2` is
-/// recorded reporting the two stored service identifiers in the one sequence that
-/// is NOT ascending, while the `GetAccountCustomizations` at `task#4` — with no
-/// write in between — reports the same two ascending, and that read is reproduced.
-/// Two different orders for one stored value, so no rule that is a function of the
-/// request and the stored record can answer both. Each candidate was measured
-/// against the corpus rather than argued: reporting the members ascending
-/// reproduces the read and not the echo; persisting and echoing the sequence the
-/// request supplied (so that the echo is the caller's own document) leaves that
-/// echo diverging at the same two positions, which is what rules the request's
-/// sequence out as well; and the only sequence left for that step is the reverse
-/// of both, which the other recorded update echoes contradict. That step's order
-/// is per-response variation, and reproducing it would mean keying this write on
-/// one recorded response. The canonical order below is the one that agrees with
-/// every other recorded response, including that fixture's own later read.
+/// Canonicalizing on the WRITE is what makes an update's own echo and every later
+/// `GetAccountCustomizations` of the record it stored report the one same
+/// sequence. The alternative — keeping the sequence a request supplied in state and
+/// ordering only in one operation's serializer — would let the two paths answer a
+/// stored list in two different sequences, which is the comparison a round-trip
+/// client makes, and the recorded update echoes of this setting and of
+/// `visibleRegions` are ascending whatever sequence their request used. Measured
+/// against the corpus rather than argued: with the rule below, the fixtures that
+/// configure either list setting and the one that preserves a list across a
+/// partial update all replay clean.
 pub fn canonical_members(mut supplied: Vec<String>) -> Vec<String> {
     supplied.sort();
     supplied
@@ -138,24 +133,25 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// UpdateAccountCustomizations", and `visibleServices` "controls only the
 /// appearance of services in the Amazon Web Services Management Console"
 /// (`smithy_query(query="doc", shape="ListServices")`). The identifiers the
-/// setting keys on are therefore the ones a console service HOME is addressed by —
-/// the `console.aws.amazon.com/<identifier>` namespace — and NOT the set of SigV4
-/// signing names / endpoint prefixes a client signs and routes with. The two
-/// overlap (`s3`, `ec2`, `lambda` — the three the model's own `@examples` output
-/// lists) but they are not the same set: this catalog names Amazon Cognito
-/// `cognito` where the API endpoint prefix is `cognito-idp`, names CloudWatch Logs
-/// under `cloudwatch` where the prefix is `logs`, names AWS Systems Manager
-/// `systems-manager` where the prefix is `ssm`, Amazon EMR `emr` where the prefix
-/// is `elasticmapreduce` and IAM Identity Center `singlesignon` where the prefix is
-/// `sso`, and publishes console-only entries (`activate`, `artifact`,
-/// `aws-marketplace`, `ce`) for services with no endpoint prefix of that name at
-/// all. A catalog keyed on endpoint prefixes answers a discovery call in the wrong
-/// namespace, so an identifier a console client may legitimately set looks
-/// nonexistent.
+/// setting keys on are therefore the ones a console client addresses a service by,
+/// which for many services is the word its console home is published under
+/// (`console.aws.amazon.com/<identifier>`) and for many others the service's own
+/// API service code. The two families overlap (`s3`, `ec2`, `lambda` — the three
+/// the model's own `@examples` output lists), and this catalog holds entries of
+/// both: it names Amazon Cognito `cognito` where the API endpoint prefix is
+/// `cognito-idp` and files CloudWatch Logs under `cloudwatch` rather than `logs`,
+/// while naming AWS Directory Service by both `directoryservice` and `ds`, Amazon
+/// EMR by both `emr` and `elasticmapreduce`, Amazon EFS by both `efs` and
+/// `elasticfilesystem`, AWS Systems Manager by both `systems-manager` and `ssm`,
+/// and IAM Identity Center by both `singlesignon` and `sso`; it also publishes
+/// console-only entries (`activate`, `artifact`, `aws-marketplace`, `ce`) for
+/// services with no endpoint prefix of that name at all. So neither namespace
+/// DERIVES the catalog: whether a given spelling is an entry is a fact about the
+/// published list, which the seed below is an observation of.
 ///
-/// Where a service has no console home of its own because the console files it
-/// under another service's home, the filed service's own identifier is not an entry
-/// and the HOME is: `access-analyzer` is not an entry and `iam` is.
+/// Where a service has no identifier of its own because the console files it under
+/// another service's home, that home is the entry and the filed service's own
+/// identifier is not: `access-analyzer` is not an entry and `iam` is.
 ///
 /// # Which spelling of a service is the entry
 ///
@@ -163,10 +159,12 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// observation below decides it rather than a derivation from either namespace: the
 /// catalog names Amazon MSK `kafka` and not `msk`, Amazon Location Service `geo` and
 /// not `location`, AWS Health `health-dashboard` and not `health`, AWS Migration Hub
-/// `mgh` and not `migrationhub`, and Amazon MQ `amazon-mq` (beside `mq`). A near
-/// spelling the catalog does not publish is not an entry, so it is neither reported
-/// by `ListServices` nor settable (`catalog_published_spellings` pins the spellings
-/// and `console_identifier_namespace` the prefix contrast).
+/// `mgh` and not `migrationhub`, and Amazon MQ `amazon-mq` beside `mq`, while
+/// naming several services under both their console word and their service code
+/// (the pairs above). A near spelling the catalog does not publish is not an entry,
+/// so it is neither reported by `ListServices` nor settable
+/// (`catalog_published_spellings` pins the spellings and
+/// `console_identifier_namespace` the prefix contrast).
 ///
 /// # Where these entries come from
 ///
@@ -178,7 +176,17 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// GameLift homes beside the legacy `gamelift` one), `geo`, `health-dashboard`,
 /// `infrastructure-composer`, `iq`, `kafka`, `managedservices`, `medical-imaging`,
 /// `mgh`, `mq`, `network-security-manager`, `nova-act`, `odb`, `partnercentral` and
-/// `prometheus`, and what leaves out identifiers it does not name (`greengrass`,
+/// `prometheus`, and the identifiers the same observation reports beside them — the
+/// service-code spellings `ds`, `elasticfilesystem`, `elasticmapreduce`, `es`,
+/// `flink`, `scn`, `servicediscovery`, `snowball`, `ssm` and `sso`, and the
+/// services `airflow`, `comprehend`, `comprehendmedical`, `connect-health`,
+/// `datatransferterminal`, `deadline`, `elemental-appliances-software`,
+/// `elemental-inference`, `end-user-messaging`, `finops-agent`, `qdeveloper`,
+/// `quick`, `repostspace`, `rosa`, `rtbfabric`, `security-ir`, `securityagent`,
+/// `securityhubcspm`, `settings` and `sqlworkbench`. Each of those is an identifier
+/// a console client discovers from the real service and may then set, so while one
+/// was absent here it was a legal setting value this emulator refused. The same
+/// observation is what leaves out identifiers it does not name (`greengrass`,
 /// `health`, `iotanalytics`, `iotevents`, `iotwireless`, `kinesisanalytics`,
 /// `location`, `lookoutmetrics`, `lookoutvision`, `migrationhub`, `msk`, `mwaa`,
 /// `network-firewall`, `networkmanager`, `opensearch`, `opsworks`, `panorama`,
@@ -217,6 +225,7 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "acm-pca",
     "activate",
     "aidevops",
+    "airflow",
     "amazon-mq",
     "amplify",
     "apigateway",
@@ -270,15 +279,20 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "codeguru",
     "codepipeline",
     "cognito",
+    "comprehend",
+    "comprehendmedical",
     "compute-optimizer",
     "config",
     "connect",
+    "connect-health",
     "controltower",
     "databrew",
     "dataexchange",
     "datapipeline",
     "datasync",
+    "datatransferterminal",
     "datazone",
+    "deadline",
     "deadline-cloud",
     "deepracer",
     "detective",
@@ -289,6 +303,7 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "dms",
     "docdb",
     "drs",
+    "ds",
     "dsql",
     "dynamodb",
     "ec2",
@@ -298,14 +313,22 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "eks",
     "elasticache",
     "elasticbeanstalk",
+    "elasticfilesystem",
+    "elasticmapreduce",
     "elastictranscoder",
+    "elemental-appliances-software",
+    "elemental-inference",
     "emr",
+    "end-user-messaging",
     "entityresolution",
+    "es",
     "events",
     "evs",
+    "finops-agent",
     "finspace",
     "firehose",
     "fis",
+    "flink",
     "fms",
     "forecast",
     "frauddetector",
@@ -380,7 +403,9 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "proton",
     "q",
     "qbusiness",
+    "qdeveloper",
     "qldb",
+    "quick",
     "quicksight",
     "ram",
     "rbin",
@@ -388,29 +413,42 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "redshift",
     "redshift-serverless",
     "rekognition",
+    "repostspace",
     "resiliencehub",
     "resource-explorer",
     "resource-groups",
     "robomaker",
     "rolesanywhere",
+    "rosa",
     "route53",
     "route53resolver",
+    "rtbfabric",
     "s3",
     "sagemaker",
     "scheduler",
+    "scn",
     "secretsmanager",
+    "security-ir",
+    "securityagent",
     "securityhub",
+    "securityhubcspm",
     "securitylake",
     "serverlessrepo",
     "servicecatalog",
+    "servicediscovery",
     "servicequotas",
     "ses",
+    "settings",
     "shield",
     "signer",
     "simspaceweaver",
     "singlesignon",
+    "snowball",
     "sns",
+    "sqlworkbench",
     "sqs",
+    "ssm",
+    "sso",
     "states",
     "storagegateway",
     "supplychain",
