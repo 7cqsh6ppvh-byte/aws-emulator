@@ -27,6 +27,13 @@
 //! scoped to ANOTHER file system, the grant overturned by an explicit `Deny`), WHICH access
 //! point the refused mount names, and whether the function configures a file system at all.
 //!
+//! One case drives the whole sequence a client drives: with the file system's own policy
+//! delegating both client calls to the account root (`PutFileSystemPolicy`), the grant is moved
+//! on and off one of two roles sharing an access point and the function's next execution
+//! environment is forced to be built AFRESH — by an `UpdateFunctionConfiguration` whose
+//! `LastUpdateStatus` a poll waits out to a terminal value — so each leg is read through a cold
+//! environment and the function whose role kept the grant is the control.
+//!
 //! The suite RUNS handlers, so it takes the target's one invocation stream
 //! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
 
@@ -682,12 +689,31 @@ async fn only_a_role_granted_client_mount_mounts_the_access_point() {
     );
 }
 
-/// RULE, the other half: the grant is read at every invocation, so taking
+/// HOW the execution environment each leg of [`the_mount_follows_the_grant`] is read through
+/// comes about, which is the dimension its two cases differ along.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EnvironmentBuild {
+    /// Whatever environment the invocation finds, which is what a caller that changed nothing
+    /// but the role gets.
+    AsTheInvocationFindsIt,
+    /// One Lambda is made to build AFRESH before the leg's invocation, the way a caller forces a
+    /// cold start: an `UpdateFunctionConfiguration` whose `LastUpdateStatus` a poll waits out to
+    /// a terminal value ([`cold_environment`]).
+    ForcedCold,
+}
+
+/// RULE, the other half: the grant is read when an execution environment is BUILT, so taking
 /// `elasticfilesystem:ClientMount` off one function's role refuses THAT function's next
 /// invocation while another function of the same file system keeps mounting it, and putting the
 /// grant back heals it — the bytes the mount holds are still the file system's.
-#[tokio::test]
-async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
+///
+/// The file system DELEGATES both client calls to the account root throughout, so what every
+/// leg reads is the execution role's own decision and not the file system's.
+///
+/// The legs differ along what the rule generalises over: whether the role holds the mount grant,
+/// and whether it held it before. `build` is the other dimension, and the two cases below drive
+/// it: an environment the invocation finds, and one a caller forced Lambda to build afresh.
+async fn the_mount_follows_the_grant(build: EnvironmentBuild) {
     let _stream = one_invocation_stream_at_a_time().await;
     let router = emulator();
     let ec2 = ec2_client(&EmbeddedEmulator::from_router(router.clone()));
@@ -695,6 +721,7 @@ async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
     let subnet = net.subnet_ids.first().expect("one subnet").clone();
     let (file_system, file_system_arn) =
         available_file_system(&router, "efs-mount-revoke", &subnet, &net.group_id).await;
+    delegate_the_client_calls_to_the_account(&router, &file_system, &file_system_arn).await;
     let shared =
         available_access_point(&router, &file_system, "ap-revoke-shared", "/export/lambda").await;
 
@@ -707,26 +734,31 @@ async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
 
     // Two functions of ONE access point, each with its own execution role: the role of the
     // second is the one the grant is taken off, so the first is the control.
-    let keeper_role = given_role(&router, "the role that keeps the grant", "efs-keeper",
-        Some(role_statements(mounting.clone()))).await;
+    let keeper_role = given_role(
+        &router,
+        "the role that keeps the grant",
+        CONTROL_ROLE,
+        Some(role_statements(mounting.clone())),
+    )
+    .await;
     // The subject's grants are written by [`put_role_policy`] alone, so each leg's document
     // REPLACES the one before it rather than being read beside it.
     let subject_role =
-        given_role(&router, "the role the grant is taken off", "efs-subject", None).await;
-    put_role_policy(&router, "the role as created", "efs-subject", mounting.clone()).await;
+        given_role(&router, "the role the grant is taken off", SUBJECT_ROLE, None).await;
+    put_role_policy(&router, "the role as created", SUBJECT_ROLE, mounting.clone()).await;
     create_function(
         &router,
-        "efs-keeper-fn",
+        CONTROL_FUNCTION,
         &keeper_role,
-        Some((&shared, "/mnt/shared")),
+        Some((&shared, CONTROL_MOUNT)),
         (&subnet, &net.group_id),
     )
     .await;
     create_function(
         &router,
-        "efs-subject-fn",
+        SUBJECT_FUNCTION,
         &subject_role,
-        Some((&shared, "/mnt/data")),
+        Some((&shared, SUBJECT_MOUNT)),
         (&subnet, &net.group_id),
     )
     .await;
@@ -736,7 +768,7 @@ async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
     let text = "the bytes one function wrote\n";
     let Some(written) = invoked(
         &router,
-        "efs-keeper-fn",
+        CONTROL_FUNCTION,
         &json!({ "case": "write", "name": "shared.txt", "text": text }),
     )
     .await
@@ -758,11 +790,15 @@ async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
         ("ClientMount taken off the role", writing_only, false),
         ("the grant put back", mounting, true),
     ];
+    let read_event = json!({ "case": "read", "name": "shared.txt" });
+    let forced_cold = build == EnvironmentBuild::ForcedCold;
     let mut read = 0;
-    for (case, statements, mounts) in legs {
-        put_role_policy(&router, case, "efs-subject", statements).await;
-        let read_event = json!({ "case": "read", "name": "shared.txt" });
-        let Some(answer) = invoked(&router, "efs-subject-fn", &read_event).await else {
+    for (nonce, (case, statements, mounts)) in legs.into_iter().enumerate() {
+        put_role_policy(&router, case, SUBJECT_ROLE, statements).await;
+        if forced_cold {
+            cold_environment(&router, case, SUBJECT_FUNCTION, SUBJECT_MOUNT, nonce).await;
+        }
+        let Some(answer) = invoked(&router, SUBJECT_FUNCTION, &read_event).await else {
             continue;
         };
         read += 1;
@@ -783,15 +819,13 @@ async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
         } else {
             assert_mount_refused(case, &answer, &shared);
         }
-        // The CONTROL, in the same window: the function whose role kept the grant still mounts
-        // the same file system and reads the same bytes.
-        let Some(control) = invoked(
-            &router,
-            "efs-keeper-fn",
-            &json!({ "case": "read", "name": "shared.txt" }),
-        )
-        .await
-        else {
+        // The CONTROL, in the same window and through an environment built the same way: the
+        // function whose role kept the grant still mounts the same file system and reads the
+        // same bytes.
+        if forced_cold {
+            cold_environment(&router, case, CONTROL_FUNCTION, CONTROL_MOUNT, nonce).await;
+        }
+        let Some(control) = invoked(&router, CONTROL_FUNCTION, &read_event).await else {
             continue;
         };
         assert_eq!(
@@ -808,6 +842,21 @@ async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
         "expected at least one leg to be answered by an invocation, got {read}: every one \
          reported a bound this whole test binary shares, so nothing of the rule was read"
     );
+}
+
+/// The grant decides the mount of the execution environment each invocation FINDS.
+#[tokio::test]
+async fn the_mount_follows_the_grant_a_role_holds_at_the_invocation() {
+    the_mount_follows_the_grant(EnvironmentBuild::AsTheInvocationFindsIt).await;
+}
+
+/// And of one a caller forced Lambda to build AFRESH, which is how a client makes a role change
+/// take effect on a new execution environment and waits for it: the configuration update leaves
+/// `LastUpdateStatus` `InProgress` and the clock moves it to a terminal value
+/// ([`cold_environment`]).
+#[tokio::test]
+async fn a_forced_cold_environment_mounts_only_under_the_grant_its_role_then_holds() {
+    the_mount_follows_the_grant(EnvironmentBuild::ForcedCold).await;
 }
 
 /// RULE: the mount is what the grant governs, so a function that configures NO file system is
@@ -858,6 +907,159 @@ async fn a_function_that_mounts_nothing_needs_no_mount_grant() {
         answer.text()
     );
 }
+
+/// The `LastUpdateStatus` a configuration update is in flight under, from the model's own
+/// `LastUpdateStatus` enum (`Successful | Failed | InProgress`).
+const UPDATE_IN_PROGRESS: &str = "InProgress";
+
+/// The TERMINAL values of that same enum, which is what a client waiting for an update to be
+/// applied polls for before it invokes the function again, and the one of them an update Lambda
+/// applies settles on.
+const UPDATE_TERMINAL: [&str; 2] = [UPDATE_SUCCESSFUL, "Failed"];
+const UPDATE_SUCCESSFUL: &str = "Successful";
+
+/// Grant both calls an NFS client of `file_system_arn` makes to the ACCOUNT's root principal,
+/// which is the file-system policy under which each function's own execution role is what
+/// decides its mount: a grant to an account's root leaves every caller of that account to its
+/// own identity-based policies.
+async fn delegate_the_client_calls_to_the_account(
+    router: &MultiServiceRouter,
+    file_system_id: &str,
+    file_system_arn: &str,
+) {
+    let policy_uri = format!("{FILE_SYSTEMS_URI}/{file_system_id}/policy");
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {
+                "AWS": format!("arn:aws:iam::{}:root", ::engine::emulator_account_id()),
+            },
+            "Action": [
+                format!("{EFS_NAMESPACE}:ClientMount"),
+                format!("{EFS_NAMESPACE}:ClientWrite"),
+            ],
+            "Resource": file_system_arn,
+        }],
+    })
+    .to_string();
+    let stored = efs(
+        router,
+        "PUT",
+        &policy_uri,
+        Some(&json!({ "Policy": document })),
+    )
+    .await;
+    assert_eq!(
+        stored.status,
+        200,
+        "PutFileSystemPolicy on {file_system_id:?} must succeed, got {} {}",
+        stored.status,
+        stored.text()
+    );
+    // ROUND TRIP: the delegation is one Amazon EFS really carries, read back through its own
+    // `DescribeFileSystemPolicy`, so the legs below run with it in force.
+    let described = efs(router, "GET", &policy_uri, None).await;
+    assert_eq!(
+        described.status,
+        200,
+        "DescribeFileSystemPolicy on {file_system_id:?} must report the stored policy, got {} {}",
+        described.status,
+        described.text()
+    );
+    let carried = described.json()["Policy"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        carried.contains(&format!("{EFS_NAMESPACE}:ClientMount")),
+        "the file system must carry the delegation of the mount call, got {carried:?}"
+    );
+}
+
+/// Force Lambda to build the NEXT execution environment of `name` afresh — by replacing the
+/// function's `Environment` with one carrying `nonce` — and wait until that update has settled.
+///
+/// The wait is the one a client makes: the accepted update must report
+/// [`UPDATE_IN_PROGRESS`], so there is something to wait for, and `GetFunctionConfiguration` is
+/// then read until its `LastUpdateStatus` is one of [`UPDATE_TERMINAL`], which is what the
+/// member exists to report. A caller that could never see a terminal value could never learn
+/// that the new environment is the one its next invocation gets.
+async fn cold_environment(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    mount_path: &str,
+    nonce: usize,
+) {
+    let nonce = nonce.to_string();
+    let configuration_uri = format!("{FUNCTIONS_URI}/{name}/configuration");
+    let updated = lambda(
+        router,
+        "PUT",
+        &configuration_uri,
+        Some(&json!({
+            "Environment": {
+                "Variables": { "MOUNT_PATH": mount_path, "NONCE": nonce },
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        updated.status,
+        200,
+        "case {case:?}: UpdateFunctionConfiguration {name:?} must succeed, got {} {}",
+        updated.status,
+        updated.text()
+    );
+    assert_eq!(
+        updated.json()["LastUpdateStatus"].as_str(),
+        Some(UPDATE_IN_PROGRESS),
+        "case {case:?}: the accepted update of {name:?} must report LastUpdateStatus \
+         {UPDATE_IN_PROGRESS:?}, got {}",
+        updated.text()
+    );
+    poll_until(
+        &format!("the update of {name} settles terminally ({case})"),
+        || async {
+            let read = lambda(router, "GET", &configuration_uri, None).await;
+            let reported = read.json()["LastUpdateStatus"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            UPDATE_TERMINAL.contains(&reported.as_str())
+        },
+    )
+    .await;
+    let settled = lambda(router, "GET", &configuration_uri, None).await;
+    let configuration = settled.json();
+    assert_eq!(
+        configuration["LastUpdateStatus"].as_str(),
+        Some(UPDATE_SUCCESSFUL),
+        "case {case:?}: an update of the environment alone is one Lambda applies, so {name:?} \
+         must settle on LastUpdateStatus {UPDATE_SUCCESSFUL:?} and not the other terminal value \
+         of {UPDATE_TERMINAL:?}, got {}",
+        settled.text()
+    );
+    assert_eq!(
+        configuration["Environment"]["Variables"]["NONCE"].as_str(),
+        Some(nonce.as_str()),
+        "case {case:?}: the settled function must carry the environment the update stored, got {}",
+        settled.text()
+    );
+}
+
+/// The role that keeps the grant throughout, the function it is the execution role of, and
+/// where that function mounts the access point.
+const CONTROL_ROLE: &str = "efs-keeper";
+const CONTROL_FUNCTION: &str = "efs-keeper-fn";
+const CONTROL_MOUNT: &str = "/mnt/shared";
+
+/// The role the grant is taken off and put back, its own function, and where that function
+/// mounts the SAME access point.
+const SUBJECT_ROLE: &str = "efs-subject";
+const SUBJECT_FUNCTION: &str = "efs-subject-fn";
+const SUBJECT_MOUNT: &str = "/mnt/data";
 
 /// The probe every row drives: its handler reports the mount its own configuration named, and
 /// reads and writes under it.
