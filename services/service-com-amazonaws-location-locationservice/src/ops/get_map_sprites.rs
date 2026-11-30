@@ -194,11 +194,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Read the provider the map's style is sourced from and release the
+        // Read the map resource's own record — the style it was created with and
+        // the provider that style's tiles are sourced from — and release the
         // store: laying the sheet out, drawing it and encoding it read nothing
         // else, so a sprite read holds no lock while it renders and writes
         // nothing at all.
-        let data_source = {
+        let (style, data_source) = {
             let store = state.lock();
             let map = store.maps.get(&input.map_name).ok_or_else(|| {
                 GetMapSpritesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
@@ -208,11 +209,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 })
             })?;
-            map.data_source.clone()
+            (map.configuration.style.clone(), map.data_source.clone())
+        };
+
+        // WHICH icons the sheet carries is the published style's own catalog, so
+        // a stored map carrying a style this service does not publish has no
+        // sheet to serve. The create resolved the style against that catalog, so
+        // such a map cannot be reached through the API at all, and is a server
+        // fault rather than a bad request.
+        let Some(published) = crate::state::published_styles::published_style(&style) else {
+            return Err(GetMapSpritesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the map resource carries a style this service does not publish"
+                        .to_string(),
+                },
+            )
+            .into());
         };
 
         Ok(GetMapSpritesOutput {
-            blob: Some(map_sprites::sprite_file_bytes(&data_source, file)),
+            blob: Some(map_sprites::sprite_file_bytes(
+                published.sprite_icons,
+                &data_source,
+                file,
+            )),
             content_type: Some(map_sprites::content_type(file.kind).to_string()),
             cache_control: Some(map_sprites::SPRITE_CACHE_CONTROL.to_string()),
         })

@@ -11,15 +11,21 @@
 //! at twice the scale.
 //!
 //! Nothing is stored per sheet: every function below is a pure function of the
-//! map resource's own catalog entry (the data provider its style is sourced
-//! from) and the requested pixel ratio, so a repeat read of one map's sheet
-//! answers with the same bytes without a read ever writing to state.
+//! map resource's own stored style (the icons that style's published asset
+//! declares and the data provider its tiles are sourced from) and the requested
+//! pixel ratio, so a repeat read of one map's sheet answers with the same bytes
+//! without a read ever writing to state.
 //!
-//! The iconography is this emulator's own: the API publishes no icon list, so
-//! the sheet carries one small family per icon shape a rendered map needs — a
-//! place disc, a location pin, a route shield — named and indexed the way the
+//! WHICH icons a sheet carries is the published style's own business: the sheet
+//! publishes one image per icon the style declares — the pattern images its
+//! fill-pattern classes reference ([`super::published_styles`]) — keyed by the
+//! icon name the style references them under, and indexed the way the
 //! sprite-index format a map renderer reads expects (`x`, `y`, `width`,
-//! `height`, `pixelRatio` per entry).
+//! `height`, `pixelRatio` and `sdf` per entry). Nothing here invents an icon
+//! name of its own, so a renderer that reads an icon out of the style finds its
+//! rectangle in this document.
+
+use super::map_tiles::{self, Tint};
 
 /// An RGBA pixel: the colour model every sheet is drawn and encoded in, so an
 /// icon can leave the space around it transparent.
@@ -110,25 +116,38 @@ pub fn content_type(kind: SpriteFileKind) -> &'static str {
     }
 }
 
-/// What an icon is drawn as on the sheet.
+/// The motif one pattern image is drawn with: the texture the published style
+/// publishes for the class that image fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IconShape {
-    /// A filled disc inscribed in the icon's box: a place icon.
-    Disc,
-    /// A pin — a disc head over a stem down to the point — for a marker.
-    Pin,
-    /// A filled rectangle: a route shield.
-    Square,
+pub enum PatternTexture {
+    /// Scattered grains: a stony or gravelly surface.
+    Stipple,
+    /// Parallel diagonal strokes: a frozen surface.
+    Hatch,
+    /// Staggered short horizontal strokes: reeds standing out of water.
+    Reeds,
 }
 
-/// One icon of a sheet, measured in style pixels (`pixelRatio` 1).
+/// One icon a published style declares, measured in style pixels (`pixelRatio`
+/// 1).
+///
+/// The `name` is the name the STYLE references the image under, which is what a
+/// renderer looks its rectangle up by, so the catalog of these is published
+/// beside the style's layers rather than here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpriteIcon {
     pub name: &'static str,
     pub width: u32,
     pub height: u32,
-    pub shape: IconShape,
-    pub tint: Rgba,
+    pub texture: PatternTexture,
+    /// The provider colour the image's ground is washed in.
+    pub wash: Tint,
+    /// The provider colour its motif is drawn in.
+    pub ink: Tint,
+    /// Whether the image is a signed-distance field, which a renderer may
+    /// recolour, rather than a colour raster it draws as it is. The
+    /// sprite-index format carries this per entry.
+    pub sdf: bool,
 }
 
 /// Where one icon sits on a laid-out sheet, in the pixel ratio the layout was
@@ -140,8 +159,10 @@ pub struct SpriteSlot {
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    pub shape: IconShape,
-    pub tint: Rgba,
+    pub texture: PatternTexture,
+    pub wash: Tint,
+    pub ink: Tint,
+    pub sdf: bool,
 }
 
 /// A laid-out sheet: every icon's rectangle, the sheet's own size, and the
@@ -154,111 +175,18 @@ pub struct SpriteLayout {
     pub pixel_ratio: u32,
 }
 
-/// The place icons every sheet carries, drawn as discs.
-const PLACE_ICONS: [&str; 4] = ["airport", "hospital", "lodging", "restaurant"];
-
-/// The marker icons every sheet carries, drawn as pins.
-const MARKER_ICONS: [&str; 2] = ["marker", "marker-selected"];
-
-/// The route shield icons every sheet carries, drawn as rectangles.
-const SHIELD_ICONS: [&str; 2] = ["shield-1", "shield-2"];
-
-/// The side of a place icon's box, in style pixels.
-const PLACE_ICON_BOX: u32 = 15;
-
-/// The width of a marker pin's box, in style pixels.
-const MARKER_WIDTH: u32 = 18;
-
-/// The height of a marker pin's box, in style pixels. Taller than it is wide:
-/// a pin's point sits below its head.
-const MARKER_HEIGHT: u32 = 24;
-
-/// The width of a route shield's box, in style pixels.
-const SHIELD_WIDTH: u32 = 20;
-
-/// The height of a route shield's box, in style pixels.
-const SHIELD_HEIGHT: u32 = 12;
-
 /// How wide a sheet may grow, in style pixels, before an icon starts a new row.
-const SHEET_MAX_WIDTH: u32 = 64;
-
-/// The three tints one sheet draws its icon families in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Palette {
-    place: Rgba,
-    marker: Rgba,
-    shield: Rgba,
-}
-
-/// The palette a map whose style is sourced from `data_source` draws its sheet
-/// in, so two maps whose styles come from different providers really are served
-/// different sheets rather than the same bytes.
 ///
-/// `data_source` is the provider stored on the map resource when it was created
-/// (one of the names [`super::MAP_STYLES`] carries); a value from outside that
-/// catalog cannot reach here through a map resource, and takes the Open Data
-/// palette rather than failing a read.
-fn palette(data_source: &str) -> Palette {
-    match data_source {
-        super::PROVIDER_ESRI => Palette {
-            place: [0x2d, 0x6b, 0xa3, 0xff],
-            marker: [0xd9, 0x4a, 0x3d, 0xff],
-            shield: [0x33, 0x44, 0x55, 0xff],
-        },
-        super::PROVIDER_HERE => Palette {
-            place: [0x00, 0x87, 0x8f, 0xff],
-            marker: [0xf2, 0x8c, 0x28, 0xff],
-            shield: [0x1f, 0x3b, 0x4d, 0xff],
-        },
-        super::PROVIDER_GRAB => Palette {
-            place: [0x00, 0x8a, 0x3c, 0xff],
-            marker: [0x1a, 0x7a, 0x4c, 0xff],
-            shield: [0x0d, 0x3b, 0x24, 0xff],
-        },
-        _ => Palette {
-            place: [0x5b, 0x4b, 0x8a, 0xff],
-            marker: [0xc0, 0x39, 0x7a, 0xff],
-            shield: [0x2a, 0x2a, 0x36, 0xff],
-        },
-    }
-}
+/// Recorded sheets lay their pattern images out in one row — the three a
+/// recorded Esri sheet publishes sit side by side at `y` 0 — so the bound is
+/// wide enough to hold a row of them rather than as narrow as one image.
+const SHEET_MAX_WIDTH: u32 = 512;
 
-/// The icon set a map whose style is sourced from `data_source` publishes,
-/// ordered by icon name so the rectangle a client is handed for an icon does not
-/// depend on the order the families are written in above.
-pub fn sheet_icons(data_source: &str) -> Vec<SpriteIcon> {
-    let palette = palette(data_source);
-    let mut icons = Vec::with_capacity(PLACE_ICONS.len() + MARKER_ICONS.len() + SHIELD_ICONS.len());
-    for name in PLACE_ICONS {
-        icons.push(SpriteIcon {
-            name,
-            width: PLACE_ICON_BOX,
-            height: PLACE_ICON_BOX,
-            shape: IconShape::Disc,
-            tint: palette.place,
-        });
-    }
-    for name in MARKER_ICONS {
-        icons.push(SpriteIcon {
-            name,
-            width: MARKER_WIDTH,
-            height: MARKER_HEIGHT,
-            shape: IconShape::Pin,
-            tint: palette.marker,
-        });
-    }
-    for name in SHIELD_ICONS {
-        icons.push(SpriteIcon {
-            name,
-            width: SHIELD_WIDTH,
-            height: SHIELD_HEIGHT,
-            shape: IconShape::Square,
-            tint: palette.shield,
-        });
-    }
-    icons.sort_by(|left, right| left.name.cmp(right.name));
-    icons
-}
+/// How many times a pattern's motif repeats across one image, whatever the
+/// image's size or pixel ratio: a texture is a property of the pattern, so the
+/// `@2x` image is the same motif drawn twice as large rather than twice as
+/// often.
+const MOTIF_REPEATS: u32 = 8;
 
 /// Lay a sheet's icons out at `pixel_ratio` device pixels per style pixel.
 ///
@@ -271,18 +199,23 @@ pub fn sheet_icons(data_source: &str) -> Vec<SpriteIcon> {
 /// `@2x` sheet is this layout at twice the size: an icon's rectangle there is
 /// exactly twice its rectangle here, which is what makes one offsets document
 /// describe the sheet it is paired with at either ratio.
+/// The icons are laid out in their own name order, so the rectangle a client is
+/// handed for an icon does not depend on the order the published catalog happens
+/// to be written in.
 pub fn layout_sheet(icons: &[SpriteIcon], pixel_ratio: u32) -> SpriteLayout {
     let ratio = pixel_ratio.max(1);
     let widest = icons.iter().map(|icon| icon.width).max().unwrap_or(0);
     // A sheet is never narrower than its widest icon: an icon that cannot fit
     // any row would never be placed.
     let bound = SHEET_MAX_WIDTH.max(widest) * ratio;
+    let mut ordered: Vec<&SpriteIcon> = icons.iter().collect();
+    ordered.sort_by(|left, right| left.name.cmp(right.name));
     let mut slots = Vec::with_capacity(icons.len());
     let mut x = 0;
     let mut y = 0;
     let mut row_height = 0;
     let mut width = 0;
-    for icon in icons {
+    for icon in ordered {
         let icon_width = (icon.width * ratio).max(1);
         let icon_height = (icon.height * ratio).max(1);
         if x > 0 && x + icon_width > bound {
@@ -296,8 +229,10 @@ pub fn layout_sheet(icons: &[SpriteIcon], pixel_ratio: u32) -> SpriteLayout {
             y,
             width: icon_width,
             height: icon_height,
-            shape: icon.shape,
-            tint: icon.tint,
+            texture: icon.texture,
+            wash: icon.wash,
+            ink: icon.ink,
+            sdf: icon.sdf,
         });
         x += icon_width;
         row_height = row_height.max(icon_height);
@@ -313,45 +248,107 @@ pub fn layout_sheet(icons: &[SpriteIcon], pixel_ratio: u32) -> SpriteLayout {
     }
 }
 
-/// The PNG bytes of a laid-out sheet: every icon drawn in its own rectangle, on
-/// a transparent background.
-pub fn render_sheet_png(layout: &SpriteLayout) -> Vec<u8> {
+/// The PNG bytes of a laid-out sheet: every icon drawn in its own rectangle, in
+/// the palette the provider the map's tiles come from is drawn in, so the images
+/// a style fills its areas with read against the tiles beside them.
+///
+/// `data_source` is the provider stored on the map resource when it was created
+/// (one of the names [`super::MAP_STYLES`] carries), and the palette is the one
+/// [`super::map_tiles`] draws that provider's own tiles in, so two maps whose
+/// styles come from different providers really are served different sheets
+/// rather than the same bytes.
+pub fn render_sheet_png(layout: &SpriteLayout, data_source: &str) -> Vec<u8> {
+    let palette = map_tiles::palette(data_source);
     let mut canvas = Canvas::new(layout.width, layout.height);
     for slot in &layout.slots {
-        match slot.shape {
-            IconShape::Square => canvas.fill_rect(slot.x, slot.y, slot.width, slot.height, slot.tint),
-            IconShape::Disc => canvas.disc(
-                slot.x + slot.width / 2,
-                slot.y + slot.height / 2,
-                slot.width.min(slot.height) / 2,
-                slot.tint,
-            ),
-            IconShape::Pin => {
-                // A pin: a head in the upper third, and a stem down the middle
-                // to the point.
-                canvas.disc(
-                    slot.x + slot.width / 2,
-                    slot.y + slot.height / 3,
-                    slot.width / 3,
-                    slot.tint,
-                );
-                let stem = (slot.width / 4).max(1);
-                canvas.fill_rect(
-                    slot.x + slot.width / 2 - stem / 2,
-                    slot.y + slot.height / 3,
-                    stem,
-                    slot.height * 2 / 3,
-                    slot.tint,
-                );
-            }
-        }
+        draw_pattern(
+            &mut canvas,
+            slot,
+            map_tiles::tint_colour(&palette, slot.wash),
+            map_tiles::tint_colour(&palette, slot.ink),
+        );
     }
     canvas.to_png()
 }
 
-/// The sheet's offsets document: one entry per icon, naming the rectangle it
-/// occupies in the paired PNG and the pixel ratio that rectangle is measured in
-/// — the sprite-index format a map renderer reads.
+/// Draw one pattern image: its whole rectangle washed in `wash`, with the
+/// motif its texture names drawn over it in `ink`.
+///
+/// The whole rectangle is covered because a pattern image TILES an area fill: a
+/// gap in it would show through as a hole in the area the style paints with it.
+fn draw_pattern(canvas: &mut Canvas, slot: &SpriteSlot, wash: Rgba, ink: Rgba) {
+    canvas.fill_rect(slot.x, slot.y, slot.width, slot.height, wash);
+    // The motif's own step: the image divided into as many repeats as the
+    // texture carries, so every dimension of the pattern scales with the image.
+    let step = (slot.width / MOTIF_REPEATS).max(2);
+    match slot.texture {
+        PatternTexture::Stipple => {
+            let radius = (step / 4).max(1);
+            let mut row = step / 2;
+            while row < slot.height {
+                // Alternate rows are offset by half a step, so the grains do
+                // not read as a grid.
+                let shift = if (row / step).is_multiple_of(2) {
+                    0
+                } else {
+                    step / 2
+                };
+                let mut column = step / 2 + shift;
+                while column < slot.width {
+                    canvas.disc(slot.x + column, slot.y + row, radius, ink);
+                    column += step;
+                }
+                row += step;
+            }
+        }
+        PatternTexture::Hatch => {
+            // Parallel strokes running from the lower left to the upper right,
+            // one every step along the image's diagonal.
+            let mut offset = 0;
+            while offset < slot.width + slot.height {
+                for down in 0..slot.height {
+                    let Some(across) = offset.checked_sub(down) else {
+                        continue;
+                    };
+                    if across >= slot.width {
+                        continue;
+                    }
+                    canvas.set(slot.x + across, slot.y + down, ink);
+                }
+                offset += step;
+            }
+        }
+        PatternTexture::Reeds => {
+            let stroke_width = (step / 2).max(1);
+            let stroke_height = (step / 4).max(1);
+            let mut row = step / 2;
+            while row < slot.height {
+                let shift = if (row / step).is_multiple_of(2) {
+                    0
+                } else {
+                    step / 2
+                };
+                let mut column = shift;
+                while column < slot.width {
+                    canvas.fill_rect(
+                        slot.x + column,
+                        slot.y + row,
+                        stroke_width.min(slot.width - column),
+                        stroke_height,
+                        ink,
+                    );
+                    column += step;
+                }
+                row += step;
+            }
+        }
+    }
+}
+
+/// The sheet's offsets document: one entry per icon the style declares, keyed by
+/// the icon's own name and naming the rectangle it occupies in the paired PNG,
+/// the pixel ratio that rectangle is measured in and whether the image is a
+/// signed-distance field — the sprite-index format a map renderer reads.
 pub fn sheet_index_json(layout: &SpriteLayout) -> Vec<u8> {
     let mut index = ::serde_json::Map::new();
     for slot in &layout.slots {
@@ -363,6 +360,7 @@ pub fn sheet_index_json(layout: &SpriteLayout) -> Vec<u8> {
                 "width": slot.width,
                 "height": slot.height,
                 "pixelRatio": layout.pixel_ratio,
+                "sdf": slot.sdf,
             }),
         );
     }
@@ -370,13 +368,13 @@ pub fn sheet_index_json(layout: &SpriteLayout) -> Vec<u8> {
     ::serde_json::to_vec(&::serde_json::Value::Object(index)).unwrap_or_default()
 }
 
-/// The bytes one sprite `file` of the sheet a map sourced from `data_source`
-/// publishes: the PNG sheet, or the offsets document describing exactly that
-/// sheet.
-pub fn sprite_file_bytes(data_source: &str, file: SpriteFile) -> Vec<u8> {
-    let layout = layout_sheet(&sheet_icons(data_source), file.pixel_ratio);
+/// The bytes one sprite `file` of the sheet a map publishes: the PNG sheet of
+/// the `icons` its style declares, or the offsets document describing exactly
+/// that sheet.
+pub fn sprite_file_bytes(icons: &[SpriteIcon], data_source: &str, file: SpriteFile) -> Vec<u8> {
+    let layout = layout_sheet(icons, file.pixel_ratio);
     match file.kind {
-        SpriteFileKind::Sheet => render_sheet_png(&layout),
+        SpriteFileKind::Sheet => render_sheet_png(&layout, data_source),
         SpriteFileKind::Index => sheet_index_json(&layout),
     }
 }

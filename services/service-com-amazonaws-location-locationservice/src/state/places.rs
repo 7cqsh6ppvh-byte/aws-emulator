@@ -23,6 +23,11 @@ use super::{PROVIDER_ESRI, PROVIDER_GRAB, PROVIDER_HERE};
 mod dataset;
 pub use dataset::{country_name, PlaceRecord, CATEGORIES, COUNTRY_NAMES, PLACES};
 
+/// How a region is written in a formatted label, which is not always how the
+/// `Region` member reports it.
+mod region_short_forms;
+pub use region_short_forms::region_short_form;
+
 /// How many results a text search returns when the request names no `MaxResults`.
 ///
 /// The model's `SearchPlaceIndexForTextRequest$MaxResults` doc: "The default: 50".
@@ -77,6 +82,19 @@ pub const INVERTED_BOUNDING_BOX: &str =
 /// as it leaves unaccounted for. The share a place does account for is its
 /// relevance, so this is the floor of the relevance a reported result carries.
 const MINIMUM_SHARE_OF_QUERY: f64 = 0.5;
+
+/// The most terms one query is read as.
+///
+/// The match below weighs every term of the query against every term of every
+/// record, so what bounds that work is how many terms a query can carry. The
+/// model bounds it already: `SearchPlaceIndexForTextRequest$Text` is
+/// `@length 1..200` and the request boundary refuses a longer value, and a term
+/// takes at least one character, so a modelled request cannot name more terms
+/// than this. Stated here as well, and applied where the query is read, so the
+/// cost of a match is a constant of the model and of the dataset rather than
+/// something a caller chooses — a query that somehow arrived longer is matched
+/// on this many terms instead of growing the work.
+const MAX_QUERY_TERMS: usize = 200;
 
 /// The mean radius of the Earth in metres (IUGG mean radius, 6 371 008.8 m), which
 /// the great-circle arc a `Distance` reports is measured on.
@@ -147,19 +165,20 @@ pub struct RankedPlace {
 /// order of highest to lowest relevance."
 ///
 /// A record is a result when the query accounted for at least
-/// [`MINIMUM_SHARE_OF_QUERY`] of its own terms about it; how much it accounted for
-/// is the relevance. Two equally relevant records are ordered by how near they are
-/// to the bias position when the request named one — the member's "preference for
-/// places that are closer to a specified position" — then by how completely the
-/// query described the record itself ([`described_share`]), so text naming a
-/// locality answers that locality ahead of the places inside it, and otherwise by
-/// their own label, so one query always answers in one order.
+/// [`MINIMUM_SHARE_OF_QUERY`] of its own terms about it AND the terms it accounted
+/// for name the record rather than only locate it ([`relevance_of`]); how much it
+/// accounted for is the relevance. Two equally relevant records are ordered by how
+/// near they are to the bias position when the request named one — the member's
+/// "preference for places that are closer to a specified position" — then by how
+/// completely the query described the record itself ([`described_share`]), so text
+/// naming a locality answers that locality ahead of the places inside it, and
+/// otherwise by their own label, so one query always answers in one order.
 pub fn search_text(
     text: &str,
     narrowing: &Narrowing<'_>,
     bias: Option<[f64; 2]>,
 ) -> Vec<RankedPlace> {
-    let query = terms(text);
+    let query = query_terms(text);
     // Each candidate is carried with how completely the query described the record
     // itself, which orders records the query accounted for equally well.
     let mut ranked: Vec<(RankedPlace, f64)> = PLACES
@@ -291,11 +310,21 @@ pub fn projected_place(
 /// `Place$Label`: "The full name and address of the point of interest such as a
 /// city, region, or country. For example, `123 Any Street, Any Town, USA`."
 ///
-/// Assembled from the record's own components in that order — the name, the street
-/// line, the municipality, the region, the postal code, then the country — so a
+/// The provider's formatted address of the record, assembled from the components
+/// the record HAS, at the granularity it is written at: the name, the street
+/// line, the municipality, the region, the postal code, then the country. So a
 /// place with no name or no street reads as its address alone, and nothing is
-/// invented for a component the place does not have. A component is written ONCE:
-/// a record whose own name IS its municipality — a city — does not repeat it.
+/// invented for a component the place does not have. A component is written
+/// ONCE: a record whose own name IS its municipality — a city — does not repeat
+/// it.
+///
+/// Two things make a formatted label differ from the members beside it, and both
+/// are recorded behaviour of the Places plane. The region is written in the
+/// short form an address of its country is addressed with
+/// ([`region_short_form`]) while `Place$Region` keeps the region's full name.
+/// And the postal code belongs to the STREET-ADDRESS line: a label that names no
+/// street names no postal code either, so a locality reads as its own name, its
+/// region and its country.
 pub fn label(record: &PlaceRecord, language: Option<&str>) -> String {
     let street_line = match (record.address_number, record.street) {
         (Some(number), Some(street)) => Some(format!("{number} {street}")),
@@ -309,10 +338,12 @@ pub fn label(record: &PlaceRecord, language: Option<&str>) -> String {
     .then(|| record.municipality.to_string());
     [
         named(record, language).map(str::to_string),
-        street_line,
+        street_line.clone(),
         municipality,
-        record.region.map(str::to_string),
-        record.postal_code.map(str::to_string),
+        record
+            .region
+            .map(|region| region_short_form(record.country, region).to_string()),
+        street_line.and(record.postal_code.map(str::to_string)),
         Some(record.country.to_string()),
     ]
     .into_iter()
@@ -383,16 +414,39 @@ fn admitted(record: &PlaceRecord, narrowing: &Narrowing<'_>) -> bool {
 /// term named something about the place scores 1, and one that also named
 /// something else scores lower, which is the ordering
 /// `SearchForTextResult$Relevance` describes.
-fn relevance_of(held: &[String], query: &[String]) -> Option<f64> {
+///
+/// A geocode answers the places the text NAMES. So a record that left part of the
+/// query unaccounted for, and accounted for the rest with nothing but the areas
+/// it lies in — its sub-region, its region, its country — is not one of them: it
+/// is a place INSIDE the area the text mentioned, and the thing the text actually
+/// named is somewhere else or nowhere in the dataset.
+fn relevance_of(held: &[HeldTerm], query: &[String]) -> Option<f64> {
     if query.is_empty() {
         return None;
     }
-    let matched = query
-        .iter()
-        .filter(|term| held.iter().any(|term_of_place| term_of_place == *term))
-        .count();
+    let mut matched = 0_usize;
+    let mut named = 0_usize;
+    for term in query {
+        let mut hit = false;
+        for held_term in held.iter().filter(|held_term| held_term.text == *term) {
+            hit = true;
+            if !held_term.locates {
+                named += 1;
+                break;
+            }
+        }
+        if hit {
+            matched += 1;
+        }
+    }
     let share = matched as f64 / query.len() as f64;
-    (share >= MINIMUM_SHARE_OF_QUERY).then_some(share)
+    if share < MINIMUM_SHARE_OF_QUERY {
+        return None;
+    }
+    if matched < query.len() && named == 0 {
+        return None;
+    }
+    Some(share)
 }
 
 /// How completely `query` described the place whose own terms are `held`: the
@@ -404,35 +458,71 @@ fn relevance_of(held: &[String], query: &[String]) -> Option<f64> {
 /// locality is answered by that locality ahead of the addresses and points of
 /// interest within it, which share its municipality, region and country but little
 /// else.
-fn described_share(held: &[String], query: &[String]) -> f64 {
+fn described_share(held: &[HeldTerm], query: &[String]) -> f64 {
     if held.is_empty() {
         return 0.0;
     }
     let matched = held
         .iter()
-        .filter(|term_of_place| query.iter().any(|term| term == *term_of_place))
+        .filter(|held_term| query.contains(&held_term.text))
         .count();
     matched as f64 / held.len() as f64
 }
 
+/// One term a query can name a record by, and whether that term only LOCATES the
+/// record.
+///
+/// A locating term — the sub-region, the region, the country code and the
+/// country's name — is shared by every place in that area, so matching one says
+/// where a place is and not which place the text asked for.
+#[derive(Debug, Clone)]
+struct HeldTerm {
+    text: String,
+    locates: bool,
+}
+
 /// Every term a query can name this record by: its names, its address components,
-/// its country code and the country's name, its postal code and its categories.
-fn searchable_terms(record: &PlaceRecord) -> Vec<String> {
-    let mut text: Vec<&str> = Vec::new();
-    text.extend(record.name);
-    text.extend(record.names_by_language.iter().map(|(_, name)| *name));
-    text.extend(record.address_number);
-    text.extend(record.street);
-    text.extend(record.neighborhood);
-    text.push(record.municipality);
-    text.extend(record.sub_municipality);
-    text.extend(record.sub_region);
-    text.extend(record.region);
-    text.push(record.country);
-    text.extend(country_name(record.country));
-    text.extend(record.postal_code);
-    let mut held: Vec<String> = text.into_iter().flat_map(terms).collect();
-    held.extend(record.categories.iter().flat_map(|category| category_terms(category)));
+/// its postal code and its categories, which name the record itself, and the
+/// areas it lies in, which only locate it.
+fn searchable_terms(record: &PlaceRecord) -> Vec<HeldTerm> {
+    let mut naming: Vec<&str> = Vec::new();
+    naming.extend(record.name);
+    naming.extend(record.names_by_language.iter().map(|(_, name)| *name));
+    naming.extend(record.address_number);
+    naming.extend(record.street);
+    naming.extend(record.neighborhood);
+    naming.push(record.municipality);
+    naming.extend(record.sub_municipality);
+    naming.extend(record.postal_code);
+
+    let mut locating: Vec<&str> = Vec::new();
+    locating.extend(record.sub_region);
+    locating.extend(record.region);
+    locating.push(record.country);
+    locating.extend(country_name(record.country));
+
+    let mut held: Vec<HeldTerm> = naming
+        .into_iter()
+        .flat_map(terms)
+        .map(|text| HeldTerm {
+            text,
+            locates: false,
+        })
+        .collect();
+    held.extend(
+        record
+            .categories
+            .iter()
+            .flat_map(|category| category_terms(category))
+            .map(|text| HeldTerm {
+                text,
+                locates: false,
+            }),
+    );
+    held.extend(locating.into_iter().flat_map(terms).map(|text| HeldTerm {
+        text,
+        locates: true,
+    }));
     held
 }
 
@@ -455,6 +545,14 @@ fn category_terms(category: &str) -> Vec<String> {
         words.pop();
     }
     words
+}
+
+/// The terms one query is read as: the text's own terms, at most
+/// [`MAX_QUERY_TERMS`] of them.
+fn query_terms(text: &str) -> Vec<String> {
+    let mut query = terms(text);
+    query.truncate(MAX_QUERY_TERMS);
+    query
 }
 
 /// The terms a piece of text carries: its words, lowercased, with everything that

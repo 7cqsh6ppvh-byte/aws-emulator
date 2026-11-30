@@ -16,13 +16,14 @@
 //!
 //! The document's CONTENT is the published style asset of the style the map was
 //! created with ([`super::published_styles`]): its layers are that asset's
-//! layers, and its `created`/`modified` are the asset's own stamps rather than
-//! any instant of this service's clock or of the resource that was read. Only
-//! the addresses in it belong to the request — the templates are rooted at the
-//! endpoint the read arrived at and address the map resource it was read for —
-//! and the zoom range is the one [`super::MapStyle::max_zoom`] publishes and
-//! `GetMapTile` enforces, so what this document DECLARES and what the rest of
-//! the plane serves cannot drift apart.
+//! layers, its source's credit line is the provider's own full attribution
+//! ([`super::source_attribution`]), and its `created`/`modified` are the asset's
+//! own stamps rather than any instant of this service's clock or of the resource
+//! that was read. Only the addresses in it belong to the request — the templates
+//! are rooted at the endpoint the read arrived at and address the map resource it
+//! was read for — and the zoom range is the one [`super::MapStyle::max_zoom`]
+//! publishes and `GetMapTile` enforces, so what this document DECLARES and what
+//! the rest of the plane serves cannot drift apart.
 
 use super::map_tiles::{self, LayerGeometry};
 use super::published_styles::{PublishedLayer, PublishedStyle, SYMBOL_ATTRIBUTE};
@@ -163,7 +164,10 @@ fn sources(
     );
     entry.insert("minzoom".to_string(), map_tiles::MIN_ZOOM.into());
     entry.insert("maxzoom".to_string(), map.style.max_zoom.into());
-    entry.insert("attribution".to_string(), attribution(map.data_source).into());
+    entry.insert(
+        "attribution".to_string(),
+        super::source_attribution::provider_attribution(map.data_source).into(),
+    );
     if raster {
         // The side of the images `GetMapTile` answers with, which a renderer
         // needs to place them.
@@ -172,13 +176,6 @@ fn sources(
     let mut sources = ::serde_json::Map::new();
     sources.insert(source.to_string(), ::serde_json::Value::Object(entry));
     sources
-}
-
-/// The credit line the map's data is served under: the provider the style's
-/// tiles are sourced from, which is the member every map read reports as its
-/// `DataSource`.
-fn attribution(data_source: &str) -> String {
-    format!("\u{a9} {data_source}")
 }
 
 /// The layers a renderer draws, in draw order: the published layers of the

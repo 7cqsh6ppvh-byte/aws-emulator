@@ -17,6 +17,11 @@
 //! `<Source layer>/<sub-class>` form (`Land/Not ice`), selects its sub-class with
 //! a [`SYMBOL_ATTRIBUTE`] predicate, and sets `layout`, `paint` and `minzoom`.
 //!
+//! The asset also declares the ICONS its area classes are filled with
+//! ([`PUBLISHED_SPRITE_ICONS`]), which is the catalog a sprite read publishes one
+//! offsets entry per: the sheet a map serves carries the icons its own style
+//! declares and no others.
+//!
 //! What is pinned and what is this emulator's schema: the first entry of
 //! [`PUBLISHED_TILE_SCHEMA`] — the `Land` source layer and its `Land/Not ice`
 //! class at zoom 0 — is recorded behaviour of `GetMapStyleDescriptor`, as is
@@ -33,6 +38,7 @@
 //! names is a layer the tiles really carry and the class its filter selects is a
 //! class those tiles really tag their features with.
 
+use super::map_sprites::{PatternTexture, SpriteIcon};
 use super::map_tiles::{Ground, LayerGeometry, Tint, TileLayer};
 
 /// The feature attribute a published layer's filter reads to select its
@@ -172,8 +178,62 @@ pub const PUBLISHED_TILE_SCHEMA: [TileLayer; 9] = [
     ),
 ];
 
+/// The side of a published pattern image, in style pixels.
+///
+/// Recorded behaviour of `GetMapSprites`: every entry of a recorded offsets
+/// document is a square image of this side at `pixelRatio` 1.
+const PATTERN_IMAGE_BOX: u32 = 64;
+
+/// One published pattern image, written out so the catalog below is a line per
+/// icon.
+const fn pattern_image(name: &'static str, texture: PatternTexture, wash: Tint) -> SpriteIcon {
+    SpriteIcon {
+        name,
+        width: PATTERN_IMAGE_BOX,
+        height: PATTERN_IMAGE_BOX,
+        texture,
+        wash,
+        // A pattern image is drawn in the provider's own relief colour over the
+        // ground it covers, which is what makes the texture read against the
+        // area it fills.
+        ink: Tint::Detail,
+        // A published pattern image is a colour raster rather than a
+        // signed-distance field: a renderer draws it as it is.
+        sdf: false,
+    }
+}
+
+/// The icons a published style declares: the pattern images its area classes are
+/// filled with, which a sprite read publishes one offsets entry per
+/// ([`super::map_sprites`]).
+///
+/// Each name is the published `<Source layer>/<sub-class>` name of the class the
+/// image fills, which is the name the style references the image under and so
+/// the key the offsets document carries it as.
+///
+/// Recorded behaviour of `GetMapSprites`: these three names, each a 64-pixel
+/// square image reported with `sdf` false, are the entries a recorded sheet of
+/// this plane publishes. The texture each one is drawn with is this emulator's
+/// own — the API publishes no images — but it is drawn in the palette the
+/// provider's own tiles are drawn in, so the fill reads against the map under
+/// it.
+pub const PUBLISHED_SPRITE_ICONS: [SpriteIcon; 3] = [
+    pattern_image(
+        "Special area of interest/Rock or gravel",
+        PatternTexture::Stipple,
+        Tint::Ground,
+    ),
+    pattern_image("Water area/Ice mass", PatternTexture::Hatch, Tint::Water),
+    pattern_image(
+        "Water area/Swamp or marsh",
+        PatternTexture::Reeds,
+        Tint::Water,
+    ),
+];
+
 /// The published style asset of one map style: the layer catalog the provider
-/// publishes for it and the instants the asset carries.
+/// publishes for it, the icons that catalog references and the instants the
+/// asset carries.
 ///
 /// A raster basemap's published asset paints the imagery itself rather than
 /// features of a tile schema, so its [`Self::tile_schema`] is empty: there are no
@@ -184,6 +244,9 @@ pub struct PublishedStyle {
     pub style: &'static str,
     /// The source layers the asset's layers paint, in draw order.
     pub tile_schema: &'static [TileLayer],
+    /// The icons the asset declares, which its sprite sheet publishes one image
+    /// each of.
+    pub sprite_icons: &'static [SpriteIcon],
     /// The instant the asset reports as its creation.
     pub created: &'static str,
     /// The instant the asset reports as its last modification.
@@ -238,6 +301,7 @@ pub fn published_style(style: &str) -> Option<PublishedStyle> {
     Some(PublishedStyle {
         style: entry.style,
         tile_schema: if raster { &[] } else { &PUBLISHED_TILE_SCHEMA },
+        sprite_icons: &PUBLISHED_SPRITE_ICONS,
         created: PUBLISHED_STYLE_INSTANT,
         modified: PUBLISHED_STYLE_INSTANT,
     })

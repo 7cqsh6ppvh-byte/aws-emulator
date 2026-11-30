@@ -124,6 +124,11 @@ pub mod style_document;
 /// encodes the source layers that same asset paints.
 pub mod published_styles;
 
+/// The legal attribution each data provider's basemap is served under, kept
+/// beside this module because it belongs to the provider a map resource stored
+/// rather than to the request that reads it.
+pub mod source_attribution;
+
 /// The place records the Places plane geocodes against, and the one statement of
 /// how a free-form query is matched against them, how a match is ranked and
 /// narrowed, and how a record is reported through the provider a place index was
