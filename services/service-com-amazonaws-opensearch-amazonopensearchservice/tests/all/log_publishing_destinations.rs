@@ -59,7 +59,11 @@ const DELETED_GROUP: &str = "/aws/opensearch/domains/withdrawn";
 
 /// The sentence the service refuses a destination that does not exist with: fixed text,
 /// carrying no part of the request — not the group's name and not the log type.
-const NO_SUCH_GROUP: &str = "The specified CloudWatch Logs log group doesn't exist.";
+///
+/// `pub(crate)` because a sibling suite asserts the SAME refusal of a later change rather
+/// than growing a second copy of the sentence
+/// ([`crate::log_publishing_turned_on_later`]).
+pub(crate) const NO_SUCH_GROUP: &str = "The specified CloudWatch Logs log group doesn't exist.";
 
 /// What the rule answers a row with, where it refuses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
