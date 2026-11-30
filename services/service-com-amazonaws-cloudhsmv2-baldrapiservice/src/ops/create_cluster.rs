@@ -191,6 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "Tags to apply to the CloudHSM cluster during creation" go through the same tag
+        // write path a later `TagResource` does, so a tag a caller cannot write is refused
+        // here too, before anything is minted, and with the same sentence.
+        if crate::state::names_unwritable_tag(input.tag_list.as_deref().unwrap_or_default()) {
+            return Err(invalid_request(
+                crate::state::MALFORMED_TAG_TEXT.to_string(),
+            ));
+        }
+
         let backup_retention_policy = retention_policy(input.backup_retention_policy.as_ref())?;
 
         // A cluster is only restorable from a backup this emulator holds, and it holds

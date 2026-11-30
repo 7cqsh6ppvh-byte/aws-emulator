@@ -121,6 +121,32 @@ pub const BACKUP_ID_PREFIX: &str = "backup-";
 /// and for the tags a resource reports, so a resource holds at most that many.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
+/// The tag-key namespace AWS keeps for the tags it sets itself, which a caller cannot
+/// write: AWS's tagging requirements reserve keys beginning with this prefix for Amazon
+/// Web Services, and the modelled `Tag$Key` pattern
+/// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` admits `:` — so a key in that namespace satisfies
+/// every modelled constraint and the reservation has to be applied by the operations that
+/// write tags. Matched whatever case the key spells it in, since the namespace is reserved
+/// rather than the spelling.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// The sentence this service refuses a tag write naming a key or a value it does not
+/// accept with. One sentence for the class, as CloudHSM states it, with no part of the
+/// request in it.
+pub const MALFORMED_TAG_TEXT: &str =
+    "The request is malformed because of invalid patterns in tag keys or values.";
+
+/// Whether `key` sits in the namespace [`RESERVED_TAG_KEY_PREFIX`] names.
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.to_lowercase().starts_with(RESERVED_TAG_KEY_PREFIX)
+}
+
+/// Whether any tag of `tags` is one a caller cannot write, so the whole request is
+/// refused and NOTHING of it is stored.
+pub fn names_unwritable_tag(tags: &[Tag]) -> bool {
+    tags.iter().any(|tag| is_reserved_tag_key(&tag.key))
+}
+
 /// The alphabet the modelled cloudhsm id patterns accept — `[2-7a-zA-Z]` for
 /// `^cluster-[2-7a-zA-Z]{11,16}$`, `^hsm-[2-7a-zA-Z]{11,16}$` and
 /// `^backup-[2-7a-zA-Z]{11,16}$`.

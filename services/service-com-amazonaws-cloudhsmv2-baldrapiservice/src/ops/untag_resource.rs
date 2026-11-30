@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: removes from [`crate::state`] the tags the request names by key for the
+//! resource it names, so a following `ListTags` or `DescribeClusters` no longer reports
+//! them. The notes below are the scaffold's, kept for the next reader.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Nothing else about `UntagResource` is asserted here: this file is the ONLY one to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +150,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        // Untagging needs nothing from `ctx`: the resource is named by the request and
+        // held in the store.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UntagResourceErrorModeled::CloudHsmInternalFailureException(
+                CloudHsmInternalFailureException {
+                    message: Some(
+                        "the cloudhsmv2 emulator is mounted on an engine that holds no state"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // A write materialises what the clock already made due first, so a resource the
+        // store has reclaimed is not untagged back into existence.
+        store.settle(::std::time::SystemTime::now());
+
+        // A key a caller cannot write is one it cannot remove either, and naming one is a
+        // malformed request, refused ahead of resolving the resource it names the way
+        // every modelled constraint on the input is.
+        if input
+            .tag_key_list
+            .iter()
+            .any(|key| crate::state::is_reserved_tag_key(key))
+        {
+            return Err(malformed_tag());
+        }
+
+        let Some(held) = store.resource_tags_mut(&input.resource_id) else {
+            return Err(resource_not_found(&input.resource_id));
+        };
+
+        // "Removes the specified tag or tags": the request names KEYS ("Specify only the
+        // tag keys, not the tag values"), so the resource is left carrying exactly the
+        // tags whose keys it does not name. A key the resource does not carry removes
+        // nothing rather than failing: the tag set the request asks for is the one it
+        // already has.
+        held.retain(|carried| !input.tag_key_list.contains(&carried.key));
+
+        Ok(UntagResourceOutput {})
     }
+}
+
+/// Refuse the request because it names a resource this emulator does not hold, with the
+/// error the operation models for "a resource that cannot be found".
+fn resource_not_found(resource_id: &str) -> UntagResourceError {
+    let kind = crate::state::resource_kind(resource_id);
+    UntagResourceErrorModeled::CloudHsmResourceNotFoundException(
+        CloudHsmResourceNotFoundException {
+            message: Some(format!("{kind} {resource_id} does not exist")),
+        },
+    )
+    .into()
+}
+
+/// Refuse the request because a key it names is one a caller cannot write, with the error
+/// the operation models for a request that "is not a valid request" and the sentence this
+/// service states for that class.
+fn malformed_tag() -> UntagResourceError {
+    UntagResourceErrorModeled::CloudHsmInvalidRequestException(CloudHsmInvalidRequestException {
+        message: Some(crate::state::MALFORMED_TAG_TEXT.to_string()),
+    })
+    .into()
 }

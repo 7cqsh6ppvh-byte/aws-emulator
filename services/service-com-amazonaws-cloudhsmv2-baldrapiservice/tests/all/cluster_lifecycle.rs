@@ -2323,3 +2323,403 @@ async fn a_create_over_the_rpcv2_cbor_wire_is_the_same_call_as_over_the_json_wir
         );
     }
 }
+
+// --- `UntagResource`, and the tag keys a caller cannot write -----------------------
+//
+// The rule: a tag a caller applies to a resource of this service belongs to that
+// resource's tag set until an `UntagResource` naming its key removes it, and both readers
+// of that set — `ListTags` and the `Cluster` projection — report exactly the keys that are
+// in it, with each tag's `Key` and `Value` as the caller supplied them. A key in the
+// namespace AWS keeps for the tags it sets itself is one a caller can neither apply nor
+// remove, so a tag write naming one is refused as a malformed request and writes nothing.
+
+/// The sentence this service refuses a tag write naming a key or value it does not accept
+/// with. One sentence for the class, carrying no part of the request.
+const MALFORMED_TAG: &str =
+    "The request is malformed because of invalid patterns in tag keys or values.";
+
+/// `pairs` as owned tag pairs, for a row written inline.
+fn pairs(tags: &[(&str, &str)]) -> Vec<(String, String)> {
+    tags.iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// `keys` as the owned `TagKeyList` a request carries.
+fn key_list(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+/// One row of the removal table: the tags the cluster is created with, the keys one
+/// `UntagResource` call then names, and what the resource must carry afterwards.
+struct RemovalRow {
+    name: &'static str,
+    initial: Vec<(String, String)>,
+    removed: Vec<String>,
+    expected: Vec<(String, String)>,
+}
+
+/// The rows differ along what the rule generalises over: how many keys are named, whether
+/// each one is a key the resource carries, the FORM of those keys (the character classes
+/// the modelled `Tag` pattern allows, a key at its modelled length maximum), the order
+/// they arrive in, repetition inside one request, and how many tags the resource holds.
+fn tag_removal_rows() -> Vec<RemovalRow> {
+    vec![
+        RemovalRow {
+            name: "the only key the resource carries",
+            initial: pairs(&[("Team", "crypto")]),
+            removed: key_list(&["Team"]),
+            expected: Vec::new(),
+        },
+        RemovalRow {
+            name: "one key of several, leaving the rest untouched",
+            initial: pairs(&[("Team", "crypto"), ("environment", "probe"), ("owner", "sre")]),
+            removed: key_list(&["environment"]),
+            expected: pairs(&[("Team", "crypto"), ("owner", "sre")]),
+        },
+        RemovalRow {
+            name: "several keys at once, named out of the order they were applied in",
+            initial: pairs(&[("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")]),
+            removed: key_list(&["c", "a"]),
+            expected: pairs(&[("b", "2"), ("d", "4")]),
+        },
+        RemovalRow {
+            name: "a key the resource does not carry removes nothing",
+            initial: pairs(&[("Team", "crypto")]),
+            removed: key_list(&["environment"]),
+            expected: pairs(&[("Team", "crypto")]),
+        },
+        RemovalRow {
+            name: "the same key twice in one request is the one removal",
+            initial: pairs(&[("Team", "crypto"), ("owner", "sre")]),
+            removed: key_list(&["Team", "Team"]),
+            expected: pairs(&[("owner", "sre")]),
+        },
+        RemovalRow {
+            name: "a key differing only in case is a different key",
+            initial: pairs(&[("Team", "crypto"), ("team", "platform")]),
+            removed: key_list(&["team"]),
+            expected: pairs(&[("Team", "crypto")]),
+        },
+        RemovalRow {
+            name: "keys spanning the character classes the modelled tag pattern allows",
+            initial: pairs(&[
+                ("cost.center:ops/unit=1+2-3@aws", "a value with spaces"),
+                ("Ünicode Λetters", "wert"),
+                ("1_2", "3"),
+            ]),
+            removed: key_list(&["cost.center:ops/unit=1+2-3@aws", "Ünicode Λetters"]),
+            expected: pairs(&[("1_2", "3")]),
+        },
+        RemovalRow {
+            name: "a key at the modelled length maximum",
+            initial: vec![
+                ("k".repeat(TAG_KEY_MAX), "v".repeat(TAG_VALUE_MAX)),
+                ("Team".to_string(), "crypto".to_string()),
+            ],
+            removed: vec!["k".repeat(TAG_KEY_MAX)],
+            expected: pairs(&[("Team", "crypto")]),
+        },
+        RemovalRow {
+            name: "every key of a resource carrying the modelled maximum of them",
+            initial: generated_tags("held", TAG_LIST_MAX),
+            removed: generated_tags("held", TAG_LIST_MAX)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect(),
+            expected: Vec::new(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn untag_resource_removes_exactly_the_keys_the_request_names() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    for row in tag_removal_rows() {
+        let case = row.name;
+        let cluster_id = cluster_with_tags(&emulator, case, &subnets[0], &row.initial).await;
+
+        let untagged = emulator
+            .ok(
+                case,
+                "UntagResource",
+                &json!({ "ResourceId": cluster_id, "TagKeyList": row.removed }),
+            )
+            .await;
+        assert!(
+            untagged.as_object().is_some_and(serde_json::Map::is_empty) || untagged.is_null(),
+            "case {case:?}: UntagResource models an empty output, got {untagged}"
+        );
+
+        // Both readers of the one tag set report what is left of it.
+        let expected = tags_by_key(&row.expected);
+        let (listed, _) = list_every_tag(&emulator, case, &cluster_id, None).await;
+        assert_eq!(
+            listed,
+            expected,
+            "case {case:?}: expected ListTags to report the tags the cluster still carries, \
+             got {:?}",
+            tag_keys(&listed)
+        );
+        let projected = projected_tags(&emulator, case, &cluster_id).await;
+        assert_eq!(
+            projected,
+            expected,
+            "case {case:?}: expected DescribeClusters to project the same tag set, got {:?}",
+            tag_keys(&projected)
+        );
+
+        // A removal is not a ban: the key can be applied again, and the tag comes back
+        // with the Key and Value the request supplies.
+        let Some((key, value)) = row
+            .initial
+            .iter()
+            .find(|(key, _)| row.removed.contains(key))
+            .cloned()
+        else {
+            continue;
+        };
+        emulator
+            .ok(
+                case,
+                "TagResource",
+                &json!({
+                    "ResourceId": cluster_id,
+                    "TagList": Value::Array(tag_list(&[(key.clone(), value.clone())])),
+                }),
+            )
+            .await;
+        let (relisted, _) = list_every_tag(&emulator, case, &cluster_id, None).await;
+        assert!(
+            relisted.contains(&json!({ "Key": key, "Value": value })),
+            "case {case:?}: expected a removed tag to be applicable again, got {:?}",
+            tag_keys(&relisted)
+        );
+    }
+}
+
+#[tokio::test]
+async fn untag_resource_refuses_what_it_cannot_untag() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+    let one_tag = pairs(&[("Team", "crypto")]);
+
+    // A cluster of the account taken into deletion: no longer a resource whose tags can
+    // be written, the way every other mutation of this service resolves one.
+    let deleting = cluster_with_tags(&emulator, "a deleted cluster", &subnets[0], &one_tag).await;
+    emulator
+        .ok(
+            "a deleted cluster",
+            "DeleteCluster",
+            &json!({ "ClusterId": deleting }),
+        )
+        .await;
+    // A cluster that is still held, so a refusal can be shown to have removed nothing.
+    let held = cluster_with_tags(&emulator, "a held cluster", &subnets[1], &one_tag).await;
+
+    // Each row: the rule, the request that breaks it, the modelled error it must answer
+    // with, and the sentence that error carries when the rule fixes one. Every row is a
+    // 400.
+    let cases: Vec<(&str, Value, &str, Option<String>)> = vec![
+        (
+            "a cluster this emulator does not hold",
+            json!({ "ResourceId": UNHELD_CLUSTER, "TagKeyList": ["Team"] }),
+            NOT_FOUND,
+            Some(format!("cluster {UNHELD_CLUSTER} does not exist")),
+        ),
+        (
+            "a backup, of which this emulator holds none",
+            json!({ "ResourceId": UNHELD_BACKUP, "TagKeyList": ["Team"] }),
+            NOT_FOUND,
+            Some(format!("backup {UNHELD_BACKUP} does not exist")),
+        ),
+        (
+            "a cluster whose deletion has been accepted",
+            json!({ "ResourceId": deleting, "TagKeyList": ["Team"] }),
+            NOT_FOUND,
+            Some(format!("cluster {deleting} does not exist")),
+        ),
+        (
+            "an identifier outside the modelled ResourceId pattern",
+            json!({ "ResourceId": "cluster-not+an+id", "TagKeyList": ["Team"] }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "no TagKeyList at all, which the input requires",
+            json!({ "ResourceId": held }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "an empty TagKeyList, one below the modelled minimum",
+            json!({ "ResourceId": held, "TagKeyList": [] }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "one key above the modelled TagKeyList maximum",
+            json!({
+                "ResourceId": held,
+                "TagKeyList": (0..=TAG_LIST_MAX).map(|index| format!("key-{index:02}"))
+                    .collect::<Vec<String>>(),
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a key outside the modelled TagKey pattern",
+            json!({ "ResourceId": held, "TagKeyList": ["bad*key"] }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a key one character above its modelled length maximum",
+            json!({ "ResourceId": held, "TagKeyList": ["k".repeat(TAG_KEY_MAX + 1)] }),
+            INVALID_REQUEST,
+            None,
+        ),
+    ];
+
+    for (name, body, expected, expected_message) in cases {
+        let (status, response) = emulator.call("UntagResource", &body).await;
+        let code = error_code(&response);
+        assert_eq!(
+            (status, code.contains(expected)),
+            (400, true),
+            "case {name:?}: expected UntagResource to answer 400 {expected}, got {status} \
+             {response}"
+        );
+        if let Some(sentence) = expected_message {
+            let message = response["Message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, sentence,
+                "case {name:?}: expected the refusal to say {sentence:?}, got {message:?}"
+            );
+        }
+    }
+
+    let (listed, _) = list_every_tag(&emulator, "a held cluster", &held, None).await;
+    assert_eq!(
+        listed,
+        tags_by_key(&one_tag),
+        "case \"a held cluster\": a refused request must remove nothing, got {:?}",
+        tag_keys(&listed)
+    );
+}
+
+/// Key spellings in the namespace AWS keeps for its own tags, and keys that only look
+/// like one: the reservation is about the HEAD of the key, so a key carrying those
+/// letters anywhere else is a caller's own and is written like any other.
+fn reserved_key_rows() -> Vec<(&'static str, &'static str, bool)> {
+    vec![
+        ("the reserved prefix alone", "aws:", true),
+        ("a key AWS itself sets", "aws:cloudformation:stack-name", true),
+        ("the prefix in upper case", "AWS:Reserved", true),
+        ("the prefix in mixed case", "aWs:managed", true),
+        ("a key that only begins with those letters", "awsome", false),
+        ("the prefix inside the key rather than at its head", "cost:aws:center", false),
+        ("a key ending in those letters", "team-aws", false),
+    ]
+}
+
+#[tokio::test]
+async fn tag_writes_refuse_a_key_in_the_namespace_aws_keeps_for_itself() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+    let one_tag = pairs(&[("Team", "crypto")]);
+    let cluster_id = cluster_with_tags(&emulator, "fixture", &subnets[0], &one_tag).await;
+
+    for (name, key, reserved) in reserved_key_rows() {
+        // The tag write a creation carries.
+        let (status, response) = emulator
+            .call(
+                "CreateCluster",
+                &json!({
+                    "HsmType": "hsm2m.medium",
+                    "SubnetIds": [subnets[0]],
+                    "TagList": [{ "Key": key, "Value": "x" }],
+                }),
+            )
+            .await;
+        if reserved {
+            assert_eq!(
+                (status, error_code(&response).contains(INVALID_REQUEST)),
+                (400, true),
+                "case {name:?}: expected CreateCluster to answer 400 {INVALID_REQUEST} for \
+                 {key:?}, got {status} {response}"
+            );
+            assert_eq!(
+                response["Message"].as_str().unwrap_or_default(),
+                MALFORMED_TAG,
+                "case {name:?}: expected CreateCluster to say {MALFORMED_TAG:?}, got {response}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {name:?}: expected CreateCluster to serve {key:?}, got {status} {response}"
+            );
+            let created = response["Cluster"]["ClusterId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let (listed, _) = list_every_tag(&emulator, name, &created, None).await;
+            assert_eq!(
+                listed,
+                tags_by_key(&pairs(&[(key, "x")])),
+                "case {name:?}: expected the created cluster to carry {key:?}, got {:?}",
+                tag_keys(&listed)
+            );
+        }
+
+        // The tag write of a later `TagResource`, and the removal `UntagResource` is.
+        for (operation, body) in [
+            (
+                "TagResource",
+                json!({
+                    "ResourceId": cluster_id,
+                    "TagList": [{ "Key": key, "Value": "x" }],
+                }),
+            ),
+            (
+                "UntagResource",
+                json!({ "ResourceId": cluster_id, "TagKeyList": [key] }),
+            ),
+        ] {
+            let (status, response) = emulator.call(operation, &body).await;
+            if reserved {
+                assert_eq!(
+                    (status, error_code(&response).contains(INVALID_REQUEST)),
+                    (400, true),
+                    "case {name:?}: expected {operation} to answer 400 {INVALID_REQUEST} for \
+                     {key:?}, got {status} {response}"
+                );
+                assert_eq!(
+                    response["Message"].as_str().unwrap_or_default(),
+                    MALFORMED_TAG,
+                    "case {name:?}: expected {operation} to say {MALFORMED_TAG:?}, got \
+                     {response}"
+                );
+            } else {
+                assert_eq!(
+                    status, 200,
+                    "case {name:?}: expected {operation} to serve {key:?}, got {status} \
+                     {response}"
+                );
+            }
+        }
+
+        // The fixture cluster is left carrying exactly the tag it was created with: a
+        // refused write stores nothing, and the admitted key the rows above apply is
+        // removed again by the `UntagResource` of the same row.
+        let (listed, _) = list_every_tag(&emulator, name, &cluster_id, None).await;
+        assert_eq!(
+            listed,
+            tags_by_key(&one_tag),
+            "case {name:?}: expected the cluster's tag set unchanged by {key:?}, got {:?}",
+            tag_keys(&listed)
+        );
+    }
+}

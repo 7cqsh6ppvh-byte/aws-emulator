@@ -172,6 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store has reclaimed is not tagged back into existence.
         store.settle(::std::time::SystemTime::now());
 
+        // A tag the caller may not write is a MALFORMED request, so it is refused ahead of
+        // resolving the resource it names, the way every modelled constraint on the input
+        // is: whether the resource exists says nothing about whether the request is one
+        // this service accepts.
+        if crate::state::names_unwritable_tag(&input.tag_list) {
+            return Err(malformed_tag());
+        }
+
         let Some(held) = store.resource_tags_mut(&input.resource_id) else {
             return Err(resource_not_found(&input.resource_id));
         };
@@ -206,6 +214,16 @@ fn resource_not_found(resource_id: &str) -> TagResourceError {
     let kind = crate::state::resource_kind(resource_id);
     TagResourceErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
         message: Some(format!("{kind} {resource_id} does not exist")),
+    })
+    .into()
+}
+
+/// Refuse the request because one of its tags is one a caller cannot write, with the error
+/// the operation models for a request that "is not a valid request" and the sentence this
+/// service states for that class.
+fn malformed_tag() -> TagResourceError {
+    TagResourceErrorModeled::CloudHsmInvalidRequestException(CloudHsmInvalidRequestException {
+        message: Some(crate::state::MALFORMED_TAG_TEXT.to_string()),
     })
     .into()
 }
