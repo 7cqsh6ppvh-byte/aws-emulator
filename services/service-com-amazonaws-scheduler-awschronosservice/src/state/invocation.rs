@@ -59,7 +59,9 @@
 //! ## What reaches the target
 //!
 //! `Target$Input` with the schedule's context attributes substituted
-//! ([`rendered_input`]), handed to the API the target names. A TEMPLATED target names
+//! ([`rendered_input`]) — or, for a schedule stating no `Input` at all, this service's
+//! own default event for the occurrence ([`occurrence_payload`],
+//! [`super::default_event`]) — handed to the API the target names. A TEMPLATED target names
 //! a RESOURCE, and the API is the one that kind of resource is invoked by:
 //! `sqs:SendMessage` for a queue, `sns:Publish` for a topic,
 //! `lambda:InvokeFunction` for a function, `states:StartExecution` for a state
@@ -191,21 +193,18 @@ const ATTEMPT_NUMBER_ATTRIBUTE: &str = "<aws.scheduler.attempt-number>";
 /// once, so the bound costs attempts rather than losing the failure.
 const MAX_PENDING_INVOCATIONS: usize = 1_024;
 
-/// What a target with NO `Input` of its own is handed.
-///
-/// `Target$Input` is optional and the service documents only that it "delivers a
-/// default notification to the target" when a schedule states none, without
-/// publishing that notification's content — so the empty JSON document is what this
-/// emulator hands such a target, and it is CHOSEN rather than read off the service.
-const DEFAULT_INPUT: &str = "{}";
 
 /// The ARN namespaces of the target kinds this module invokes, each the
 /// `arnNamespace` of the service whose API carries the invocation.
-const SQS_ARN_NAMESPACE: &str = "sqs";
+///
+/// `pub(crate)`, because what a RESOURCE of one of those services holds beside the
+/// invocation — the resource-based policy in force on it — is read by the same namespaces
+/// ([`super::target_policy`]).
+pub(crate) const SQS_ARN_NAMESPACE: &str = "sqs";
 /// See [`SQS_ARN_NAMESPACE`].
-const SNS_ARN_NAMESPACE: &str = "sns";
+pub(crate) const SNS_ARN_NAMESPACE: &str = "sns";
 /// See [`SQS_ARN_NAMESPACE`].
-const LAMBDA_ARN_NAMESPACE: &str = "lambda";
+pub(crate) const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 /// See [`SQS_ARN_NAMESPACE`].
 const STATES_ARN_NAMESPACE: &str = "states";
 
@@ -393,6 +392,11 @@ struct Pending {
     /// The invocation's own execution id, which every attempt of it shares: the
     /// attempts are one invocation.
     execution_id: String,
+    /// The id the DEFAULT EVENT of this occurrence carries, for a schedule stating no
+    /// `Target$Input` ([`super::default_event`]). Minted once per invocation and kept
+    /// for every attempt of it, so a redelivery of one occurrence carries the id that
+    /// occurrence's first delivery did while another occurrence carries its own.
+    event_id: String,
     /// The instant the FIRST attempt was made at, which the event's age — "the
     /// maximum amount of time, in seconds, to continue to make retry attempts" — is
     /// measured from.
@@ -870,6 +874,10 @@ async fn invoke(
         .unwrap_or(FALLBACK_REGION)
         .to_string();
     let began = SystemTime::now();
+    // The occurrence's own event id, minted HERE rather than per attempt: it names the
+    // OCCURRENCE, so every delivery of this one carries it ([`Pending::event_id`]). It is
+    // a fresh identifier per occurrence, drawn from the maintained `uuid` crate.
+    let event_id = ::uuid::Uuid::new_v4().to_string();
     attempt(
         state,
         callback,
@@ -881,6 +889,7 @@ async fn invoke(
             target,
             nominal: occurrence.nominal,
             execution_id,
+            event_id,
             began,
             attempts: 0,
             due: began,
@@ -908,13 +917,7 @@ async fn attempt(
     mut pending: Pending,
 ) {
     pending.attempts = pending.attempts.saturating_add(1);
-    let body = rendered_input(
-        &pending.target.input,
-        &pending.schedule_arn,
-        pending.nominal,
-        &pending.execution_id,
-        pending.attempts,
-    );
+    let body = occurrence_payload(&pending);
     let failure = match perform(callback, &pending, &body).await {
         Attempt::Delivered => {
             metrics.count(&pending.group, INVOCATION_ATTEMPT_COUNT);
@@ -1047,6 +1050,19 @@ async fn perform(
         if let Some(failure) = withheld_action(callback, pending, code, &access).await {
             return Attempt::Failed(failure);
         }
+        // The documents in force on the RESOURCE the call acts on decide it beside the
+        // role's own permissions: an explicit deny in one of them refuses the call
+        // whatever the role holds ([`super::target_policy`]).
+        if let Some(refusal) = super::target_policy::withheld_by_resource_policy(
+            callback,
+            region,
+            &access,
+            &invocation_principals(pending),
+        )
+        .await
+        {
+            return Attempt::Failed(withheld(code, refusal));
+        }
     }
     match called {
         Called::Templated(_) => deliver(callback, region, &parsed, &pending.target, body).await,
@@ -1057,16 +1073,20 @@ async fn perform(
 /// The ACCESS REQUEST one invocation's call is subject to: the IAM action it performs,
 /// the resource that action is performed ON, and the condition keys the call carries
 /// values for.
+///
+/// `pub(crate)`, because both halves of the decision are taken over it: what the role's
+/// own permissions say about it, and what the resource it is taken on says
+/// ([`super::target_policy`]).
 #[derive(Debug)]
-struct Access {
+pub(crate) struct Access {
     /// The IAM action the call is authorized by.
-    action: String,
+    pub(crate) action: String,
     /// The ARN of the resource it is performed on.
-    resource: String,
+    pub(crate) resource: String,
     /// The condition keys the call models a value for, as `(key, value)` pairs: a grant
     /// scoped by one of them is read as the grant it is rather than as a clause nothing
     /// satisfies. EMPTY for a call that publishes none.
-    context: Vec<(String, String)>,
+    pub(crate) context: Vec<(String, String)>,
 }
 
 /// The access request a TEMPLATED target's call is subject to.
@@ -1179,7 +1199,11 @@ fn authorization_refusal_code(action: &str) -> &'static str {
 /// names the action case-folded throughout (`sqs:sendmessage`), Amazon SNS names it
 /// `SNS:<OperationName>` ([`SNS_ACTION_PREFIX`]), and a refusal AWS's authorization layer
 /// answers for a service names the action as that service documents it.
-fn reported_action(action: &str) -> String {
+///
+/// `pub(crate)`, because a refusal the TARGET's own document withheld names the action the
+/// same way ([`super::target_policy`]): one call is refused in one spelling however the
+/// documents withheld it.
+pub(crate) fn reported_action(action: &str) -> String {
     match refusing_service(action) {
         Refusing::Sqs => action.to_lowercase(),
         Refusing::Sns => action.split_once(ACTION_SEPARATOR).map_or_else(
@@ -1272,6 +1296,22 @@ fn invocation_principal(role_arn: &str, execution_id: &str) -> String {
         // stated it: there is no session to name instead.
         _ => role_arn.to_string(),
     }
+}
+
+/// Every spelling of the principal one invocation's calls are made by that a
+/// RESOURCE-BASED policy may name: the session the execution role was assumed under
+/// ([`invocation_principal`]) and the role's own ARN.
+///
+/// A resource policy names the identity it grants or denies, and either spelling names
+/// this caller — "resource-based policies that specify the IAM entity as the principal"
+/// are written against the role, while a statement about the session names that session —
+/// so both are offered to the decision. The session comes FIRST, because it is the
+/// principal the call was really made as and so the one a refusal names.
+fn invocation_principals(pending: &Pending) -> Vec<String> {
+    vec![
+        invocation_principal(&pending.target.role_arn, &pending.execution_id),
+        pending.target.role_arn.clone(),
+    ]
 }
 
 /// The members of a templated target's own API request: the one that ADDRESSES the
@@ -1523,6 +1563,30 @@ async fn dead_letter(
         );
         return;
     }
+    // The queue's OWN policy decides the write beside the role's permissions, exactly as
+    // it decides a queue target's invocation ([`super::target_policy`]): a queue that
+    // denies this principal takes no report either.
+    if let Some(refusal) = super::target_policy::withheld_by_resource_policy(
+        callback,
+        region,
+        &send_access,
+        &invocation_principals(pending),
+    )
+    .await
+    {
+        metrics.count(
+            &pending.group,
+            INVOCATIONS_FAILED_TO_BE_SENT_TO_DEAD_LETTER_COUNT,
+        );
+        ::tracing::warn!(
+            schedule = %pending.schedule_arn,
+            dead_letter_queue = %queue_arn,
+            %refusal,
+            "an EventBridge Scheduler invocation was not dead-lettered: the dead-letter \
+             queue's own policy denies this invocation the write"
+        );
+        return;
+    }
     let scheduled_time = scheduled_time_text(pending.nominal);
     let attributes = dead_letter_attributes(&Report {
         schedule_arn: &pending.schedule_arn,
@@ -1755,7 +1819,10 @@ where
 /// addressed by the form AWS publishes a queue url in ([`queue_url`]): there is no
 /// served url to take, the attempt is made to that address all the same, and the record
 /// of it states the address the attempt carried.
-async fn served_queue_url(
+///
+/// `pub(crate)`, because the queue whose own POLICY is read is the queue the invocation
+/// would reach, which is this one address ([`super::target_policy`]).
+pub(crate) async fn served_queue_url(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     account: &str,
@@ -1810,9 +1877,12 @@ fn queue_url(region: &str, account: &str, name: &str) -> Option<String> {
 /// and this one cannot have: retries, timeouts, stalled-stream protection and
 /// identity caching each need a sleep implementation the callback transport is not
 /// given, and there is nothing to retry behind it anyway.
+///
+/// Each is `pub(crate)`, because what a target HOLDS is read over the same hop the
+/// invocation is made over ([`super::target_policy`]).
 macro_rules! callback_client {
     ($name:ident, $sdk:ident, $endpoint:literal) => {
-        fn $name(
+        pub(crate) fn $name(
             callback: &::smithy_server_runtime::EmbeddedEmulator,
             region: &str,
         ) -> ::$sdk::Client {
@@ -1840,9 +1910,40 @@ callback_client!(lambda_client, aws_sdk_lambda, "lambda");
 // Step Functions publishes its endpoint and signs under `states`.
 callback_client!(sfn_client, aws_sdk_sfn, "states");
 
-/// The text one occurrence hands its target: the target's own `Input` with the
-/// schedule's context attributes substituted, or [`DEFAULT_INPUT`] for a target that
-/// states none.
+/// What one occurrence HANDS its target: the target's own `Input` where the schedule
+/// states one, and EventBridge Scheduler's own default event where it states none.
+///
+/// `Target$Input` is optional, and an occurrence of a schedule stating none still invokes
+/// its target: what such an invocation carries is this service's own event for the
+/// occurrence ([`super::default_event`]), the document a consumer of a schedule with no
+/// `Input` reads the firing from. A schedule that states an `Input` hands that text
+/// instead, with its context attributes substituted ([`rendered_input`]) — text this
+/// service writes nothing of its own into.
+fn occurrence_payload(pending: &Pending) -> String {
+    match pending
+        .target
+        .input
+        .as_deref()
+        .filter(|input| !input.is_empty())
+    {
+        Some(input) => rendered_input(
+            input,
+            &pending.schedule_arn,
+            pending.nominal,
+            &pending.execution_id,
+            pending.attempts,
+        ),
+        None => super::default_event::default_event(
+            &pending.schedule_arn,
+            &pending.region,
+            pending.nominal,
+            &pending.event_id,
+        ),
+    }
+}
+
+/// The text a target's own `Input` comes to: that text with the schedule's context
+/// attributes substituted.
 ///
 /// "The text, or well-formed JSON, passed to the target" travels VERBATIM —
 /// nothing of the schedule is folded into it — except for the context attributes
@@ -1852,15 +1953,12 @@ callback_client!(sfn_client, aws_sdk_sfn, "states");
 /// invocation hands its target says which attempt reached it.
 #[must_use]
 pub fn rendered_input(
-    input: &Option<String>,
+    input: &str,
     schedule_arn: &str,
     scheduled_time: SystemTime,
     execution_id: &str,
     attempt: u32,
 ) -> String {
-    let Some(input) = input.as_deref().filter(|input| !input.is_empty()) else {
-        return DEFAULT_INPUT.to_string();
-    };
     input
         .replace(SCHEDULE_ARN_ATTRIBUTE, schedule_arn)
         .replace(SCHEDULED_TIME_ATTRIBUTE, &scheduled_time_text(scheduled_time))
@@ -2181,52 +2279,51 @@ mod tests {
     }
 
     /// The substituted input is the target's own text with the schedule's context
-    /// attributes replaced, and a target stating no input is handed the default. The
-    /// attempt the invocation is carries into it, so the rows differ along the
-    /// attribute substituted and along the attempt it is substituted for.
+    /// attributes replaced. The attempt the invocation is carries into it, so the rows
+    /// differ along the attribute substituted and along the attempt it is substituted
+    /// for. What a schedule stating NO input hands its target is its own event, asserted
+    /// where that event is built (`super::default_event`) and over the delivery itself in
+    /// `tests/all/default_event_payload.rs`.
     #[test]
     fn an_input_carries_the_schedules_context_attributes() {
         let arn = "arn:aws:scheduler:eu-west-2:000000000000:schedule/default/nightly";
         let at = epoch(1_893_456_000);
         // (case, the target's Input, the attempt, what the target is handed)
-        let rows: [(&str, Option<&str>, u32, &str); 8] = [
-            ("no input at all", None, 1, "{}"),
-            ("an empty input", Some(""), 1, "{}"),
-            ("text carrying no attribute", Some("a marker"), 1, "a marker"),
+        let rows: [(&str, &str, u32, &str); 6] = [
+            ("text carrying no attribute", "a marker", 1, "a marker"),
             (
                 "the scheduled time",
-                Some(r#"{"at":"<aws.scheduler.scheduled-time>"}"#),
+                r#"{"at":"<aws.scheduler.scheduled-time>"}"#,
                 1,
                 r#"{"at":"2030-01-01T00:00:00Z"}"#,
             ),
             (
                 "the execution id and the attempt",
-                Some(r#"{"id":"<aws.scheduler.execution-id>","try":<aws.scheduler.attempt-number>}"#),
+                r#"{"id":"<aws.scheduler.execution-id>","try":<aws.scheduler.attempt-number>}"#,
                 1,
                 r#"{"id":"EXEC","try":1}"#,
             ),
             (
                 "a retried invocation's attempt",
-                Some(r#"{"try":<aws.scheduler.attempt-number>}"#),
+                r#"{"try":<aws.scheduler.attempt-number>}"#,
                 2,
                 r#"{"try":2}"#,
             ),
             (
                 "the last attempt a default policy admits",
-                Some(r#"{"try":<aws.scheduler.attempt-number>}"#),
+                r#"{"try":<aws.scheduler.attempt-number>}"#,
                 186,
                 r#"{"try":186}"#,
             ),
             (
                 "the schedule's own ARN",
-                Some("<aws.scheduler.schedule-arn>"),
+                "<aws.scheduler.schedule-arn>",
                 1,
                 arn,
             ),
         ];
         for (case, input, attempt, expected) in rows {
-            let rendered =
-                rendered_input(&input.map(ToString::to_string), arn, at, "EXEC", attempt);
+            let rendered = rendered_input(input, arn, at, "EXEC", attempt);
             assert_eq!(
                 rendered, expected,
                 "case {case:?}: expected {expected:?}, got {rendered:?}"
@@ -2296,6 +2393,7 @@ mod tests {
             target: Target::default(),
             nominal: now,
             execution_id: "EXEC".to_string(),
+            event_id: "11111111-2222-3333-4444-555555555555".to_string(),
             began: now,
             attempts: 1,
             due,

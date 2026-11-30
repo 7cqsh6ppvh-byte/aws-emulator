@@ -47,6 +47,7 @@
 //! principal both stand on is [`caller_identity`].
 
 mod dead_letter;
+mod default_event;
 mod ecs_run_task;
 mod ecs_target;
 mod event_bridge_target;
@@ -56,6 +57,7 @@ mod schedule_definition;
 mod server_defaults;
 mod target_arn;
 mod target_input;
+mod target_policy;
 mod universal_target;
 
 pub mod caller_authorization;

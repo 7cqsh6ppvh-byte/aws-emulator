@@ -1202,6 +1202,61 @@ const FORM_MAPS: &[(&str, &[FormMap])] = &[
     ),
 ];
 
+/// The LIST members of the integration requests this emulator binds to form fields,
+/// keyed by the `<namespace>:<action>` the OPTIMIZED family names the integration by,
+/// exactly as [`FORM_MAPS`] is.
+///
+/// Amazon SNS's tag operations are the entries: `TagResource` takes `Tags`, a `TagList`
+/// of `Tag` structures of `Key` and `Value`, and `UntagResource` takes `TagKeys`, a
+/// `TagKeyList` of scalars
+/// (`smithy_query(query="shape",shape="TagList,Tag,TagKeyList",model_path="services/
+/// service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/
+/// com-amazonaws-sns-amazonsimplenotificationservice.json")`: neither list shape carries
+/// an `xmlName` or `xmlFlattened`, so this protocol numbers their entries under the
+/// default [`LIST_ENTRY`]).
+const FORM_LISTS: &[(&str, &[FormList])] = &[
+    (
+        "sns:tagResource",
+        &[FormList {
+            member: "Tags",
+            entry: LIST_ENTRY,
+            structured: true,
+        }],
+    ),
+    (
+        "sns:untagResource",
+        &[FormList {
+            member: "TagKeys",
+            entry: LIST_ENTRY,
+            structured: false,
+        }],
+    ),
+];
+
+/// The name this protocol numbers a list's entries under for a list shape whose own
+/// member carries no `xmlName`: `<member>.member.<n>`.
+pub const LIST_ENTRY: &str = "member";
+
+/// A LIST member of a form request, whose entries this protocol numbers under the name
+/// the list shape's own member is written with — `<member>.<entry>.<n>` — and whose
+/// entries are a structure's fields where the entry shape is one.
+///
+/// Those names are facts of the INVOKED model, which this crate cannot read, so they are
+/// stated per member here beside the map members ([`FormMap`]); a list member no entry
+/// names is one no call is made for ([`form_body`]), exactly as before.
+#[derive(Debug, Clone, Copy)]
+pub struct FormList {
+    /// The member, as the WIRE spelling of the request names it ([`MemberCase`]).
+    pub member: &'static str,
+    /// The name each entry is numbered under ([`LIST_ENTRY`] for a list whose member
+    /// shape carries no `xmlName`).
+    pub entry: &'static str,
+    /// Whether each entry is a STRUCTURE, whose own members are then one field each below
+    /// that name (`<member>.<entry>.<n>.<Member>`); a list of scalars carries the entry
+    /// itself under it.
+    pub structured: bool,
+}
+
 /// The status a service that answers an authorization failure as a FORBIDDEN carries,
 /// which is what the metadata of such a refusal's message reports (`Status Code: 403`).
 ///
@@ -1348,6 +1403,7 @@ pub fn dataset_call(operation: &str) -> Option<Call> {
         json_text: &[],
         json_text_at: &[],
         form_maps: &[],
+        form_lists: &[],
         sdk_envelope: false,
         epoch_millis: &[],
         // Nothing reports this answer as a state's result, so its members are read by the
@@ -1409,6 +1465,11 @@ pub struct Call {
     /// carries no such member, and for every protocol that carries the request as a
     /// document.
     pub form_maps: &'static [FormMap],
+    /// The LIST members of this call's request, for a request a FORM protocol spreads
+    /// over one field per leaf ([`FORM_LISTS`]). Empty for every call whose request
+    /// carries no such member, and for every protocol that carries the request as a
+    /// document.
+    pub form_lists: &'static [FormList],
     /// Whether the task's result is the literal SDK response of this call, which
     /// carries the SDK's own response envelope beside the operation's members
     /// ([`with_sdk_envelope`]).
@@ -2541,6 +2602,8 @@ pub fn read(resource: &str) -> Result<Call, String> {
         // What a form field names the parts of a map member by is the INVOKED model's
         // own fact, so it holds for both families: the entry is read for each.
         form_maps: form_maps_of(&integration),
+        // The same for the parts of a LIST member, and for the same reason.
+        form_lists: form_lists_of(&integration),
         // The OPTIMIZED family's result is the literal SDK response; the AWS SDK
         // family's is the invoked operation's own members.
         sdk_envelope: !aws_sdk,
@@ -2686,6 +2749,7 @@ fn http_invoke(shown: &str, action: &str) -> Result<Call, String> {
         json_text: &[],
         json_text_at: &[],
         form_maps: &[],
+        form_lists: &[],
         sdk_envelope: false,
         epoch_millis: &[],
         answer_kinds: &[],
@@ -2743,6 +2807,7 @@ fn direct_invocation(function: &str, shown: &str) -> Result<Call, String> {
         json_text: &[],
         json_text_at: &[],
         form_maps: &[],
+        form_lists: &[],
         // The result of this form is the function's own payload, not the SDK response
         // the optimized integration reports ([`reported_result`]).
         sdk_envelope: false,
@@ -2790,14 +2855,23 @@ fn paths_of(
         .map_or(&[][..], |(_, paths)| *paths)
 }
 
-/// The MAP members [`FORM_MAPS`] names for `integration`, and none for one with no
-/// entry — the same reading as [`members_of`], over what a form field names the parts
-/// of a map by.
+/// The MAP members [`FORM_MAPS`] names for `integration`, and none for one with no entry
+/// — the same reading as [`members_of`], over what a form field names the parts of a map
+/// by.
 fn form_maps_of(integration: &str) -> &'static [FormMap] {
     FORM_MAPS
         .iter()
         .find(|(named, _)| *named == integration)
         .map_or(&[][..], |(_, maps)| *maps)
+}
+
+/// The LIST members [`FORM_LISTS`] names for `integration`, and none for one with no
+/// entry — the same reading again, over what a form field numbers a list's entries under.
+fn form_lists_of(integration: &str) -> &'static [FormList] {
+    FORM_LISTS
+        .iter()
+        .find(|(named, _)| *named == integration)
+        .map_or(&[][..], |(_, lists)| *lists)
 }
 
 /// The member KINDS `table` names for `integration`, and none for one with no entry —
@@ -2983,6 +3057,7 @@ fn pattern_call(api: &'static Api, family: Family, operation: &str) -> Call {
         json_text: &[],
         json_text_at: &[],
         form_maps: &[],
+        form_lists: &[],
         sdk_envelope: false,
         epoch_millis: &[],
         answer_kinds: &[],

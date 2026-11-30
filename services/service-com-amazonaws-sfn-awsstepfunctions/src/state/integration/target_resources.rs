@@ -428,26 +428,32 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
     // (`smithy_query(query="operation",operation="Publish",model_path="services/
     // service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/
     // com-amazonaws-sns-amazonsimplenotificationservice.json")`). Unlike the
-    // integrations above, `Publish` MODELS the refusal of an unauthorized call:
-    // `AuthorizationErrorException` "indicates that the user has been denied access to
-    // the requested resource", answered with HTTP 403 under the query code
-    // `AuthorizationError` — so that is the error a denied publish reaches the state
-    // as, rather than the service's base SDK exception.
+    // integrations above, `Publish` MODELS the refusal of an unauthorized call, as every
+    // operation of that service does ([`SNS_AUTHORIZATION_ERROR`]) — so that is the error
+    // a denied publish reaches the state as, rather than the service's base SDK exception.
     TargetResource {
         integration: SNS_PUBLISH_INTEGRATION,
         action: None,
-        member: "TopicArn",
+        member: SNS_TOPIC_ARN_MEMBER,
         // `Publish` documents no default destination: "If you don't specify a value for
         // the TopicArn parameter, you must specify a value for the PhoneNumber or
         // TargetArn parameters", so a request naming none names no topic at all.
         default: None,
         named: TargetNaming::Arn,
-        denied: Some(Denied {
-            exception: "AuthorizationErrorException",
-            code: "AuthorizationError",
-            status: 403,
-        }),
+        denied: Some(SNS_AUTHORIZATION_ERROR),
     },
+    // The Amazon SNS operations that act on ONE TOPIC, the one their request names by
+    // ARN ([`topic_target`], which states both readings and their source once for all of
+    // them).
+    topic_target("sns:addPermission", SNS_TOPIC_ARN_MEMBER),
+    topic_target("sns:deleteTopic", SNS_TOPIC_ARN_MEMBER),
+    topic_target("sns:publishBatch", SNS_TOPIC_ARN_MEMBER),
+    topic_target("sns:removePermission", SNS_TOPIC_ARN_MEMBER),
+    topic_target("sns:setTopicAttributes", SNS_TOPIC_ARN_MEMBER),
+    topic_target("sns:subscribe", SNS_TOPIC_ARN_MEMBER),
+    topic_target("sns:putDataProtectionPolicy", SNS_RESOURCE_ARN_MEMBER),
+    topic_target("sns:tagResource", SNS_RESOURCE_ARN_MEMBER),
+    topic_target("sns:untagResource", SNS_RESOURCE_ARN_MEMBER),
     // `arn:aws:states:::events:putEvents` publishes each entry of its request onto the
     // event bus THAT ENTRY names: "The name or ARN of the event bus to receive the event.
     // [...] If you omit this, the default event bus is used"
@@ -729,6 +735,62 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
     secretsmanager::secret_target("secretsmanager:putResourcePolicy"),
     secretsmanager::secret_target("secretsmanager:deleteResourcePolicy"),
 ];
+
+/// The member of an Amazon SNS request that names the TOPIC the call acts on, for the
+/// operations of it that address a topic as a topic: `TopicArn` is "the topic you want to
+/// publish to" / "the ARN of the topic whose access control policy you wish to modify"
+/// and is `@required` on each of them.
+const SNS_TOPIC_ARN_MEMBER: &str = "TopicArn";
+
+/// The member those of its operations that address a topic as a TAGGED or POLICIED
+/// resource name it by instead: `ResourceArn` is "the ARN of the topic to which to add
+/// tags", likewise `@required`
+/// (`smithy_query(query="operation",operation="TagResource",model_path="services/
+/// service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/
+/// com-amazonaws-sns-amazonsimplenotificationservice.json")`).
+const SNS_RESOURCE_ARN_MEMBER: &str = "ResourceArn";
+
+/// The refusal EVERY Amazon SNS operation models for a call its caller is not authorized
+/// to make: `AuthorizationErrorException` "indicates that the user has been denied access
+/// to the requested resource", HTTP 403 under the query code `AuthorizationError` — the
+/// code an SDK surfaces for it. Declared by each of that service's operations
+/// (`smithy_query(query="operation")` on that model lists it on every one), so a call of
+/// any of them its caller may not make is answered by the operation's own error rather
+/// than by the authorization layer's unmodelled one.
+const SNS_AUTHORIZATION_ERROR: Denied = Denied {
+    exception: "AuthorizationErrorException",
+    code: "AuthorizationError",
+    status: TARGET_FORBIDDEN_STATUS,
+};
+
+/// The [`TargetResource`] entry of one Amazon SNS operation whose call acts on the TOPIC
+/// its request names, the integration named as the AWS SDK family names it
+/// (`sns:<lowerCamelCase operation>`) and `member` the member that names the topic.
+///
+/// One reading for all of them, because the two halves of their access request are the
+/// same fact: the member is `@required` and carries the topic's own ARN, so a call of one
+/// acts on that topic and nothing else; and each publishes its permission under its own
+/// operation name, so the action is `SNS:<OperationName>` ([`Api::action_prefix`]) on that
+/// topic's ARN. What a refusal of one is answered with is that service's own modelled
+/// error ([`SNS_AUTHORIZATION_ERROR`]).
+///
+/// The operations of that service that carry no entry are the ones no such reading covers:
+/// the account-wide listings and the SMS settings address no one topic, `CreateTopic` is
+/// about a topic that does not exist yet, and the subscription, endpoint and platform
+/// operations act on a resource of another kind — each left to the change that grounds it,
+/// because an access request formed over a guessed resource would refuse calls AWS serves.
+const fn topic_target(integration: &'static str, member: &'static str) -> TargetResource {
+    TargetResource {
+        integration,
+        action: None,
+        member,
+        // The member is `@required`, so a request carrying none names no topic and is the
+        // operation's own to refuse rather than an authorization decision.
+        default: None,
+        named: TargetNaming::Arn,
+        denied: Some(SNS_AUTHORIZATION_ERROR),
+    }
+}
 
 /// The refusal every CloudFront operation this emulator calls models for a call its
 /// caller is not authorized to make: the `AccessDenied` error shape, which that service's

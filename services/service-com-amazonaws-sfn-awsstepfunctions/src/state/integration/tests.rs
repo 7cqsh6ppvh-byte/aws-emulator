@@ -2369,10 +2369,105 @@ fn a_form_request_spreads_a_map_member_over_its_numbered_entries() {
         ),
     ];
     for (case, document, expected) in rows {
-        let built = form_body("Publish", "2010-03-31", document, maps);
+        let built = form_body("Publish", "2010-03-31", document, maps, &[]);
         match (built, expected) {
             (Ok(body), Some(fields)) => {
                 let mut wanted = vec!["Action=Publish".to_string(), "Version=2010-03-31".to_string()];
+                wanted.extend(fields.iter().map(|field| (*field).to_string()));
+                let carried: Vec<String> = body.split('&').map(str::to_string).collect();
+                assert_eq!(
+                    carried, wanted,
+                    "case {case:?}: expected {wanted:?}, got {carried:?}"
+                );
+            }
+            (Err(why), None) => assert!(
+                why.contains("form-field protocol"),
+                "case {case:?}: a member no field carries must say so, got {why:?}"
+            ),
+            (Ok(body), None) => {
+                panic!("case {case:?}: expected no request, got {body:?}")
+            }
+            (Err(why), Some(fields)) => {
+                panic!("case {case:?}: expected {fields:?}, got the refusal {why:?}")
+            }
+        }
+    }
+}
+
+/// A form request spreads a LIST member over one NUMBERED entry per element, under the
+/// name that list's own member is written with, and the members of an element that is a
+/// structure are one field each below it. A list member no entry names is one no request
+/// is built for at all.
+///
+/// The rows differ along what the list holds (structures and scalars), along how many
+/// elements it holds (none, one, several), along the delimiters an element's value
+/// carries, and along whether the member is one an entry names.
+#[test]
+fn a_form_request_spreads_a_list_member_over_its_numbered_entries() {
+    let lists = &[
+        FormList {
+            member: "Tags",
+            entry: LIST_ENTRY,
+            structured: true,
+        },
+        FormList {
+            member: "TagKeys",
+            entry: LIST_ENTRY,
+            structured: false,
+        },
+    ];
+    // (case, the request document, the fields expected after the action and the version —
+    //  `None` for a document no request is built from)
+    let rows: &[(&str, Value, Option<&[&str]>)] = &[
+        (
+            "a list of one structure",
+            ::serde_json::json!({ "Tags": [{ "Key": "owner", "Value": "nightly" }] }),
+            Some(&["Tags.member.1.Key=owner", "Tags.member.1.Value=nightly"]),
+        ),
+        (
+            "a list of two structures, each under its own number",
+            ::serde_json::json!({
+                "Tags": [
+                    { "Key": "a", "Value": "one" },
+                    { "Key": "b", "Value": "two" },
+                ],
+            }),
+            Some(&[
+                "Tags.member.1.Key=a",
+                "Tags.member.1.Value=one",
+                "Tags.member.2.Key=b",
+                "Tags.member.2.Value=two",
+            ]),
+        ),
+        (
+            "a list of scalars",
+            ::serde_json::json!({ "TagKeys": ["owner", "team"] }),
+            Some(&["TagKeys.member.1=owner", "TagKeys.member.2=team"]),
+        ),
+        (
+            "an empty list, which is no field at all",
+            ::serde_json::json!({ "TagKeys": [] }),
+            Some(&[]),
+        ),
+        (
+            "a value carrying the form's own delimiters",
+            ::serde_json::json!({ "Tags": [{ "Key": "a&b", "Value": "c=d" }] }),
+            Some(&["Tags.member.1.Key=a%26b", "Tags.member.1.Value=c%3Dd"]),
+        ),
+        (
+            "a list member no entry names",
+            ::serde_json::json!({ "PolicyArns": ["arn:aws:iam::1:policy/p"] }),
+            None,
+        ),
+    ];
+    for (case, document, expected) in rows {
+        let built = form_body("TagResource", "2010-03-31", document, &[], lists);
+        match (built, expected) {
+            (Ok(body), Some(fields)) => {
+                let mut wanted = vec![
+                    "Action=TagResource".to_string(),
+                    "Version=2010-03-31".to_string(),
+                ];
                 wanted.extend(fields.iter().map(|field| (*field).to_string()));
                 let carried: Vec<String> = body.split('&').map(str::to_string).collect();
                 assert_eq!(

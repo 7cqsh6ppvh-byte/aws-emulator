@@ -71,9 +71,11 @@ const ATTEMPT_NUMBER_ATTRIBUTE: &str = "<aws.scheduler.attempt-number>";
 /// the report carries is the first attempt's.
 const FIRST_ATTEMPT: &str = "1";
 
-/// What a target stating no `Input` of its own is handed, and therefore what the
-/// reported request carries for it.
-const DEFAULT_PAYLOAD: &str = "{}";
+/// What a target stating no `Input` of its own is handed: this service's own default
+/// event for the occurrence, whose `id` is that occurrence's and so is read off the
+/// reported request rather than restated here
+/// (`crate::default_event_payload::assert_default_event`).
+const DEFAULT_EVENT: Option<&str> = None;
 
 /// The action a queue target's invocation is authorized by, as Amazon SQS names it in a
 /// refusal of its own: that service names an action case-folded throughout.
@@ -115,16 +117,22 @@ impl Row {
 
     /// The payload the attempt rendered from the row's `Input`, which is what the
     /// reported request carries: the context attributes substituted, and nothing else
-    /// about the text changed.
-    fn payload(&self, schedule_arn: &str, scheduled_time: &str, execution_id: &str) -> String {
-        match self.input {
-            None => DEFAULT_PAYLOAD.to_string(),
-            Some(input) => input
+    /// about the text changed. `None` for a row stating no `Input`, whose payload is the
+    /// default event ([`DEFAULT_EVENT`]).
+    fn payload(
+        &self,
+        schedule_arn: &str,
+        scheduled_time: &str,
+        execution_id: &str,
+    ) -> Option<String> {
+        let input = self.input.or(DEFAULT_EVENT)?;
+        Some(
+            input
                 .replace(SCHEDULE_ARN_ATTRIBUTE, schedule_arn)
                 .replace(SCHEDULED_TIME_ATTRIBUTE, scheduled_time)
                 .replace(EXECUTION_ID_ATTRIBUTE, execution_id)
                 .replace(ATTEMPT_NUMBER_ATTRIBUTE, FIRST_ATTEMPT),
-        }
+        )
     }
 }
 
@@ -307,17 +315,38 @@ async fn a_queue_targets_dead_letter_report_states_the_whole_send_message_reques
             "case {case:?}: expected the SendMessage request's own members, got {document}"
         );
         let execution = attribute(message, "EXECUTION_ID").unwrap_or_default();
-        let payload = entry
+        let url = queue_url_of(&entry.target_arn);
+        match entry
             .row
-            .payload(&entry.schedule_arn, &scheduled_time, &execution);
-        let expected = json!({
-            QUEUE_URL_MEMBER: queue_url_of(&entry.target_arn),
-            MESSAGE_BODY_MEMBER: payload,
-        });
-        assert_eq!(
-            document, expected,
-            "case {case:?}: expected the dead-lettered request {expected}, got {message}"
-        );
+            .payload(&entry.schedule_arn, &scheduled_time, &execution)
+        {
+            Some(payload) => {
+                let expected = json!({
+                    QUEUE_URL_MEMBER: url,
+                    MESSAGE_BODY_MEMBER: payload,
+                });
+                assert_eq!(
+                    document, expected,
+                    "case {case:?}: expected the dead-lettered request {expected}, got {message}"
+                );
+            }
+            // A schedule stating no `Input` hands its target this service's own event for
+            // the occurrence, so that is the body the undelivered request carried.
+            None => {
+                assert_eq!(
+                    document[QUEUE_URL_MEMBER],
+                    json!(url),
+                    "case {case:?}: expected the request to address {url}, got {message}"
+                );
+                crate::default_event_payload::assert_default_event(
+                    case,
+                    document[MESSAGE_BODY_MEMBER].as_str().unwrap_or_default(),
+                    &entry.schedule_arn,
+                    REGION,
+                    &scheduled_time,
+                );
+            }
+        }
         // The failure's detail is reported BESIDE the request, in the attributes.
         let expected_code = match entry.row.failing {
             Failing::Withheld => QUEUE_ACCESS_DENIED.to_string(),

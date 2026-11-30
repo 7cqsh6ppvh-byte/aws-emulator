@@ -72,9 +72,11 @@ const INVOCATION_TYPE_MEMBER: &str = "InvocationType";
 /// See [`INVOCATION_TYPE_MEMBER`].
 const ASYNCHRONOUS_INVOCATION: &str = "Event";
 
-/// What a target with no `Input` of its own is handed, which is then the payload the
-/// reported request carries.
-const DEFAULT_PAYLOAD: &str = "{}";
+/// What a target with no `Input` of its own is handed: this service's own default event
+/// for the occurrence, whose `id` is that occurrence's and so is read off the reported
+/// request rather than restated here
+/// (`crate::default_event_payload::assert_default_event`).
+const DEFAULT_EVENT: Option<&str> = None;
 
 /// Why a row's invocation of its function target fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,20 +223,52 @@ async fn a_function_targets_dead_letter_report_states_the_whole_invoke_request()
 
     for (row, dead_letter_url, function_arn) in &prepared {
         let case = row.case;
-        let expected = json!({
-            "FunctionName": function_arn,
-            INVOCATION_TYPE_MEMBER: ASYNCHRONOUS_INVOCATION,
-            "Payload": row.input.unwrap_or(DEFAULT_PAYLOAD),
-        });
         let reported = messages_once(&emulator, dead_letter_url, 1, PATIENCE).await;
         let message = reported
             .first()
             .unwrap_or_else(|| panic!("case {case:?}: nothing was dead-lettered"));
-        assert_eq!(
-            body_document(message),
-            expected,
-            "case {case:?}: expected the dead-lettered request {expected}, got {message}"
-        );
+        let document = body_document(message);
+        match row.input.or(DEFAULT_EVENT) {
+            Some(payload) => {
+                let expected = json!({
+                    "FunctionName": function_arn,
+                    INVOCATION_TYPE_MEMBER: ASYNCHRONOUS_INVOCATION,
+                    "Payload": payload,
+                });
+                assert_eq!(
+                    document, expected,
+                    "case {case:?}: expected the dead-lettered request {expected}, got {message}"
+                );
+            }
+            // A schedule stating no `Input` hands its target this service's own event for
+            // the occurrence, so that is the payload the undelivered invoke carried; the
+            // schedule and the instant it was for are the report's own attributes.
+            None => {
+                let attribute = |name: &str| {
+                    message["MessageAttributes"][name]["StringValue"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                assert_eq!(
+                    document["FunctionName"],
+                    json!(function_arn),
+                    "case {case:?}: expected the invoke to name {function_arn:?}, got {message}"
+                );
+                assert_eq!(
+                    document[INVOCATION_TYPE_MEMBER],
+                    json!(ASYNCHRONOUS_INVOCATION),
+                    "case {case:?}: expected the asynchronous invocation, got {message}"
+                );
+                crate::default_event_payload::assert_default_event(
+                    case,
+                    document["Payload"].as_str().unwrap_or_default(),
+                    &attribute("SCHEDULE_ARN"),
+                    REGION,
+                    &attribute("SCHEDULED_TIME"),
+                );
+            }
+        }
         assert_eq!(
             message["MessageAttributes"]["ERROR_CODE"]["StringValue"].as_str(),
             Some(row.refused_with),

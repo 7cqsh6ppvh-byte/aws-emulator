@@ -210,6 +210,7 @@ pub(super) fn read_invoke(
         json_text: &[],
         json_text_at: &[],
         form_maps: &[],
+        form_lists: &[],
         sdk_envelope: false,
         epoch_millis: &[],
         answer_kinds: &[],

@@ -153,8 +153,14 @@ pub(super) fn wired(call: &Call, request: &Value) -> Result<Wired, String> {
                     uri: "/".to_string(),
                     target: None,
                     headers: Vec::new(),
-                    body: form_body(&call.operation, version, &document, call.form_maps)?
-                        .into_bytes(),
+                    body: form_body(
+                        &call.operation,
+                        version,
+                        &document,
+                        call.form_maps,
+                        call.form_lists,
+                    )?
+                    .into_bytes(),
                     media_type: None,
                 })
             }
@@ -213,22 +219,27 @@ pub(super) fn wired(call: &Call, request: &Value) -> Result<Wired, String> {
 /// A member whose value is a MAP is spread as this protocol spreads one: one numbered
 /// `entry` per pair, each carrying the pair's key and its value under the names that
 /// map's own key and value members are written with ([`FormMap`]), and a value that is
-/// a structure carrying its own members as one field each below it. Those names are the
-/// invoked shape's, so a collection member no entry is carried for — any list, and a
-/// map or structure this emulator does not state the field names of — is still NOT
-/// bound: the call is not made for one rather than made with a field the service does
-/// not carry.
+/// a structure carrying its own members as one field each below it. A member whose value
+/// is a LIST is spread the same way, one NUMBERED entry per element under the name that
+/// list's own member is written with ([`FormList`]). Those names are the invoked shape's,
+/// so a collection member no entry is carried for — a map, a list or a structure this
+/// emulator does not state the field names of — is still NOT bound: the call is not made
+/// for one rather than made with a field the service does not carry.
 pub(super) fn form_body(
     operation: &str,
     version: &str,
     document: &Value,
     maps: &[FormMap],
+    lists: &[FormList],
 ) -> Result<String, String> {
     let mut body = format!("Action={operation}&Version={version}");
     for (member, value) in document.as_object().into_iter().flatten() {
         let spread = match maps.iter().find(|map| map.member == *member) {
             Some(map) => Spread::Map(map),
-            None => Spread::Scalar,
+            None => match lists.iter().find(|list| list.member == *member) {
+                Some(list) => Spread::List(list),
+                None => Spread::Scalar,
+            },
         };
         let mut fields = Vec::new();
         form_fields(&encoded(member), value, spread, &mut fields)?;
@@ -254,6 +265,9 @@ pub(super) enum Spread<'a> {
     /// A MAP, whose pairs are numbered `entry` fields under the names its key and
     /// value members are written with.
     Map(&'a FormMap),
+    /// A LIST, whose elements are numbered fields under the name its own member is
+    /// written with.
+    List(&'a FormList),
     /// A STRUCTURE, each of whose members is one field named `<this>.<member>`.
     Structure,
 }
@@ -302,9 +316,26 @@ pub(super) fn form_fields(
                 }
                 Ok(())
             }
-            Spread::Scalar => Err(unbound_form_member(name, "structure")),
+            Spread::List(_) | Spread::Scalar => {
+                Err(unbound_form_member(name, "structure"))
+            }
         },
-        Value::Array(_) => Err(unbound_form_member(name, "list")),
+        Value::Array(elements) => match spread {
+            Spread::List(list) => {
+                for (index, held) in elements.iter().enumerate() {
+                    let at = format!("{name}.{}.{}", encoded(list.entry), index + 1);
+                    let held_as = match list.structured {
+                        true => Spread::Structure,
+                        false => Spread::Scalar,
+                    };
+                    form_fields(&at, held, held_as, fields)?;
+                }
+                Ok(())
+            }
+            Spread::Map(_) | Spread::Structure | Spread::Scalar => {
+                Err(unbound_form_member(name, "list"))
+            }
+        },
     }
 }
 

@@ -76,6 +76,10 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # text (`state::event_bridge_target`), as the sibling service crates in the same position
 # do.
 fancy-regex = "0.16"
+# `uuid`: the `id` the default event one occurrence hands a target with no `Input` of
+# its own carries is a fresh identifier per occurrence (`state::default_event`), drawn
+# from the maintained crate rather than shaped by hand.
+uuid = { version = "1", features = ["v4"] }
 # The tree's ONE statement of how an AWS API call is made in process — which service an
 # SDK service id names, its endpoint, signing name and protocol, and how an operation's
 # input is bound to a request — which AWS Step Functions' AWS SDK integration family
@@ -135,6 +139,11 @@ service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = tru
 # on, and the experiments it holds — and a call its execution role withholds is asserted
 # on the schedule's dead-letter queue.
 service-com-amazonaws-fis-faultinjectionsimulator = { workspace = true }
+# Amazon SNS, mounted beside this one on that same engine: a schedule whose target is a
+# TOPIC is asserted where a client observes it — on the queue subscribed to that topic —
+# and the topic's own access policy and its tags are read through that service's own API,
+# which is where a client writes and reads them.
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 
 [lints]
 workspace = true
