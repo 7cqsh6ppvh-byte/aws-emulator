@@ -86,6 +86,9 @@ openh264 = "0.9"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod` declares one
+# `mod <name>;` per `tests/all/<name>.rs`, so a new suite is picked up by adding the file.
+automod = { workspace = true }
 hex = { workspace = true }
 # `time` for the one integration case that waits past a job's settle instant.
 tokio = { workspace = true, features = ["time"] }

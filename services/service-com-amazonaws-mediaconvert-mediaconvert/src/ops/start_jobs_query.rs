@@ -178,9 +178,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that detail with. Either way the request asks to narrow by a filter that cannot
         // narrow, which is a problem in the request, refused naming the member it is in
         // rather than silently dropped (a dropped filter would WIDEN the query to every
-        // job). The key itself targets the `JobsQueryFilterKey` enum, so a key the model
-        // does not declare is already refused before this handler runs.
+        // job). The same sentence states the other half of that rule: ONE object per key,
+        // so a list naming a key twice is refused too. The key itself targets the
+        // `JobsQueryFilterKey` enum, so a key the model does not declare is already refused
+        // before this handler runs.
         let mut terms = Vec::new();
+        // Which keys the list has already named, so a key named twice is caught whatever
+        // order the objects arrive in: "each containing a Key with an associated Values
+        // array" is ONE object per key, so a repeat is a problem in the request rather than
+        // a merge or a last-one-wins the caller never asked for
+        // (`crate::state::DUPLICATE_FILTER_MESSAGE`).
+        let mut keys_named = ::std::collections::BTreeSet::new();
         for filter in input.filter_list.iter().flatten() {
             let Some(key) = filter.key.as_deref() else {
                 return Err(StartJobsQueryErrorModeled::BadRequestException(
@@ -193,6 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            if !keys_named.insert(key) {
+                return Err(StartJobsQueryErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(crate::state::DUPLICATE_FILTER_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.is_empty() {
                 return Err(StartJobsQueryErrorModeled::BadRequestException(

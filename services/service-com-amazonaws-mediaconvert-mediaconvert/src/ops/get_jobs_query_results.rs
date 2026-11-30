@@ -179,6 +179,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The ID of the jobs query": the id of a jobs query carries no published form —
+        // unlike a job's, which the doors on `/2017-08-29/jobs/{Id}` check — but it is a
+        // resource id, so it takes the SIZE half of the rule every resource id in this
+        // service takes (`crate::state::resource_id_problem`): a value longer than the
+        // service accepts is longer than any id it mints, so it names no query and is a
+        // problem in the REQUEST stating the length it carried, refused before any state is
+        // read rather than reported as a query that was looked for and not found.
+        if let Some(message) = crate::state::resource_id_problem("id", &input.id) {
+            return Err(GetJobsQueryResultsErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         // The guard is taken and RELEASED around the read, so the publication below holds

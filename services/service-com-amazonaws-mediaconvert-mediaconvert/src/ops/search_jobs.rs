@@ -210,7 +210,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this operation's own members offers is read here.
             //
             // `queue` is "a queue name, or a queue ARN", so a reference in either form is
-            // reduced to the queue's name before the shared test compares it.
+            // reduced to the queue's name before the shared test compares it — and, being
+            // a REFERENCE to a queue resource rather than a value to match, it is resolved
+            // against the account's queues FIRST. A reference that resolves to nothing is
+            // the lookup refusal every other door that resolves a reference answers with
+            // (`crate::state::not_found_message`), never a search of a queue that is not
+            // there: that would report an empty page a caller cannot tell from a queue
+            // holding no jobs.
+            if let Some(reference) = input.queue.as_deref() {
+                if !state.holds_queue(reference) {
+                    return Err(SearchJobsErrorModeled::NotFoundException(NotFoundException {
+                        // The refusal names the request member the reference arrived in.
+                        message: Some(crate::state::not_found_message("queue")),
+                    })
+                    .into());
+                }
+            }
             let queue = input
                 .queue
                 .as_deref()

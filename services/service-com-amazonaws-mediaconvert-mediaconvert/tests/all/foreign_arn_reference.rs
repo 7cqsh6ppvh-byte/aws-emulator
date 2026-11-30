@@ -429,8 +429,11 @@ async fn a_job_and_template_reference_resolve_only_this_services_arn() {
 }
 
 /// The readers take the same rule: a `queue` filter narrows by the queue this service's
-/// queue ARN names, and a value that is not one narrows to the jobs of the queue literally
-/// named by the whole value — of which this account holds none.
+/// queue ARN names, and a value that is not one names the queue literally spelled by the
+/// whole value — of which this account holds none. `SearchJobs`' member is a queue
+/// REFERENCE, so a value naming no queue it holds is refused by the lookup
+/// (`tests/all/request_parameter_refusals.rs` owns that rule), while a jobs query's
+/// filter term is a value to match, so it simply keeps no job.
 #[tokio::test]
 async fn a_queue_filter_resolves_only_this_services_queue_arn() {
     let emulator = Emulator::new();
@@ -440,24 +443,16 @@ async fn a_queue_filter_resolves_only_this_services_queue_arn() {
     let none: BTreeSet<String> = BTreeSet::new();
 
     for Impostor { label, value } in queue_impostors() {
-        let searched = emulator
-            .send(
-                "GET",
-                &format!("/2017-08-29/search?queue={}", encode_label(&value)),
-                None,
-            )
-            .await;
-        assert_eq!(
-            searched.status, 200,
-            "case {label:?}: expected HTTP 200 from SearchJobs, got {} with body {}",
-            searched.status, searched.body
-        );
-        let reported: BTreeSet<String> = job_ids(&searched).into_iter().collect();
-        assert_eq!(
-            reported, none,
-            "case {label:?} ({value:?}): SearchJobs must report no job, got {reported:?} from \
-             body {}",
-            searched.body
+        assert_not_found(
+            &format!("SearchJobs queue given {label} ({value:?})"),
+            "queue",
+            &emulator
+                .send(
+                    "GET",
+                    &format!("/2017-08-29/search?queue={}", encode_label(&value)),
+                    None,
+                )
+                .await,
         );
 
         let queried = run_query(

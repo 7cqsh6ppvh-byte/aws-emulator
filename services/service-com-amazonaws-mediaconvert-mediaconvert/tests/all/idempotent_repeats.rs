@@ -27,7 +27,7 @@ use service_com_amazonaws_mediaconvert_mediaconvert::state::{
 use service_com_amazonaws_mediaconvert_mediaconvert::ComAmazonawsMediaconvertMediaconvertState;
 
 use super::job_lifecycle::{
-    settings as job_settings, Emulator, Reply, PAST_THE_SETTLE, ROLE, SHORT_SETTLE,
+    settings as job_settings, Emulator, Reply, ROLE, SHORT_SETTLE,
 };
 // One `JobTemplateSettings` fixture serves every job-template suite, so a model change to
 // the shape is chased through one file.
@@ -749,7 +749,12 @@ async fn cancelling_a_job_that_cannot_be_canceled_is_still_refused() {
     );
     let id = created.string("/job/id");
 
-    ::tokio::time::sleep(PAST_THE_SETTLE).await;
+    // The CONDITION, not a duration: the clock owes this job its run, and the harness
+    // looks again until the store the handlers write to says the run is over (or a
+    // generous deadline passes), so no case here depends on how fast the machine is.
+    emulator
+        .await_run("a job that left SUBMITTED cannot be cancelled", &id)
+        .await;
     let settled = emulator.get_job(&id).await;
     assert_eq!(
         settled.string("/job/status"),
@@ -774,7 +779,10 @@ async fn cancelling_a_job_that_cannot_be_canceled_is_still_refused() {
         );
     }
 
-    for missing in ["nothing-here", "1700000000000-zzzzzz"] {
+    // Ids of the form the service mints that no job here was given: a value that could not
+    // be a job id at all is refused by the form check instead
+    // (`tests/all/request_parameter_refusals.rs`).
+    for missing in ["1700000000000-zzzzzz", "1699999999999-a_0Zz9"] {
         let refused = emulator.cancel_job(missing).await;
         assert_eq!(
             refused.status, 404,

@@ -45,9 +45,14 @@ const SEARCH_JOBS: &str = "/2017-08-29/search";
 /// PROGRESSING, COMPLETE, CANCELED, or ERROR."
 const EVERY_JOB_STATUS: [&str; 5] = ["CANCELED", "COMPLETE", "ERROR", "PROGRESSING", "SUBMITTED"];
 
-/// The two queues this suite creates, beside the account's built-in `Default` one.
+/// The three queues this suite creates, beside the account's built-in `Default` one.
 const QUEUE_ONE: &str = "narrow-one";
 const QUEUE_TWO: &str = "narrow-two";
+/// A queue the account holds that no fixture job was sent to, so a `queue` filter naming
+/// it keeps no job. A name NO queue holds is a different rule — `SearchJobs` resolves its
+/// `queue` reference, so such a value is refused rather than narrowed
+/// (`tests/all/request_parameter_refusals.rs`).
+const QUEUE_EMPTY: &str = "narrow-empty";
 
 /// Which job detail one row narrows on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +119,7 @@ impl Fixture {
 /// Create the queues and the jobs, cancel the two that are to be `CANCELED`, and answer
 /// the ids by label.
 async fn seed(emulator: &Emulator) -> Fixture {
-    for name in [QUEUE_ONE, QUEUE_TWO] {
+    for name in [QUEUE_ONE, QUEUE_TWO, QUEUE_EMPTY] {
         let created = emulator.create_queue(json!({ "name": name })).await;
         assert_eq!(
             created.status, 201,
@@ -255,7 +260,7 @@ fn single_filter_rows(jobs: &Fixture) -> Vec<Row> {
         Row {
             case: "a queue no job was sent to",
             detail: Detail::Queue,
-            value: "no-such-queue".to_string(),
+            value: QUEUE_EMPTY.to_string(),
             expected: none.clone(),
         },
         // `inputFile`: the jobs one of whose inputs CONTAINS the value — a whole URL, a

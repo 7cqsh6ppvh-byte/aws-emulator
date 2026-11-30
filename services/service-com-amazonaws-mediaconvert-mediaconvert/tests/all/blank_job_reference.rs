@@ -16,6 +16,13 @@
 //! reference naming no stored job stays the modelled `NotFoundException` (404) and a stored
 //! id padded with whitespace is a different value, not the job's.
 //!
+//! One door-dependent step comes FIRST, and `tests/all/request_parameter_refusals.rs`
+//! owns it: the two doors whose member IS a job id (`CancelJob$Id` and `GetJob$Id`) check
+//! that id's published form before any lookup, so a value that could not be a job id is
+//! their own bad request. `CreateResourceShare$JobId` takes "MediaConvert Job ID or ARN",
+//! which has no single form, so there every value carrying characters is resolved by the
+//! lookup. The rows below are chosen so each door's own first step is the one under test.
+//!
 //! `tests/all/blank_resource_name.rs` drives the same rule through the doors that mint and
 //! reference a NAMED resource, and this suite reuses its blank forms and its refusal
 //! assertion, so the two cannot assert different sentences for the same class of value.
@@ -51,6 +58,9 @@ struct JobDoor {
     looked_up: &'static str,
     /// The status a request naming a stored job answers with.
     success_status: u16,
+    /// Whether this door's member IS a job id, so a value of another form is refused by
+    /// the form check rather than resolved by the lookup.
+    takes_a_job_id: bool,
 }
 
 /// Every door in this service that resolves a job reference: the two that read `{Id}` from
@@ -63,6 +73,7 @@ fn doors() -> Vec<JobDoor> {
             member: "Id",
             looked_up: "id",
             success_status: 202,
+            takes_a_job_id: true,
         },
         JobDoor {
             label: "GetJob",
@@ -70,6 +81,7 @@ fn doors() -> Vec<JobDoor> {
             member: "Id",
             looked_up: "id",
             success_status: 200,
+            takes_a_job_id: true,
         },
         JobDoor {
             label: "CreateResourceShare",
@@ -77,6 +89,7 @@ fn doors() -> Vec<JobDoor> {
             member: "JobId",
             looked_up: "jobId",
             success_status: 202,
+            takes_a_job_id: false,
         },
     ]
 }
@@ -186,20 +199,38 @@ async fn a_job_reference_that_carries_characters_is_resolved_by_the_lookup() {
         // Rows differing along what a reference can be: how long it is, whether it has the
         // shape an id has, and whether it is a stored id with whitespace around it — a
         // padded id is a DIFFERENT value, because a value that carries characters is never
-        // trimmed.
-        for (label, reference) in [
-            ("a short label no job holds", "nosuchjob".to_string()),
-            (
-                "a well-formed id no job holds",
-                "1700000000000-zzzzzz".to_string(),
-            ),
-            ("a stored id with a leading space", format!(" {id}")),
-            ("a stored id with a trailing newline", format!("{id}\n")),
-            (
-                "a stored id with whitespace on both sides",
-                format!(" {id} "),
-            ),
-        ] {
+        // trimmed. A row that could not be a job id at all reaches the LOOKUP only at the
+        // door whose member is a reference in two forms; at a door whose member is the id
+        // itself, the form check refuses it first (the suite named in this file's header
+        // owns that step), so such a row is driven only where the lookup is what answers
+        // it.
+        let lookup_rows: Vec<(&str, String)> = if door.takes_a_job_id {
+            vec![
+                (
+                    "a well-formed id no job holds",
+                    "1700000000000-zzzzzz".to_string(),
+                ),
+                (
+                    "another well-formed id no job holds",
+                    "1699999999999-a_0Zz9".to_string(),
+                ),
+            ]
+        } else {
+            vec![
+                ("a short label no job holds", "nosuchjob".to_string()),
+                (
+                    "a well-formed id no job holds",
+                    "1700000000000-zzzzzz".to_string(),
+                ),
+                ("a stored id with a leading space", format!(" {id}")),
+                ("a stored id with a trailing newline", format!("{id}\n")),
+                (
+                    "a stored id with whitespace on both sides",
+                    format!(" {id} "),
+                ),
+            ]
+        };
+        for (label, reference) in lookup_rows {
             let case = format!("{} with {label}", door.label);
             let missed =
                 send_reference(&emulator, &door, &reference, &encode_label(&reference)).await;

@@ -122,6 +122,7 @@ mod job_run;
 mod job_settlement;
 mod job_warnings;
 mod paging;
+mod request_parameters;
 mod resource_id_format;
 mod system_catalog;
 mod version_selection;
@@ -132,6 +133,7 @@ pub use job_events::*;
 pub use job_run::*;
 pub use job_warnings::*;
 pub use paging::*;
+pub use request_parameters::*;
 pub use resource_id_format::*;
 use system_catalog::*;
 pub use version_selection::*;
@@ -2209,23 +2211,28 @@ pub fn decode_cursor(token: &str) -> Option<(u128, String)> {
     Some((nanos, id.to_string()))
 }
 
-/// What this service says of a `nextToken` it did not issue, as the two refusals below
-/// both open: the phrase lives here once so the readers that word it cannot drift apart.
-const UNISSUED_NEXT_TOKEN: &str = "nextToken is not a token this service issued";
+/// The request member a resume cursor arrives in, in the model's wire spelling — the one
+/// name every reader of this service binds it under, and the only variable part of the
+/// refusal below.
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
 
 /// How this service refuses a `nextToken` it did not issue.
 ///
+/// A token this service never issued names no page, so the request carries a value the
+/// member cannot take: the refusal names the member it arrived in and tells the caller to
+/// drop it, which is the remedy — the token is opaque, so there is no corrected value the
+/// caller could compute. The TOKEN ITSELF never appears in the sentence: it is one
+/// request's value and no part of the rule, and the member name is the only thing about the
+/// request the wording depends on.
+///
 /// Every paged reader of this service words that one refusal, so the sentence lives here
-/// beside the decoder rather than in each of them.
+/// beside the decoder rather than in each of them — including the one reader that issues no
+/// token at all, for which every token handed in is one it did not issue.
 pub fn unissued_next_token_message() -> String {
-    format!("{UNISSUED_NEXT_TOKEN}.")
-}
-
-/// As [`unissued_next_token_message`], naming the token refused — which the reader that
-/// issues NO token words it with, since there the problem is that a token arrived at all
-/// rather than which page it names.
-pub fn unissued_next_token_named_message(token: &str) -> String {
-    format!("{UNISSUED_NEXT_TOKEN}: {token:?}.")
+    format!(
+        "You specified an invalid value for {NEXT_TOKEN_MEMBER}. Remove the \
+         {NEXT_TOKEN_MEMBER} field and resubmit your request."
+    )
 }
 
 /// The ordering key a paged reader resumes after, for the `nextToken` its request carried:

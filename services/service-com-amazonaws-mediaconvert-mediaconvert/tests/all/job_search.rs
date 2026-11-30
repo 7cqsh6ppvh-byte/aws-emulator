@@ -221,7 +221,9 @@ async fn a_search_reports_the_stored_jobs_every_filter_keeps() {
             "queue=Default".to_string(),
             vec![],
         ),
-        ("queue no job was sent to", "queue=no-such-queue".to_string(), vec![]),
+        // A `queue` naming no queue this account holds is not a narrowing at all: the
+        // member is a reference, so it is resolved before the search and refused when it
+        // resolves to nothing (`tests/all/request_parameter_refusals.rs` owns that row).
         // `status` — "A job's status can be SUBMITTED, PROGRESSING, COMPLETE, CANCELED,
         // or ERROR."
         (

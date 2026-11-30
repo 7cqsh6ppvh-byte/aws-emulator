@@ -1268,7 +1268,10 @@ async fn create_job_persists_its_input_and_get_job_reads_it_back() {
         );
     }
 
-    for missing in ["doesnotexist", "1700000000000-zzzzzz"] {
+    // Ids of the form the service mints that no job here was given: a value that could
+    // not be a job id at all is refused by the form check instead
+    // (`tests/all/request_parameter_refusals.rs`).
+    for missing in ["1700000000000-zzzzzz", "1699999999999-a_0Zz9"] {
         let reply = emulator.get_job(missing).await;
         assert_eq!(
             reply.status, 404,
@@ -1742,7 +1745,9 @@ async fn cancel_job_moves_the_stored_job_to_canceled() {
         );
     }
 
-    for missing in ["doesnotexist", "1700000000000-zzzzzz"] {
+    // Ids of the form the service mints that no job here was given, as the read path's own
+    // rows are (`tests/all/request_parameter_refusals.rs` owns the malformed ones).
+    for missing in ["1700000000000-zzzzzz", "1699999999999-a_0Zz9"] {
         let reply = emulator.cancel_job(missing).await;
         assert_eq!(
             reply.status, 404,

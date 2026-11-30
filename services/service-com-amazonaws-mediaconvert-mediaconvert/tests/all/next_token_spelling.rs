@@ -34,8 +34,11 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The region every case signs for.
 const REGION: &str = "us-west-2";
 
-/// The one sentence this service refuses a `nextToken` it did not issue with.
-const REFUSAL: &str = "nextToken is not a token this service issued.";
+/// The one sentence this service refuses a `nextToken` it did not issue with: it names the
+/// member the token arrived in and the remedy, and carries no token
+/// (`tests/all/request_parameter_refusals.rs` owns that wording).
+const REFUSAL: &str = "You specified an invalid value for nextToken. Remove the nextToken \
+     field and resubmit your request.";
 
 /// An id of the shape a key's second half carries: a stored record's name, which always
 /// carries characters.

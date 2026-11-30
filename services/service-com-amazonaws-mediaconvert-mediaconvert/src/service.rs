@@ -51,6 +51,7 @@
 //! `message` all stay with the framework.
 
 pub mod error_envelope;
+pub mod invalid_parameter;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -66,7 +67,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
-    envelope: error_envelope::ErrorEnvelopeOperation,
+    envelope: ::service_common::restated_refusal::RestatedRefusalOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -76,7 +77,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            envelope: error_envelope::ErrorEnvelopeOperation,
+            envelope: error_envelope::ENVELOPE_OPERATION,
         }
     }
 }
@@ -124,11 +125,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The status stays with the protocol, which already answers 400 for an invalid
         // request and 403 for an unauthenticated one.
+        //
+        // The MESSAGE is replaced too, for the violations this service words itself:
+        // [`invalid_parameter::message`] states a value outside the range a request
+        // parameter accepts the way MediaConvert does, and leaves every other violation
+        // in the framework's clause.
         match refusal {
             Refusal::Invalid(violations) => {
                 let detail = violations
                     .iter()
-                    .map(smithy_server_runtime::Violation::message)
+                    .map(invalid_parameter::message)
                     .collect::<Vec<_>>()
                     .join("; ");
                 Some(Refused {

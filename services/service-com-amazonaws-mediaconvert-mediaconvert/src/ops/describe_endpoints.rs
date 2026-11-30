@@ -178,14 +178,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `MaxResults` is a bare `__integer` in the model, so the boundary validator lets
         // any integer through; the window the member documents ("up to twenty") is
-        // enforced here, as a request problem rather than as a silent clamp.
+        // enforced here, as a request problem rather than as a silent clamp. The sentence
+        // is the one this service words EVERY out-of-range parameter with
+        // (`crate::state::invalid_parameter_range_message`), whether the bound came from
+        // the model and the framework checked it or — as here — the member's own
+        // documentation states it and this handler does.
         if let Some(max_results) = input.max_results {
             if !(1..=MAX_ENDPOINT_RESULTS).contains(&max_results) {
                 return Err(DescribeEndpointsErrorModeled::BadRequestException(
                     BadRequestException {
-                        message: Some(format!(
-                            "maxResults must be between 1 and {MAX_ENDPOINT_RESULTS}, got \
-                             {max_results}."
+                        message: Some(crate::state::invalid_parameter_range_message(
+                            crate::state::MAX_RESULTS_MEMBER,
+                            &max_results.to_string(),
+                            1,
+                            i64::from(MAX_ENDPOINT_RESULTS),
                         )),
                     },
                 )
@@ -195,13 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An account has exactly one API endpoint per region, so a response never fills
         // `nextToken` and there is no page after the first: any token handed back is not
-        // one this service issued. The sentence is the state module's, as it is for every
-        // other reader of a `nextToken` here; this one names the token, because what is
-        // wrong is that a token arrived at all.
-        if let Some(token) = input.next_token.as_deref() {
+        // one this service issued. The sentence is the state module's, the same one every
+        // other reader of a `nextToken` here words — it names the member and the remedy,
+        // and never the token, which is one request's value.
+        if input.next_token.is_some() {
             return Err(DescribeEndpointsErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(crate::state::unissued_next_token_named_message(token)),
+                    message: Some(crate::state::unissued_next_token_message()),
                 },
             )
             .into());

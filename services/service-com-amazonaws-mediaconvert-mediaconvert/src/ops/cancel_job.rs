@@ -162,6 +162,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The Job ID of the job to be cancelled": a job id has a published FORM
+        // (`crate::state::JOB_ID_FORMAT`), and a value of another form — or one longer than
+        // any resource id this service accepts — is no job id at all, so no job could ever
+        // be stored under it. That makes it a problem in the REQUEST, refused naming the
+        // member it arrived in before any state is read, rather than a resource that was
+        // looked for and not found: a caller whose id is malformed has a bug to fix, while
+        // a caller whose well-formed id resolves to nothing has a job that aged out or
+        // never existed, and the two are different answers. One test for every door that
+        // reads a job id (`crate::state::job_id_problem`).
+        if let Some(message) = crate::state::job_id_problem("id", &input.id) {
+            return Err(CancelJobErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         // The guard is taken and RELEASED around the transition, so the publication below

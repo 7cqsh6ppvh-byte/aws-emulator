@@ -530,7 +530,10 @@ async fn every_listing_refuses_a_next_token_it_did_not_issue() {
             );
             assert_eq!(
                 reply.body.pointer("/message").and_then(Value::as_str),
-                Some("nextToken is not a token this service issued."),
+                Some(
+                    "You specified an invalid value for nextToken. Remove the nextToken \
+                     field and resubmit your request."
+                ),
                 "case {case}: expected the shared refusal message, got {}",
                 reply.body
             );

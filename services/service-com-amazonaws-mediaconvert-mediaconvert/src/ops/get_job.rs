@@ -168,6 +168,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "the job ID of the job": a job id has a published FORM
+        // (`crate::state::JOB_ID_FORMAT`), and a value of another form — or one longer than
+        // any resource id this service accepts — is no job id at all, so no job could ever
+        // be stored under it. That makes it a problem in the REQUEST, refused naming the
+        // member it arrived in before any state is read, rather than a resource that was
+        // looked for and not found. One test for every door that reads a job id
+        // (`crate::state::job_id_problem`), so this read and the cancel cannot disagree
+        // about which values could be ids.
+        if let Some(message) = crate::state::job_id_problem("id", &input.id) {
+            return Err(GetJobErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         // The job's RUN, for a job the clock has already let begin: the transcode was owed

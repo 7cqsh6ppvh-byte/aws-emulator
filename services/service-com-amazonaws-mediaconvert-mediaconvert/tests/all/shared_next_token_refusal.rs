@@ -11,8 +11,9 @@
 //! `nextToken` starts at the beginning of the set, one carrying a token this service
 //! issued resumes after it, and one carrying a token this service did not issue is a
 //! `BadRequestException` (HTTP 400) stating the single refusal — the same status, the same
-//! error shape and the same phrase from whichever operation reads the token, which the one
-//! operation that issues no token at all closes by naming the token it refused.
+//! error shape and the same sentence from whichever operation reads the token, naming the
+//! member the token arrived in and never the token itself, including from the one operation
+//! that issues no token at all.
 //!
 //! The rows span every operation that reads a `nextToken`, the two places the wire carries
 //! one (a query-string member and a JSON body member), and the ways a token can fail to be
@@ -33,9 +34,11 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The region every case signs for.
 const REGION: &str = "us-west-2";
 
-/// The one phrase this service words the refusal with, pinned as a literal here so a
-/// change to it has to be deliberate.
-const REFUSAL_PHRASE: &str = "nextToken is not a token this service issued";
+/// The one sentence this service words the refusal with, pinned as a literal here so a
+/// change to it has to be deliberate: MediaConvert names the member the token arrived in
+/// and tells the caller to drop it, and no token value appears in it.
+const REFUSAL_SENTENCE: &str = "You specified an invalid value for nextToken. Remove the \
+     nextToken field and resubmit your request.";
 
 /// Where on the wire an operation's `NextToken` member lives.
 #[derive(Debug, Clone, Copy)]
@@ -218,15 +221,10 @@ impl Emulator {
 }
 
 impl Reader {
-    /// The whole sentence this operation refuses `token` with: the one phrase, closed by
-    /// the token itself for the operation that issues none, since there what is wrong is
-    /// that a token arrived at all.
-    fn expected_refusal(&self, token: &str) -> String {
-        if self.issues_tokens {
-            format!("{REFUSAL_PHRASE}.")
-        } else {
-            format!("{REFUSAL_PHRASE}: {token:?}.")
-        }
+    /// The whole sentence this operation refuses a token with: the one sentence, whichever
+    /// operation read the token and whatever the token was.
+    fn expected_refusal(&self) -> String {
+        REFUSAL_SENTENCE.to_string()
     }
 
     /// Call this operation with `token` as its `nextToken`, or with none at all.
@@ -330,7 +328,7 @@ async fn every_reader_refuses_a_next_token_this_service_did_not_issue() {
             );
             assert_eq!(
                 reply.body.pointer("/message").and_then(Value::as_str),
-                Some(reader.expected_refusal(&token).as_str()),
+                Some(reader.expected_refusal().as_str()),
                 "case {case}: expected the one refusal sentence, got {}",
                 reply.body
             );
@@ -379,7 +377,7 @@ async fn every_reader_accepts_a_next_token_this_service_issues() {
             );
             assert_eq!(
                 reply.body.pointer("/message").and_then(Value::as_str),
-                Some(reader.expected_refusal(&issued).as_str()),
+                Some(reader.expected_refusal().as_str()),
                 "case {} issued nextToken: expected the one refusal sentence, got {}",
                 reader.label,
                 reply.body

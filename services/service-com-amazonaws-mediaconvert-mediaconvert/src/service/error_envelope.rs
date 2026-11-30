@@ -26,12 +26,13 @@
 //! carry: it names the operation being SERVED, which the error value does not know.
 //!
 //! This module therefore completes the envelope where that operation is known.
-//! [`ErrorEnvelopeOperation`] is the wrapper this service hands back from
-//! `Service::override_operation`: it serves the modelled operation the generated routing
-//! table names for the request — the framework still owns the whole
+//! [`ENVELOPE_OPERATION`] is the wrapper this service hands back from
+//! `Service::override_operation` — the workspace's shared one
+//! ([`::service_common::restated_refusal`]), which serves the modelled operation the
+//! generated routing table names for the request, so the framework still owns the whole
 //! deserialize → validate → handle → serialize sequence, and every status, code and
-//! message it answers with — and then adds the envelope members to the error body that
-//! came back, whichever layer produced it:
+//! message it answers with — and [`restate`] then adds the envelope members to the error
+//! body that came back, whichever layer produced it:
 //!
 //! * a handler-returned modelled exception, and
 //! * a framework refusal raised while that operation was being served (an absent required
@@ -60,7 +61,6 @@
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
 use serde_json::{Map, Value};
-use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 /// Every exception shape this service's model declares — the error codes a MediaConvert
 /// error body can name.
@@ -270,66 +270,47 @@ fn new_request_id() -> String {
         .join("-")
 }
 
-/// The operation the generated routing table names for this request, with the routing key
-/// that named it — which, on this service's restJson1 protocol, is the operation's own
-/// shape name and so the value the envelope's `operation` member carries.
-fn modeled_operation<'s>(
-    svc: &'s dyn Service,
-    req: &'s RtRequest,
-) -> Option<(&'s str, &'s dyn ErasedOperation)> {
-    let key = svc.definition().protocol().routing_key(req).ok()?;
-    let op = svc.definition().routing_table().get(key)?;
-    Some((key, op))
-}
-
 /// Whether the generated routing table can serve this request — the condition under which
-/// this service claims it for [`ErrorEnvelopeOperation`].
+/// this service claims it for [`ENVELOPE_OPERATION`].
+///
+/// The resolution is the shared wrapper's
+/// ([`::service_common::restated_refusal::routes`]), so the claim and the delegation
+/// target are the one rule.
 pub fn routes<Eng: Send + Sync + 'static>(
     entry: &crate::ServiceDefinition<Eng>,
     req: &RtRequest,
 ) -> bool {
-    entry
-        .protocol()
-        .routing_key(req)
-        .ok()
-        .and_then(|key| entry.routing_table().get(key))
-        .is_some()
+    ::service_common::restated_refusal::routes(entry, req)
 }
 
-/// Serves a modelled operation through the framework exactly as the routing table would,
-/// then completes the error envelope of the response.
+/// The wrapper this service hands back from `Service::override_operation`: the workspace's
+/// shared one ([`::service_common::restated_refusal::RestatedRefusalOperation`]), which
+/// serves the modelled operation the routing table names — so the framework keeps the whole
+/// deserialize → validate → handle → serialize walk and every status, code and message it
+/// answers with — and then hands what it answered to [`restate`].
 ///
-/// It stores no operation of its own: the one it delegates to is the one the service's
-/// routing table names for the request, resolved from the `svc` the framework passes into
-/// [`ErasedOperation::run`]. So the framework owns the whole request walk and every status,
-/// code and message it answers with; this wrapper owns the envelope's six members.
-pub struct ErrorEnvelopeOperation;
+/// The shared wrapper is also what puts the operation being served in scope
+/// ([`::service_common::restated_refusal::served_operation`]), which this service's refusal
+/// wording reads back: the framework hands `Service::override_refusal` the violations
+/// alone, and one sentence this service words needs the operation to state what the member
+/// accepts (`crate::state::request_parameter_range`).
+pub const ENVELOPE_OPERATION: ::service_common::restated_refusal::RestatedRefusalOperation =
+    ::service_common::restated_refusal::RestatedRefusalOperation::new(restate);
 
-impl ErasedOperation for ErrorEnvelopeOperation {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            match modeled_operation(svc, req) {
-                Some((operation, op)) => {
-                    with_error_envelope(op.run(svc, req, ctx).await, operation)
-                }
-                // Unreachable through `Service::override_operation`, which claims a
-                // request only when the routing table holds its key; answered as the
-                // framework answers an unroutable request rather than guessed at.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
-    }
-
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` is "defer to the modelled operation the routing key names" — which is
-        // the operation this wrapper delegates to, so its model-declared schemes decide
-        // and this wrapper cannot weaken them.
-        None
+/// Complete the error envelope of the response the framework rendered for the operation
+/// being served.
+///
+/// The operation is the one the shared wrapper put in scope, which is the routing key the
+/// request named — on this service's restJson1 protocol, the operation's own shape name,
+/// and so the value the envelope's `operation` member carries. Nothing is noted by this
+/// service's refusal seam (the envelope does not depend on the words the refusal chose), so
+/// `noted` is unused; a response served outside that scope is left exactly as it was
+/// rendered.
+fn restate(_req: &RtRequest, resp: RtResponse, noted: Option<String>) -> RtResponse {
+    let _ = noted;
+    match ::service_common::restated_refusal::served_operation() {
+        Some(operation) => with_error_envelope(resp, &operation),
+        None => resp,
     }
 }
 
