@@ -5,11 +5,14 @@
 //! The rules under test:
 //!
 //! * a listing REPORTS the stored report plans: every plan `CreateReportPlan`
-//!   inserted appears exactly once, in `ReportPlanName` order, carrying the SAME
-//!   body `DescribeReportPlan` answers with for that name — the ARN the create
-//!   minted, the description, the setting and the delivery channel as stored, the
-//!   report timing, the creation instant and the deployment status — and a plan
-//!   the account does not hold (never created, or deleted) appears not at all;
+//!   inserted appears exactly once, in `ReportPlanName` order, carrying for that
+//!   name the body `DescribeReportPlan` answers with — the ARN the create minted,
+//!   the description, the setting and the delivery channel as stored, the report
+//!   timing, the creation instant and the deployment status — but for the
+//!   setting's optional scoping lists, which the listing reports only where the
+//!   create stated them (the rule `report_plan_unset_scoping.rs` pins), and a
+//!   plan the account does not hold (never created, or deleted) appears not at
+//!   all;
 //! * the listing is cut into pages of at most `MaxResults` entries plus an opaque
 //!   cursor that resumes exactly where the page stopped, and the pages
 //!   concatenate to the whole result set in that one order;
@@ -35,6 +38,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_backup_cryocontrollerusermanager::state::service_state;
 
 use crate::recovery_point_deletion::router_with_engine;
+use crate::report_plan_unset_scoping::without_scoping_lists;
 use crate::vault_and_backup_job::{call, error_code, router, string_at, ACCOUNT, REGION};
 
 /// The deployment statuses a report plan carries, as the model lists them
@@ -282,11 +286,14 @@ async fn a_listing_reports_every_stored_report_plan_once_in_name_order() {
             );
 
             // The listing and the describe project ONE stored record, so the
-            // whole body a listing reports is the body the read reports.
+            // body a listing reports is the body the read reports — apart from
+            // the setting's optional scoping lists, which the two serialize
+            // differently (`report_plan_unset_scoping.rs`).
             let (status, read) = describe_plan(&router, &name).await;
+            let described = read.get("ReportPlan").cloned().unwrap_or(Value::Null);
             assert_eq!(
-                (status, read.get("ReportPlan")),
-                (200, Some(&entry)),
+                (status, without_scoping_lists(&described)),
+                (200, without_scoping_lists(&entry)),
                 "case {case:?}: {name:?} listed and described must be the same plan, \
                  got {read:?}"
             );
@@ -566,9 +573,10 @@ async fn a_listing_reports_only_the_deployment_the_clock_made_due() {
         // materialised what the clock owed rather than reporting something of
         // its own.
         let (status, read) = describe_plan(&router, name).await;
+        let described = read.get("ReportPlan").cloned().unwrap_or(Value::Null);
         assert_eq!(
-            (status, read.get("ReportPlan")),
-            (200, Some(&entry)),
+            (status, without_scoping_lists(&described)),
+            (200, without_scoping_lists(&entry)),
             "case {name:?}: listed and described must be the same plan, got {read:?}"
         );
     }

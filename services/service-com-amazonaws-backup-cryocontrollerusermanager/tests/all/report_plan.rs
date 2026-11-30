@@ -285,9 +285,10 @@ async fn a_created_report_plan_round_trips_through_the_read() {
             .get("FrameworkArns")
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
-        // A scoping list the create named nothing for is reported as the empty
-        // list rather than left out — the rule `report_plan_wire_form.rs` pins
-        // over the whole class.
+        // The single-plan read reports a scoping list the create named nothing
+        // for as the empty list — the rule `report_plan_wire_form.rs` pins over
+        // the whole class; what the LISTING reports for it is the rule
+        // `report_plan_unset_scoping.rs` pins.
         let submitted_list = |member: &str| -> Value {
             submitted_setting
                 .get(member)

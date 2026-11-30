@@ -28,6 +28,7 @@
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::report_plan_unset_scoping::without_scoping_lists;
 use super::vault_and_backup_job::{call, router};
 
 /// The shape the local declaration is of, and the member it adds to it.
@@ -312,9 +313,12 @@ async fn every_site_that_reports_a_report_plan_reports_the_modelled_members_and_
             assert_timing(case, site, plan);
         }
 
-        // ONE projection of a stored plan: the two sites cannot disagree about it.
+        // ONE stored plan behind the two sites: they cannot disagree about any
+        // member apart from the setting's optional scoping lists, which the two
+        // serialize differently (`report_plan_unset_scoping.rs`).
         assert_eq!(
-            described, listed,
+            without_scoping_lists(&described),
+            without_scoping_lists(&listed),
             "case {case:?}: the read and the listing must report one body for one plan, got \
              {described:?} and {listed:?}"
         );

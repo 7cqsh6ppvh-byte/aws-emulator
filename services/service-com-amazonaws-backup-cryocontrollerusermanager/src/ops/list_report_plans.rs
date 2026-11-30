@@ -3,10 +3,15 @@
 //! @op ListReportPlans
 //!
 //! Pages the stored report plans by `ReportPlanName`, so a plan
-//! `CreateReportPlan` inserted is listed exactly once and reports the SAME body
-//! `DescribeReportPlan` answers with: both project the stored record through
-//! [`crate::state::ReportPlanRecord::reported`], so a listing can report nothing
-//! a create did not store and the two reads can never disagree.
+//! `CreateReportPlan` inserted is listed exactly once, out of the same stored
+//! record `DescribeReportPlan` reports: both project the stored plan, so a
+//! listing can report nothing a create did not store. The listing reports the
+//! plan AS STORED ([`crate::state::ReportPlanRecord::reported`]), so an optional
+//! member the create stated nothing for — the report setting's scoping lists
+//! among them — is left out of the entry rather than reported as an empty list,
+//! while the single-plan read reports each of those lists as a list
+//! ([`crate::state::ReportPlanRecord::described`]), which is how AWS serializes
+//! each of the two.
 //!
 //! The page is cut the way every other paginated read of this service cuts one:
 //! at most `MaxResults` entries (the model's own maximum where the request names
@@ -210,8 +215,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(end)
             .map(|plan| crate::state::encode_page_token(&plan.name));
 
-        // The ONE read projection of a stored report plan, shared with
-        // `DescribeReportPlan`.
+        // The listing's projection of a stored report plan: the plan as stored,
+        // so a member the create stated nothing for is absent from the entry.
         let page: Vec<ReportPlan> = plans[start..end].iter().map(|plan| plan.reported()).collect();
 
         Ok(ListReportPlansOutput {

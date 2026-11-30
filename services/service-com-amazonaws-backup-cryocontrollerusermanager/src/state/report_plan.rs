@@ -18,13 +18,19 @@
 //!   members that carry a rule of their own — the delivery formats, which
 //!   "default \[to\] CSV" where the request lists none, `NumberOfFrameworks`,
 //!   which is "the number of frameworks a report covers" and so is counted from
-//!   the frameworks the setting names, the setting's four LIST members, which are
-//!   stored (and reported) as the empty list where the request names no entry,
-//!   and the plan's report timing, which no create states and so takes this
-//!   service's own schedule ([`stored_report_setting`],
-//!   [`stored_report_timing`]) — and is reported back through the ONE read
-//!   projection below ([`ReportPlanRecord::reported`]), so the plan a create
-//!   stored and the plan a read reports can never differ;
+//!   the frameworks the setting names, and the plan's report timing, which no
+//!   create states and so takes this service's own schedule
+//!   ([`stored_report_setting`], [`stored_report_timing`]) — and an optional
+//!   member the create states nothing for and that carries no default — the
+//!   setting's four scoping lists among them — stays UNSET rather than being
+//!   stored as an empty list;
+//! * a read reports the stored plan through a projection of that one record, so
+//!   neither read can report anything the create did not store: the listing
+//!   reports it as stored ([`ReportPlanRecord::reported`]), and the single-plan
+//!   read additionally reports each of the setting's scoping lists as a list,
+//!   empty where the plan states no entry, which is how AWS's own
+//!   `DescribeReportPlan` serializes the setting
+//!   ([`ReportPlanRecord::described`]);
 //! * a report template or a delivery format outside the published values is
 //!   refused before anything is stored
 //!   ([`rejected_report_plan_body`]);
@@ -254,20 +260,42 @@ pub fn stored_report_delivery_channel(channel: ReportDeliveryChannel) -> ReportD
 ///
 /// Each of the setting's four LIST members — the frameworks a report covers and
 /// the accounts, organizational units and Regions it is scoped to (`smithy_query`
-/// shape `ReportSetting`) — is a set of entries a plan carries, empty where the
-/// request named none, so a plan stores (and every read reports) an empty list
-/// rather than nothing at all: a client scoping a report can tell "none scoped"
-/// from "not reported".
+/// shape `ReportSetting`) — is OPTIONAL and carries no `@default`, so a request
+/// that names none of them states no scoping at all: the member stays UNSET
+/// here, rather than being stored as an empty list, so "this plan states no
+/// scoping" and "this plan states an empty scope" stay distinguishable in the
+/// store and in the listing that reports it as stored
+/// ([`ReportPlanRecord::reported`]). A list the request DOES name is stored
+/// exactly as submitted, the explicitly empty one included.
 pub fn stored_report_setting(setting: ReportSetting) -> ReportSetting {
-    let framework_arns = setting.framework_arns.unwrap_or_default();
-    let number_of_frameworks = i32::try_from(framework_arns.len()).unwrap_or(i32::MAX);
+    // "The number of frameworks a report covers" — counted from the frameworks
+    // the setting names, and 0 where it names no list at all, which is the
+    // member's own `@default`.
+    let number_of_frameworks = setting
+        .framework_arns
+        .as_ref()
+        .map_or(0, |arns| i32::try_from(arns.len()).unwrap_or(i32::MAX));
     ReportSetting {
         number_of_frameworks,
-        framework_arns: Some(framework_arns),
-        accounts: Some(setting.accounts.unwrap_or_default()),
-        organization_units: Some(setting.organization_units.unwrap_or_default()),
-        regions: Some(setting.regions.unwrap_or_default()),
         ..setting
+    }
+}
+
+/// The report setting as the SINGLE-PLAN read reports it: every one of the four
+/// scoping lists as a list — the entries the plan states, or the empty list
+/// where it states none — which is how AWS's own `DescribeReportPlan` serializes
+/// the setting of a plan created without them, while the listing reports the
+/// setting as stored ([`ReportPlanRecord::reported`]).
+///
+/// Nothing is ADDED to the plan here: the scope a filled list reports is the
+/// empty one, which is the scope a plan that states no entry has.
+fn described_report_setting(setting: &ReportSetting) -> ReportSetting {
+    ReportSetting {
+        framework_arns: Some(setting.framework_arns.clone().unwrap_or_default()),
+        accounts: Some(setting.accounts.clone().unwrap_or_default()),
+        organization_units: Some(setting.organization_units.clone().unwrap_or_default()),
+        regions: Some(setting.regions.clone().unwrap_or_default()),
+        ..setting.clone()
     }
 }
 
@@ -315,8 +343,20 @@ pub struct ReportPlanRecord {
 }
 
 impl ReportPlanRecord {
-    /// The plan as a READ reports it — the ONE projection of a stored report
-    /// plan, so a read can report nothing the create did not store.
+    /// The plan as the SINGLE-PLAN read (`DescribeReportPlan`) reports it: the
+    /// stored plan, with the setting's four scoping lists each reported as a
+    /// list ([`described_report_setting`]).
+    pub fn described(&self) -> ReportPlan {
+        ReportPlan {
+            report_setting: Some(described_report_setting(&self.report_setting)),
+            ..self.reported()
+        }
+    }
+
+    /// The plan as the LISTING reports it — the projection of a stored report
+    /// plan, so a read can report nothing the create did not store: a member the
+    /// create stated nothing for and that carries no default is absent from the
+    /// body rather than reported as an empty list.
     pub fn reported(&self) -> ReportPlan {
         ReportPlan {
             report_plan_arn: Some(self.arn.clone()),

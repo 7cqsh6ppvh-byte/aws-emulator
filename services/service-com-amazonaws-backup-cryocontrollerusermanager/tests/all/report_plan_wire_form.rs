@@ -7,10 +7,11 @@
 //!
 //! * each of a report setting's four scoping lists — the frameworks a report
 //!   covers and the accounts, organizational units and Regions it is scoped to
-//!   (`smithy_query` shape `ReportSetting`) — is reported as a LIST on every read
-//!   of the plan: the entries the create named, or the empty list where it named
-//!   none, never left out, so a client can tell "nothing scoped" from "not
-//!   reported";
+//!   (`smithy_query` shape `ReportSetting`) — is reported as a LIST by the
+//!   single-plan read: the entries the create named, or the empty list where it
+//!   named none, never left out (what the LISTING reports for one the create
+//!   named nothing for is the sibling suite `report_plan_unset_scoping.rs`'s
+//!   rule);
 //! * a report plan reports the schedule its report runs on — how many hours apart
 //!   two runs are and the hour of the day a run starts at — which no create
 //!   states, so every stored plan carries this service's own schedule;
@@ -127,7 +128,7 @@ fn already_exists_message(name: &str) -> String {
     format!("Report plan with name {name} already exists in account {ACCOUNT} .")
 }
 
-/// RULE over the report settings a create may carry: every read of the plan
+/// RULE over the report settings a create may carry: the single-plan read
 /// reports each of the four scoping lists — as submitted, or empty where the
 /// create named no entry — and reports the plan's report timing.
 ///

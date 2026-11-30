@@ -3,10 +3,13 @@
 //! @op DescribeReportPlan
 //!
 //! Reports the report plan a `ReportPlanName` addresses, out of the one record
-//! `CreateReportPlan` stored in [`crate::state`] and through the one read
-//! projection of it ([`crate::state::ReportPlanRecord::reported`]), so this read
-//! can report nothing the create did not store. A name this account holds no
-//! plan under is the one not-found refusal
+//! `CreateReportPlan` stored in [`crate::state`] and through the single-plan read
+//! projection of it ([`crate::state::ReportPlanRecord::described`]), so this read
+//! can report nothing the create did not store: it is the listing's projection
+//! ([`crate::state::ReportPlanRecord::reported`]) with each of the setting's
+//! scoping lists reported as a list, empty where the plan states no entry, which
+//! is how AWS's own single-plan read serializes the setting. A name this account
+//! holds no plan under is the one not-found refusal
 //! ([`crate::state::report_plan_not_found`]).
 //!
 //! ## Shape of an operation
@@ -167,7 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(DescribeReportPlanErrorModeled::ResourceNotFoundException)?;
 
         Ok(DescribeReportPlanOutput {
-            report_plan: Some(plan.reported()),
+            report_plan: Some(plan.described()),
         })
     }
 }
