@@ -44,13 +44,19 @@
 //! # When it runs
 //!
 //! The workload is owed from the instant the submit was ACCEPTED, whoever submitted it: the run
-//! is marked [`JobRunRecord::awaits_workload`] and the execution is STARTED by `StartJobRun`
+//! is marked [`JobRunRecord::awaits_workload`] and the execution is CLAIMED by `StartJobRun`
 //! itself and, for anything it did not reach, by the next call that settles this store
-//! ([`perform_owed`]). A submit waits for none of it and a read waits only
-//! [`WORKLOAD_FIRST_WAIT`], so no client's call is held for as long as the application takes
-//! and the run is observable while its workload is in flight. What an execution nobody is
-//! waiting for any more came to is recorded by the TASK performing it
-//! ([`perform_handed_off_workload`]), so a run comes to rest whether or not anybody polls it.
+//! ([`perform_owed`]). That call FETCHES the application and starts it, both bounded, and waits
+//! for nothing else: what the execution then comes to is recorded by the TASK waiting for it
+//! ([`perform_handed_off_workload`]), at the instant it answered. So no client's call is held
+//! for as long as a submitted application takes, the run is observable while its workload is in
+//! flight, and a run comes to rest whether or not anybody polls it.
+//!
+//! Every wait any of it makes is BOUNDED, because none of them is this emulator's own work: the
+//! object store's answer about the application ([`APPLICATION_READ_CEILING`]), an interpreter of
+//! this process ([`WORKLOAD_INTERPRETER_WAIT`]) and the application's own thread
+//! ([`WORKLOAD_HOST_WAIT`]). A wait that runs out leaves the run in the modelled failure state
+//! saying so, never in the state its submit returned.
 //!
 //! WHAT the run then reports is the CLOCK's: the state the execution came to is due once every
 //! stage the run still owes has fallen due ([`super::JOB_RUN_STAGES`]) and never before the
@@ -66,7 +72,7 @@
 //! none of them is reachable from the application: how many run at once
 //! ([`MAX_CONCURRENT_WORKLOAD_RUNS`], whose permit is taken before anything is spawned and
 //! travels into the thread that runs it — a run that finds every one of them busy WAITS for one
-//! rather than being dropped, [`WORKLOAD_INTERPRETER_WAIT`]), how many ONE call starts
+//! rather than being dropped, [`WORKLOAD_INTERPRETER_WAIT`]), how many ONE call hands off
 //! ([`MAX_WORKLOAD_RUNS_PER_CALL`] over at most [`WORKLOAD_CALL_CEILING`] of that call's own
 //! time), how large the application may be ([`MAX_APPLICATION_BYTES`], enforced by the ranged
 //! read), the span of the RUN's own time it may last — the caller's own
@@ -176,14 +182,13 @@ pub const WORKLOAD_HOST_WAIT: Duration =
 pub const WORKLOAD_INTERPRETER_WAIT: Duration =
     WORKLOAD_HOST_WAIT.saturating_mul(MAX_CONCURRENT_WORKLOAD_RUNS as u32);
 
-/// How long the call that STARTS a run waits for it before leaving it to run on.
+/// How long this emulator waits for the OBJECT STORE's answer about a submitted application.
 ///
-/// CHOSEN: short, because the application is caller-supplied code and no client's call may be
-/// held for it. An application that answers inside this slice decides its run on the call that
-/// started it — which is every application small enough to finish at once — and one that does
-/// not is left in flight, with the run still `RUNNING`, while the rest of the wait is carried by
-/// a task of this process.
-pub const WORKLOAD_FIRST_WAIT: Duration = Duration::from_secs(2);
+/// CHOSEN, not an AWS duration: the read is another component's answer, not this service's own
+/// work, so it is BOUNDED — a dependency that never answers must leave the run in a state that
+/// says so rather than leaving it in flight for ever. It is generous beside an in-process read
+/// of an object a caller just uploaded.
+pub const APPLICATION_READ_CEILING: Duration = Duration::from_secs(30);
 
 /// How many submitted applications run at once in this process, which is also how many
 /// handed-off executions can be in flight at a time.
@@ -206,14 +211,18 @@ static WORKLOAD_RUN_PERMITS: ::std::sync::LazyLock<::std::sync::Arc<::tokio::syn
 
 /// How many submitted applications ONE call starts, leaving the rest to the next call.
 ///
-/// CHOSEN: the ceiling on what one REQUEST costs, beside the ceiling on what one run costs.
+/// CHOSEN: the ceiling on what one REQUEST costs, beside the ceiling on what one run costs. A
+/// call waits for none of the work it hands off, so what it spends per claim is the copy out of
+/// the store and the spawn.
 pub const MAX_WORKLOAD_RUNS_PER_CALL: usize = 8;
 
-/// How long ONE call spends starting owed workloads before it leaves the rest to the next
-/// call.
+/// How long ONE call spends performing the workloads the store owes before it leaves the rest
+/// to the next call.
 ///
-/// CHOSEN: a further workload is started only while a whole [`WORKLOAD_FIRST_WAIT`] still fits
-/// inside this span, so a call is held for this long at most whatever the store owes.
+/// CHOSEN: the ceiling on what one REQUEST costs, beside the ceiling on how many runs it
+/// takes on. The first claim is always performed — a submit starts its own run — and a further
+/// one only while this span has not been spent, so a dependency that answers slowly about one
+/// application cannot make a call hold a client for every other owed run as well.
 pub const WORKLOAD_CALL_CEILING: Duration = Duration::from_secs(5);
 
 /// The stack an application's thread is given: well above the interpreter's clamped recursion
@@ -272,11 +281,14 @@ pub const JOB_RUN_ROLE_SESSION_NAME: &str = "EMRServerlessJobRunSession";
 /// of the credential store that asks where a credential came from.
 const JOB_RUN_CREDENTIAL_SOURCE: &str = "emr-serverless-job-run-execution-role";
 
-/// The file extension the one class of application this emulator RUNS is written as.
+/// The file extension the one class of CALLER-SUPPLIED application this emulator RUNS is
+/// written as.
 ///
-/// `SparkSubmit$entryPoint` is an Amazon S3 path, and a Spark submit's entry point is either a
-/// Python application or a JAR. This emulator embeds a Python interpreter and no Java virtual
-/// machine, so a Python application is the one it runs; anything else is answered by
+/// `SparkSubmit$entryPoint` is any entry point `spark-submit` takes, and a submit's own code
+/// is either a Python application or a JAR. This emulator embeds a Python interpreter and no
+/// Java virtual machine, so a Python application is the caller's code it runs; a program the
+/// IMAGE ships is held by the image itself and runs whatever language the class was written
+/// in ([`super::spark_image_programs`]). Anything else is answered by
 /// [`job_run_entry_point_not_runnable`] rather than by an outcome no engine produced.
 pub const PYTHON_APPLICATION_EXTENSION: &str = ".py";
 
@@ -300,8 +312,16 @@ pub fn job_run_hive_not_runnable() -> String {
 pub fn job_run_entry_point_not_runnable() -> String {
     format!(
         "{JOB_RUN_NOT_RUNNABLE_LEAD} this emulator runs a Spark submit whose entry point is a \
-         Python application in Amazon S3."
+         Python application in Amazon S3 or a program this image ships."
     )
+}
+
+/// `JobRun$stateDetails` of a run whose entry point names a file ON THE IMAGE that the image
+/// holds no program for: the fixed lead above and what the image said about the entry point
+/// ([`super::spark_image_programs`]).
+#[must_use]
+pub fn job_run_image_program_not_runnable(detail: &str) -> String {
+    format!("{JOB_RUN_NOT_RUNNABLE_LEAD} {detail}")
 }
 
 /// The fixed words a `stateDetails` leads with for a run whose application could not be read.
@@ -491,6 +511,8 @@ pub struct JobRunWorkload {
     pub job_run_id: String,
     /// `SparkSubmit$entryPoint`: "The entry point for the Spark submit job run."
     pub entry_point: String,
+    /// WHERE the program this run executes comes from, resolved from that entry point.
+    pub program: SubmittedProgram,
     /// `SparkSubmit$entryPointArguments`: "The arguments for the Spark submit job run", which
     /// the application reads off its own command line.
     pub entry_point_arguments: Vec<String>,
@@ -501,6 +523,26 @@ pub struct JobRunWorkload {
     pub spark_version: Option<String>,
     /// `JobRun$executionTimeoutMinutes`, as the run carries it.
     pub execution_timeout_minutes: i64,
+}
+
+/// Where the program ONE job run executes comes from.
+///
+/// The two are told apart because one has to be FETCHED as the run's own identity and the
+/// other is part of the environment the run executes in: a program the image ships is held
+/// by the image ([`super::spark_image_programs`]), so there is nothing to download and no
+/// read for the object store to authorize.
+#[derive(Debug, Clone)]
+pub enum SubmittedProgram {
+    /// A Python application in Amazon S3, READ from the object the entry point names as a
+    /// session of the run's `executionRoleArn`.
+    InObjectStore,
+    /// A program the IMAGE itself ships, at the path the image holds it under.
+    OnTheImage {
+        /// The path the image ships it at, which is the path the run's frames name.
+        path: String,
+        /// Its own source, as the image ships it.
+        source: String,
+    },
 }
 
 /// What one claimed job run owes: work this emulator runs, or an answer it can give without
@@ -559,16 +601,42 @@ impl JobRunRecord {
             return not_runnable(WorkloadOutcome::Failed(job_run_hive_not_runnable()));
         };
         let entry_point = submit.entry_point.trim().to_string();
-        if !entry_point
-            .to_ascii_lowercase()
-            .ends_with(PYTHON_APPLICATION_EXTENSION)
-        {
-            return not_runnable(WorkloadOutcome::Failed(job_run_entry_point_not_runnable()));
-        }
+        // An entry point naming a file ALREADY ON THE IMAGE runs the program the image holds
+        // for it, with nothing to download: the program is part of the environment the run
+        // executes in ([`super::spark_image_programs`]). Anything else is the caller's own
+        // code, which this emulator runs for the one form it can execute.
+        let program = match super::spark_image_programs::image_entry_point(
+            &entry_point,
+            submit.spark_submit_parameters.as_deref(),
+        ) {
+            Some(super::spark_image_programs::ImageEntryPoint::Program(program)) => {
+                SubmittedProgram::OnTheImage {
+                    path: program.path.to_string(),
+                    source: program.source(),
+                }
+            }
+            Some(super::spark_image_programs::ImageEntryPoint::Unknown(detail)) => {
+                return not_runnable(WorkloadOutcome::Failed(
+                    job_run_image_program_not_runnable(detail),
+                ))
+            }
+            None => {
+                if !entry_point
+                    .to_ascii_lowercase()
+                    .ends_with(PYTHON_APPLICATION_EXTENSION)
+                {
+                    return not_runnable(WorkloadOutcome::Failed(
+                        job_run_entry_point_not_runnable(),
+                    ));
+                }
+                SubmittedProgram::InObjectStore
+            }
+        };
         ClaimedWorkload::Runnable(JobRunWorkload {
             application_id: self.job_run.application_id.clone(),
             job_run_id: self.job_run.job_run_id.clone(),
             entry_point,
+            program,
             entry_point_arguments: submit.entry_point_arguments.clone().unwrap_or_default(),
             execution_role_arn: self.job_run.execution_role.clone(),
             spark_version: spark_version_of(&self.job_run.release_label).map(str::to_string),
@@ -686,41 +754,17 @@ pub fn in_flight_key(application_id: &str, job_run_id: &str) -> String {
 /// Nothing of it happens under the store's guard — the plan is copied out under the guard, the
 /// application runs without it, and the outcome is recorded under it again.
 ///
-/// The CALL waits [`WORKLOAD_FIRST_WAIT`] for each application it starts and no longer: one
-/// that answers inside that slice decides its run here, and one that does not is LEFT RUNNING,
-/// with the run still `RUNNING`, while a TASK of this process carries the rest of the wait and
-/// records what the execution then answers ([`perform_handed_off_workload`]) — which is also
-/// what makes one submitted application run ONCE however often its run is read. What one call
-/// spends is bounded either way ([`MAX_WORKLOAD_RUNS_PER_CALL`] over at most
-/// [`WORKLOAD_CALL_CEILING`]).
+/// The call waits for the application to be FETCHED and for its interpreter thread to be
+/// STARTED, both of them bounded ([`APPLICATION_READ_CEILING`]), and for nothing else: what the
+/// execution then comes to is recorded by the TASK waiting for it
+/// ([`perform_handed_off_workload`]), at the instant it answered. So no client's call is held
+/// for as long as a submitted application takes, one submitted application runs ONCE however
+/// often its run is read, and a run comes to rest whether or not anybody polls it. What one
+/// call spends is bounded by [`MAX_WORKLOAD_RUNS_PER_CALL`] claims over at most
+/// [`WORKLOAD_CALL_CEILING`] of that call's own time.
 pub async fn perform_owed<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-) {
-    perform_owed_waiting(engine, ctx, WORKLOAD_FIRST_WAIT).await;
-}
-
-/// START the workload every job run already owes WITHOUT waiting for any of it, which is what
-/// the call that ACCEPTS a submit does.
-///
-/// The work is owed from the instant the submit was accepted, so it is started there — but a
-/// submit answers the id it minted rather than waiting on the work, so this waits for nothing:
-/// every execution it starts is handed to a task of this process, which records what that
-/// execution answers. What the submit is still held by is the one in-process read of the
-/// application's own object, which is what decides whether there is anything to run at all.
-pub async fn start_owed<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) {
-    perform_owed_waiting(engine, ctx, Duration::ZERO).await;
-}
-
-/// The one body behind both: `first_wait` is how long this call waits for each application it
-/// starts before leaving it in flight.
-async fn perform_owed_waiting<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    first_wait: Duration,
 ) {
     let Some(state) = service_state(engine) else {
         return;
@@ -739,10 +783,7 @@ async fn perform_owed_waiting<Eng: ::std::marker::Send + ::std::marker::Sync + '
     let began = ::std::time::Instant::now();
     let mut started = 0usize;
     while started < MAX_WORKLOAD_RUNS_PER_CALL
-        && began
-            .elapsed()
-            .saturating_add(first_wait)
-            .le(&WORKLOAD_CALL_CEILING)
+        && (started == 0 || began.elapsed() < WORKLOAD_CALL_CEILING)
     {
         let claimed = {
             let mut store = state.lock();
@@ -751,10 +792,12 @@ async fn perform_owed_waiting<Eng: ::std::marker::Send + ::std::marker::Sync + '
                 None => break,
             }
         };
+        started += 1;
         let workload = match claimed {
             ClaimedWorkload::Runnable(workload) => workload,
-            // A driver nothing here runs is answered at once: there is nothing to start, and
-            // the run reports what this emulator really did rather than staying in flight.
+            // A driver nothing here runs is answered at once: there is nothing to start and
+            // nothing to fetch, so the run reports what this emulator really did without an
+            // execution of its own.
             ClaimedWorkload::NotRunnable {
                 application_id,
                 job_run_id,
@@ -766,7 +809,6 @@ async fn perform_owed_waiting<Eng: ::std::marker::Send + ::std::marker::Sync + '
                     &job_run_id,
                     &ExecutedWorkload::of(outcome),
                 );
-                started += 1;
                 continue;
             }
         };
@@ -787,17 +829,8 @@ async fn perform_owed_waiting<Eng: ::std::marker::Send + ::std::marker::Sync + '
             &workload.execution_role_arn,
             JOB_RUN_ROLE_SESSION_NAME,
         );
-        perform_workload(
-            &state,
-            ctx.callback(),
-            &region,
-            &workload,
-            identity,
-            access,
-            first_wait,
-        )
-        .await;
-        started += 1;
+        perform_claimed_workload(&state, ctx.callback(), &region, &workload, identity, access)
+            .await;
     }
 }
 
@@ -836,22 +869,28 @@ fn release_claim(
     }
 }
 
-/// Run ONE job run's workload and record what it came to.
+/// Perform ONE claimed job run's workload: FETCH the application it submitted, start it, and
+/// leave what it comes to to the task that waits for it.
 ///
 /// Every answer is grounded in what really happened: the object store's own refusal for an
 /// application it does not serve, the exception the application raised, or the bound the
 /// interpreter stopped it at. An execution NOTHING performed — a thread that could not be
 /// started — records nothing and gives the claim back, so a later call runs it rather than
-/// anything reporting an outcome no execution produced; one that found every interpreter busy
-/// keeps its claim and WAITS for one ([`await_interpreter`]).
-async fn perform_workload(
+/// anything reporting an outcome no execution produced.
+///
+/// What the CALL is held by is bounded, because none of it is this emulator's own work: the
+/// object store's answer about the application ([`APPLICATION_READ_CEILING`]) and the start of
+/// the thread that runs it. Waiting for an interpreter of this process
+/// ([`WORKLOAD_INTERPRETER_WAIT`]) and for the application's own thread
+/// ([`WORKLOAD_HOST_WAIT`]) is left to tasks of this process. A wait that runs out leaves the
+/// run in the modelled failure state saying so, never in the state its submit returned.
+async fn perform_claimed_workload(
     state: &::engine::ServiceState<ComAmazonawsEmrserverlessAwstoledowebserviceState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     workload: &JobRunWorkload,
     identity: Option<CallerIdentity>,
     access: Option<AwsAccess>,
-    first_wait: Duration,
 ) {
     let failed = |outcome: WorkloadOutcome| {
         record_outcome(
@@ -861,36 +900,61 @@ async fn perform_workload(
             &ExecutedWorkload::of(outcome),
         );
     };
-    let Some((bucket, key)) = ::service_common::s3_uri::object_address(&workload.entry_point)
-    else {
-        failed(WorkloadOutcome::Failed(job_run_application_unreadable(
-            "the entry point does not name an Amazon S3 object",
-        )));
-        return;
-    };
-    // The application is FETCHED as the run's own execution role, so the object store authorizes
-    // the read against the policies in force on that role and against the bucket's own policy,
+    // The PROGRAM this run executes, and the path its own frames name. A program the image
+    // ships is held by the image, so there is nothing to fetch for it; the caller's own
+    // application is FETCHED as the run's execution role, so the object store authorizes the
+    // read against the policies in force on that role and against the bucket's own policy,
     // exactly as it authorizes any other signed request.
-    let source = match read_application(callback, region, &bucket, &key, identity).await {
-        Ok(source) => source,
-        Err(ApplicationNotRead::Denied) => {
-            failed(WorkloadOutcome::Failed(job_run_application_not_accessible()));
-            return;
-        }
-        Err(ApplicationNotRead::Unreadable(detail)) => {
-            failed(WorkloadOutcome::Failed(job_run_application_unreadable(
-                &detail,
-            )));
-            return;
+    let (source, program_path) = match &workload.program {
+        SubmittedProgram::OnTheImage { path, source } => (source.clone(), path.clone()),
+        SubmittedProgram::InObjectStore => {
+            let Some((bucket, key)) =
+                ::service_common::s3_uri::object_address(&workload.entry_point)
+            else {
+                failed(WorkloadOutcome::Failed(job_run_application_unreadable(
+                    "the entry point does not name an Amazon S3 object",
+                )));
+                return;
+            };
+            let read = ::tokio::time::timeout(
+                APPLICATION_READ_CEILING,
+                read_application(callback, region, &bucket, &key, identity),
+            )
+            .await;
+            let source = match read {
+                Ok(Ok(source)) => source,
+                Ok(Err(ApplicationNotRead::Denied)) => {
+                    failed(WorkloadOutcome::Failed(job_run_application_not_accessible()));
+                    return;
+                }
+                Ok(Err(ApplicationNotRead::Unreadable(detail))) => {
+                    failed(WorkloadOutcome::Failed(job_run_application_unreadable(
+                        &detail,
+                    )));
+                    return;
+                }
+                // The object store did not answer at all. Nothing of the application ran, and
+                // nothing is known about the object, so the run says exactly that.
+                Err(_) => {
+                    failed(WorkloadOutcome::Failed(job_run_application_unreadable(
+                        "the object store did not answer about the object",
+                    )));
+                    return;
+                }
+            };
+            // Where a Spark submit places a downloaded application on the worker that runs
+            // it, which is what the run's own traceback frames name.
+            let path = format!("/tmp/{}", key.split('/').next_back().unwrap_or(&key));
+            (source, path)
         }
     };
-    // The INTERPRETER permit is taken here and not before the read: it bounds how many
+    // The INTERPRETER permit is taken after the read and not before it: it bounds how many
     // applications this process RUNS at once, and a read is not a run — holding one across the
     // read would let a cross-service read nothing answers keep an interpreter from every other
     // job run of this process.
     match ::std::sync::Arc::clone(&WORKLOAD_RUN_PERMITS).try_acquire_owned() {
         Ok(permit) => {
-            run_application(state, workload, &source, &key, access, permit, first_wait).await;
+            run_application(state, workload, &source, &program_path, access, permit).await;
         }
         // Every interpreter of this process is busy. The work is still owed, and nothing else
         // will hand it off — a client that reads the run once and never calls again would then
@@ -903,7 +967,7 @@ async fn perform_workload(
                 job_run = %workload.job_run_id,
                 "an EMR Serverless job run found no free interpreter, so it waits for one"
             );
-            await_interpreter(state, workload, source, key, access);
+            await_interpreter(state, workload, source, program_path, access);
         }
     }
 }
@@ -921,7 +985,7 @@ fn await_interpreter(
     state: &::engine::ServiceState<ComAmazonawsEmrserverlessAwstoledowebserviceState>,
     workload: &JobRunWorkload,
     source: String,
-    key: String,
+    program_path: String,
     access: Option<AwsAccess>,
 ) {
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
@@ -938,18 +1002,7 @@ fn await_interpreter(
         .await;
         match waited {
             Ok(Ok(permit)) => {
-                // Nobody is waiting for this execution, so it waits for none of it here either:
-                // what it comes to is recorded by the task that performs it.
-                run_application(
-                    &performed,
-                    &held,
-                    &source,
-                    &key,
-                    access,
-                    permit,
-                    Duration::ZERO,
-                )
-                .await;
+                run_application(&performed, &held, &source, &program_path, access, permit).await;
             }
             _ => release_claim(&performed, &held.application_id, &held.job_run_id),
         }
@@ -1062,16 +1115,15 @@ pub fn workload_budget(execution_timeout_minutes: i64) -> python::Budget {
     }
 }
 
-/// Run `source` as the submitted application, on a thread of its own, and record what it came
-/// to on the run it belongs to.
+/// Run `source` as the submitted application, on a thread of its own, and HAND OFF the wait
+/// for what it comes to.
 ///
 /// The interpreter is synchronous and CPU-bound, so it runs on a thread with a stack of its own
-/// rather than on the async runtime. The CALLER's wait for it is [`WORKLOAD_FIRST_WAIT`] and no
-/// longer: an application that answers inside that slice decides its run on the call that
-/// started it, and one that does not is left running while a task of this process carries the
-/// rest of the wait ([`WORKLOAD_HOST_WAIT`]) and records what it then answers — so the run stays
-/// `RUNNING` until there IS an answer and is never reported as finished for work still in
-/// flight.
+/// rather than on the async runtime, and the wait for its answer is carried by a task of this
+/// process ([`hand_off_execution`]) rather than by anybody's call — so the run stays `RUNNING`
+/// until there IS an answer, is never reported as finished for work still in flight, never
+/// stays `RUNNING` for an execution that answers nothing, and no client's call is held for as
+/// long as the application takes.
 ///
 /// `permit` is this run's share of [`MAX_CONCURRENT_WORKLOAD_RUNS`] and is MOVED into that
 /// thread, so it is given back when the thread ends — including a thread nobody is waiting for
@@ -1080,17 +1132,16 @@ async fn run_application(
     state: &::engine::ServiceState<ComAmazonawsEmrserverlessAwstoledowebserviceState>,
     workload: &JobRunWorkload,
     source: &str,
-    key: &str,
+    program_path: &str,
     access: Option<AwsAccess>,
     permit: ::tokio::sync::OwnedSemaphorePermit,
-    first_wait: Duration,
 ) {
     let budget = workload_budget(workload.execution_timeout_minutes);
-    // Where the application is reported to run from: the path a Spark submit places its entry
-    // point at on the worker that runs it, which is what its own traceback frames name.
-    let path = format!("/tmp/{}", key.split('/').next_back().unwrap_or(key));
     let event = ::serde_json::json!({
-        "path": path,
+        // Where the program is reported to run FROM: the path it occupies on the worker that
+        // runs it, which is what its own traceback frames name — where a Spark submit placed
+        // the downloaded application, or the path the image ships the program at.
+        "path": program_path,
         "source": source,
         "arguments": workload.entry_point_arguments,
         "streamCharacters": DRIVER_STREAM_CHARACTERS,
@@ -1109,7 +1160,7 @@ async fn run_application(
     .collect::<Vec<_>>();
     let job_run_id = workload.job_run_id.clone();
     let handler = ::service_common::spark_runtime::submitted_program_handler();
-    let (sender, mut receiver) = ::tokio::sync::oneshot::channel();
+    let (sender, receiver) = ::tokio::sync::oneshot::channel();
     let spawned = ::std::thread::Builder::new()
         .name("emr-serverless-job-run".to_string())
         .stack_size(WORKLOAD_STACK_BYTES)
@@ -1158,52 +1209,28 @@ async fn run_application(
         release_claim(state, &application_id, &job_run_id);
         return;
     }
-    match ::tokio::time::timeout(first_wait, &mut receiver).await {
-        Ok(Ok(finished)) => {
-            record_outcome(
-                state,
-                &application_id,
-                &job_run_id,
-                &read_outcome(&finished.completion),
-            );
-        }
-        Ok(Err(_)) => {
-            // The thread ended without reporting, so nothing is known about what the
-            // application came to.
-            record_outcome(
-                state,
-                &application_id,
-                &job_run_id,
-                &ExecutedWorkload::of(WorkloadOutcome::Failed(job_run_workload_unanswered())),
-            );
-        }
-        // Still running: the run stays `RUNNING` and the rest of the wait is carried by a TASK
-        // of this process, which records what the execution answers AT THE INSTANT it answers
-        // ([`perform_handed_off_workload`]). The execution is not given back to the owed queue —
-        // its application is really running, and running it a second time would make its
-        // effects twice.
-        Err(_) => {
-            hand_off_execution(state, &application_id, &job_run_id, receiver, first_wait);
-        }
-    }
+    // The application is RUNNING now, and nobody's call waits for it: the rest of the wait is
+    // carried by a TASK of this process, which records what the execution answers at the
+    // instant it answers ([`perform_handed_off_workload`]). The execution is not given back to
+    // the owed queue — its application is really running, and running it a second time would
+    // make its effects twice.
+    hand_off_execution(state, &application_id, &job_run_id, receiver);
 }
 
-/// Hand the rest of the wait for one started execution to a TASK of this process, and keep that
-/// task's handle on the store.
+/// Hand the wait for one STARTED execution to a TASK of this process, and keep that task's
+/// handle on the store.
 ///
 /// What the execution came to is recorded by that task, under the store's guard, at the instant
 /// the execution ANSWERED — so the state the clock then owes the run is dated from when its work
 /// finished rather than from when somebody next read it, and a run comes to rest whether or not
-/// anybody is polling. The task stops waiting after the whole host wait
-/// ([`WORKLOAD_HOST_WAIT`], less what the call that started the execution already spent), so a
-/// run whose execution never answers reaches the modelled failure state saying so rather than
-/// staying `RUNNING`.
+/// anybody is polling. The task stops waiting after [`WORKLOAD_HOST_WAIT`], the host ceiling the
+/// engine stops the run on plus the grace that stop is given, so a run whose execution never
+/// answers reaches the modelled failure state saying so rather than staying `RUNNING`.
 fn hand_off_execution(
     state: &::engine::ServiceState<ComAmazonawsEmrserverlessAwstoledowebserviceState>,
     application_id: &str,
     job_run_id: &str,
     answer: ::tokio::sync::oneshot::Receiver<python::Finished>,
-    already_waited: Duration,
 ) {
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         // No task can carry the wait, so nothing of this process will ever hear the answer:
@@ -1220,14 +1247,7 @@ fn hand_off_execution(
     let held_application = application_id.to_string();
     let held_job_run = job_run_id.to_string();
     let task = runtime.spawn(async move {
-        perform_handed_off_workload(
-            &performed,
-            &held_application,
-            &held_job_run,
-            answer,
-            already_waited,
-        )
-        .await;
+        perform_handed_off_workload(&performed, &held_application, &held_job_run, answer).await;
     });
     state
         .lock()
@@ -1235,27 +1255,17 @@ fn hand_off_execution(
 }
 
 /// Wait for one handed-off execution and record what it came to on the run it belongs to.
-///
-/// The wait is the whole host wait less what the call that started the execution already spent,
-/// so this emulator gives up on an execution that has not answered at the same instant whichever
-/// call started it; the engine stops the run itself at the host time one run may take
-/// ([`WORKLOAD_HOST_CEILING`]), which is what this wait allows for.
 async fn perform_handed_off_workload(
     state: &::engine::ServiceState<ComAmazonawsEmrserverlessAwstoledowebserviceState>,
     application_id: &str,
     job_run_id: &str,
     answer: ::tokio::sync::oneshot::Receiver<python::Finished>,
-    already_waited: Duration,
 ) {
-    let outcome = match ::tokio::time::timeout(
-        WORKLOAD_HOST_WAIT.saturating_sub(already_waited),
-        answer,
-    )
-    .await
-    {
+    let outcome = match ::tokio::time::timeout(WORKLOAD_HOST_WAIT, answer).await {
         Ok(Ok(finished)) => read_outcome(&finished.completion),
         // The thread ended without reporting, or the whole host wait passed: nothing is known
-        // about what the application came to.
+        // about what the application came to, so the run says exactly that rather than staying
+        // in flight for ever.
         Ok(Err(_)) | Err(_) => {
             ExecutedWorkload::of(WorkloadOutcome::Failed(job_run_workload_unanswered()))
         }

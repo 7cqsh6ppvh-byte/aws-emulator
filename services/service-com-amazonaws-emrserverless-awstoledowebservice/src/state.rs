@@ -43,8 +43,13 @@
 pub mod job_run_logs;
 
 /// RUNNING the work a job run submitted — the Spark submit of a Python application in
-/// Amazon S3 — and the state the run comes to rest in because of it.
+/// Amazon S3, or of a program the image itself ships — and the state the run comes to rest
+/// in because of it.
 pub mod spark_job_run;
+
+/// The programs the IMAGE a job run executes on ships, which a `local://` entry point
+/// names.
+pub mod spark_image_programs;
 
 /// The worker a job run's driver ran as, and what a run that terminated consumed over the
 /// span it executed for.
@@ -65,9 +70,11 @@ use crate::ops::types::{
     JobRun, JobRunSummary,
     JobLevelCostAllocationConfiguration, ManagedPersistenceMonitoringConfiguration,
     MonitoringConfiguration, ResourceNotFoundException, ResourceUtilization, RetryPolicy, Session,
-    SessionSummary, TotalResourceUtilization, ValidationException, WorkerTypeSpecification,
-    WorkerTypeSpecificationInput,
+    SessionSummary, StartJobRunInput, StartSessionInput, TotalResourceUtilization,
+    ValidationException, WorkerTypeSpecification, WorkerTypeSpecificationInput,
 };
+use crate::ops::types::JobRunAttemptSummary;
+
 
 /// This service's ARN namespace, and the `sigv4Name` the model declares
 /// (`smithy_query(query="service_info")`): every ARN this emulator mints for an
@@ -1031,6 +1038,36 @@ impl JobRunRecord {
             flex_execution: run.flex_execution.clone(),
         }
     }
+
+    /// The `JobRunAttemptSummary` projection `ListJobRunAttempts` returns for ONE attempt
+    /// of this run.
+    ///
+    /// Nothing here retries a run — only an application's own retry policy creates a second
+    /// attempt — so the one attempt the record holds is the one it reports, and it reports
+    /// the run's own stored members: `jobCreatedAt` is when the JOB RUN was created, while
+    /// `createdAt` and `updatedAt` are the ATTEMPT's own instants, which is what the record
+    /// keeps them apart as.
+    pub fn attempt_summary(&self) -> JobRunAttemptSummary {
+        let run = &self.job_run;
+        JobRunAttemptSummary {
+            application_id: run.application_id.clone(),
+            id: run.job_run_id.clone(),
+            name: run.name.clone(),
+            mode: run.mode.clone(),
+            arn: run.arn.clone(),
+            created_by: run.created_by.clone(),
+            job_created_at: run.created_at,
+            created_at: run.attempt_created_at.unwrap_or(run.created_at),
+            updated_at: run.attempt_updated_at.unwrap_or(run.updated_at),
+            execution_role: run.execution_role.clone(),
+            state: run.state.clone(),
+            state_details: run.state_details.clone(),
+            release_label: run.release_label.clone(),
+            r#type: Some(self.job_run_type.clone()),
+            attempt: run.attempt,
+            flex_execution: run.flex_execution.clone(),
+        }
+    }
 }
 
 /// One interactive session, as this emulator persists it.
@@ -1130,17 +1167,19 @@ pub struct ApplicationRecord {
     /// `ListJobRuns` the stable total order its cursor indexes into — ids sort in the
     /// order they were minted.
     pub job_runs: BTreeMap<String, JobRunRecord>,
-    /// A `StartJobRun` `clientToken` to the job run that token started, so a retried
-    /// submit answers with the first job run instead of a second one.
-    pub job_run_tokens: HashMap<String, String>,
+    /// A `StartJobRun` `clientToken` to the request that token already submitted: the
+    /// job run it started and the fingerprint of the submit that started it, so a
+    /// retried submit answers with the first job run and a DIFFERENT submit under the
+    /// same token is refused ([`IdempotentReplay`]).
+    pub job_run_tokens: HashMap<String, IdempotentReplay>,
     /// The counter job run ids are minted from.
     pub next_job_run_seq: u64,
     /// This application's interactive sessions, keyed by id, in the stable total order
     /// ids were minted in — the order a session listing walks them in.
     pub sessions: BTreeMap<String, SessionRecord>,
-    /// A `StartSession` `clientToken` to the session that token started, so a retried
-    /// start answers with the first session instead of a second one.
-    pub session_tokens: HashMap<String, String>,
+    /// The same for a `StartSession` `clientToken`: the session that token started and
+    /// the fingerprint of the start that started it.
+    pub session_tokens: HashMap<String, IdempotentReplay>,
     /// When this application was last ACTIVE: the instant it was created, the instant a
     /// start brought it up, and the instant its last job run or session was started or
     /// finished.
@@ -1372,7 +1411,7 @@ pub struct ComAmazonawsEmrserverlessAwstoledowebserviceState {
     /// application, and the fingerprint of the request that created it, so a repeated
     /// create answers with the first application when the request matches and is
     /// refused as a conflict when it does not.
-    pub create_application_tokens: HashMap<String, CreateApplicationReplay>,
+    pub create_application_tokens: HashMap<String, IdempotentReplay>,
     /// The counter application ids are minted from.
     pub next_application_seq: u64,
     /// The counter session ids are minted from.
@@ -1638,20 +1677,24 @@ pub fn caller_arn(parts: &::http::request::Parts) -> String {
     ::engine::emulator_arn("iam", "", &format!("user/{user}"))
 }
 
-/// What a `CreateApplication` `clientToken` already named: the application that token
-/// created, and the fingerprint of the request that created it.
+/// What a `clientToken` already named: the resource that token created, and the
+/// fingerprint of the request that created it.
 ///
-/// `clientToken` is `@idempotencyToken` on an `@idempotent` operation, which makes the
-/// token name ONE request rather than one application: the fingerprint is what tells a
-/// retry of that request from a different request reusing its token.
+/// `clientToken` is `@idempotencyToken` on every `@idempotent` operation of this service
+/// that mints a resource (`CreateApplication`, `StartJobRun`, `StartSession`), which makes
+/// the token name ONE REQUEST rather than one resource: the fingerprint is what tells a
+/// retry of that request from a DIFFERENT request reusing its token, which is a conflict.
+/// One record for all three, because the rule is one rule.
 #[derive(Debug, Clone)]
-pub struct CreateApplicationReplay {
-    pub application_id: String,
+pub struct IdempotentReplay {
+    /// The id of the resource the token's first request created.
+    pub resource_id: String,
+    /// The fingerprint of that request, every member of it except the token itself.
     pub fingerprint: String,
 }
 
-/// What a `ConflictException` says when a `clientToken` is replayed with a request that
-/// is not the one it already created.
+/// What a `clientToken` replayed with a request that is not the one it already created is
+/// refused with.
 ///
 /// It quotes nothing of either request: the condition is that the two differ, not which
 /// member differed, and the token is the caller's own value.
@@ -1662,6 +1705,80 @@ pub const IDEMPOTENCY_CONFLICT_MESSAGE: &str = "Request did not match the origin
 pub fn request_did_not_match() -> ConflictException {
     ConflictException {
         message: IDEMPOTENCY_CONFLICT_MESSAGE.to_string(),
+    }
+}
+
+/// The same refusal as a `ValidationException`, for an operation that answers a replayed
+/// token with that code.
+pub fn request_did_not_match_validation() -> ValidationException {
+    ValidationException {
+        message: IDEMPOTENCY_CONFLICT_MESSAGE.to_string(),
+    }
+}
+
+/// A fingerprint of every member of a `StartJobRun` request EXCEPT its `clientToken`: two
+/// requests fingerprint alike exactly when they ask for the same job run.
+///
+/// Rendered in a FIXED member order, with every map in sorted key order
+/// ([`create_application_fingerprint`] states why), and digested — so the stored table
+/// stays small and no value of the request, `@sensitive` or not, is kept in it.
+pub fn start_job_run_fingerprint(input: &StartJobRunInput) -> String {
+    let parts: Vec<String> = vec![
+        format!("applicationId={:?}", input.application_id),
+        format!("executionRoleArn={:?}", input.execution_role_arn),
+        format!("executionIamPolicy={:?}", input.execution_iam_policy),
+        format!("jobDriver={:?}", input.job_driver),
+        format!(
+            "configurationOverrides={}",
+            fingerprint_job_run_configuration_overrides(input.configuration_overrides.as_ref())
+        ),
+        format!("tags={}", sorted_map(&input.tags)),
+        format!(
+            "executionTimeoutMinutes={:?}",
+            input.execution_timeout_minutes
+        ),
+        format!("name={:?}", input.name),
+        format!("mode={:?}", input.mode),
+        format!("retryPolicy={:?}", input.retry_policy),
+        format!("flexExecution={:?}", input.flex_execution),
+    ];
+    digest(&parts.join("\n"))
+}
+
+/// The same, for a `StartSession` request.
+pub fn start_session_fingerprint(input: &StartSessionInput) -> String {
+    let parts: Vec<String> = vec![
+        format!("applicationId={:?}", input.application_id),
+        format!("executionRoleArn={:?}", input.execution_role_arn),
+        format!(
+            "configurationOverrides={}",
+            fingerprint_configurations(
+                input
+                    .configuration_overrides
+                    .as_ref()
+                    .and_then(|overrides| overrides.runtime_configuration.as_deref())
+            )
+        ),
+        format!("tags={}", sorted_map(&input.tags)),
+        format!("idleTimeoutMinutes={:?}", input.idle_timeout_minutes),
+        format!("name={:?}", input.name),
+    ];
+    digest(&parts.join("\n"))
+}
+
+/// A job run's `configurationOverrides`, with every map inside it rendered in sorted key
+/// order.
+fn fingerprint_job_run_configuration_overrides(
+    overrides: Option<&ConfigurationOverrides>,
+) -> String {
+    match overrides {
+        None => "none".to_string(),
+        Some(overrides) => format!(
+            "{{applicationConfiguration={},monitoring={},diskEncryption={}}}",
+            fingerprint_configurations(overrides.application_configuration.as_deref()),
+            fingerprint_monitoring(overrides.monitoring_configuration.as_ref()),
+            fingerprint_disk_encryption(overrides.disk_encryption_configuration.as_ref())
+        ),
     }
 }
 
@@ -2243,11 +2360,56 @@ pub fn encode_page_token(id: &str) -> String {
 }
 
 /// The id a `nextToken` resumes at, or `None` when the token is not one this service
-/// minted (the caller answers that with a `ValidationException`).
+/// minted (the caller answers that with [`invalid_page_token`]).
 pub fn decode_page_token(token: &str) -> Option<String> {
     let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
     let id = String::from_utf8(hex::decode(body).ok()?).ok()?;
     is_resource_id(&id).then_some(id)
+}
+
+/// The id a `ListJobRunAttempts` page resumes at, for the attempt numbered `attempt`.
+///
+/// An attempt is numbered rather than named (`AttemptNumber`, `@range(min: 1)`), so the
+/// cursor carries that number as its decimal digits — which is what the token codec admits
+/// ([`is_resource_id`]).
+pub fn attempt_cursor(attempt: Option<i32>) -> String {
+    attempt.unwrap_or(1).max(1).to_string()
+}
+
+/// What a list operation refuses a `nextToken` that does not resolve to a page it issued
+/// with.
+///
+/// RECORDED behaviour: a token that satisfies `NextToken`'s own `@pattern` but was never
+/// handed out by a previous page is refused with this whole sentence as its message. It is
+/// FIXED TEXT: no part of it is taken from the request — the token value is not echoed and
+/// no member name is appended — so every list operation of this service answers an
+/// unissued token with the same sentence.
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str = "Invalid token encountered";
+
+/// The `ValidationException` payload for such a token.
+pub fn invalid_page_token() -> ValidationException {
+    ValidationException {
+        message: INVALID_PAGE_TOKEN_MESSAGE.to_string(),
+    }
+}
+
+/// Where in a STATE-FILTERED listing a record in `state` belongs: the position of its
+/// state in the `states` the request named, and the count itself for a record no state of
+/// the filter names.
+///
+/// Source: every `states` member of this API documents it —
+/// `ListApplicationsRequest$states`, `ListJobRunsRequest$states` and
+/// `ListSessionsRequest$states` each read "Note that if this filter contains multiple
+/// states, the resulting list will be grouped by the state". So a listing filtered on a set
+/// of states answers it GROUPED BY STATE, in the order the request named the states, and
+/// the sequence changes state exactly as often as the filter has states that matched, less
+/// one; paging the same filter concatenates to the same sequence. Within one state's group
+/// the listing keeps its own order, which is the order the records were created in.
+pub fn state_group_rank(states: &[String], state: &str) -> usize {
+    states
+        .iter()
+        .position(|wanted| wanted == state)
+        .unwrap_or(states.len())
 }
 
 /// What a `ResourceNotFoundException` says when the application a request names does

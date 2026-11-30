@@ -158,11 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(id) => Some(id),
                 None => {
                     return Err(ListApplicationsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "Member must be a nextToken returned by a previous \
-                                      ListApplications call: nextToken"
-                                .to_string(),
-                        },
+                        crate::state::invalid_page_token(),
                     )
                     .into())
                 }
@@ -176,37 +172,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialising the state changes the clock already owed them at this instant.
         store.settle_all(now);
 
-        let start = match resume_from.as_deref() {
-            Some(id) => ::std::ops::Bound::Included(id),
-            None => ::std::ops::Bound::Unbounded,
-        };
         // `states`, when present, keeps only the applications in one of the named
         // `ApplicationState` values. With no filter the listing is the account's
         // INVENTORY: `DeleteApplication` is a soft delete, so a terminated application
         // stays readable by id but drops out of the list — naming `TERMINATED`
         // explicitly is how a caller asks for the deleted ones.
         let states = input.states.unwrap_or_default();
-        let mut matching = store
+        // Every application the filter admits, in the ORDER this listing reports them: the
+        // ids sort in the order they were minted, which is the order the records were
+        // created in, and that is the order a listing reports — except that a listing
+        // filtered on a SET of states is grouped by state, which the member documents
+        // ("Note that if this filter contains multiple states, the resulting list will be
+        // grouped by the state"), in the order the filter named them
+        // (`crate::state::state_group_rank`). The sort is stable, so each group keeps the
+        // creation order inside it.
+        let mut matching: Vec<&crate::state::ApplicationRecord> = store
             .applications
-            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
-            .filter(|(_, record)| {
+            .values()
+            .filter(|record| {
                 let state = record.application.state.as_str();
                 if states.is_empty() {
                     crate::state::is_live_application_state(state)
                 } else {
                     states.iter().any(|named| named == state)
                 }
+            })
+            .collect();
+        if !states.is_empty() {
+            matching.sort_by_key(|record| {
+                crate::state::state_group_rank(&states, &record.application.state)
             });
-
-        let mut applications = Vec::new();
-        for (_, record) in matching.by_ref().take(page_size) {
-            applications.push(record.summary());
         }
+
+        // Where this page resumes: the application the cursor names, in THIS listing's
+        // order, so paging a listing concatenates to the single-page listing of the same
+        // request. A cursor naming an application this listing does not report is a cursor
+        // no page of it handed out, which is refused like any other unissued token.
+        let start = match resume_from.as_deref() {
+            None => 0,
+            Some(id) => matching
+                .iter()
+                .position(|record| record.application.application_id == id)
+                .ok_or_else(|| {
+                    ListApplicationsErrorModeled::ValidationException(
+                        crate::state::invalid_page_token(),
+                    )
+                })?,
+        };
+        let page: Vec<&crate::state::ApplicationRecord> =
+            matching.iter().skip(start).take(page_size).copied().collect();
         // The cursor names the first application AFTER this page, so `nextToken` is
         // present exactly when one remains.
         let next_token = matching
-            .next()
-            .map(|(id, _)| crate::state::encode_page_token(id));
+            .get(start.saturating_add(page.len()))
+            .map(|record| crate::state::encode_page_token(&record.application.application_id));
+        let applications = page.iter().map(|record| record.summary()).collect();
 
         Ok(ListApplicationsOutput {
             applications,

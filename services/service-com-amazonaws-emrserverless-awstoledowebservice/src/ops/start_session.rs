@@ -177,6 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let created_by = crate::state::caller_arn(ctx.parts());
+        let fingerprint = crate::state::start_session_fingerprint(&input);
         let mut store = state.lock();
         // A session lives inside one application, so the application it names is what
         // this start reads every inherited member from.
@@ -188,16 +189,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // `clientToken` is `@idempotencyToken` on an `@idempotent` operation: the same
-        // token names the same session, so a retried start reports the first one rather
-        // than bringing up a second.
-        if let Some(session_id) = record.session_tokens.get(&input.client_token).cloned() {
-            if let Some(existing) = record.sessions.get(&session_id) {
-                return Ok(StartSessionOutput {
-                    application_id: existing.session.application_id.clone(),
-                    session_id: existing.session.session_id.clone(),
-                    arn: existing.session.arn.clone(),
-                });
+        // `clientToken` is `@idempotencyToken` on an `@idempotent` operation, so the token
+        // names ONE START rather than one session: replayed with the SAME parameters it
+        // reports the session it already started, and presented with a DIFFERENT start it
+        // is refused — with this operation's modelled `ValidationException` (HTTP 400),
+        // which is the code recorded for a session start whose token was reused with
+        // changed parameters. No second session is opened and the first is left untouched.
+        if let Some(replay) = record.session_tokens.get(&input.client_token).cloned() {
+            if record.sessions.contains_key(&replay.resource_id) {
+                if replay.fingerprint != fingerprint {
+                    return Err(StartSessionErrorModeled::ValidationException(
+                        crate::state::request_did_not_match_validation(),
+                    )
+                    .into());
+                }
+                if let Some(existing) = record.sessions.get(&replay.resource_id) {
+                    return Ok(StartSessionOutput {
+                        application_id: existing.session.application_id.clone(),
+                        session_id: existing.session.session_id.clone(),
+                        arn: existing.session.arn.clone(),
+                    });
+                }
             }
         }
 
@@ -345,7 +357,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         record
             .session_tokens
-            .insert(input.client_token, session_id.clone());
+            .insert(input.client_token, crate::state::IdempotentReplay {
+                resource_id: session_id.clone(),
+                fingerprint,
+            });
         // Starting a session is activity: the idle span the application's
         // `autoStopConfiguration` bounds starts again here, and the live session keeps
         // the application out of the idle state until it ends.

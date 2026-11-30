@@ -701,15 +701,18 @@ async fn start_session_judges_the_application_lifecycle_and_refuses_what_does_no
 }
 
 /// Rule 4: `clientToken` is `@idempotencyToken` on an `@idempotent` operation, so the
-/// same token names the same session however often it is retried, and a different token
-/// names a new one.
+/// same token names the same session however often the SAME start is retried, while the
+/// same token presented with a DIFFERENT start is refused (`ValidationException`, the
+/// fixed sentence `Request did not match the original`) and a different token names a new
+/// session.
 #[tokio::test]
 async fn start_session_is_idempotent_in_its_client_token() {
     let router = emulator();
     let (application_id, _) = session_application(&router, "tok-idempotent-app").await;
 
     // The rows differ along how often one token is retried and along the body it is
-    // retried with: a retry answers with the first session either way.
+    // retried with: a retry of the SAME start answers with the first session, and a start
+    // that differs under that token is refused instead of being answered with it.
     let first = start_session(&router, &application_id, minimal_session("tok-same")).await;
     assert_eq!(
         first.status, 200,
@@ -722,8 +725,10 @@ async fn start_session_is_idempotent_in_its_client_token() {
         .unwrap_or_default()
         .to_string();
 
-    let retries: Vec<(&str, Value)> = vec![
-        ("the identical request", minimal_session("tok-same")),
+    // (case, the body the token is presented with again, whether it is the same start)
+    let retries: Vec<(&str, Value, bool)> = vec![
+        ("the identical request", minimal_session("tok-same"), true),
+        ("the identical request once more", minimal_session("tok-same"), true),
         (
             "the same token naming other members",
             json!({
@@ -732,10 +737,32 @@ async fn start_session_is_idempotent_in_its_client_token() {
                 "name": "a different name",
                 "idleTimeoutMinutes": 7,
             }),
+            false,
         ),
     ];
-    for (case, body) in retries {
+    for (case, body, is_same_start) in retries {
         let retried = start_session(&router, &application_id, body).await;
+        if !is_same_start {
+            assert_eq!(
+                retried.status, 400,
+                "case {case:?}: a start that differs under the same token expected 400, got \
+                 {} with {:?}",
+                retried.status, retried.body
+            );
+            assert_eq!(
+                retried.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                retried.body
+            );
+            assert_eq!(
+                retried.at("/message"),
+                json!("Request did not match the original"),
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                retried.body
+            );
+            continue;
+        }
         assert_eq!(
             retried.status, 200,
             "case {case:?}: expected 200, got {} with {:?}",

@@ -173,10 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // else, so the guard is released before the work below is started.
         let submitted = self.accept(input, ctx)?;
 
-        // The work the submit ACCEPTED is the RUN's, not this request's: it is started
-        // here, with no guard held, and this call waits for none of it — a later call
-        // collects what it answered (`crate::state::spark_job_run`).
-        crate::state::spark_job_run::start_owed(&*self.engine, ctx).await;
+        // The work the submit ACCEPTED is the RUN's, not this request's: it is claimed here,
+        // with no guard held, and performed by a task of this process — this call waits for
+        // none of it, and a later call collects nothing (`crate::state::spark_job_run`).
+        crate::state::spark_job_run::perform_owed(&*self.engine, ctx).await;
 
         Ok(submitted)
     }
@@ -205,6 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartJobRun<Eng> 
 
         let now = ::std::time::SystemTime::now();
         let created_by = crate::state::caller_arn(ctx.parts());
+        let fingerprint = crate::state::start_job_run_fingerprint(&input);
         let mut store = state.lock();
         let record = store
             .settled_mut(&input.application_id, now)
@@ -214,16 +215,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartJobRun<Eng> 
                 )
             })?;
 
-        // `clientToken` is `@idempotencyToken` on an `@idempotent` operation: the same
-        // token names the same job run, so a retried submit reports the first one
-        // rather than starting a second.
-        if let Some(job_run_id) = record.job_run_tokens.get(&input.client_token).cloned() {
-            if let Some(existing) = record.job_runs.get(&job_run_id) {
-                return Ok(StartJobRunOutput {
-                    application_id: existing.job_run.application_id.clone(),
-                    job_run_id: existing.job_run.job_run_id.clone(),
-                    arn: existing.job_run.arn.clone(),
-                });
+        // `clientToken` is `@idempotencyToken` on an `@idempotent` operation, so the token
+        // names ONE SUBMIT rather than one job run: replayed with the SAME parameters it
+        // reports the run it already started, and presented with a DIFFERENT submit it is a
+        // conflict — the second submit is refused with the modelled `ConflictException`
+        // (HTTP 409), no second run is started and the first run is left untouched.
+        if let Some(replay) = record.job_run_tokens.get(&input.client_token).cloned() {
+            if record.job_runs.contains_key(&replay.resource_id) {
+                if replay.fingerprint != fingerprint {
+                    return Err(StartJobRunErrorModeled::ConflictException(
+                        crate::state::request_did_not_match(),
+                    )
+                    .into());
+                }
+                if let Some(existing) = record.job_runs.get(&replay.resource_id) {
+                    return Ok(StartJobRunOutput {
+                        application_id: existing.job_run.application_id.clone(),
+                        job_run_id: existing.job_run.job_run_id.clone(),
+                        arn: existing.job_run.arn.clone(),
+                    });
+                }
             }
         }
 
@@ -401,7 +412,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartJobRun<Eng> 
         }
         record
             .job_run_tokens
-            .insert(input.client_token, job_run_id.clone());
+            .insert(input.client_token, crate::state::IdempotentReplay {
+                resource_id: job_run_id.clone(),
+                fingerprint,
+            });
         // Submitting work is activity: the idle span the application's
         // `autoStopConfiguration` bounds starts again here.
         record.mark_activity(now);

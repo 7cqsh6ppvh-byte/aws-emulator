@@ -2030,7 +2030,7 @@ pub(crate) fn urlencode(value: &str) -> String {
 // --- what a SUBMITTED Spark program computes, and how long a run is observable in flight ---
 
 /// The bucket the Spark rows below stage their input in and write their output to.
-const SPARK_BUCKET: &str = "emr-serverless-spark-data";
+pub(crate) const SPARK_BUCKET: &str = "emr-serverless-spark-data";
 
 /// The interval a client that waits for work polls at.
 ///
@@ -3563,3 +3563,377 @@ async fn a_create_leaves_the_application_settled_for_the_read_that_follows_it() 
         );
     }
 }
+
+// --- the programs the IMAGE ships, and every run of one application settling ---
+
+/// The examples JAR an Amazon EMR image ships, named with the scheme `spark-submit` uses for
+/// a file that is ALREADY ON THE IMAGE. Source: the Amazon EMR Serverless documented smoke
+/// test, which submits exactly this entry point with a `--class` of the examples JAR.
+const IMAGE_EXAMPLES_JAR: &str = "local:///usr/lib/spark/examples/jars/spark-examples.jar";
+
+/// The same artifact under its release-stamped name, which an image also ships it as.
+const IMAGE_EXAMPLES_JAR_STAMPED: &str =
+    "local:///usr/lib/spark/examples/jars/spark-examples_2.12-3.5.4-amzn-0.jar";
+
+/// The Spark submit parameters that name a main class of that JAR, as `spark-submit` reads
+/// them.
+fn with_main_class(main_class: &str) -> String {
+    format!(
+        "--class {main_class} --conf spark.executor.instances=1 --conf \
+         spark.executor.cores=1 --conf spark.driver.cores=1"
+    )
+}
+
+/// RULE: a Spark submit whose `entryPoint` names a file the IMAGE itself ships runs the
+/// program the image holds for it — for a JAR, the main class its `sparkSubmitParameters`
+/// name — and the run comes to rest in what that program's own execution came to: `SUCCESS`
+/// for a program that ran to its end, and the modelled failure state carrying the program's
+/// own exception for one that raised. A submit the image holds no program for is answered by
+/// saying so rather than by an outcome nothing produced.
+///
+/// The rows differ along what the rule generalises over: WHICH form of the image artifact the
+/// entry point names (the plain JAR, the release-stamped JAR, the example's own file), WHICH
+/// example of the catalog is asked for (the one the issue cites and two it does not), the FORM
+/// of the `--class` parameter (separated and joined by `=`), what the program's own ARGUMENTS
+/// make it do (compute, or raise its own exception), and the three ways an image entry point
+/// resolves to no program at all.
+///
+/// The catalog of programs the image ships is written out in `src/state/spark_image_programs.rs`
+/// from the Apache Spark examples an Amazon EMR image carries under `/usr/lib/spark/examples`;
+/// these rows exercise entries beyond the one the issue cited.
+/// One row of the table below: the submit it makes and what the run must come to rest in.
+struct ImageSubmitRow {
+    case: &'static str,
+    /// `SparkSubmit$entryPoint`, which names a file on the image or an object in Amazon S3.
+    entry_point: String,
+    /// `SparkSubmit$sparkSubmitParameters`, where the row names any.
+    parameters: Option<String>,
+    /// `SparkSubmit$entryPointArguments`, which the program reads off its command line.
+    arguments: Vec<String>,
+    /// The `JobRunState` the run must come to rest in.
+    state: &'static str,
+    /// A fragment the run's own `stateDetails` must carry.
+    fragment: &'static str,
+}
+
+#[tokio::test]
+async fn a_submit_of_a_program_the_image_ships_runs_it_and_reports_what_it_came_to() {
+    let rows: Vec<ImageSubmitRow> = vec![
+        ImageSubmitRow {
+            case: "the examples JAR with the Scala example's class",
+            entry_point: IMAGE_EXAMPLES_JAR.to_string(),
+            parameters: Some(with_main_class("org.apache.spark.examples.SparkPi")),
+            arguments: vec!["1".to_string()],
+            state: "SUCCESS",
+            fragment: "",
+        },
+        ImageSubmitRow {
+            case: "the release-stamped examples JAR with the Java example's class, joined by =",
+            entry_point: IMAGE_EXAMPLES_JAR_STAMPED.to_string(),
+            parameters: Some("--class=org.apache.spark.examples.JavaSparkPi".to_string()),
+            arguments: vec!["1".to_string()],
+            state: "SUCCESS",
+            fragment: "",
+        },
+        ImageSubmitRow {
+            case: "the example's own file on the image, named directly",
+            entry_point: "local:///usr/lib/spark/examples/src/main/python/pi.py".to_string(),
+            parameters: None,
+            arguments: vec!["1".to_string()],
+            state: "SUCCESS",
+            fragment: "",
+        },
+        ImageSubmitRow {
+            case: "another class of the same JAR, naming the other form of the example",
+            entry_point: IMAGE_EXAMPLES_JAR.to_string(),
+            parameters: Some(with_main_class("org.apache.spark.examples.JavaSparkPi")),
+            arguments: vec!["1".to_string()],
+            state: "SUCCESS",
+            fragment: "",
+        },
+        ImageSubmitRow {
+            case: "a partition count far past what this image runs an example over",
+            entry_point: IMAGE_EXAMPLES_JAR.to_string(),
+            parameters: Some(with_main_class("org.apache.spark.examples.SparkPi")),
+            arguments: vec!["2147483647".to_string()],
+            state: "SUCCESS",
+            fragment: "",
+        },
+        ImageSubmitRow {
+            case: "an argument the example's own code cannot read",
+            entry_point: IMAGE_EXAMPLES_JAR.to_string(),
+            parameters: Some(with_main_class("org.apache.spark.examples.SparkPi")),
+            arguments: vec!["many".to_string()],
+            state: "FAILED",
+            fragment: "ValueError",
+        },
+        ImageSubmitRow {
+            case: "the examples JAR with no main class named",
+            entry_point: IMAGE_EXAMPLES_JAR.to_string(),
+            parameters: Some("--conf spark.executor.cores=1".to_string()),
+            arguments: Vec::new(),
+            state: "FAILED",
+            fragment: "names none",
+        },
+        ImageSubmitRow {
+            case: "a path on the image that ships no program",
+            entry_point: "local:///usr/lib/spark/examples/jars/not-shipped.jar".to_string(),
+            parameters: Some(with_main_class("org.apache.spark.examples.SparkPi")),
+            arguments: Vec::new(),
+            state: "FAILED",
+            fragment: "holds no program",
+        },
+        ImageSubmitRow {
+            case: "a JAR in Amazon S3, which no engine here executes",
+            entry_point: format!("s3://{SPARK_BUCKET}/image/caller.jar"),
+            parameters: Some(with_main_class("com.example.Main")),
+            arguments: Vec::new(),
+            state: "FAILED",
+            fragment: "Python application in Amazon S3 or a program this image ships",
+        },
+    ];
+
+    // Every row's work is SUBMITTED first and read back afterwards: the runs are independent,
+    // so they are in flight together and the suite waits out one run's window rather than one
+    // per row.
+    let router = emulator();
+    given_spark_bucket(&router).await;
+    let application_id = started_application(&router, "tok-image").await;
+    let mut submitted_runs: Vec<String> = Vec::new();
+    for (ordinal, row) in rows.iter().enumerate() {
+        let mut submit = json!({
+            "entryPoint": row.entry_point,
+            "entryPointArguments": row.arguments,
+        });
+        if let Some(parameters) = row.parameters.as_ref() {
+            submit["sparkSubmitParameters"] = json!(parameters);
+        }
+        let answer = start_job_run(
+            &router,
+            &application_id,
+            json!({
+                "clientToken": format!("job-image-{ordinal}"),
+                "executionRoleArn": EXECUTION_ROLE,
+                "jobDriver": { "sparkSubmit": submit },
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: StartJobRun expected 200, got {} with {:?}",
+            row.case, answer.status, answer.body
+        );
+        submitted_runs.push(
+            answer
+                .at("/jobRunId")
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        );
+    }
+
+    for (ordinal, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let state = row.state;
+        let fragment = row.fragment;
+        let settled = settled_job_run(&router, &application_id, &submitted_runs[ordinal]).await;
+        assert_eq!(
+            settled.at("/jobRun/state"),
+            json!(state),
+            "case {case:?}: expected the run to rest in {state}, got {:?} with {:?}",
+            settled.at("/jobRun/state"),
+            settled.at("/jobRun/stateDetails")
+        );
+        let details = settled
+            .at("/jobRun/stateDetails")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            details.contains(fragment),
+            "case {case:?}: expected the run's stateDetails to carry {fragment:?}, got \
+             {details:?}"
+        );
+    }
+}
+
+/// RULE: a job run reports the attempts it has MADE — one, because nothing retries a run —
+/// and a dashboard URL is minted for an attempt the run made and refused for any other, with
+/// the fixed not-found phrase of the ATTEMPT class.
+///
+/// The rows of the dashboard table differ along which attempt is asked for: the one the run
+/// made, that same one left unnamed, and numbers above and far above it.
+#[tokio::test]
+async fn a_finished_job_run_reports_its_one_attempt_and_mints_a_url_for_it_alone() {
+    let router = emulator();
+    given_spark_bucket(&router).await;
+    let application_id = started_application(&router, "tok-attempts").await;
+    let submitted = start_job_run(
+        &router,
+        &application_id,
+        json!({
+            "clientToken": "job-attempts",
+            "executionRoleArn": EXECUTION_ROLE,
+            "name": "spark-pi",
+            "jobDriver": {
+                "sparkSubmit": {
+                    "entryPoint": IMAGE_EXAMPLES_JAR,
+                    "entryPointArguments": ["1"],
+                    "sparkSubmitParameters": with_main_class("org.apache.spark.examples.SparkPi"),
+                }
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        submitted.status, 200,
+        "StartJobRun expected 200, got {} with {:?}",
+        submitted.status, submitted.body
+    );
+    let job_run_id = submitted
+        .at("/jobRunId")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let settled = settled_job_run(&router, &application_id, &job_run_id).await;
+    assert_eq!(
+        settled.at("/jobRun/state"),
+        json!("SUCCESS"),
+        "the image's example must run to its end, got {:?} with {:?}",
+        settled.at("/jobRun/state"),
+        settled.at("/jobRun/stateDetails")
+    );
+
+    // The attempts the run MADE: exactly the one, reported with the run's own members.
+    let listed = call(
+        &router,
+        "GET",
+        &format!("/applications/{application_id}/jobruns/{job_run_id}/attempts"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        listed.status, 200,
+        "ListJobRunAttempts expected 200, got {} with {:?}",
+        listed.status, listed.body
+    );
+    let attempts = listed
+        .body
+        .get("jobRunAttempts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        attempts.len(),
+        1,
+        "a run nothing retried has made exactly one attempt, got {attempts:?}"
+    );
+    assert_eq!(
+        attempts[0]["attempt"],
+        json!(1),
+        "the attempt the run made is its first, got {:?}",
+        attempts[0]
+    );
+    for (member, expected) in [
+        ("applicationId", json!(application_id.clone())),
+        ("id", json!(job_run_id.clone())),
+        ("state", json!("SUCCESS")),
+        ("name", json!("spark-pi")),
+        ("arn", settled.at("/jobRun/arn")),
+        ("executionRole", settled.at("/jobRun/executionRole")),
+        ("releaseLabel", settled.at("/jobRun/releaseLabel")),
+        ("createdBy", settled.at("/jobRun/createdBy")),
+        ("jobCreatedAt", settled.at("/jobRun/createdAt")),
+    ] {
+        assert_eq!(
+            attempts[0][member], expected,
+            "member {member:?}: the attempt must report what the run holds, got {:?}",
+            attempts[0][member]
+        );
+    }
+    assert_eq!(
+        listed.at("/nextToken"),
+        Value::Null,
+        "one attempt fits in one page, so no cursor remains, got {:?}",
+        listed.at("/nextToken")
+    );
+
+    // A cursor no page of this listing handed out is refused with the fixed sentence.
+    let forged = call(
+        &router,
+        "GET",
+        &format!(
+            "/applications/{application_id}/jobruns/{job_run_id}/attempts\
+             ?maxResults=1&nextToken=Zm9yZ2VkLXBhZ2UtdG9rZW4="
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        forged.status, 400,
+        "an unissued nextToken expected 400, got {} with {:?}",
+        forged.status, forged.body
+    );
+    assert_eq!(
+        forged.at("/message"),
+        json!("Invalid token encountered"),
+        "an unissued nextToken must be refused with the fixed sentence, got {:?}",
+        forged.body
+    );
+
+    // A job run id that resolves to nothing is the JOB RUN class's own not-found phrase.
+    let unknown = call(
+        &router,
+        "GET",
+        &format!("/applications/{application_id}/jobruns/0000000000000099/attempts"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        unknown.status, 404,
+        "an unknown job run expected 404, got {} with {:?}",
+        unknown.status, unknown.body
+    );
+    assert_eq!(
+        unknown.at("/message"),
+        json!("Job Run with given ID doesn't exist"),
+        "the refusal states the job run class, got {:?}",
+        unknown.body
+    );
+
+    // (case, the attempt query, the status it is answered with)
+    for (case, query, status) in [
+        ("the attempt the run made", "?attempt=1", 200),
+        ("no attempt at all", "", 200),
+        ("the attempt after the one it made", "?attempt=2", 404),
+        ("an attempt far past it", "?attempt=97", 404),
+    ] {
+        let answer = call(
+            &router,
+            "GET",
+            &format!("/applications/{application_id}/jobruns/{job_run_id}/dashboard{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            answer.status, status,
+            "case {case:?}: expected {status}, got {} with {:?}",
+            answer.status, answer.body
+        );
+        if status == 200 {
+            let url = answer.at("/url").as_str().unwrap_or_default().to_string();
+            assert!(
+                url.starts_with("https://"),
+                "case {case:?}: expected an https URL, got {url:?}"
+            );
+        } else {
+            assert_eq!(
+                answer.at("/message"),
+                json!("Job Run with given attempt doesn't exist"),
+                "case {case:?}: the refusal states the attempt class, got {:?}",
+                answer.body
+            );
+        }
+    }
+}
+

@@ -84,6 +84,15 @@ const JOB_RUN_ID_INVALID: &str = "Job Run with given ID doesn't exist.";
 const UNSUPPORTED_RELEASE_LABEL: &str =
     "Type is not supported for the release label or release label does not exist";
 
+/// The fixed sentence a `clientToken` presented with a request other than the one it already
+/// minted a resource for is refused with, whichever code the operation answers it under.
+/// RECORDED behaviour: the whole sentence is fixed text, with no part of either request in it.
+const IDEMPOTENCY_CONFLICT: &str = "Request did not match the original";
+
+/// The fixed sentence a `nextToken` no page handed out is refused with. RECORDED behaviour:
+/// fixed text, with neither the token nor the member name in it.
+const INVALID_PAGE_TOKEN: &str = "Invalid token encountered";
+
 /// The ids `ListApplications` reports for `query`.
 async fn listed_ids(router: &MultiServiceRouter, query: &str) -> BTreeSet<String> {
     list_applications(router, query)
@@ -1307,6 +1316,783 @@ async fn a_create_refusal_names_the_member_that_failed() {
         accepted.status, 200,
         "the earliest release that serves Spark must be accepted, got {} with {:?}",
         accepted.status, accepted.body
+    );
+}
+
+/// RULE: a `clientToken` on an `@idempotent` operation that MINTS a resource names ONE
+/// request — the job submit or the session start it was first presented with. Presented
+/// again with the SAME request it reports the resource it already minted; presented with a
+/// DIFFERENT request it is refused with the fixed sentence `Request did not match the
+/// original`, no second resource is minted and the first is left exactly as it was. The same
+/// changed request IS legal under a fresh token, and then mints a resource of its own.
+///
+/// Which refusal CODE each operation answers with is the operation's own (recorded):
+/// `StartJobRun` answers the modelled `ConflictException` (HTTP 409) and `StartSession` the
+/// modelled `ValidationException` (HTTP 400). The two are asserted separately here so a fix
+/// cannot unify them onto one code.
+///
+/// The rows differ along WHICH member the second request changes and along the kind of member
+/// it is — a string, a number, a map's value, a map's size, a nested structure and a member
+/// the first request did not carry at all — because the rule generalises over exactly that:
+/// the request either is the one the token already minted a resource for, or it is not.
+#[tokio::test]
+async fn a_submit_or_start_replayed_with_different_parameters_is_refused() {
+    const TOKEN: &str = "tok-run-idem";
+
+    let first_run = json!({
+        "clientToken": TOKEN,
+        "executionRoleArn": EXECUTION_ROLE,
+        "name": "pi-first",
+        "jobDriver": {
+            "sparkSubmit": {
+                "entryPoint": "s3://bucket/code/pi.py",
+                "entryPointArguments": ["1"],
+                "sparkSubmitParameters": "--conf spark.executor.cores=1",
+            }
+        },
+        "executionTimeoutMinutes": 30,
+        "tags": { "team": "data", "env": "test" },
+        "retryPolicy": { "maxAttempts": 1 },
+    });
+
+    // (case, the second submit, whether it is the same request as the first)
+    let mut run_cases: Vec<(&str, Value, bool)> = vec![
+        ("the identical submit", first_run.clone(), true),
+        (
+            "the identical submit again, members in another order",
+            json!({
+                "retryPolicy": { "maxAttempts": 1 },
+                "tags": { "env": "test", "team": "data" },
+                "executionTimeoutMinutes": 30,
+                "jobDriver": {
+                    "sparkSubmit": {
+                        "sparkSubmitParameters": "--conf spark.executor.cores=1",
+                        "entryPointArguments": ["1"],
+                        "entryPoint": "s3://bucket/code/pi.py",
+                    }
+                },
+                "name": "pi-first",
+                "executionRoleArn": EXECUTION_ROLE,
+                "clientToken": TOKEN,
+            }),
+            true,
+        ),
+    ];
+    for (case, member, value) in [
+        ("a different name", "name", json!("pi-second")),
+        (
+            "a different execution role",
+            "executionRoleArn",
+            json!("arn:aws:iam::000000000000:role/OtherRole"),
+        ),
+        (
+            "a different entry point",
+            "jobDriver",
+            json!({ "sparkSubmit": { "entryPoint": "s3://bucket/code/other.py" } }),
+        ),
+        (
+            "a different argument to the same entry point",
+            "jobDriver",
+            json!({
+                "sparkSubmit": {
+                    "entryPoint": "s3://bucket/code/pi.py",
+                    "entryPointArguments": ["2"],
+                    "sparkSubmitParameters": "--conf spark.executor.cores=1",
+                }
+            }),
+        ),
+        (
+            "a different execution timeout",
+            "executionTimeoutMinutes",
+            json!(31),
+        ),
+        (
+            "a different value for one tag",
+            "tags",
+            json!({ "team": "ops", "env": "test" }),
+        ),
+        (
+            "one tag more",
+            "tags",
+            json!({ "team": "data", "env": "test", "owner": "nobody" }),
+        ),
+        (
+            "a different retry policy",
+            "retryPolicy",
+            json!({ "maxAttempts": 2 }),
+        ),
+        ("a member the first submit did not carry", "mode", json!("STREAMING")),
+    ] {
+        let mut request = first_run.clone();
+        request[member] = value;
+        run_cases.push((case, request, false));
+    }
+    let mut without_name = first_run.clone();
+    without_name
+        .as_object_mut()
+        .expect("the request is an object")
+        .remove("name");
+    run_cases.push((
+        "a member the first submit did carry, dropped",
+        without_name,
+        false,
+    ));
+
+    for (case, second, is_same_request) in run_cases {
+        let router = emulator();
+        let application_id = started_application(&router, "tok-run-idem-app").await;
+        let first = super::application_lifecycle::start_job_run(
+            &router,
+            &application_id,
+            first_run.clone(),
+        )
+        .await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the first StartJobRun expected 200, got {} with {:?}",
+            first.status, first.body
+        );
+        let job_run_id = first
+            .at("/jobRunId")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        let replayed =
+            super::application_lifecycle::start_job_run(&router, &application_id, second.clone())
+                .await;
+        if is_same_request {
+            assert_eq!(
+                replayed.status, 200,
+                "case {case:?}: a replay of the SAME submit expected 200, got {} with {:?}",
+                replayed.status, replayed.body
+            );
+            assert_eq!(
+                replayed.at("/jobRunId"),
+                json!(job_run_id),
+                "case {case:?}: a replay must name the run the token started, got {:?}",
+                replayed.at("/jobRunId")
+            );
+        } else {
+            assert_eq!(
+                replayed.status, 409,
+                "case {case:?}: a submit with different parameters expected 409, got {} with \
+                 {:?}",
+                replayed.status, replayed.body
+            );
+            assert_eq!(
+                replayed.error_code(),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {:?}",
+                replayed.body
+            );
+            assert_eq!(
+                replayed.at("/message"),
+                json!(IDEMPOTENCY_CONFLICT),
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                replayed.body
+            );
+            assert_eq!(
+                replayed.at("/jobRunId"),
+                Value::Null,
+                "case {case:?}: a refused submit must name no job run, got {:?}",
+                replayed.body
+            );
+        }
+
+        // Either way exactly one run exists, it is the one the first submit asked for, and
+        // the changed submit is legal under a FRESH token.
+        let held = listed_run_ids(&router, &application_id, "").await;
+        assert_eq!(
+            held,
+            BTreeSet::from([job_run_id.clone()]),
+            "case {case:?}: the token must have started exactly one job run, got {held:?}"
+        );
+        let read_back = get_job_run(&router, &application_id, &job_run_id).await;
+        assert_eq!(
+            read_back.at("/jobRun/name"),
+            json!("pi-first"),
+            "case {case:?}: the first run must be untouched, got {:?}",
+            read_back.at("/jobRun/name")
+        );
+        if !is_same_request {
+            let mut fresh = second;
+            fresh["clientToken"] = json!("tok-run-idem-fresh");
+            let accepted =
+                super::application_lifecycle::start_job_run(&router, &application_id, fresh).await;
+            assert_eq!(
+                accepted.status, 200,
+                "case {case:?}: the changed submit under a FRESH token expected 200, got {} \
+                 with {:?}",
+                accepted.status, accepted.body
+            );
+            assert_ne!(
+                accepted.at("/jobRunId"),
+                json!(job_run_id),
+                "case {case:?}: a fresh token must start a run of its own, got {:?}",
+                accepted.at("/jobRunId")
+            );
+        }
+    }
+
+    // ... and the same rule on the interactive-session plane, whose refusal code is its own.
+    const SESSION_TOKEN: &str = "tok-session-idem";
+    let first_session = json!({
+        "clientToken": SESSION_TOKEN,
+        "executionRoleArn": EXECUTION_ROLE,
+        "name": "notebook-first",
+        "idleTimeoutMinutes": 30,
+        "tags": { "team": "data" },
+    });
+    // (case, the second start, whether it is the same request as the first)
+    let mut session_cases: Vec<(&str, Value, bool)> =
+        vec![("the identical start", first_session.clone(), true)];
+    for (case, member, value) in [
+        ("a different name", "name", json!("notebook-second")),
+        (
+            "a different execution role",
+            "executionRoleArn",
+            json!("arn:aws:iam::000000000000:role/OtherRole"),
+        ),
+        ("a different idle timeout", "idleTimeoutMinutes", json!(31)),
+        ("a different tag value", "tags", json!({ "team": "ops" })),
+        (
+            "a member the first start did not carry",
+            "configurationOverrides",
+            json!({
+                "runtimeConfiguration": [
+                    { "classification": "spark-defaults", "properties": { "a": "b" } },
+                ],
+            }),
+        ),
+    ] {
+        let mut request = first_session.clone();
+        request[member] = value;
+        session_cases.push((case, request, false));
+    }
+
+    for (case, second, is_same_request) in session_cases {
+        let router = emulator();
+        let (application_id, _arn) =
+            super::session_lifecycle::session_application(&router, "tok-session-idem-app").await;
+        let first =
+            super::session_lifecycle::start_session(&router, &application_id, first_session.clone())
+                .await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the first StartSession expected 200, got {} with {:?}",
+            first.status, first.body
+        );
+        let session_id = first
+            .at("/sessionId")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        let replayed =
+            super::session_lifecycle::start_session(&router, &application_id, second.clone()).await;
+        if is_same_request {
+            assert_eq!(
+                replayed.at("/sessionId"),
+                json!(session_id),
+                "case {case:?}: a replay must name the session the token started, got {:?}",
+                replayed.body
+            );
+        } else {
+            assert_eq!(
+                replayed.status, 400,
+                "case {case:?}: a start with different parameters expected 400, got {} with \
+                 {:?}",
+                replayed.status, replayed.body
+            );
+            assert_eq!(
+                replayed.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                replayed.body
+            );
+            assert_eq!(
+                replayed.at("/message"),
+                json!(IDEMPOTENCY_CONFLICT),
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                replayed.body
+            );
+            assert_eq!(
+                replayed.at("/sessionId"),
+                Value::Null,
+                "case {case:?}: a refused start must name no session, got {:?}",
+                replayed.body
+            );
+        }
+
+        // One session exists either way, it is the one the first start asked for, and the
+        // changed start is legal under a fresh token.
+        let listed = call(
+            &router,
+            "GET",
+            &format!("/applications/{application_id}/sessions"),
+            None,
+        )
+        .await;
+        let ids: Vec<String> = listed
+            .body
+            .get("sessions")
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|entry| entry["sessionId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![session_id.clone()],
+            "case {case:?}: the token must have started exactly one session, got {ids:?}"
+        );
+        let read_back =
+            super::session_lifecycle::get_session(&router, &application_id, &session_id).await;
+        assert_eq!(
+            read_back.at("/session/name"),
+            json!("notebook-first"),
+            "case {case:?}: the first session must be untouched, got {:?}",
+            read_back.at("/session/name")
+        );
+        if !is_same_request {
+            let mut fresh = second;
+            fresh["clientToken"] = json!("tok-session-idem-fresh");
+            let accepted =
+                super::session_lifecycle::start_session(&router, &application_id, fresh).await;
+            assert_eq!(
+                accepted.status, 200,
+                "case {case:?}: the changed start under a FRESH token expected 200, got {} \
+                 with {:?}",
+                accepted.status, accepted.body
+            );
+            assert_ne!(
+                accepted.at("/sessionId"),
+                json!(session_id),
+                "case {case:?}: a fresh token must start a session of its own, got {:?}",
+                accepted.at("/sessionId")
+            );
+        }
+    }
+}
+
+/// RULE: a listing filtered on a SET of states answers the matching summaries GROUPED BY
+/// STATE, in the order the request named the states, each group keeping the listing's own
+/// order; and paging that same request concatenates to exactly the single-page sequence. A
+/// listing that names no state filter keeps the order the runs were created in.
+///
+/// The rows differ along what the rule generalises over: how many states the filter names
+/// (none, one, two, three), the ORDER it names them in, and the page size the listing is
+/// taken at (the whole set at once, and one run per page).
+#[tokio::test]
+async fn a_state_filtered_listing_is_grouped_by_state_however_it_is_paged() {
+    let router = emulator();
+    let application_id = started_application(&router, "tok-grouped").await;
+
+    // Three runs submitted in order, the middle one cancelled, so the states interleave in
+    // creation order: the listing has something to group. The two uncancelled runs name an
+    // object the store does not hold, so each of them comes to rest in the modelled failure
+    // state — which is a state like any other to group by.
+    let mut submitted: Vec<String> = Vec::new();
+    for ordinal in 0..3 {
+        submitted.push(submitted_job_run(&router, &application_id, &format!("job-grouped-{ordinal}")).await);
+    }
+    let cancelled = submitted[1].clone();
+    let answer = cancel_job_run(&router, &application_id, &cancelled, "").await;
+    assert_eq!(
+        answer.status, 200,
+        "CancelJobRun expected 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    // Every run has come to rest before the listing is taken: the grouping is over the states
+    // the runs really reached.
+    let deadline = Instant::now() + JOB_RUN_REST_DEADLINE;
+    let settled_states = loop {
+        let states: Vec<String> = list_job_runs(&router, &application_id, "")
+            .await
+            .body
+            .get("jobRuns")
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|entry| entry["state"].as_str().unwrap_or_default().to_string())
+            .collect();
+        if states.len() == 3
+            && states
+                .iter()
+                .all(|state| TERMINAL_JOB_RUN_STATES.contains(&state.as_str()))
+        {
+            break states;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "every run must come to rest before the listing is taken, last saw {states:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        settled_states,
+        vec![
+            "FAILED".to_string(),
+            "CANCELLED".to_string(),
+            "FAILED".to_string()
+        ],
+        "the runs must settle in two states that interleave in creation order, got \
+         {settled_states:?}"
+    );
+
+    // (case, the query, how many state changes the reported sequence may carry)
+    let cases: Vec<(&str, String, usize)> = vec![
+        ("no state filter at all", String::new(), 2),
+        ("one state", "?states=FAILED".to_string(), 0),
+        (
+            "two states, the one with two runs first",
+            "?states=FAILED&states=CANCELLED".to_string(),
+            1,
+        ),
+        (
+            "the same two states in the other order",
+            "?states=CANCELLED&states=FAILED".to_string(),
+            1,
+        ),
+        (
+            "three states, one of which nothing is in",
+            "?states=CANCELLED&states=SUCCESS&states=FAILED".to_string(),
+            1,
+        ),
+    ];
+    for (case, query, changes_allowed) in cases {
+        // The listing taken in ONE page ...
+        let single = list_job_runs(&router, &application_id, &query).await;
+        assert_eq!(
+            single.status, 200,
+            "case {case:?}: ListJobRuns expected 200, got {} with {:?}",
+            single.status, single.body
+        );
+        let one_page: Vec<(String, String)> = single
+            .body
+            .get("jobRuns")
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|entry| {
+                (
+                    entry["id"].as_str().unwrap_or_default().to_string(),
+                    entry["state"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        let changes = one_page
+            .windows(2)
+            .filter(|pair| pair[0].1 != pair[1].1)
+            .count();
+        assert_eq!(
+            changes, changes_allowed,
+            "case {case:?}: expected {changes_allowed} state change(s) across the listing, got \
+             {changes} in {one_page:?}"
+        );
+
+        // ... and the same listing paged ONE run at a time concatenate to the same sequence.
+        let mut paged: Vec<(String, String)> = Vec::new();
+        let mut next: Option<String> = None;
+        for _ in 0..8 {
+            let separator = if query.is_empty() { '?' } else { '&' };
+            let uri = match next.as_deref() {
+                None => format!("{query}{separator}maxResults=1"),
+                Some(token) => format!("{query}{separator}maxResults=1&nextToken={token}"),
+            };
+            let page = list_job_runs(&router, &application_id, &uri).await;
+            assert_eq!(
+                page.status, 200,
+                "case {case:?}: a page expected 200, got {} with {:?}",
+                page.status, page.body
+            );
+            for entry in page
+                .body
+                .get("jobRuns")
+                .and_then(Value::as_array)
+                .unwrap_or(&Vec::new())
+            {
+                paged.push((
+                    entry["id"].as_str().unwrap_or_default().to_string(),
+                    entry["state"].as_str().unwrap_or_default().to_string(),
+                ));
+            }
+            match page.at("/nextToken").as_str() {
+                Some(token) => next = Some(token.to_string()),
+                None => {
+                    next = None;
+                    break;
+                }
+            }
+        }
+        assert!(next.is_none(), "case {case:?}: paging must terminate");
+        assert_eq!(
+            paged, one_page,
+            "case {case:?}: the pages must concatenate to the single-page listing, got \
+             {paged:?}"
+        );
+    }
+}
+
+/// The SAME rule on the other two listings that take a state filter, because every one of
+/// them documents it: `ListApplicationsRequest$states` and `ListSessionsRequest$states` read
+/// "Note that if this filter contains multiple states, the resulting list will be grouped by
+/// the state", exactly as `ListJobRunsRequest$states` does
+/// (`smithy_query(query="doc",shape="ListApplicationsRequest",member="states")`).
+///
+/// The rows differ along the listing, along how many states the filter names and along the
+/// order it names them in.
+#[tokio::test]
+async fn a_state_filtered_application_or_session_listing_is_grouped_by_state_too() {
+    let router = emulator();
+
+    // Three applications whose states interleave in creation order: created, started,
+    // created.
+    let first = created_application(&router, "tok-group-a").await;
+    let started = started_application(&router, "tok-group-b").await;
+    let third = created_application(&router, "tok-group-c").await;
+    let states_of = |answer: &Answer, member: &str| -> Vec<String> {
+        answer
+            .body
+            .get(member)
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|entry| entry["state"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let unfiltered = states_of(&list_applications(&router, "").await, "applications");
+    assert_eq!(
+        unfiltered,
+        vec![
+            "CREATED".to_string(),
+            "STARTED".to_string(),
+            "CREATED".to_string()
+        ],
+        "the applications must interleave in creation order for the grouping to show, got \
+         {unfiltered:?} ({first}, {started}, {third})"
+    );
+
+    // (case, the query, the state changes the sequence may carry)
+    for (case, query, changes_allowed) in [
+        ("no filter at all", "", 2),
+        ("one state", "?states=CREATED", 0),
+        ("two states", "?states=CREATED&states=STARTED", 1),
+        ("the same two in the other order", "?states=STARTED&states=CREATED", 1),
+        (
+            "three states, one of which nothing is in",
+            "?states=STARTED&states=TERMINATED&states=CREATED",
+            1,
+        ),
+    ] {
+        let listed = states_of(&list_applications(&router, query).await, "applications");
+        let changes = listed.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert_eq!(
+            changes, changes_allowed,
+            "case {case:?}: expected {changes_allowed} state change(s), got {changes} in \
+             {listed:?}"
+        );
+    }
+
+    // ... and three sessions of one application, the middle one terminated.
+    let (session_application, _arn) =
+        super::session_lifecycle::session_application(&router, "tok-group-sessions").await;
+    let mut sessions: Vec<String> = Vec::new();
+    for ordinal in 0..3 {
+        let started = super::session_lifecycle::start_session(
+            &router,
+            &session_application,
+            super::session_lifecycle::minimal_session(&format!("tok-group-session-{ordinal}")),
+        )
+        .await;
+        assert_eq!(
+            started.status, 200,
+            "StartSession expected 200, got {} with {:?}",
+            started.status, started.body
+        );
+        sessions.push(
+            started
+                .at("/sessionId")
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        );
+    }
+    let terminated = call(
+        &router,
+        "DELETE",
+        &format!("/applications/{session_application}/sessions/{}", sessions[1]),
+        None,
+    )
+    .await;
+    assert_eq!(
+        terminated.status, 200,
+        "TerminateSession expected 200, got {} with {:?}",
+        terminated.status, terminated.body
+    );
+    // Both transitions the clock owes are polled for, so the states the grouping is over are
+    // the ones the sessions really reached.
+    let deadline = Instant::now() + JOB_RUN_REST_DEADLINE;
+    let settled = loop {
+        let listed = states_of(
+            &call(
+                &router,
+                "GET",
+                &format!("/applications/{session_application}/sessions"),
+                None,
+            )
+            .await,
+            "sessions",
+        );
+        if listed
+            == vec![
+                "STARTED".to_string(),
+                "TERMINATED".to_string(),
+                "STARTED".to_string(),
+            ]
+        {
+            break listed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the sessions must settle in two interleaved states, last saw {listed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(settled.len(), 3, "three sessions were started, got {settled:?}");
+
+    for (case, query, changes_allowed) in [
+        ("no filter at all", "", 2),
+        ("one state", "?states=STARTED", 0),
+        ("two states", "?states=STARTED&states=TERMINATED", 1),
+        (
+            "the same two in the other order",
+            "?states=TERMINATED&states=STARTED",
+            1,
+        ),
+    ] {
+        let listed = states_of(
+            &call(
+                &router,
+                "GET",
+                &format!("/applications/{session_application}/sessions{query}"),
+                None,
+            )
+            .await,
+            "sessions",
+        );
+        let changes = listed.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert_eq!(
+            changes, changes_allowed,
+            "case {case:?}: expected {changes_allowed} state change(s), got {changes} in \
+             {listed:?}"
+        );
+    }
+}
+
+/// RULE: a `nextToken` that no page of a listing handed out is refused 400
+/// `ValidationException` with the fixed sentence `Invalid token encountered` — no part of it
+/// taken from the request — while a token a page DID hand out resumes that listing.
+///
+/// The rows differ along the FORM of the unissued token (text that is no cursor at all,
+/// something shaped like one, a base64-looking value, the longest the member admits) and
+/// along WHICH listing it is presented to, because the rule is the pagination surface's and
+/// not one operation's.
+#[tokio::test]
+async fn a_next_token_no_page_issued_is_refused_with_the_fixed_sentence() {
+    let router = emulator();
+    let application_id = started_application(&router, "tok-badtoken").await;
+    let first_run = submitted_job_run(&router, &application_id, "job-badtoken-0").await;
+    submitted_job_run(&router, &application_id, "job-badtoken-1").await;
+
+    // (case, the token)
+    let tokens: Vec<(&str, String)> = vec![
+        ("text that is no cursor at all", "nonsense".to_string()),
+        ("a base64-looking value", "Zm9yZ2VkLXBhZ2UtdG9rZW4=".to_string()),
+        ("the cursor prefix with a body that decodes to nothing", "v1_zz".to_string()),
+        ("the cursor prefix with an empty body", "v1_".to_string()),
+        ("a token at the member's maximum length", "A".repeat(1024)),
+    ];
+    // (case, the listing)
+    let listings: Vec<(&str, String)> = vec![
+        ("the application inventory", "/applications".to_string()),
+        (
+            "the job runs of one application",
+            format!("/applications/{application_id}/jobruns"),
+        ),
+        (
+            "the sessions of one application",
+            format!("/applications/{application_id}/sessions"),
+        ),
+        (
+            "the attempts of one job run",
+            format!("/applications/{application_id}/jobruns/{first_run}/attempts"),
+        ),
+    ];
+    for (listing, path) in &listings {
+        for (case, token) in &tokens {
+            let answer = call(
+                &router,
+                "GET",
+                &format!("{path}?maxResults=1&nextToken={token}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                answer.status, 400,
+                "case {listing:?}/{case:?}: expected 400, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ValidationException",
+                "case {listing:?}/{case:?}: expected ValidationException, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.at("/message"),
+                json!(INVALID_PAGE_TOKEN),
+                "case {listing:?}/{case:?}: expected the fixed sentence, got {:?}",
+                answer.body
+            );
+        }
+    }
+
+    // A token a page DID hand out still resumes the listing it came from.
+    let page = list_job_runs(&router, &application_id, "?maxResults=1").await;
+    let issued = page
+        .at("/nextToken")
+        .as_str()
+        .expect("a listing of two runs taken one at a time hands out a cursor")
+        .to_string();
+    let resumed = list_job_runs(
+        &router,
+        &application_id,
+        &format!("?maxResults=1&nextToken={issued}"),
+    )
+    .await;
+    assert_eq!(
+        resumed.status, 200,
+        "an issued nextToken must resume the listing, got {} with {:?}",
+        resumed.status, resumed.body
+    );
+    let ids: Vec<String> = resumed
+        .body
+        .get("jobRuns")
+        .and_then(Value::as_array)
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        ids.len(),
+        1,
+        "the resumed page reports the one run left, got {ids:?}"
+    );
+    assert_ne!(
+        ids[0], first_run,
+        "the resumed page must start AFTER the first page, got {ids:?}"
     );
 }
 

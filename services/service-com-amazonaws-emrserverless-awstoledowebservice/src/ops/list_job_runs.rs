@@ -158,18 +158,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Where this page starts. An absent token starts at the first job run; a token
-        // this service minted names the id to resume at.
+        // this service minted names the id to resume at. Anything else is a token no page
+        // of this listing handed out, which is refused rather than read as a resume point
+        // (`crate::state::invalid_page_token`).
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => match crate::state::decode_page_token(token) {
                 Some(id) => Some(id),
                 None => {
                     return Err(ListJobRunsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "Member must be a nextToken returned by a previous \
-                                      ListJobRuns call: nextToken"
-                                .to_string(),
-                        },
+                        crate::state::invalid_page_token(),
                     )
                     .into())
                 }
@@ -196,16 +194,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        let start = match resume_from.as_deref() {
-            Some(id) => ::std::ops::Bound::Included(id),
-            None => ::std::ops::Bound::Unbounded,
-        };
         let states = input.states.unwrap_or_default();
         let mode = input.mode;
-        let mut matching = record
+        // Every run this request's filters admit, in the ORDER this listing reports them.
+        // The runs are held in the order their ids were minted, which is the order they
+        // were created in, and that is the order a listing reports — except that a
+        // listing filtered on a SET OF STATES is grouped by state, which the member
+        // documents ("Note that if this filter contains multiple states, the resulting
+        // list will be grouped by the state"), in the order the filter named them
+        // (`crate::state::state_group_rank`), with each group keeping the creation order
+        // inside it. The sort is stable, so that is exactly what it leaves.
+        let mut matching: Vec<&crate::state::JobRunRecord> = record
             .job_runs
-            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
-            .filter(|(_, run)| {
+            .values()
+            .filter(|run| {
                 let job_run = &run.job_run;
                 let state_matches = states.is_empty() || states.contains(&job_run.state);
                 let mode_matches = mode
@@ -217,17 +219,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let after_matches = created_after.is_none_or(|bound| created >= bound);
                 let before_matches = created_before.is_none_or(|bound| created <= bound);
                 state_matches && mode_matches && after_matches && before_matches
-            });
-
-        let mut job_runs = Vec::new();
-        for (_, run) in matching.by_ref().take(page_size) {
-            job_runs.push(run.summary());
+            })
+            .collect();
+        if !states.is_empty() {
+            matching
+                .sort_by_key(|run| crate::state::state_group_rank(&states, &run.job_run.state));
         }
+
+        // Where this page resumes: the run the cursor names, in THIS listing's order, so
+        // paging a listing concatenates to the single-page listing of the same request. A
+        // cursor naming a run this listing does not report is a cursor no page of it
+        // handed out, which is refused like any other unissued token.
+        let start = match resume_from.as_deref() {
+            None => 0,
+            Some(id) => matching
+                .iter()
+                .position(|run| run.job_run.job_run_id == id)
+                .ok_or_else(|| {
+                    ListJobRunsErrorModeled::ValidationException(
+                        crate::state::invalid_page_token(),
+                    )
+                })?,
+        };
+
+        let page: Vec<&crate::state::JobRunRecord> =
+            matching.iter().skip(start).take(page_size).copied().collect();
         // The cursor names the first job run AFTER this page, so `nextToken` is present
         // exactly when one remains.
         let next_token = matching
-            .next()
-            .map(|(id, _)| crate::state::encode_page_token(id));
+            .get(start.saturating_add(page.len()))
+            .map(|run| crate::state::encode_page_token(&run.job_run.job_run_id));
+        let job_runs = page.iter().map(|run| run.summary()).collect();
 
         Ok(ListJobRunsOutput {
             job_runs,

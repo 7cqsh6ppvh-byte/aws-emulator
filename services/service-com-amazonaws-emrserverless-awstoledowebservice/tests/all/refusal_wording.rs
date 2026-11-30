@@ -538,14 +538,15 @@ async fn a_range_violation_names_the_member_and_the_bound_but_not_the_submitted_
             200,
         ),
         (
-            // An admissible `maxResults` reaches the handler, which is still a stub.
+            // An admissible `maxResults` reaches the handler, which reports the attempts the
+            // run has made.
             "ListJobRunAttempts(maxResults=50)".to_string(),
             "GET",
             format!(
                 "/applications/{application_id}/jobruns/0000000000000001/attempts?maxResults=50"
             ),
             None,
-            501,
+            200,
         ),
     ];
 

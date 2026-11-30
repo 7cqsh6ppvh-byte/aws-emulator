@@ -404,18 +404,28 @@ pub fn publication(record: &JobRunRecord) -> Option<PendingPublication> {
     })
 }
 
+/// How long this service waits for a DESTINATION's answer about one artifact it publishes.
+///
+/// CHOSEN, not an AWS duration: the write is another component's answer rather than this
+/// service's own work, so it is BOUNDED — the publication belongs to the state change, and a
+/// destination that never answers must not hold the call that happened to drain it. It is
+/// generous beside an in-process write.
+pub const PUBLICATION_CEILING: ::std::time::Duration = ::std::time::Duration::from_secs(30);
+
 /// Materialise what the clock owes this service's store and publish the log artifacts of
 /// every run it just finished.
 ///
 /// The ONE pump every operation of this service runs before it reads the store, so both
-/// things a job run is OWED happen whoever called: the WORK its `jobDriver` named is handed
-/// off first ([`super::spark_job_run::perform_owed`]) — a run finishes because its work
-/// finished, so there is nothing to publish for a run whose work nobody started — and then
-/// the artifacts of every run that has come to rest are written.
+/// things a job run is OWED happen whoever called: the WORK its `jobDriver` named is claimed
+/// first and handed to a task of this process ([`super::spark_job_run::perform_owed`]) — a run
+/// finishes because its work finished, so there is nothing to publish for a run whose work
+/// nobody started — and then the artifacts of every run that has come to rest are written.
 ///
 /// The publication belongs to the state change rather than to the call: a client that only
 /// ever polls one job run still finds the artifacts of the run it polled. The state guard is
-/// taken and released before anything is written — nothing here holds it across an await.
+/// taken and released before anything is written — nothing here holds it across an await — and
+/// every write it makes is bounded ([`PUBLICATION_CEILING`]), so no call is held by a
+/// destination that does not answer.
 pub async fn publish_due<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -437,36 +447,54 @@ pub async fn publish_due<Eng: Send + Sync + 'static>(
     let client = ::service_common::s3_client::s3_client(ctx.callback(), &region);
     for publication in publications {
         if let Some(object) = publication.object.as_ref() {
-            if let Err(error) = client
-                .put_object()
-                .bucket(&object.bucket)
-                .key(&object.key)
-                .content_type(LOG_OBJECT_MEDIA_TYPE)
-                .body(::aws_sdk_s3::primitives::ByteStream::from(
-                    object.body.clone(),
-                ))
-                .send()
-                .await
-            {
-                ::tracing::warn!(
-                    job_run_id = %publication.job_run_id,
-                    bucket = %object.bucket,
-                    key = %object.key,
-                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                    "a job run's log artifact could not be published to Amazon S3"
-                );
+            let written = ::tokio::time::timeout(
+                PUBLICATION_CEILING,
+                client
+                    .put_object()
+                    .bucket(&object.bucket)
+                    .key(&object.key)
+                    .content_type(LOG_OBJECT_MEDIA_TYPE)
+                    .body(::aws_sdk_s3::primitives::ByteStream::from(
+                        object.body.clone(),
+                    ))
+                    .send(),
+            )
+            .await;
+            match written {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    ::tracing::warn!(
+                        job_run_id = %publication.job_run_id,
+                        bucket = %object.bucket,
+                        key = %object.key,
+                        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                        "a job run's log artifact could not be published to Amazon S3"
+                    );
+                }
+                Err(_) => {
+                    ::tracing::warn!(
+                        job_run_id = %publication.job_run_id,
+                        bucket = %object.bucket,
+                        key = %object.key,
+                        "the object store did not answer about a job run's log artifact inside \
+                         the span this service waits for it"
+                    );
+                }
             }
         }
         if let Some(stream) = publication.stream.as_ref() {
-            let delivered = ::service_common::cloudwatch_logs::delivered(
-                ctx,
-                &region,
-                &stream.log_group,
-                &stream.log_stream,
-                &stream.records,
+            let delivered = ::tokio::time::timeout(
+                PUBLICATION_CEILING,
+                ::service_common::cloudwatch_logs::delivered(
+                    ctx,
+                    &region,
+                    &stream.log_group,
+                    &stream.log_stream,
+                    &stream.records,
+                ),
             )
             .await;
-            if !delivered {
+            if !matches!(delivered, Ok(true)) {
                 ::tracing::warn!(
                     job_run_id = %publication.job_run_id,
                     log_group = %stream.log_group,

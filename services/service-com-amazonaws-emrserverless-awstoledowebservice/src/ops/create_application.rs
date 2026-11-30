@@ -219,14 +219,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.client_token)
             .cloned();
         if let Some(replay) = replayed {
-            if store.applications.contains_key(&replay.application_id) {
+            if store.applications.contains_key(&replay.resource_id) {
                 if replay.fingerprint != fingerprint {
                     return Err(CreateApplicationErrorModeled::ConflictException(
                         crate::state::request_did_not_match(),
                     )
                     .into());
                 }
-                if let Some(record) = store.settled_mut(&replay.application_id, now) {
+                if let Some(record) = store.settled_mut(&replay.resource_id, now) {
                     return Ok(CreateApplicationOutput {
                         application_id: record.application.application_id.clone(),
                         name: record.application.name.clone(),
@@ -352,8 +352,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         store.create_application_tokens.insert(
             input.client_token,
-            crate::state::CreateApplicationReplay {
-                application_id: application_id.clone(),
+            crate::state::IdempotentReplay {
+                resource_id: application_id.clone(),
                 fingerprint,
             },
         );

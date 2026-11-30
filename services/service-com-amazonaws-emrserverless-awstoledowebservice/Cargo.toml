@@ -75,6 +75,9 @@ service-com-amazonaws-emr-elasticmapreduce = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` for the crate's single integration-test
+# target, so a new suite is a new file and nothing else.
+automod = { workspace = true }
 # The log-publication suite mounts Amazon S3 beside this service on ONE engine, because a
 # finished job run publishes its log artifacts there — what the assembled emulator does —
 # and reads them back through the object store's own `ListObjectsV2` / `GetObject`.

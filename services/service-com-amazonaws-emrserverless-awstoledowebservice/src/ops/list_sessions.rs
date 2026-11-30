@@ -168,11 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(id) => Some(id),
                 None => {
                     return Err(ListSessionsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "Member must be a nextToken returned by a previous \
-                                      ListSessions call: nextToken"
-                                .to_string(),
-                        },
+                        crate::state::invalid_page_token(),
                     )
                     .into())
                 }
@@ -195,19 +191,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        let start = match resume_from.as_deref() {
-            Some(id) => ::std::ops::Bound::Included(id),
-            None => ::std::ops::Bound::Unbounded,
-        };
         // `states`, when present, keeps only the sessions in one of the named
         // `SessionState` values; with no filter every stored session of this application
         // is reported, a session that has ended included — `TerminateSession` leaves the
         // record in a terminal state rather than dropping it.
         let states = input.states.unwrap_or_default();
-        let mut matching = record
+        // Every session the filters admit, in the ORDER this listing reports them: the
+        // creation order the ids sort in, except that a listing filtered on a SET of states
+        // is grouped by state, which the member documents ("Note that if this filter
+        // contains multiple states, the resulting list will be grouped by the state"), in
+        // the order the filter named them (`crate::state::state_group_rank`). The sort is
+        // stable, so each group keeps the creation order inside it.
+        let mut matching: Vec<&crate::state::SessionRecord> = record
             .sessions
-            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
-            .filter(|(_, record)| {
+            .values()
+            .filter(|record| {
                 let session = &record.session;
                 let state_matches = states.is_empty() || states.contains(&session.state);
                 // `createdAtAfter` / `createdAtBefore` bound the creation instant
@@ -216,17 +214,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let after_matches = created_after.is_none_or(|bound| created >= bound);
                 let before_matches = created_before.is_none_or(|bound| created <= bound);
                 state_matches && after_matches && before_matches
-            });
-
-        let mut sessions = Vec::new();
-        for (_, record) in matching.by_ref().take(page_size) {
-            sessions.push(record.summary());
+            })
+            .collect();
+        if !states.is_empty() {
+            matching
+                .sort_by_key(|record| crate::state::state_group_rank(&states, &record.session.state));
         }
+
+        // Where this page resumes: the session the cursor names, in THIS listing's order,
+        // so paging a listing concatenates to the single-page listing of the same request.
+        // A cursor naming a session this listing does not report is a cursor no page of it
+        // handed out, which is refused like any other unissued token.
+        let start = match resume_from.as_deref() {
+            None => 0,
+            Some(id) => matching
+                .iter()
+                .position(|record| record.session.session_id == id)
+                .ok_or_else(|| {
+                    ListSessionsErrorModeled::ValidationException(
+                        crate::state::invalid_page_token(),
+                    )
+                })?,
+        };
+        let page: Vec<&crate::state::SessionRecord> =
+            matching.iter().skip(start).take(page_size).copied().collect();
         // The cursor names the first session AFTER this page, so `nextToken` is present
         // exactly when one remains.
         let next_token = matching
-            .next()
-            .map(|(id, _)| crate::state::encode_page_token(id));
+            .get(start.saturating_add(page.len()))
+            .map(|record| crate::state::encode_page_token(&record.session.session_id));
+        let sessions = page.iter().map(|record| record.summary()).collect();
 
         Ok(ListSessionsOutput {
             sessions,

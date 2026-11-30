@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListJobRunAttempts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListJobRunAttempts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListJobRunAttempts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +141,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListJobRunAttempts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListJobRunAttemptsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListJobRunAttempts"))
+        // The log artifacts the clock owes a job run that has just finished, published
+        // before this call reads the store it settles (`crate::state::job_run_logs`).
+        crate::state::job_run_logs::publish_due(&*self.engine, ctx).await;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListJobRunAttemptsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the EMR Serverless application store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Where this page starts. An absent token starts at the first attempt; a token this
+        // service minted names the attempt to resume at. Anything else is a token no page of
+        // this listing handed out (`crate::state::invalid_page_token`).
+        let resume_from = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(id) => Some(id),
+                None => {
+                    return Err(ListJobRunAttemptsErrorModeled::ValidationException(
+                        crate::state::invalid_page_token(),
+                    )
+                    .into())
+                }
+            },
+        };
+        let page_size = crate::state::page_size(input.max_results);
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A report: it walks the attempts the stored job run has made. The only write it
+        // performs is materialising the state changes the clock already owed them.
+        let record = store
+            .settled_mut(&input.application_id, now)
+            .ok_or_else(|| {
+                ListJobRunAttemptsErrorModeled::ResourceNotFoundException(
+                    crate::state::application_not_found(),
+                )
+            })?;
+        let run = record.job_runs.get(&input.job_run_id).ok_or_else(|| {
+            ListJobRunAttemptsErrorModeled::ResourceNotFoundException(
+                crate::state::job_run_not_found(),
+            )
+        })?;
+
+        // The attempts this run has MADE, in the order it made them. Only an application's
+        // own retry policy creates a second attempt and nothing here retries a run, so the
+        // run reports the one attempt its record holds — never an attempt nothing executed.
+        let attempts = [run.attempt_summary()];
+        let start = match resume_from.as_deref() {
+            None => 0,
+            Some(id) => attempts
+                .iter()
+                .position(|attempt| crate::state::attempt_cursor(attempt.attempt) == id)
+                .ok_or_else(|| {
+                    ListJobRunAttemptsErrorModeled::ValidationException(
+                        crate::state::invalid_page_token(),
+                    )
+                })?,
+        };
+        let job_run_attempts: Vec<JobRunAttemptSummary> = attempts
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .cloned()
+            .collect();
+        // The cursor names the first attempt AFTER this page, so `nextToken` is present
+        // exactly when one remains.
+        let next_token = attempts
+            .get(start.saturating_add(job_run_attempts.len()))
+            .map(|attempt| {
+                crate::state::encode_page_token(&crate::state::attempt_cursor(attempt.attempt))
+            });
+
+        Ok(ListJobRunAttemptsOutput {
+            job_run_attempts,
+            next_token,
+        })
     }
 }
