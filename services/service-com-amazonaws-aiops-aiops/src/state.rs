@@ -518,33 +518,33 @@ const APPLIED_PATTERNS: &[(&str, &str)] = &[(
 )];
 
 /// The expression this service reports for the modelled `@pattern` `modelled`: its
-/// [`APPLIED_PATTERNS`] entry when it has one, else the modelled expression with its
-/// anchors dropped.
-pub fn applied_pattern(modelled: &str) -> &str {
+/// [`APPLIED_PATTERNS`] entry when it has one, else the modelled expression with the
+/// anchors a model spells a whole-string match with dropped.
+///
+/// The drop itself is the SHARED module's, called rather than restated here, for the
+/// same reason [`requirement_text`] takes the sentence around it out of the shared
+/// renderer: a `@pattern` is an unanchored find, so `^`/`$` are how a model demands a
+/// whole-string match rather than part of the expression a value has to satisfy, and
+/// that reading is AWS's rather than this service's.
+///
+/// This service decides the two ends INDEPENDENTLY — a `^` that OPENS the expression
+/// goes whether or not a `$` closes it, and a `$` that CLOSES it goes whether or not a
+/// `^` opened it — which is exactly the composition of the two one-ended renderings
+/// `service_common::validation` exports, so the composition is spelled here and neither
+/// end's rule is. An escaped trailing `\$` is a literal dollar rather than the end
+/// anchor and so stays, which is the shared close's own reading of it.
+pub fn applied_pattern(modelled: &str) -> String {
     APPLIED_PATTERNS
         .iter()
         .find(|(declared, _)| *declared == modelled)
-        .map_or_else(|| unanchored(modelled), |(_, applied)| *applied)
-}
-
-/// A `@pattern` expression without the anchors a model spells it with: Smithy's
-/// `@pattern` is an unanchored find, so `^`/`$` are how a model demands a whole-string
-/// match rather than part of the expression a value has to satisfy.
-///
-/// A trailing `$` that is ESCAPED is a literal dollar sign inside the expression, not
-/// the end anchor, so it stays: the run of backslashes before it decides.
-///
-/// (Sibling service crates carry their own copies of this helper — `grep -rln 'fn
-/// unanchored' services/*/src` — because none is reachable from another;
-/// `services/common/src/validation.rs` is the staged home for the one shared copy.)
-fn unanchored(pattern: &str) -> &str {
-    let body = pattern.strip_prefix('^').unwrap_or(pattern);
-    match body.strip_suffix('$') {
-        Some(trimmed) if trimmed.chars().rev().take_while(|c| *c == '\\').count() % 2 == 0 => {
-            trimmed
-        }
-        _ => body,
-    }
+        .map_or_else(
+            || {
+                ::service_common::validation::unanchored_at_the_close(
+                    &::service_common::validation::unanchored_at_the_open(modelled),
+                )
+            },
+            |(_, applied)| (*applied).to_string(),
+        )
 }
 
 /// The requirement half of a clause: what the value had to satisfy.
