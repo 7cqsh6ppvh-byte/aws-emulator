@@ -7,9 +7,10 @@
 //! named plan still holds — "version metadata of your backup plans, including
 //! Amazon Resource Names (ARNs), backup plan IDs, creation and deletion dates,
 //! plan names, and version IDs"
-//! (`smithy_query(query="doc",shape="ListBackupPlanVersions")`) — in one stable
-//! order, paged by `MaxResults` and its cursor, reporting for each version
-//! exactly what a read of that version reports. Recording the plan's deletion
+//! (`smithy_query(query="doc",shape="ListBackupPlanVersions")`) — most recent
+//! first, paged by `MaxResults` and its cursor over that order, reporting for
+//! each version exactly what a read of that version reports. Recording the
+//! plan's deletion
 //! "deletes the current version of a backup plan. Previous versions, if any,
 //! will still exist" (`smithy_query(query="doc",shape="DeleteBackupPlan")`), so
 //! the version a deletion took is no longer one the plan holds while every
@@ -34,7 +35,12 @@ use super::vault_and_backup_job::{call, create_vault, error_code, router, vault_
 
 /// The vault every row's rules target, so a create and an update resolve it
 /// before storing the version they were given.
-const VAULT: &str = "plan-version-listing-vault";
+///
+/// `pub(crate)` with the request helpers below: the sibling suite that asserts
+/// this listing's ORDER (`plan_version_listing_order.rs`) drives the same four
+/// bindings over the same plan body, so this test binary has ONE spelling of
+/// them rather than one per file.
+pub(crate) const VAULT: &str = "plan-version-listing-vault";
 /// The vault a copy action in the instance-shaped row writes its copies to.
 const COPY_VAULT: &str = "plan-version-copy-vault";
 
@@ -53,7 +59,7 @@ const MAX_RESULTS_CODE: &str = "ERROR_3607";
 const MAX_RESULTS_MESSAGE: &str = "Max Results is invalid";
 
 /// A string member of a JSON object, or the empty string.
-fn text(body: &Value, member: &str) -> String {
+pub(crate) fn text(body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -61,7 +67,7 @@ fn text(body: &Value, member: &str) -> String {
 }
 
 /// `PUT /backup/plans` — `CreateBackupPlan`'s HTTP binding.
-async fn create_plan(router: &MultiServiceRouter, plan: &Value) -> (u16, Value) {
+pub(crate) async fn create_plan(router: &MultiServiceRouter, plan: &Value) -> (u16, Value) {
     call(
         router,
         "PUT",
@@ -72,7 +78,11 @@ async fn create_plan(router: &MultiServiceRouter, plan: &Value) -> (u16, Value) 
 }
 
 /// `POST /backup/plans/{BackupPlanId}` — `UpdateBackupPlan`'s HTTP binding.
-async fn update_plan(router: &MultiServiceRouter, plan_id: &str, plan: &Value) -> (u16, Value) {
+pub(crate) async fn update_plan(
+    router: &MultiServiceRouter,
+    plan_id: &str,
+    plan: &Value,
+) -> (u16, Value) {
     call(
         router,
         "POST",
@@ -83,13 +93,13 @@ async fn update_plan(router: &MultiServiceRouter, plan_id: &str, plan: &Value) -
 }
 
 /// `DELETE /backup/plans/{BackupPlanId}` — `DeleteBackupPlan`'s HTTP binding.
-async fn delete_plan(router: &MultiServiceRouter, plan_id: &str) -> (u16, Value) {
+pub(crate) async fn delete_plan(router: &MultiServiceRouter, plan_id: &str) -> (u16, Value) {
     call(router, "DELETE", &format!("/backup/plans/{plan_id}"), None).await
 }
 
 /// `GET /backup/plans/{BackupPlanId}/versions` — this operation's HTTP binding,
 /// with its optional query members.
-async fn list_versions(
+pub(crate) async fn list_versions(
     router: &MultiServiceRouter,
     plan_id: &str,
     query: &str,
@@ -102,8 +112,17 @@ async fn list_versions(
     call(router, "GET", &path, None).await
 }
 
+/// The versions of `stored` in the order the listing reports them: most recent
+/// first, so the version in force leads and every superseded version follows in
+/// descending recency. `held` is how many of `stored` the plan still holds,
+/// counted from the oldest, so a plan whose deletion has been recorded drops the
+/// version that deletion took.
+fn reported_order(stored: &[StoredVersion], held: usize) -> Vec<&StoredVersion> {
+    stored.iter().take(held).rev().collect()
+}
+
 /// The members of one listing, as reported, in the order they were reported.
-fn listed(body: &Value) -> Vec<Value> {
+pub(crate) fn listed(body: &Value) -> Vec<Value> {
     body["BackupPlanVersionsList"]
         .as_array()
         .cloned()
@@ -111,7 +130,7 @@ fn listed(body: &Value) -> Vec<Value> {
 }
 
 /// The `VersionId`s of one listing, in the order they were reported.
-fn listed_version_ids(body: &Value) -> Vec<String> {
+pub(crate) fn listed_version_ids(body: &Value) -> Vec<String> {
     listed(body)
         .iter()
         .map(|version| text(version, "VersionId"))
@@ -120,7 +139,7 @@ fn listed_version_ids(body: &Value) -> Vec<String> {
 
 /// One plan body whose one rule carries `start_window` minutes, so a version is
 /// identifiable by a member of its own body.
-fn plan_body(name: &str, start_window: i64) -> Value {
+pub(crate) fn plan_body(name: &str, start_window: i64) -> Value {
     json!({
         "BackupPlanName": name,
         "Rules": [{
@@ -277,12 +296,12 @@ async fn the_listing_reports_every_version_the_plan_holds() {
             );
             assert_eq!(
                 listed_version_ids(&page),
-                stored
+                reported_order(&stored, stored.len())
                     .iter()
                     .map(|version| version.version_id.clone())
                     .collect::<Vec<String>>(),
-                "case {case:?} / read {attempt}: expected one member per stored version, got \
-                 {page:?}"
+                "case {case:?} / read {attempt}: expected one member per stored version, most \
+                 recent first, got {page:?}"
             );
             assert!(
                 page.get("NextToken").is_none(),
@@ -290,7 +309,10 @@ async fn the_listing_reports_every_version_the_plan_holds() {
                  no cursor, got {page:?}"
             );
             for (position, reported) in listed(&page).iter().enumerate() {
-                let version = &stored[position];
+                // The listing runs most recent first, so its first member is
+                // the newest version stored.
+                let index = last - position;
+                let version = &stored[index];
                 assert_eq!(
                     (
                         text(reported, "BackupPlanId").as_str(),
@@ -307,13 +329,13 @@ async fn the_listing_reports_every_version_the_plan_holds() {
                     "case {case:?} / version {position} / read {attempt}: a version keeps its \
                      own creation instant, got {reported:?}"
                 );
-                let expected_deletion = if position == last {
+                let expected_deletion = if index == last {
                     // The version in force: nothing has stopped the plan from
                     // holding it.
                     None
                 } else {
                     // Superseded: deleted the instant its successor was stored.
-                    Some(&stored[position + 1].creation_date)
+                    Some(&stored[index + 1].creation_date)
                 };
                 assert_eq!(
                     reported.get("DeletionDate"),
@@ -338,7 +360,7 @@ async fn the_listing_reports_every_version_the_plan_holds() {
             )
             .await;
             let (_, page) = list_versions(&router, &plan_id, "").await;
-            let reported = listed(&page)[position].clone();
+            let reported = listed(&page)[last - position].clone();
             assert_eq!(
                 (
                     status,
@@ -369,7 +391,7 @@ async fn the_listing_is_paginated_by_max_results_and_its_cursor() {
         .expect("the table's longest history");
     let router = router();
     let (plan_id, _, stored) = given_versions(&router, case, &history).await;
-    let all: Vec<String> = stored
+    let all: Vec<String> = reported_order(&stored, stored.len())
         .iter()
         .map(|version| version.version_id.clone())
         .collect();
@@ -483,21 +505,23 @@ async fn deleting_the_plan_takes_the_version_it_held_current_from_the_listing() 
         );
 
         let (status, page) = list_versions(&router, &plan_id, "").await;
-        let expected: Vec<String> = stored
+        let expected: Vec<String> = reported_order(&stored, last)
             .iter()
-            .take(last)
             .map(|version| version.version_id.clone())
             .collect();
         assert_eq!(
             (status, listed_version_ids(&page)),
             (200, expected),
-            "case {case:?}: expected the versions the updates superseded and not the one the \
-             deletion took, got {status} {page:?}"
+            "case {case:?}: expected the versions the updates superseded, most recent first, and \
+             not the one the deletion took, got {status} {page:?}"
         );
         for (position, reported) in listed(&page).iter().enumerate() {
+            // Most recent first over the versions the plan still holds, so
+            // position 0 is the newest superseded one.
+            let index = last - 1 - position;
             assert_eq!(
                 reported.get("DeletionDate"),
-                Some(&stored[position + 1].creation_date),
+                Some(&stored[index + 1].creation_date),
                 "case {case:?} / version {position}: a superseded version of a deleted plan \
                  still reports the instant it was superseded, got {reported:?}"
             );

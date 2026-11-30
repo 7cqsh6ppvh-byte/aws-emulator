@@ -4,10 +4,14 @@
 //!
 //! Reports "version metadata of your backup plans" (the model's doc for this
 //! operation) for the plan the request names: one [`BackupPlansListMember`] per
-//! version of that plan that still exists, through the SAME walk of a plan's
-//! history every other read of a version resolves through
-//! ([`crate::state::BackupPlanRecord::readable_versions`]) - oldest first - cut
-//! into pages.
+//! version of that plan that still exists, through the SAME set of versions
+//! every other read of a version resolves through
+//! ([`crate::state::BackupPlanRecord::readable_versions`]), reported MOST
+//! RECENT FIRST
+//! ([`crate::state::BackupPlanRecord::readable_versions_newest_first`]) and cut
+//! into pages over that order - so the version in force, the one a later read
+//! or update acts on and the only one carrying no deletion instant, is the
+//! first member of the list and of its first page.
 //!
 //! Recording a plan's deletion "deletes the current version of a backup plan.
 //! Previous versions, if any, will still exist" (model doc for
@@ -185,14 +189,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         // A read, so nothing here writes. The versions of one plan are the
-        // store's own walk of that plan's history, oldest first, so what a read
-        // of one version resolves and what this listing reports cannot disagree
-        // — and that walk is the same on every request, which is what makes the
-        // version-id-valued cursor below resolve to the same position each time.
+        // store's own walk of that plan's history, so what a read of one
+        // version resolves and what this listing reports cannot disagree — and
+        // that walk is the same on every request, which is what makes the
+        // version-id-valued cursor below resolve to the same position each
+        // time. It is taken most recent first, the order this listing reports
+        // and the order the page window and the cursor below are computed over.
         let plan = store.backup_plans.get(&input.backup_plan_id);
         let held: Vec<&crate::state::BackupPlanVersion> = plan
             .into_iter()
-            .flat_map(crate::state::BackupPlanRecord::readable_versions)
+            .flat_map(crate::state::BackupPlanRecord::readable_versions_newest_first)
             .collect();
 
         let start = match input.next_token.as_deref() {

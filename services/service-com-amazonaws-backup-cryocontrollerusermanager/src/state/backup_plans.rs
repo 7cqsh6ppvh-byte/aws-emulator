@@ -136,7 +136,7 @@ impl BackupPlanRecord {
     /// Every version of this plan, oldest first \u2014 the superseded ones and then
     /// the current one. The ONE walk of a plan's history, so what a read of a
     /// version resolves and what a list of them reports cannot disagree.
-    pub fn versions(&self) -> impl Iterator<Item = &BackupPlanVersion> {
+    pub fn versions(&self) -> impl DoubleEndedIterator<Item = &BackupPlanVersion> {
         self.superseded
             .iter()
             .chain(::std::iter::once(&self.current))
@@ -149,13 +149,29 @@ impl BackupPlanRecord {
     /// `DeleteBackupPlan`): recording a plan's deletion takes the version the
     /// plan held CURRENT out of what a read answers, and leaves every version an
     /// update superseded exactly where it was.
-    pub fn readable_versions(&self) -> impl Iterator<Item = &BackupPlanVersion> {
+    pub fn readable_versions(&self) -> impl DoubleEndedIterator<Item = &BackupPlanVersion> {
         let deleted_version = self
             .deletion_date
             .is_some()
             .then_some(self.current.version_id.as_str());
         self.versions()
             .filter(move |version| Some(version.version_id.as_str()) != deleted_version)
+    }
+
+    /// The versions of this plan a read can still answer from, MOST RECENT
+    /// FIRST: the version in force — the one a read that names no version
+    /// answers from, so the only one carrying no deletion instant — and then
+    /// every version an update superseded in descending recency.
+    ///
+    /// The order a version LISTING reports: a client reads the first member to
+    /// discover the version a later read or update would act on, so the plan's
+    /// live version leads the list and the history trails it newest-first. The
+    /// walk is the same on every request, which is what lets a cursor over it
+    /// resolve to the same position each time.
+    pub fn readable_versions_newest_first(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &BackupPlanVersion> {
+        self.readable_versions().rev()
     }
 
     /// The version stored under `version_id` a read can still answer from, if
