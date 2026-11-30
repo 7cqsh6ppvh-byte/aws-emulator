@@ -270,12 +270,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `UserName` is a uniqueness claim within the identity store, so a second
         // create naming one that is taken conflicts rather than storing a duplicate.
         // The member is optional in the model, so a request without one claims nothing.
-        // The conflict names the CLAIM that was violated and nothing else: neither the
-        // `@sensitive` name nor the id of the user that already holds it.
-        if input
-            .user_name
-            .as_deref()
-            .is_some_and(|user_name| store.user_name_index.contains_key(user_name))
+        // The claim is asked for the NAME rather than for one spelling of it
+        // (`crate::state::identity_name_key`), so a create cannot slip a second user
+        // into the store under another casing of a name it already holds. The conflict
+        // names the CLAIM that was violated and nothing else: neither the `@sensitive`
+        // name nor the id of the user that already holds it.
+        if input.user_name.as_deref().is_some_and(|user_name| {
+            crate::state::unique_name_holder(&store.user_name_index, user_name).is_some()
+        })
         {
             return Err(CreateUserErrorModeled::ConflictException(
                 crate::state::uniqueness_conflict(crate::state::UniquenessClaim::UserName),

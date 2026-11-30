@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use crate::harness::{emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+};
 /// The crate under test, aliased so a capacity bound can be named rather than restated.
 use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
@@ -2078,6 +2080,428 @@ async fn every_listing_pages_through_the_one_shared_walk() {
                 &row,
             )
             .await;
+        }
+    }
+}
+
+/// The status the modelled `ConflictException` carries
+/// (`smithy_query(query="shape",shape="ConflictException")`: `@httpError(409)`).
+const CONFLICT: u16 = 409;
+
+/// A second identity of a row, named so no row's name can collide with it: it is the
+/// identity that tries to TAKE a name another one holds.
+const OTHER_IDENTITY_NAME: &str = "the-other-identity-of-the-row";
+
+/// A name no row stores, so the fold under test can be shown to be a fold of one name
+/// rather than a looser match.
+const UNHELD_NAME: &str = "a-name-no-row-stores";
+
+/// One identity kind of the casing suite below: the member that NAMES the identity and
+/// the operations that claim, read, list, rename and release that name.
+///
+/// The rule under test is about an identity NAME, and this API has two of them — a
+/// user's `UserName` and a group's `DisplayName` — so the table is driven over both
+/// instead of being written twice.
+#[derive(Debug, Clone, Copy)]
+enum IdentityKind {
+    User,
+    Group,
+}
+
+impl IdentityKind {
+    /// Both kinds: the second axis of the casing table.
+    const ALL: [Self; 2] = [Self::User, Self::Group];
+
+    /// The member carrying the identity's own id, in a request and in a response.
+    fn id_member(self) -> &'static str {
+        match self {
+            Self::User => "UserId",
+            Self::Group => "GroupId",
+        }
+    }
+
+    /// The member carrying the identity's NAME.
+    fn name_member(self) -> &'static str {
+        match self {
+            Self::User => "UserName",
+            Self::Group => "DisplayName",
+        }
+    }
+
+    /// The SCIM attribute path naming that member, as `Get*Id`, the listings' `Filters`
+    /// and the updates' `Operations` spell it.
+    fn attribute_path(self) -> &'static str {
+        match self {
+            Self::User => "userName",
+            Self::Group => "displayName",
+        }
+    }
+
+    /// The operation that mints an identity of this kind, taking the name's claim.
+    fn create(self) -> &'static str {
+        match self {
+            Self::User => "CreateUser",
+            Self::Group => "CreateGroup",
+        }
+    }
+
+    /// The operation reporting one identity of this kind by its id.
+    fn describe(self) -> &'static str {
+        match self {
+            Self::User => "DescribeUser",
+            Self::Group => "DescribeGroup",
+        }
+    }
+
+    /// The operation resolving an identity of this kind by an `AlternateIdentifier`.
+    fn resolve(self) -> &'static str {
+        match self {
+            Self::User => "GetUserId",
+            Self::Group => "GetGroupId",
+        }
+    }
+
+    /// The operation that renames an identity of this kind.
+    fn update(self) -> &'static str {
+        match self {
+            Self::User => "UpdateUser",
+            Self::Group => "UpdateGroup",
+        }
+    }
+
+    /// The operation that removes an identity of this kind, releasing its claim.
+    fn delete(self) -> &'static str {
+        match self {
+            Self::User => "DeleteUser",
+            Self::Group => "DeleteGroup",
+        }
+    }
+
+    /// The listing of this kind, and the output member carrying its items.
+    fn list(self) -> (&'static str, &'static str) {
+        match self {
+            Self::User => ("ListUsers", "Users"),
+            Self::Group => ("ListGroups", "Groups"),
+        }
+    }
+
+    /// The message a `ConflictException` for this kind's uniqueness claim carries,
+    /// restated here so the suite pins the wording rather than reading it off the crate.
+    fn duplicate_message(self) -> &'static str {
+        match self {
+            Self::User => "Duplicate UserName",
+            Self::Group => "Duplicate GroupDisplayName",
+        }
+    }
+}
+
+/// Create an identity of `kind` named `name`, answering its id.
+async fn create_named(
+    router: &MultiServiceRouter,
+    kind: IdentityKind,
+    name: &str,
+    case: &str,
+) -> String {
+    let mut request = json!({ "IdentityStoreId": STORE });
+    request[kind.name_member()] = json!(name);
+    let created = ok(router, kind.create(), request, case).await;
+    string(&created, kind.id_member(), case)
+}
+
+/// Assert a create of `kind` naming `name` is refused as the violation of this kind's
+/// uniqueness claim, in the status, error, message and reason the model declares for it.
+async fn assert_duplicate_name_refused(
+    router: &MultiServiceRouter,
+    kind: IdentityKind,
+    name: &str,
+    case: &str,
+) {
+    let mut request = json!({ "IdentityStoreId": STORE });
+    request[kind.name_member()] = json!(name);
+    let body = refused(
+        router,
+        kind.create(),
+        request,
+        CONFLICT,
+        "ConflictException",
+        case,
+    )
+    .await;
+    let message = error_message(&body);
+    assert_eq!(
+        message,
+        kind.duplicate_message(),
+        "case {case:?}: expected the claim's own message, got {message:?}"
+    );
+    assert_eq!(
+        body["Reason"].as_str(),
+        Some("UNIQUENESS_CONSTRAINT_VIOLATION"),
+        "case {case:?}: expected the modelled ConflictExceptionReason, got {body}"
+    );
+}
+
+/// The name `kind`'s describe reports for the identity `id`.
+async fn described_identity_name(
+    router: &MultiServiceRouter,
+    kind: IdentityKind,
+    id: &str,
+    case: &str,
+) -> String {
+    let mut request = json!({ "IdentityStoreId": STORE });
+    request[kind.id_member()] = json!(id);
+    let described = ok(router, kind.describe(), request, case).await;
+    string(&described, kind.name_member(), case)
+}
+
+/// The id `kind`'s `Get*Id` resolves `name` to, or `None` when the store resolves no
+/// identity by it — which must be the modelled not-found and nothing else.
+async fn resolved_identity_id(
+    router: &MultiServiceRouter,
+    kind: IdentityKind,
+    name: &str,
+    case: &str,
+) -> Option<String> {
+    let request = json!({
+        "IdentityStoreId": STORE,
+        "AlternateIdentifier": by_unique_attribute(kind.attribute_path(), name),
+    });
+    let (status, code, body) = call(router, kind.resolve(), request).await;
+    match status {
+        200 => Some(string(&body, kind.id_member(), case)),
+        NOT_FOUND => {
+            assert!(
+                code.ends_with("ResourceNotFoundException"),
+                "case {case:?}: expected a name no identity holds to answer \
+                 ResourceNotFoundException, got {code:?} with {body}"
+            );
+            None
+        }
+        other => panic!(
+            "case {case:?}: expected {} to answer 200 or {NOT_FOUND}, got {other} {code} \
+             with {body}",
+            kind.resolve()
+        ),
+    }
+}
+
+/// The ids `kind`'s listing reports when filtered on `name`.
+async fn ids_filtered_by_name(
+    router: &MultiServiceRouter,
+    kind: IdentityKind,
+    name: &str,
+    case: &str,
+) -> Vec<String> {
+    let (operation, items_member) = kind.list();
+    let request = json!({
+        "IdentityStoreId": STORE,
+        "Filters": [{ "AttributePath": kind.attribute_path(), "AttributeValue": name }],
+    });
+    let page = ok(router, operation, request, case).await;
+    page[items_member]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {items_member} list, got {page}"))
+        .iter()
+        .map(|item| string(item, kind.id_member(), case))
+        .collect()
+}
+
+/// Rename the identity `id` of `kind` to `name`: the status, error code and body, so a
+/// row can assert either the success or the refusal it expects.
+async fn rename_identity(
+    router: &MultiServiceRouter,
+    kind: IdentityKind,
+    id: &str,
+    name: &str,
+) -> (u16, String, Value) {
+    let mut request = json!({
+        "IdentityStoreId": STORE,
+        "Operations": [
+            { "AttributePath": kind.attribute_path(), "AttributeValue": name },
+        ],
+    });
+    request[kind.id_member()] = json!(id);
+    call(router, kind.update(), request).await
+}
+
+/// Remove the identity `id` of `kind`.
+async fn delete_identity(router: &MultiServiceRouter, kind: IdentityKind, id: &str, case: &str) {
+    let mut request = json!({ "IdentityStoreId": STORE });
+    request[kind.id_member()] = json!(id);
+    ok(router, kind.delete(), request, case).await;
+}
+
+/// The spellings one casing row drives: the spelling the row STORES and the spelling of
+/// the SAME name a later request sends.
+///
+/// Rows differ along the character class the two spellings differ in — ASCII letters in
+/// either direction, accented Latin letters, letters of another script, a name with no
+/// cased character at all — and along the length of the name, including the longest the
+/// modelled `UserName` admits (1..128, which is inside the `GroupDisplayName` 1..1024, so
+/// one row serves both kinds).
+fn casing_rows() -> Vec<(&'static str, String, String)> {
+    vec![
+        ("lower case stored, mixed case sent", "bob".into(), "Bob".into()),
+        (
+            "lower case stored, upper case sent",
+            "ada.lovelace-01".into(),
+            "ADA.LOVELACE-01".into(),
+        ),
+        (
+            "mixed case stored, lower case sent",
+            "PlatformOps".into(),
+            "platformops".into(),
+        ),
+        (
+            "accented Latin letters",
+            "zoë-münster".into(),
+            "ZOË-MÜNSTER".into(),
+        ),
+        ("Greek letters", "δelta-team".into(), "ΔELTA-TEAM".into()),
+        (
+            "a name with no cased character",
+            "42-(prod)+".into(),
+            "42-(prod)+".into(),
+        ),
+        (
+            "at the longest name the model admits",
+            "n".repeat(USER_NAME_MAX_LEN),
+            "N".repeat(USER_NAME_MAX_LEN),
+        ),
+    ]
+}
+
+/// An identity NAME — a user's `UserName`, a group's `DisplayName` — names ONE identity
+/// however its letters are cased: these are SCIM identity names, which are not
+/// case-exact, so one spelling of a name is one identity to the uniqueness claim the
+/// store keeps on it, to the lookup that resolves it and to the listing that filters on
+/// it, while the record keeps the spelling it was created with.
+#[tokio::test]
+async fn an_identity_name_names_one_identity_however_it_is_cased() {
+    for (row_case, stored, sent) in casing_rows() {
+        for kind in IdentityKind::ALL {
+            let case = format!("{row_case}, {kind:?}");
+            let case = case.as_str();
+            let router = emulator();
+            let holder = create_named(&router, kind, &stored, case).await;
+
+            // A second create under the OTHER spelling of the one name is the SAME
+            // claim, so it conflicts instead of storing a second identity...
+            assert_duplicate_name_refused(&router, kind, &sent, case).await;
+            // ...and the refused create changed nothing: the identity that holds the
+            // claim still reports the spelling it was created with, which the fold keys
+            // the claim by but never rewrites.
+            let described = described_identity_name(&router, kind, &holder, case).await;
+            assert_eq!(
+                described, stored,
+                "case {case:?}: expected the stored spelling to be reported, got {described:?}"
+            );
+
+            // The read side resolves the one identity under either spelling, through the
+            // id lookup and through the listing's filter.
+            for spelling in [stored.as_str(), sent.as_str()] {
+                let resolved = resolved_identity_id(&router, kind, spelling, case).await;
+                assert_eq!(
+                    resolved.as_deref(),
+                    Some(holder.as_str()),
+                    "case {case:?}: expected {spelling:?} to resolve to the identity that \
+                     holds the name, got {resolved:?}"
+                );
+                let listed = ids_filtered_by_name(&router, kind, spelling, case).await;
+                assert_eq!(
+                    listed,
+                    vec![holder.clone()],
+                    "case {case:?}: expected the filter on {spelling:?} to select only that \
+                     identity, got {listed:?}"
+                );
+            }
+
+            // The fold is a fold of ONE name and not a looser match: a name the store
+            // does not hold resolves to nothing and selects nothing.
+            let unresolved = resolved_identity_id(&router, kind, UNHELD_NAME, case).await;
+            assert_eq!(
+                unresolved, None,
+                "case {case:?}: expected a name nothing holds to resolve to nothing, \
+                 got {unresolved:?}"
+            );
+            let unlisted = ids_filtered_by_name(&router, kind, UNHELD_NAME, case).await;
+            assert!(
+                unlisted.is_empty(),
+                "case {case:?}: expected the filter on a name nothing holds to select \
+                 nothing, got {unlisted:?}"
+            );
+
+            // Re-casing an identity's OWN name is not a second claim: the rename applies,
+            // the stored spelling follows it, and the name still resolves under either
+            // spelling.
+            let (status, code, body) = rename_identity(&router, kind, &holder, &sent).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected re-casing an identity's own name to apply, \
+                 got {status} {code} with {body}"
+            );
+            let described = described_identity_name(&router, kind, &holder, case).await;
+            assert_eq!(
+                described, sent,
+                "case {case:?}: expected the rename's spelling to be reported, got {described:?}"
+            );
+            let resolved = resolved_identity_id(&router, kind, &stored, case).await;
+            assert_eq!(
+                resolved.as_deref(),
+                Some(holder.as_str()),
+                "case {case:?}: expected the re-cased name to still resolve to its holder, \
+                 got {resolved:?}"
+            );
+
+            // Another identity cannot take the name under any spelling while it is held:
+            // the rename is refused as the same claim violation a create is...
+            let other = create_named(&router, kind, OTHER_IDENTITY_NAME, case).await;
+            let (status, code, body) = rename_identity(&router, kind, &other, &stored).await;
+            assert_eq!(
+                status, CONFLICT,
+                "case {case:?}: expected a rename into a held name to conflict, \
+                 got {status} {code} with {body}"
+            );
+            assert!(
+                code.ends_with("ConflictException"),
+                "case {case:?}: expected ConflictException, got {code:?} with {body}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message,
+                kind.duplicate_message(),
+                "case {case:?}: expected the claim's own message, got {message:?}"
+            );
+            // ...and the refused rename changed nothing.
+            let described = described_identity_name(&router, kind, &other, case).await;
+            assert_eq!(
+                described, OTHER_IDENTITY_NAME,
+                "case {case:?}: expected the refused rename to leave the name alone, \
+                 got {described:?}"
+            );
+
+            // The claim goes with the identity that holds it: once the holder is deleted
+            // the name is free under either spelling, and the identity that takes it is
+            // the one it resolves to afterwards.
+            delete_identity(&router, kind, &holder, case).await;
+            let resolved = resolved_identity_id(&router, kind, &sent, case).await;
+            assert_eq!(
+                resolved, None,
+                "case {case:?}: expected the released name to resolve to nothing, \
+                 got {resolved:?}"
+            );
+            let (status, code, body) = rename_identity(&router, kind, &other, &stored).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the released name to be takeable, \
+                 got {status} {code} with {body}"
+            );
+            let resolved = resolved_identity_id(&router, kind, &sent, case).await;
+            assert_eq!(
+                resolved.as_deref(),
+                Some(other.as_str()),
+                "case {case:?}: expected the taken name to resolve to its new holder, \
+                 got {resolved:?}"
+            );
         }
     }
 }

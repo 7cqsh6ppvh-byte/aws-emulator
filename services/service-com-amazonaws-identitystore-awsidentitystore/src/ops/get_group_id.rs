@@ -214,7 +214,8 @@ const GROUP_UNIQUE_ATTRIBUTE_PATH: &str = "displayName";
 enum GroupLookup<'a> {
     /// The group an identity provider stored this `issuer`/`id` pair on.
     ExternalId { issuer: &'a str, id: &'a str },
-    /// The group holding this `DisplayName`.
+    /// The group holding this `DisplayName`, compared as an identity name is
+    /// (`crate::state::identity_name_key`).
     DisplayName(&'a str),
 }
 

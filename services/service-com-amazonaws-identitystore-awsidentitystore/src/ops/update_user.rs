@@ -261,14 +261,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `UserName` is a uniqueness claim within the identity store, so an update
         // taking one another user already holds conflicts instead of storing a
-        // duplicate. The conflict names the CLAIM that was violated and nothing else:
+        // duplicate. The claim is asked for the NAME rather than for one spelling of it
+        // (`crate::state::identity_name_key`), so a rename into another casing of a name
+        // another user holds conflicts too, while re-casing this user's OWN name is not a
+        // second claim. The conflict names the CLAIM that was violated and nothing else:
         // neither the `@sensitive` name nor the id of the user that already holds it.
         if updated.user_name != stored.user_name
             && updated
                 .user_name
                 .as_deref()
-                .and_then(|user_name| store.user_name_index.get(user_name))
-                .is_some_and(|taken_by| *taken_by != updated.user_id)
+                .and_then(|user_name| {
+                    crate::state::unique_name_holder(&store.user_name_index, user_name)
+                })
+                .is_some_and(|taken_by| taken_by != updated.user_id)
         {
             return Err(UpdateUserErrorModeled::ConflictException(
                 crate::state::uniqueness_conflict(crate::state::UniquenessClaim::UserName),

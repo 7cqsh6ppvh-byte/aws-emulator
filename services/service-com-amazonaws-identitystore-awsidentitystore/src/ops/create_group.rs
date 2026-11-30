@@ -226,12 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `DisplayName` is a uniqueness claim within the identity store, so a second
         // create naming one that is taken conflicts rather than storing a duplicate.
         // The member is optional in the model, so a request without one claims nothing.
-        // The conflict names the CLAIM that was violated and nothing else: neither the
+        // The claim is asked for the NAME rather than for one spelling of it
+        // (`crate::state::identity_name_key`), exactly as `CreateUser` asks its own. The
+        // conflict names the CLAIM that was violated and nothing else: neither the
         // `@sensitive` name nor the id of the group that already holds it.
-        if input
-            .display_name
-            .as_deref()
-            .is_some_and(|display_name| store.group_display_name_index.contains_key(display_name))
+        if input.display_name.as_deref().is_some_and(|display_name| {
+            crate::state::unique_name_holder(&store.group_display_name_index, display_name)
+                .is_some()
+        })
         {
             return Err(CreateGroupErrorModeled::ConflictException(
                 crate::state::uniqueness_conflict(

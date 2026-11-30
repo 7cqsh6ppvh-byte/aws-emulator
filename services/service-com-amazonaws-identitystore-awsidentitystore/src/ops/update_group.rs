@@ -385,13 +385,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DisplayName` is a uniqueness claim within the identity store, which an
         // update makes exactly as a create does: a name another group of this store
         // already holds conflicts, while the group's own current name is already its
-        // claim and so does not. The conflict names the CLAIM that was violated and
-        // nothing else: neither the `@sensitive` name nor the group that holds it.
+        // claim and so does not. The claim is asked for the NAME rather than for one
+        // spelling of it (`crate::state::identity_name_key`), so a rename into another
+        // casing of a name another group holds conflicts too. The conflict names the
+        // CLAIM that was violated and nothing else: neither the `@sensitive` name nor the
+        // group that holds it.
         if let Some(display_name) = &updated.display_name {
-            if store
-                .group_display_name_index
-                .get(display_name)
-                .is_some_and(|owner| *owner != updated.group_id)
+            if crate::state::unique_name_holder(&store.group_display_name_index, display_name)
+                .is_some_and(|owner| owner != updated.group_id)
             {
                 return Err(UpdateGroupErrorModeled::ConflictException(
                     crate::state::uniqueness_conflict(

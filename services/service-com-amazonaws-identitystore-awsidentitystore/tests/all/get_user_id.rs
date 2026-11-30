@@ -304,9 +304,13 @@ async fn an_identifier_no_user_carries_is_reported_as_not_found() {
             unique_attribute("emails.value", json!("absent@example.test")),
         ),
         (
-            "a userName that differs only in case",
+            // A `userName` differing from a stored one only in case is the SAME identity
+            // name and resolves to that user (pinned in the casing suite of
+            // `identity_store_lifecycle`), so what misses here is a name no stored user
+            // holds under ANY casing.
+            "a userName no user holds under any casing",
             STORE,
-            unique_attribute("userName", json!("PRESENT")),
+            unique_attribute("userName", json!("PRESENCE")),
         ),
         (
             "external id",

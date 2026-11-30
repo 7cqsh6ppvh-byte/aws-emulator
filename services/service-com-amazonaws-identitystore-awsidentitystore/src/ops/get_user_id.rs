@@ -212,7 +212,8 @@ const USER_UNIQUE_ATTRIBUTE_PATHS: &[&str] = &["userName", "emails.value"];
 /// error message. It derives no `Debug` for the same reason: the values it holds are
 /// sensitive, so there is deliberately no way to format them.
 enum UserSelector {
-    /// The user whose stored `UserName` is exactly this value.
+    /// The user whose stored `UserName` is this name, compared as an identity name is
+    /// (`crate::state::identity_name_key`).
     UserName(String),
     /// The user one of whose stored `Emails` carries exactly this `Value`.
     EmailValue(String),
@@ -230,8 +231,12 @@ impl UserSelector {
             }
             AlternateIdentifier::UniqueAttribute(attribute) => {
                 // SCIM attribute NAMES are case-insensitive (RFC 7643 §2.1, the schema
-                // these attributes come from), so the path is compared ignoring case
-                // while the VALUE is compared exactly — a value is data, not a name.
+                // these attributes come from), so the path is compared ignoring case.
+                // How each VALUE is compared is the attribute's own: a `userName` is the
+                // identity's NAME, which is not case-exact, so it resolves through the
+                // store's claim on that name (`crate::state::unique_name_holder`); an
+                // email address is data this service keeps no uniqueness claim on, so it
+                // is matched as stored.
                 let path = USER_UNIQUE_ATTRIBUTE_PATHS
                     .iter()
                     .find(|supported| supported.eq_ignore_ascii_case(&attribute.attribute_path))
@@ -266,8 +271,9 @@ impl UserSelector {
     /// by this operation alone, and the crate's shared state module is the file every
     /// other identity-store operation also edits. `userName` goes through the store's
     /// `user_name_index` — the same index `CreateUser` enforces its uniqueness claim
-    /// with — so a name resolves to the one user that currently holds it and never to a
-    /// stale one. The other two are not indexed uniqueness claims in this slice, so
+    /// with, asked the same way — so a name resolves to the one user that currently
+    /// holds it, under any spelling of it, and never to a stale one. The other two are
+    /// not indexed uniqueness claims in this slice, so
     /// they scan and take the EARLIEST-created match (ties broken by `UserId`): a store
     /// that does hold two matches answers the same user on every call instead of
     /// following the hash map's iteration order.
@@ -276,10 +282,10 @@ impl UserSelector {
         store: &'store crate::state::IdentityStoreData,
     ) -> Option<&'store crate::state::User> {
         match self {
-            Self::UserName(user_name) => store
-                .user_name_index
-                .get(user_name)
-                .and_then(|user_id| store.users.get(user_id)),
+            Self::UserName(user_name) => {
+                crate::state::unique_name_holder(&store.user_name_index, user_name)
+                    .and_then(|user_id| store.users.get(user_id))
+            }
             Self::EmailValue(value) => earliest_user(store.users.values().filter(|user| {
                 user.emails
                     .iter()

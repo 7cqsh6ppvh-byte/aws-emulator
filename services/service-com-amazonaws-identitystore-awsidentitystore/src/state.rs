@@ -515,9 +515,25 @@ impl GroupMembershipRecord {
 ///
 /// `holder` is the record's OWN id (`User::user_id`, `Group::group_id`), so every write
 /// to an index — a create's first claim and an update's new one — keys the entry the one
-/// way [`release_unique_name`] and the conflict tests compare against.
+/// way [`release_unique_name`] and the conflict tests compare against. The entry is keyed
+/// by the NAME's identity ([`identity_name_key`]) rather than by the spelling the caller
+/// sent, so one claim covers every spelling of the one name it is a claim on; the record
+/// itself keeps the spelling it was given.
 pub fn take_unique_name(index: &mut HashMap<String, String>, name: String, holder: &str) {
-    index.insert(name, holder.to_string());
+    index.insert(identity_name_key(&name), holder.to_string());
+}
+
+/// The id a store's uniqueness index records as the holder of the name `name`, or `None`
+/// when nothing holds it.
+///
+/// The one READ of such an index: a create's conflict test, an update's, and a lookup by
+/// name all ask it, so a name is resolved under exactly the key [`take_unique_name`]
+/// claimed it under and no call site can ask case-exactly for a name that is not.
+pub fn unique_name_holder<'index>(
+    index: &'index HashMap<String, String>,
+    name: &str,
+) -> Option<&'index str> {
+    index.get(&identity_name_key(name)).map(String::as_str)
 }
 
 /// Release `holder`'s claim on `name`, and only `holder`'s.
@@ -530,8 +546,8 @@ pub fn take_unique_name(index: &mut HashMap<String, String>, name: String, holde
 /// delete that removes one — goes through here, so the rule has one implementation
 /// instead of a copy per call site.
 pub fn release_unique_name(index: &mut HashMap<String, String>, name: &str, holder: &str) {
-    if index.get(name).is_some_and(|recorded| recorded == holder) {
-        index.remove(name);
+    if unique_name_holder(index, name).is_some_and(|recorded| recorded == holder) {
+        index.remove(&identity_name_key(name));
     }
 }
 
@@ -557,12 +573,16 @@ pub struct IdentityStoreData {
     pub network_configuration: NetworkConfigurationRecord,
     /// Users by `UserId`.
     pub users: HashMap<String, User>,
-    /// `UserName` -> `UserId`. Backs `CreateUser`'s uniqueness claim and, in a later
-    /// slice, `GetUserId` by `AlternateIdentifier`.
+    /// `UserName` -> `UserId`, keyed by the name's identity ([`identity_name_key`]).
+    /// Backs `CreateUser`'s uniqueness claim and `GetUserId` by `AlternateIdentifier`.
+    /// Read and written through [`unique_name_holder`] / [`take_unique_name`] /
+    /// [`release_unique_name`], never by indexing it with a raw name.
     pub user_name_index: HashMap<String, String>,
     /// Groups by `GroupId`.
     pub groups: HashMap<String, Group>,
-    /// `DisplayName` -> `GroupId`, backing `CreateGroup`'s uniqueness claim.
+    /// `DisplayName` -> `GroupId`, keyed and reached exactly as
+    /// [`Self::user_name_index`] is, backing `CreateGroup`'s uniqueness claim and
+    /// `GetGroupId` by `AlternateIdentifier`.
     pub group_display_name_index: HashMap<String, String>,
     /// Memberships by `MembershipId`.
     pub memberships: HashMap<String, GroupMembershipRecord>,
@@ -651,7 +671,7 @@ impl IdentityStoreData {
     /// `CreateGroup` enforces its uniqueness claim with — so a name resolves to the
     /// one group that currently holds it and never to a stale one.
     pub fn group_by_display_name(&self, display_name: &str) -> Option<&Group> {
-        let group_id = self.group_display_name_index.get(display_name)?;
+        let group_id = unique_name_holder(&self.group_display_name_index, display_name)?;
         self.groups.get(group_id)
     }
 
@@ -1287,15 +1307,45 @@ pub fn validation(message: impl Into<String>) -> ValidationException {
 /// the same set.
 pub const RESERVED_IDENTITY_NAMES: [&str; 2] = ["Administrator", "AWSAdministrators"];
 
+/// The key an identity NAME — a user's `UserName`, a group's `DisplayName` — is compared
+/// and indexed under.
+///
+/// These are SCIM identity names, which are not case-exact: `userName` and `displayName`
+/// are defined with `caseExact` false, `userName` with server-enforced uniqueness (RFC
+/// 7643 §4.1 and §4.2, the schema these attributes come from), so WHICH identity such a
+/// name names does not depend on how its letters are cased — one name is one identity,
+/// however it is spelled. Every comparison of an identity name this service makes goes
+/// through this one key: the reserved-name rule ([`is_reserved_identity_name`]), the
+/// uniqueness claim a store keeps on the name ([`take_unique_name`],
+/// [`unique_name_holder`]), a lookup of a resource by it, and a listing filtered on it —
+/// so a name cannot be one identity to one rule and two to another.
+///
+/// The fold covers every character the members admit — "letters, accented characters,
+/// symbols, numbers, and punctuation"
+/// (`smithy_query(query="doc",shape="CreateUserRequest",member="UserName")`) — so an
+/// accented name folds like an ASCII one. This is the KEY and never what a read reports:
+/// the record keeps, and a describe or a listing returns, the spelling the caller sent.
+pub fn identity_name_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Whether `left` and `right` are the same identity name ([`identity_name_key`]).
+///
+/// What a comparison that does not go through an index asks — a listing's filter on the
+/// name, the reserved-name catalog — so it answers the same as the indexed claim.
+pub fn identity_names_match(left: &str, right: &str) -> bool {
+    identity_name_key(left) == identity_name_key(right)
+}
+
 /// Whether `name` is one of the [`RESERVED_IDENTITY_NAMES`].
 ///
-/// Compared without regard to letter case: what is reserved is the NAME, and these are
-/// SCIM identity names, which are not case-exact — a store that admitted another spelling
-/// of one would hold an identity named a reserved name.
+/// Compared as every identity name of this service is ([`identity_name_key`]): what is
+/// reserved is the NAME, and an identity name is not case-exact — a store that admitted
+/// another spelling of one would hold an identity named a reserved name.
 pub fn is_reserved_identity_name(name: &str) -> bool {
     RESERVED_IDENTITY_NAMES
         .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+        .any(|reserved| identity_names_match(reserved, name))
 }
 
 /// The message a request naming a user or a group a reserved name is refused with.

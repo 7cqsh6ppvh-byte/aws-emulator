@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The (deprecated) `Filters` member carries at most one filter — the modelled
         // `Filters` list is `length 0..1` — which restricts the listing to the groups
-        // whose named attribute equals the filter's value exactly. `DisplayName` is the
+        // whose named attribute holds the filter's value. `DisplayName` is the
         // only attribute path `ListGroups` searches, so a filter naming another one is
         // a syntax error in the request rather than a listing of nothing. SCIM
         // attribute names are case-insensitive (RFC 7643 §2.1, "Attribute names are
@@ -205,13 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.resolve_store(&store_key);
 
         // Filtering happens before paging, so a page is `MaxResults` MATCHING groups
-        // rather than a page of the store sliced down to the matches.
+        // rather than a page of the store sliced down to the matches. The one attribute
+        // this listing filters on is the group's NAME, which is not case-exact, so the
+        // value is compared the way every other claim on that name is
+        // (`crate::state::identity_names_match`), exactly as `ListUsers` compares its
+        // own.
         let matching: Vec<&crate::state::Group> = store
             .groups_in_order()
             .into_iter()
             .filter(|group| {
                 filter.is_none_or(|filter| {
-                    group.attribute(&filter.attribute_path) == Some(filter.attribute_value.as_str())
+                    group.attribute(&filter.attribute_path).is_some_and(|value| {
+                        crate::state::identity_names_match(value, &filter.attribute_value)
+                    })
                 })
             })
             .collect();

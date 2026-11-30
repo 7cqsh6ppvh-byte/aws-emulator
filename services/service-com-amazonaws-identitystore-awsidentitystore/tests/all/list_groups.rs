@@ -466,8 +466,10 @@ async fn a_filter_selects_by_display_name() {
     }
 
     // ...a value no group carries selects nothing, and that is an empty list, not a
-    // not-found.
-    for missing in ["alph", "ALPHA", "gamma", "epsilon"] {
+    // not-found. A value differing from a stored name only in case is NOT such a value:
+    // a display name is an identity name, so it selects the group that holds it (the
+    // casing suite of `identity_store_lifecycle` pins that).
+    for missing in ["alph", "alphabet", "gamma", "epsilon"] {
         let page = ok(
             &router,
             "ListGroups",

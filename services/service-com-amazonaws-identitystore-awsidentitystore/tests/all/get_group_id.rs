@@ -122,15 +122,18 @@ async fn a_group_resolves_by_the_display_name_it_was_stored_with() {
     let router = emulator();
 
     // Rows differ along the display name itself: the recorded case, each published
-    // bound of the modelled `GroupDisplayName` length (1..1024), a name differing from
-    // another row only in case, and names in other scripts and with the whitespace,
-    // symbol, digit and punctuation characters the modelled pattern admits
-    // (`^[\p{L}\p{M}\p{S}\p{N}\p{P}\t\n\r \u{00a0}\u{3000}]+$`).
+    // bound of the modelled `GroupDisplayName` length (1..1024), and names in other
+    // scripts and with the whitespace, symbol, digit and punctuation characters the
+    // modelled pattern admits
+    // (`^[\p{L}\p{M}\p{S}\p{N}\p{P}\t\n\r \u{00a0}\u{3000}]+$`). Two names differing
+    // only in case are ONE display name rather than two groups (the casing suite of
+    // `identity_store_lifecycle` pins that), so every row differs from the others by
+    // more than case.
     let rows: Vec<(&str, String)> = vec![
         ("recorded case", "engineering".to_string()),
         ("minimum length", "a".repeat(DISPLAY_NAME_MIN_LEN)),
         ("maximum length", "g".repeat(DISPLAY_NAME_MAX_LEN)),
-        ("same name, other case", "Engineering".to_string()),
+        ("mixed case", "Engineering-Platform".to_string()),
         ("non-ASCII letters", "équipe-ingénierie".to_string()),
         ("CJK letters", "開発チーム".to_string()),
         ("spaces", "platform ops team".to_string()),
@@ -178,8 +181,7 @@ async fn a_group_resolves_by_the_display_name_it_was_stored_with() {
         );
     }
 
-    // Every row resolved to a DIFFERENT group: a display name identifies exactly one,
-    // and two names that differ only in case are two groups.
+    // Every row resolved to a DIFFERENT group: a display name identifies exactly one.
     let mut resolved_ids = Vec::new();
     for (case, display_name) in &rows {
         let resolved = get_group_id(&router, STORE, by_display_name(display_name), case).await;
