@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAppliances
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAppliances`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAppliances::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the appliances this emulator holds for the Region the request was signed
+//! for, in creation order, each entry rendered from its stored record. The operation is
+//! `@paginated`, so a page carries a `NextToken` only while appliances remain.
 //!
 //! ## Shape of an operation
 //!
@@ -77,9 +72,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `ListAppliancesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#ListAppliances")]
+// `ValidationException` and `InternalServerException` are widened in through
+// `extra_errors`: this MODEL declares the service's common errors on the SERVICE shape
+// rather than on each operation, so an operation reaches the ones it answers that way (the
+// shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#ListAppliances",
+    extra_errors = ["ValidationException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListAppliancesErrorModeled {
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -133,18 +137,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAppliances` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAppliancesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAppliances"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAppliancesError::from(ListAppliancesErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        let mut store = state.lock();
+        // A listing reports every appliance as of NOW, so the transitions the clock
+        // already owes are materialised before the page is rendered — the only write a
+        // listing makes, and one that was due whether or not anybody listed.
+        store.settle_all(now);
+
+        // A `NextToken` names a position in ONE sequence, and only this store can have
+        // issued one: a value it did not mint names no page at all, which is refused
+        // rather than served as a restart from the beginning.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match store.resume_cursor(&region, token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(ListAppliancesErrorModeled::ValidationException(
+                        invalid_parameter(
+                            NEXT_TOKEN_MEMBER,
+                            "is not a continuation token this operation issued",
+                        ),
+                    )
+                    .into())
+                }
+            },
+            None => None,
+        };
+
+        let (appliances, next_token) = store.page_appliances(
+            &region,
+            resume_after.as_deref(),
+            crate::state::page_size(input.max_results),
+        );
+        Ok(ListAppliancesOutput {
+            appliances,
+            next_token,
+        })
     }
 }
+
+/// The request member a refused continuation token travels on, as the `@httpQuery` binding
+/// spells it (`nextToken`).
+const NEXT_TOKEN_MEMBER: &str = "nextToken";

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAppliance
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAppliance`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAppliance::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints an appliance and PERSISTS it: the ARN it answers with is the key `GetAppliance`,
+//! `ListAppliances`, `UpdateAppliance` and `DeleteAppliance` resolve the stored record by,
+//! and the activation information it answers with is read back out of that record by
+//! `GetActivationCredentials` rather than minted again.
+//!
+//! The operation is `@idempotent` and carries an `@idempotencyToken`, so a repeat under one
+//! `ClientToken` answers with the appliance the first call minted rather than minting a
+//! second one.
 //!
 //! ## Shape of an operation
 //!
@@ -103,10 +103,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `CreateApplianceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#CreateAppliance")]
+// `InternalServerException` is widened in through `extra_errors`: this MODEL declares the
+// service's common errors on the SERVICE shape rather than on each operation, so an
+// operation reaches the ones it answers that way (the shapes live in
+// `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#CreateAppliance",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateApplianceErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -160,18 +168,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAppliance` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateApplianceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAppliance"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateApplianceError::from(CreateApplianceErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+
+        // The appliance belongs to the Region this request was signed for: that is the
+        // Region its ARN names and the only scope its `ClientToken` resolves in.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+        let now_at = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // Transitions the clock already owes are materialised first, so an appliance whose
+        // deletion has completed frees the capacity it held before this create is measured
+        // against the appliance quota.
+        store.settle_all(now);
+
+        // "A unique, case-sensitive identifier that you provide to ensure that the request
+        // is idempotent": a repeat under a token this Region has already answered under is
+        // answered with the appliance that call minted, read out of the store rather than
+        // minted again.
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if let Some(token) = client_token.as_deref() {
+            if let Some(appliance) = store.appliance_for_client_token(&region, token) {
+                return Ok(created_output(appliance));
+            }
+        }
+
+        // An appliance this emulator has no room for is refused with the modelled quota
+        // error and nothing is stored. Checked after the idempotency lookup above, so a
+        // repeated token still gets its appliance back.
+        if store.live_appliance_count() >= crate::state::MAX_LIVE_APPLIANCES {
+            return Err(CreateApplianceErrorModeled::ServiceQuotaExceededException(
+                appliance_quota_exceeded(crate::state::MAX_LIVE_APPLIANCES),
+            )
+            .into());
+        }
+
+        // The identifier and the activation token are drawn from the system's random
+        // generator; one that cannot be read is a server fault, never a predictable value.
+        let (Some(id), Some(activation_token)) = (
+            crate::state::mint_appliance_id(),
+            crate::state::mint_activation_token(),
+        ) else {
+            return Err(
+                CreateApplianceErrorModeled::InternalServerException(store_unavailable()).into(),
+            );
+        };
+        let arn = crate::state::appliance_arn(&region, &id);
+
+        // A tag key identifies at most one tag, so the tags a create carries are stored
+        // keyed by key: a request naming one key twice persists one tag holding its last
+        // value. `Tags` is modelled `@length(..200)`, so a create carries a bounded set.
+        let tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+
+        store.insert(
+            crate::state::Appliance::new(
+                arn.clone(),
+                input.appliance_name,
+                input.environment_type,
+                input.appliance_iam_role_arn,
+                input.node_fault_tolerance,
+                crate::state::ApplianceNetworkConfig::from_create(input.network_configuration),
+                activation_token,
+                tags,
+                now,
+                now_at,
+            ),
+            &region,
+            client_token,
+        );
+
+        // Answered out of the STORED record, so this create and every later read of the
+        // appliance agree about its ARN, its creation time and its activation information.
+        let Some(appliance) = store.appliances.get(&arn) else {
+            return Err(
+                CreateApplianceErrorModeled::InternalServerException(store_unavailable()).into(),
+            );
+        };
+        Ok(created_output(appliance))
+    }
+}
+
+/// `CreateAppliance`'s answer for `appliance`, read out of the stored record.
+///
+/// The one place the answer is built, so the appliance a fresh create mints and the one a
+/// repeated `ClientToken` replays are reported identically.
+///
+/// `Image` and `AwsOvaImageRootCertificateDownloadUrl` are left absent (both are modelled
+/// optional): they address the appliance IMAGE — the AMI an `EC2` appliance boots or the
+/// OVA a `VMWARE` appliance downloads, and that image's root certificate — and this
+/// emulator ships no such artifact, so there is no address a caller could fetch one from.
+fn created_output(appliance: &crate::state::Appliance) -> CreateApplianceOutput {
+    CreateApplianceOutput {
+        appliance_arn: appliance.arn.clone(),
+        created_at: crate::state::timestamp(appliance.created_at),
+        image: None,
+        aws_ova_image_root_certificate_download_url: None,
+        activation_token: appliance.activation.token.clone(),
+        activation_token_expires_at: crate::state::timestamp(appliance.activation.expires_at),
     }
 }

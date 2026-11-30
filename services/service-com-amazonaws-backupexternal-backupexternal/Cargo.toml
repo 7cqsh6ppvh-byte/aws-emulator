@@ -21,6 +21,15 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The emulator's own clock (the clock-owed `PENDING` -> `AVAILABLE` / `DELETING` ->
+# `DELETED` transitions), the authenticated pagination cursors `ListAppliances` issues,
+# the one ARN parse and the one version-4 UUID rendering.
+service-common = { path = "../common" }
+# The system random generator the `ActivationToken` and the 36-character appliance
+# identifier are drawn from, from the maintained cryptography library.
+ring = "0.17"
+# The lowercase hexadecimal an `ActivationToken` and an opaque `NextToken` are written as.
+hex = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -20,6 +20,118 @@ pub struct ServiceQuotaExceededException {
     pub service_code: Option<String>,
 }
 
+// The service's COMMON error shapes. This model declares them on the SERVICE shape rather
+// than on each operation, so every operation reaches the ones it answers through
+// `extra_errors = [..]` on its `#[operation_error]` enum and constructs them from here.
+// `Message` is `@required` in the model, hence a bare `String`.
+
+#[smithy_macros::smithy(shape = "com.amazonaws.backupexternal#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.backupexternal#ValidationException")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.backupexternal#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.backupexternal#InternalServerException")]
+#[derive(Debug, Clone, Default)]
+pub struct InternalServerException {
+    pub message: String,
+}
+
+/// The `ResourceNotFoundException` every operation addressed by an `ApplianceArn` answers
+/// when this emulator holds no such appliance in the Region the request was signed for.
+///
+/// The sentence opens with the model's own wording for the shape ("The specified resource
+/// was not found.") and names the resource the request asked for, which is the one thing
+/// the caller has to correct. Stated here once so the four operations that resolve an
+/// appliance refuse an unknown one identically.
+#[must_use]
+pub fn appliance_not_found(appliance_arn: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!(
+            "The specified resource was not found: appliance {appliance_arn}."
+        ),
+    }
+}
+
+/// The `ConflictException` an operation answers when the appliance it names cannot serve
+/// the request in the management status it stands in.
+///
+/// The sentence opens with the model's own wording for the shape ("The request conflicts
+/// with the current state of the specified resource.") and then states the appliance, the
+/// status it is in and the rule that was broken, so the caller can tell a retry from a
+/// request it must change.
+#[must_use]
+pub fn appliance_state_conflict(
+    appliance_arn: &str,
+    management_status: &str,
+    rule: &str,
+) -> ConflictException {
+    ConflictException {
+        message: format!(
+            "The request conflicts with the current state of the specified resource: \
+             appliance {appliance_arn} has an appliance management status of \
+             {management_status}, and {rule}."
+        ),
+    }
+}
+
+/// The `ValidationException` an operation answers for a value the model's own constraints
+/// cannot refuse — a continuation token this listing never issued, say.
+///
+/// The sentence opens with the model's own wording for the shape ("The request contains
+/// invalid parameters.") and names the member at fault, the way the request boundary's own
+/// refusals do; it never echoes the offending value back.
+#[must_use]
+pub fn invalid_parameter(member: &str, clause: &str) -> ValidationException {
+    ValidationException {
+        message: format!("The request contains invalid parameters: {member} {clause}."),
+    }
+}
+
+/// The `InternalServerException` a handler answers when the shared store cannot be reached
+/// at all, worded as the model words the shape.
+#[must_use]
+pub fn store_unavailable() -> InternalServerException {
+    InternalServerException {
+        message: crate::state::STORE_UNAVAILABLE.to_string(),
+    }
+}
+
+/// The `ServiceQuotaExceededException` a create answers when the account already holds as
+/// many appliances in this Region as it may.
+///
+/// The sentence opens with the model's own wording for the shape ("The request would exceed
+/// a service quota.") and names the ceiling reached. `ResourceType` is the one value
+/// `ServiceQuotaResourceType` carries (`ACCOUNT`), and `ResourceId` the account the quota
+/// is counted within, as that member documents ("For a per-account quota, the account ID").
+#[must_use]
+pub fn appliance_quota_exceeded(limit: usize) -> ServiceQuotaExceededException {
+    ServiceQuotaExceededException {
+        message: format!(
+            "The request would exceed a service quota: this account already holds the \
+             maximum of {limit} appliances."
+        ),
+        resource_type: Some(SERVICE_QUOTA_RESOURCE_TYPE_ACCOUNT.to_string()),
+        resource_id: Some(::engine::emulator_account_id().to_string()),
+        service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+    }
+}
+/// The one value `ServiceQuotaResourceType` carries, as
+/// [`SERVICE_QUOTA_RESOURCE_TYPE_VALUES`] publishes it.
+pub const SERVICE_QUOTA_RESOURCE_TYPE_ACCOUNT: &str = "ACCOUNT";
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.backupexternal#ResourceProviderConfiguration")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]

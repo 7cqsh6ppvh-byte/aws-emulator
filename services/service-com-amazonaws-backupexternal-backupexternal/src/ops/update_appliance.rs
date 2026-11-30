@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAppliance
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAppliance`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateAppliance::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Changes the members the request carries on the STORED appliance and answers with what
+//! the mutated record now holds, so a following `GetAppliance` observes exactly the same
+//! values. A member the request leaves out asks for no change.
 //!
 //! ## Shape of an operation
 //!
@@ -90,9 +85,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `UpdateApplianceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#UpdateAppliance")]
+// `ResourceNotFoundException`, `ConflictException` and `InternalServerException` are
+// widened in through `extra_errors`: this MODEL declares the service's common errors on the
+// SERVICE shape rather than on each operation, so an operation reaches the ones it answers
+// that way (the shapes live in `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#UpdateAppliance",
+    extra_errors = ["ResourceNotFoundException", "ConflictException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateApplianceErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -146,18 +151,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAppliance` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateApplianceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAppliance"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateApplianceError::from(UpdateApplianceErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        let mut store = state.lock();
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
+            return Err(UpdateApplianceErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // The status the clock already owes this appliance is materialised before the
+        // request is judged against it, so a delete whose span has passed is seen as the
+        // deletion it is.
+        appliance.settle(now);
+
+        // An appliance that is on its way out, or already gone, holds no configuration a
+        // caller can change: the request conflicts with the state it stands in.
+        if appliance.is_leaving() {
+            return Err(UpdateApplianceErrorModeled::ConflictException(
+                appliance_state_conflict(
+                    &appliance.arn,
+                    &appliance.management_status,
+                    "an appliance can be updated only before it is deleted",
+                ),
+            )
+            .into());
+        }
+
+        // ONLY the members the request carries change: every one of them is modelled
+        // optional with no default, so an absent member asks for no change rather than for
+        // a reset.
+        if let Some(name) = input.appliance_name {
+            appliance.name = name;
+        }
+        if let Some(iam_role_arn) = input.appliance_iam_role_arn {
+            appliance.iam_role_arn = iam_role_arn;
+        }
+        if let Some(node_fault_tolerance) = input.node_fault_tolerance {
+            appliance.node_fault_tolerance = node_fault_tolerance;
+        }
+        if let Some(network_configuration) = input.network_configuration {
+            appliance
+                .network_configuration
+                .apply_update(network_configuration);
+        }
+        // `ApplianceOperationModeForUpdate` is `RUNNING | PAUSED`: the request boundary
+        // has already refused anything else, `PENDING` included, which that shape's own
+        // documentation says "cannot be requested".
+        if let Some(operation_mode) = input.appliance_operation_mode {
+            appliance.operation_mode = operation_mode;
+        }
+
+        // Read back out of the mutated record rather than echoed from the request, so this
+        // answer and a following `GetAppliance` cannot disagree.
+        Ok(UpdateApplianceOutput {
+            appliance_arn: appliance.arn.clone(),
+            appliance_name: Some(appliance.name.clone()),
+            appliance_operation_mode: Some(appliance.operation_mode.clone()),
+        })
     }
 }
