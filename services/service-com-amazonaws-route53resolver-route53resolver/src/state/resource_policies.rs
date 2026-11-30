@@ -14,6 +14,10 @@
 //! and so is the FORM an attached document is reported in
 //! ([`::service_common::iam_policy_rendering`]) — the service's own rendering of the policy,
 //! not the bytes the caller spelled.
+//!
+//! What a sharing document GRANTS is read here too ([`stored_share_document`]): a share
+//! reaches the accounts other than the one that owns the resource, so what the resource
+//! holds is the document without the grants to its own owner.
 
 use super::*;
 
@@ -191,3 +195,164 @@ pub fn stored_policy_document(policy: &str) -> String {
 /// `CanonicalUser` types, whose values name no account and are reported as they
 /// were submitted.
 const ACCOUNT_PRINCIPAL: &str = "AWS";
+
+/// The element of a statement that names whom the grant reaches, as opposed to
+/// `NotPrincipal`, which names whom it does not: a share is what the `Principal`
+/// element states, so that is the element a share is read out of.
+const PRINCIPAL_ELEMENT: &str = "Principal";
+
+/// The element a document states its statements in.
+const STATEMENT_ELEMENT: &str = "Statement";
+
+/// The policy a SHARE of a resource owned by `owner` stores, or `None` when the
+/// document shares the resource with nobody and so leaves it with no policy at
+/// all.
+///
+/// A sharing policy records the grants the share makes to OTHER accounts: the
+/// account that owns the resource already reaches it, so a principal naming that
+/// account itself grants nothing and is no part of the share. Such a principal is
+/// therefore dropped from the document the resource holds, a statement left
+/// granting to nobody is dropped with it, and a document left with no statement
+/// is no share at all — the resource holds no policy, and a read of it answers
+/// the document that grants nothing ([`EMPTY_POLICY_DOCUMENT`]). The write itself
+/// is unaffected: a document asking for a share of nothing is as acceptable as
+/// any other.
+///
+/// An account is named by its bare id or by its root ARN, the two spellings of
+/// the very same principal
+/// ([`::service_common::iam_policy_principals::root_arn_account`], which reads a
+/// root ARN of any partition), so both forms resolve to the account they name
+/// before the comparison. A principal of another TYPE (`Service`, `Federated`,
+/// `CanonicalUser`), an identity INSIDE the owning account, and the wildcard all
+/// name somebody other than that account alone and stay.
+///
+/// What survives is reported as [`stored_policy_document`] reports any attached
+/// document. A document nothing was dropped from is rendered from the caller's
+/// own bytes, so member order and spelling survive exactly as they do for a share
+/// with another account.
+pub fn stored_share_document(policy: &str, owner: &str) -> Option<String> {
+    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(policy) else {
+        // A text that is no JSON document states no principal to resolve. Each
+        // write refuses one before the store is touched, so this is the
+        // rendering the store would have held for it.
+        return Some(stored_policy_document(policy));
+    };
+    let shared = shared_document(&document, owner)?;
+    if shared == document {
+        return Some(stored_policy_document(policy));
+    }
+    Some(stored_policy_document(&shared.to_string()))
+}
+
+/// `document` with every grant to the account `owner` dropped, or `None` when
+/// that leaves no statement granting to anybody.
+///
+/// The statements are the entries of the `Statement` list, or the one statement
+/// written as the object itself, and the form the document used survives: a
+/// document that stated its one statement as an object keeps stating it as one.
+fn shared_document(
+    document: &::serde_json::Value,
+    owner: &str,
+) -> Option<::serde_json::Value> {
+    let mut shared = document.clone();
+    let statements = shared.get_mut(STATEMENT_ELEMENT)?;
+    if let Some(entries) = statements.as_array_mut() {
+        let kept: Vec<::serde_json::Value> = entries
+            .iter()
+            .filter_map(|statement| shared_statement(statement, owner))
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        *entries = kept;
+    } else if statements.is_object() {
+        let statement = statements.clone();
+        *statements = shared_statement(&statement, owner)?;
+    } else {
+        return None;
+    }
+    Some(shared)
+}
+
+/// `statement` with every grant to the account `owner` dropped, or `None` when
+/// what is left grants to nobody.
+fn shared_statement(
+    statement: &::serde_json::Value,
+    owner: &str,
+) -> Option<::serde_json::Value> {
+    let Some(members) = statement.as_object() else {
+        return Some(statement.clone());
+    };
+    // A statement naming no principal at all grants through its `NotPrincipal`
+    // complement, which names whom the grant does NOT reach: nothing about it
+    // is a grant to the owner.
+    let Some(element) = members.get(PRINCIPAL_ELEMENT) else {
+        return Some(statement.clone());
+    };
+    let shared = shared_principal(element, owner)?;
+    if &shared == element {
+        return Some(statement.clone());
+    }
+    let mut kept = members.clone();
+    kept.insert(PRINCIPAL_ELEMENT.to_string(), shared);
+    Some(::serde_json::Value::Object(kept))
+}
+
+/// One `Principal` element with the values naming the account `owner` dropped,
+/// or `None` when it names nobody else.
+///
+/// The element is written either as a map from a principal TYPE to its values —
+/// where only the `AWS` type names accounts — or as the untyped shorthand the
+/// language defines for the wildcard.
+fn shared_principal(
+    element: &::serde_json::Value,
+    owner: &str,
+) -> Option<::serde_json::Value> {
+    match element {
+        ::serde_json::Value::Object(types) => {
+            let kept: ::serde_json::Map<String, ::serde_json::Value> = types
+                .iter()
+                .filter_map(|(principal_type, named)| {
+                    if principal_type == ACCOUNT_PRINCIPAL {
+                        Some((principal_type.clone(), shared_accounts(named, owner)?))
+                    } else {
+                        Some((principal_type.clone(), named.clone()))
+                    }
+                })
+                .collect();
+            (!kept.is_empty()).then(|| ::serde_json::Value::Object(kept))
+        }
+        other => shared_accounts(other, owner),
+    }
+}
+
+/// The values of one principal type with those naming the account `owner`
+/// dropped, or `None` when none is left: a type names one value or a list of
+/// them.
+fn shared_accounts(
+    named: &::serde_json::Value,
+    owner: &str,
+) -> Option<::serde_json::Value> {
+    match named {
+        ::serde_json::Value::String(value) => {
+            (!names_the_account(value, owner)).then(|| named.clone())
+        }
+        ::serde_json::Value::Array(entries) => {
+            let kept: Vec<::serde_json::Value> = entries
+                .iter()
+                .filter_map(|entry| shared_accounts(entry, owner))
+                .collect();
+            (!kept.is_empty()).then_some(::serde_json::Value::Array(kept))
+        }
+        other => Some(other.clone()),
+    }
+}
+
+/// Whether the principal `value` names the account `owner` ITSELF: its bare
+/// account id, or its root ARN in any partition — the two spellings of one whole
+/// account. An identity inside the account, and the wildcard, name something
+/// else.
+fn names_the_account(value: &str, owner: &str) -> bool {
+    value == owner
+        || ::service_common::iam_policy_principals::root_arn_account(value) == Some(owner)
+}

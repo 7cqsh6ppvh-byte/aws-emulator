@@ -199,12 +199,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A resource policy is held on the rule as the PARSED policy, so a read
-        // of that rule's policy reports the service's own serialization of the
-        // document that was attached (`crate::state::stored_policy_document`),
-        // and a second write replaces it.
-        record.resolver_rule_policy =
-            Some(crate::state::stored_policy_document(&input.resolver_rule_policy));
+        // A resource policy is held on the rule as the SHARE the document asks
+        // for: the account that owns the rule already reaches it, so a
+        // principal naming that account grants nothing and is no part of what
+        // the rule holds (`crate::state::stored_share_document`). What is left
+        // is the parsed policy, so a read of that rule's policy reports the
+        // service's own serialization of it, and a second write replaces it —
+        // with no stored policy at all when the document shares the rule with
+        // nobody but its owner, which is what a read then reports as the
+        // document granting nothing.
+        record.resolver_rule_policy = crate::state::stored_share_document(
+            &input.resolver_rule_policy,
+            &record.owner_id,
+        );
 
         // "Whether the PutResolverRulePolicy request was successful": the
         // document has been applied to the rule, so it was.

@@ -16,6 +16,9 @@
 //! the forms the policy grammar admits, so no case is tied to one recorded
 //! document.
 //!
+//! What a share RECORDS — the grants to accounts other than the rule's own owner
+//! — is the neighbouring suite `resolver_rule_self_shares`.
+//!
 //! Every case goes over the wire the service actually speaks (awsJson1_1,
 //! `POST /` with `X-Amz-Target: Route53Resolver.<OperationName>`), through the
 //! same router the emulator mounts, so what is asserted is the HTTP behaviour
@@ -176,10 +179,13 @@ async fn a_delegating_policy_is_reported_back_as_attached() {
             shared(json!({ "AWS": account_root(OTHER_ACCOUNT) })),
             shared(json!({ "AWS": account_root(OTHER_ACCOUNT) })),
         ),
+        // A share reaches the accounts other than the rule's own owner, so the
+        // owner's own grant is no part of what the rule records and the other
+        // account's is all that is left.
         (
             "principal list naming the owner and another account",
             shared(json!({ "AWS": [ACCOUNT, OTHER_ACCOUNT] })),
-            shared(json!({ "AWS": [account_root(ACCOUNT), account_root(OTHER_ACCOUNT)] })),
+            shared(json!({ "AWS": account_root(OTHER_ACCOUNT) })),
         ),
         (
             "wildcard principal",
@@ -191,12 +197,13 @@ async fn a_delegating_policy_is_reported_back_as_attached() {
             shared(json!({ "Service": "ram.amazonaws.com" })),
             shared(json!({ "Service": "ram.amazonaws.com" })),
         ),
-        // The emulator serves one account, so a caller sharing a rule has its
-        // own account to name: that document asks for a share like any other.
+        // A document naming nobody but the owner records no share at all, so
+        // the rule is left with no policy and the read answers the document
+        // that grants nothing.
         (
             "principal by the owning account's id",
             shared(json!({ "AWS": ACCOUNT })),
-            shared(json!({ "AWS": account_root(ACCOUNT) })),
+            EMPTY_POLICY_DOCUMENT.to_string(),
         ),
         (
             "two statements",

@@ -37,6 +37,9 @@ use super::harness::{call, emulator, error_type, ok, string_member, ACCOUNT};
 /// document that names it shares the resource with somebody else.
 const OTHER_ACCOUNT: &str = "123456789012";
 
+/// A second such account, for the documents that name more than one.
+const THIRD_ACCOUNT: &str = "210987654321";
+
 /// The operations a share of one DNS Firewall rule group delegates.
 ///
 /// Source: AWS's sharing policy for a DNS Firewall rule group names these two
@@ -393,14 +396,14 @@ async fn a_stored_document_reports_each_account_principal_as_its_root_user() {
                 ),
             ),
             (
-                "two account ids, one of them this account's",
+                "two account ids",
                 document(
-                    json!({ "AWS": [ACCOUNT, OTHER_ACCOUNT] }),
+                    json!({ "AWS": [OTHER_ACCOUNT, THIRD_ACCOUNT] }),
                     actions.clone(),
                     &arn,
                 ),
                 document(
-                    json!({ "AWS": [account_root(ACCOUNT), account_root(OTHER_ACCOUNT)] }),
+                    json!({ "AWS": [account_root(OTHER_ACCOUNT), account_root(THIRD_ACCOUNT)] }),
                     actions.clone(),
                     &arn,
                 ),

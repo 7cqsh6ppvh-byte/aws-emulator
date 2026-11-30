@@ -149,7 +149,9 @@ pub struct ResolverRuleRecord {
     pub modification_time: String,
     /// The resource policy attached to this rule, as the last
     /// `PutResolverRulePolicy` for it wrote it, and `None` while no policy has
-    /// been attached.
+    /// been attached — which is also what the rule holds once a write asks for
+    /// a share with nobody but the rule's own owner
+    /// ([`stored_share_document`]).
     ///
     /// Held on the rule's own record, not in a table beside it, because a
     /// resource policy belongs to the resource it shares: a read of the rule's
