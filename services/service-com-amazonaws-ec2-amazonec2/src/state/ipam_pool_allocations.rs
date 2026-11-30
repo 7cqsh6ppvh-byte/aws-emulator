@@ -145,6 +145,21 @@ pub fn ipam_pool_allocation_payload_bytes(view: &IpamPoolAllocation) -> usize {
         .saturating_add(tag_list_bytes(view.tags.as_deref().unwrap_or_default()))
 }
 
+/// The caller-chosen bytes of a stored allocation a modification can change: its
+/// description, which is the only member of one a request may rewrite
+/// (`smithy_query(query="operation",operation="ModifyIpamPoolAllocation")` carries the
+/// allocation's id, the dry-run flag and that text).
+///
+/// The ONE definition of that charge, on the terms [`ipam_scope_modifiable_bytes`] states for
+/// a scope, so what [`ComAmazonawsEc2Amazonec2State::set_ipam_pool_allocation_description`]
+/// gives back for the text it replaces is the same number a later modification gives back for
+/// its own. The range, the tags and the fixed per-record overhead
+/// [`ipam_pool_allocation_payload_bytes`] charges are deliberately NOT counted: no
+/// modification changes them, so counting them would charge and refund the same figure twice.
+pub fn ipam_pool_allocation_modifiable_bytes(view: &IpamPoolAllocation) -> usize {
+    view.description.as_deref().unwrap_or_default().len()
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Whether another IPAM pool allocation fits inside the store's ceiling
     /// ([`MAX_STORED_RECORDS_PER_STORE`]) — the same contract as
@@ -177,6 +192,54 @@ impl ComAmazonawsEc2Amazonec2State {
         self.ipam_pool_allocations
             .get(allocation_id)
             .filter(|record| record.ipam_pool_id == pool_id)
+    }
+
+    /// The allocation stored under `allocation_id`, whatever pool it came out of, or `None`
+    /// when the account holds none under that id.
+    ///
+    /// The counterpart of [`Self::ipam_pool_allocation`] for a request that names an
+    /// allocation by its id ALONE
+    /// (`smithy_query(query="operation",operation="ModifyIpamPoolAllocation")` takes no pool
+    /// id), so one allocation is reached through the same store whether or not the request
+    /// also says which pool it came out of.
+    pub fn ipam_pool_allocation_by_id(
+        &self,
+        allocation_id: &str,
+    ) -> Option<&IpamPoolAllocationRecord> {
+        self.ipam_pool_allocations.get(allocation_id)
+    }
+
+    /// Set the DESCRIPTION of the allocation `allocation_id` to `description` and answer the
+    /// allocation as the store then holds it — `None` when the account holds none under that
+    /// id.
+    ///
+    /// "The new description for the IPAM pool allocation. If you submit a null value, the
+    /// description is removed from the allocation"
+    /// (`ModifyIpamPoolAllocationRequest$Description`): the text given REPLACES the stored one
+    /// and a `None` leaves the allocation carrying none, so the member is taken from the
+    /// request rather than merged with what was there.
+    ///
+    /// The ONE writer of a modified allocation, on the terms [`Self::modify_ipam_scope`]
+    /// states: the store's byte budget gives back what the replaced text held
+    /// ([`ipam_pool_allocation_modifiable_bytes`]) before charging what the new one holds, so
+    /// the budget tracks exactly the bytes the store keeps. The range the allocation assigns,
+    /// the pool it came out of and what holds it are untouched — none of them follows from a
+    /// description.
+    pub fn set_ipam_pool_allocation_description(
+        &mut self,
+        allocation_id: &str,
+        description: Option<String>,
+    ) -> Option<IpamPoolAllocation> {
+        let held = self.ipam_pool_allocations.get(allocation_id)?;
+        let refund = ipam_pool_allocation_modifiable_bytes(&held.view);
+        let mut view = held.view.clone();
+        view.description = description;
+        let charge = ipam_pool_allocation_modifiable_bytes(&view);
+        self.release_stored_bytes(refund);
+        self.add_stored_bytes(charge);
+        let record = self.ipam_pool_allocations.get_mut(allocation_id)?;
+        record.view = view.clone();
+        Some(view)
     }
 
     /// Release the allocation the pool `pool_id` holds under the id `allocation_id`, and
