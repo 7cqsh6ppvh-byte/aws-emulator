@@ -103,9 +103,20 @@
 //! every region at once. That scope is not the listings' alone: an operation that resolves
 //! ONE ARN reaches only the records of the region ITS request was addressed to
 //! ([`arn_is_in_request_region`]), so an ARN of another region names no resource that
-//! endpoint holds and is refused as the missing resource it is, with nothing read and
-//! nothing written — a region never reports, writes or deletes a record another region's
-//! listing owns.
+//! endpoint holds and takes exactly the refusal that OPERATION states for an ARN naming no
+//! record at all, with nothing read and nothing written — a region never reports, writes or
+//! deletes a record another region's listing owns. For an operation that RESOLVES the ARN
+//! that refusal is the missing resource it names ([`MissingResource`]). The carve-out —
+//! stated here the way [`MissingResource::Other`]'s doc carves itself out of the rule above
+//! it — is an operation whose own gate is asked BEFORE any existence lookup, where that one
+//! gate refusal already covers every ARN the operation cannot act on and splitting it in two
+//! would reveal which: `StartVirtualMachinesMetadataSync` answers its property-mappings
+//! precondition ([`MAPPINGS_NOT_CONFIGURED`]) and `TestHypervisorConfiguration` the
+//! invalid-request refusal its whole request takes ([`INVALID_PARAMETER`]). Either way the
+//! region a call was addressed to decides which records it reaches and never which refusal
+//! it states, so the two sides cannot disagree about what an endpoint holds
+//! (`tests/all/regional_single_resource_scope.rs` pins the one answer per operation,
+//! `tests/all/region_scope_refusal_is_the_operations_own.rs` which answer that is).
 //!
 //! A hypervisor also carries its PROPERTY MAPPINGS ([`StoredPropertyMappings`]) — the
 //! VMware-to-Amazon tag mappings and the IAM role they are applied with. They live on

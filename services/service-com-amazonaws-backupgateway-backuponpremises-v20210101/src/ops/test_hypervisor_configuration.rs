@@ -181,7 +181,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of the region the request itself was addressed to
         // (`crate::state::arn_is_in_region`): neither a gateway nor a hypervisor record of
         // another region is part of what this endpoint holds, exactly as this region's
-        // listings do not report them.
+        // listings do not report them. WHICH refusal states that for the `GatewayArn` is
+        // this operation's own: it is the carve-out `crate::state`'s region-scope rule
+        // names, because the invalid-request refusal below is asked for the whole
+        // configuration under test rather than resolved as a resource.
         let region = crate::state::request_region(ctx.parts());
         let gateway_in_request_region =
             crate::state::arn_is_in_region(&input.gateway_arn, &region);

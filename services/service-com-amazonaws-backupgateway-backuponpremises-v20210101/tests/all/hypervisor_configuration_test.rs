@@ -90,7 +90,7 @@ fn message_of(reply: &Reply) -> String {
 /// every id counter. A call that writes nothing leaves this string untouched, so one
 /// comparison covers every member of every record rather than the few a test thought to
 /// name.
-fn store_snapshot(engine: &Arc<engine::InMemoryEngine>) -> String {
+pub(crate) fn store_snapshot(engine: &Arc<engine::InMemoryEngine>) -> String {
     format!(
         "{:?}",
         *service_state(&**engine)

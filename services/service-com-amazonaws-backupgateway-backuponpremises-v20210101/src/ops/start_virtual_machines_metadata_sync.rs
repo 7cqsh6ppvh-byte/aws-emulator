@@ -194,7 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself was addressed to (`crate::state::arn_is_in_request_region`): an ARN of
         // another region names no hypervisor here, exactly as this region's
         // `ListHypervisors` does not report it, so no sync of it can be started and no
-        // inventory is materialised.
+        // inventory is materialised. WHICH refusal states that is this operation's own: it
+        // is the carve-out `crate::state`'s region-scope rule names, because the gate below
+        // is asked before any existence lookup.
         let in_request_region =
             crate::state::arn_is_in_request_region(&input.hypervisor_arn, ctx.parts());
 
