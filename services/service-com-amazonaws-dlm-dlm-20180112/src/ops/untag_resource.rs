@@ -136,6 +136,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Every entry of `TagKeys` is a `TagKey`, the same shape `TagMap`'s key
+        // targets, so a key under the reserved `aws:` prefix is input this
+        // request may not carry either — whatever the policy holds. The refusal
+        // precedes the lookup and the removal, so nothing is untagged and the
+        // policy's last-modified instant does not advance, and it is the class,
+        // status and prose both tag-setting paths answer
+        // (`crate::state::reserved_tag_key_refused`).
+        if crate::state::reserved_tag_key(input.tag_keys.iter().map(String::as_str)).is_some() {
+            return Err(crate::state::reserved_tag_key_refused());
+        }
+
         // The ARN resolves among the policies of the region this request was
         // signed for, so an ARN naming another region names no policy here.
         let region = crate::state::request_region(ctx.parts());

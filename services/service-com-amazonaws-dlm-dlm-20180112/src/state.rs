@@ -1957,8 +1957,10 @@ where
 /// declares. A client therefore tells "fix the request, never retry" from a
 /// refusal about the addressed resource by the error type alone.
 ///
-/// Generic over the operation's modeled error enum, so every operation that sets
-/// tags refuses the same key with the same class, status and prose.
+/// Generic over the operation's modeled error enum, so every operation whose
+/// input carries `TagKey`-constrained keys — the two that SET tags and the one
+/// that names the keys to remove — refuses the same key with the same class,
+/// status and prose.
 pub fn reserved_tag_key_refused<Modeled>() -> crate::scaffolded::Scaffolded<Modeled> {
     crate::scaffolded::Scaffolded::bad_request(RESERVED_TAG_KEY_MESSAGE)
 }
