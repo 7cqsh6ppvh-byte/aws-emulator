@@ -220,6 +220,73 @@ pub(crate) fn members_of(xml: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Each OUTERMOST `<member>` block of an awsQuery answer's list, in document order — the
+/// nesting-aware counterpart of [`members_of`].
+///
+/// [`members_of`] stops each block at the first `</member>` after its tag, so a list whose
+/// members carry a list of their own (a policy description carrying its policy attributes,
+/// a rule carrying its conditions) reads as truncated members plus the inner ones: the
+/// reader records that assumption, and this is what a suite reading such a list calls
+/// instead. The depth is tracked over the `<member …>` and `</member>` tags, so an inner
+/// list contributes nothing of its own and each block runs from its tag's closing bracket to
+/// its MATCHING closing tag. An empty `<member/>` carries nothing and is read as such.
+pub(crate) fn nested_members_of(xml: &str) -> Vec<&str> {
+    let (open, close) = ("<member", "</member>");
+    let mut found: Vec<&str> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut at = 0usize;
+    while at < xml.len() {
+        let rest = &xml[at..];
+        let next_open = rest.find(open);
+        let next_close = rest.find(close);
+        // Whichever tag comes first decides; `</member>` also matches `<member`'s needle
+        // nowhere, so the two offsets are never equal.
+        let opens_first = match (next_open, next_close) {
+            (Some(opened), Some(closed)) => opened < closed,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if opens_first {
+            let opened = at + next_open.expect("an opening tag");
+            let after = &xml[opened + open.len()..];
+            // A tag is a member's only where the NAME ends, so `<memberCount>` is not one.
+            let is_member = after
+                .chars()
+                .next()
+                .is_some_and(|next| next == '>' || next == '/' || next.is_whitespace());
+            let Some(tag_end) = after.find('>').map(|end| opened + open.len() + end) else {
+                break;
+            };
+            if !is_member {
+                at = opened + open.len();
+                continue;
+            }
+            let empty = xml[..tag_end].ends_with('/');
+            if !empty {
+                if depth == 0 {
+                    start = tag_end + 1;
+                }
+                depth += 1;
+            } else if depth == 0 {
+                found.push("");
+            }
+            at = tag_end + 1;
+        } else {
+            let closed = at + next_close.expect("a closing tag");
+            if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    found.push(&xml[start..closed]);
+                }
+            }
+            at = closed + close.len();
+        }
+    }
+    found
+}
+
 /// The `TargetHealth` block of one Elastic Load Balancing target health description — the
 /// element a reported health's own `State`, `Reason` and `Description` are read out of.
 ///
