@@ -42,7 +42,12 @@
 //!   computed at — so a continuation that re-states any of them differently is
 //!   `InvalidArgumentException` (400) rather than a page of another set, and one that
 //!   leaves the optional `SamplingInterval` out continues on the interval the token
-//!   carries.
+//!   carries. A token this operation's own walk could never have minted — another
+//!   paginated operation's, one carrying a member no sampling of this one produces, or
+//!   one pointing at or past the end of the instants its own members determine — names
+//!   no next set of images and is `InvalidArgumentException` (400) too: a page is
+//!   served only where the walk the token names really continues, never as an empty,
+//!   terminal page over a window the archive plays across.
 //!
 //! ## Shape of an operation
 //!
@@ -239,6 +244,14 @@ const INCOMPLETE_RESIZE_MESSAGE: &str = "Height and width for the images need to
 /// the request's own values.
 const TOKEN_FOR_ANOTHER_QUERY_MESSAGE: &str =
     "NextToken was issued for a different stream, timestamp range or sampling interval";
+
+/// The refusal a `NextToken` no page this operation ever issued carries. A token
+/// "specifies where to start paginating the next set of Images", so one no page of this
+/// operation's own walk could have minted — in the result set it names, in the members
+/// it carries, or in the offset it points at — names no next set to continue, and that
+/// is a bad argument rather than a page of some other set. Entirely fixed text, with no
+/// part taken from the request.
+const NOT_A_PAGINATION_TOKEN_MESSAGE: &str = "NextToken is not a valid pagination token";
 
 /// The largest frame side one decode or one resize may produce. NOT an AWS limit: it
 /// bounds what the archived bytes of a single fragment may expand into, both while the
@@ -544,9 +557,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // token to the shape its own scope mints, the documented sampling
                     // floor included.
                     let Some(cursor) = FragmentCursor::decode(token, SCOPE) else {
-                        return Err(invalid(
-                            "NextToken is not a valid pagination token".to_string(),
-                        ));
+                        return Err(invalid(NOT_A_PAGINATION_TOKEN_MESSAGE.to_string()));
                     };
                     if cursor.stream_name != stream.name
                         || cursor.origin != origin
@@ -560,6 +571,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     (cursor.offset, cursor.interval_millis)
                 }
             };
+
+            // The instants this page is cut from. They are a function of the window and
+            // the interval alone, so the set a continuation's offset indexes into is
+            // fully determined by the token itself.
+            let instants = sampled_instants(start_millis, end_millis, interval);
+            // A cursor is minted only while instants remain BEYOND the page it is issued
+            // with, so an offset at or past the end of that set is no mint of this
+            // operation's walk: it names no next page at all. Refused as the bad argument
+            // it is, rather than answered 200 with an empty, terminal page — which would
+            // report a window this very call is about to prove the archive plays over as
+            // holding no image whatsoever. Checked before the archive is read, like every
+            // other question about the token itself.
+            if offset >= instants.len() {
+                return Err(invalid(NOT_A_PAGINATION_TOKEN_MESSAGE.to_string()));
+            }
 
             // The archive holds no media anywhere in the requested window: the WHOLE
             // call is refused, rather than answered with a list of absence markers.
@@ -579,7 +605,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            let instants = sampled_instants(start_millis, end_millis, interval);
             // "Providing a MaxResults greater than this value will result in a page
             // size of 25": a larger request is served at the ceiling rather than
             // refused. The floor is the model's own (`GetImagesMaxResults` range

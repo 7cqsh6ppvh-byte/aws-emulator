@@ -2354,6 +2354,270 @@ async fn a_next_token_carries_only_the_members_its_own_scope_mints() {
     }
 }
 
+/// RULE: a `NextToken` is served only where the walk it names really continues. It
+/// "specifies where to start paginating the next set of Images", and a page carries one
+/// exactly while instants remain BEYOND it, so a cursor whose offset falls at or past the
+/// end of the instant list its own members determine — the window and the sampling
+/// interval, which together fix that list — names no next set of images and is refused
+/// HTTP 400 `InvalidArgumentException`, never answered 200 with an empty, terminal page
+/// over a window the archive plays across. An offset counted in ANOTHER paginated
+/// operation's results is one such offset, which is why a fragment listing's token is no
+/// continuation of an image walk even when every other member agrees.
+///
+/// The rows differ along what the rule generalises over: the sampling the token names
+/// (none at all, the documented 200 ms floor, a wider interval, and one as long as the
+/// whole window), and where its offset falls in the instants that sampling produces (the
+/// last instant the walk really reaches, exactly one past the end, two past, and far
+/// past).
+#[tokio::test]
+async fn a_continuation_pointing_past_its_own_instants_is_refused() {
+    let harness = harness();
+    let from = producer_secs(0);
+    let to = from + 2;
+    // A wider sampling than the floor, and one as long as the window itself: both are
+    // intervals a real query may name.
+    let wide_interval = 1_000i64;
+    let window_interval = (to - from) * 1000;
+
+    // The instants a query sampled at `interval` really covers — the set a cursor of that
+    // query indexes into. A query that named no interval has the window's start alone.
+    let instants = |interval: Option<i64>| match interval {
+        None => vec![from * 1000],
+        Some(interval) => sampled_millis(from, to, interval),
+    };
+    // The last offset such a walk really reaches, and the first one past its end.
+    let last_reached = |interval: Option<i64>| instants(interval).len() - 1;
+    let past_the_end = |interval: Option<i64>| instants(interval).len();
+    let instant_at = |interval: Option<i64>, offset: usize| instants(interval)[offset];
+
+    // A cursor of this operation's own result set over this stream and window, sampled at
+    // `interval` and pointing `offset` instants in.
+    let token = |interval: Option<i64>, offset: usize| {
+        FragmentCursor {
+            scope: CursorScope::ImagePage,
+            stream_name: IMAGES_STREAM.to_string(),
+            origin: TimestampOrigin::Producer,
+            start_millis: from * 1000,
+            end_millis: to * 1000,
+            offset,
+            interval_millis: interval,
+        }
+        .encode()
+    };
+
+    // (case, the interval the token names, the offset it points at, the answer)
+    let rows: Vec<(&str, Option<i64>, usize, Outcome)> = vec![
+        (
+            "a query that named no interval, at the one instant it samples",
+            None,
+            0,
+            Outcome::Resumes(instant_at(None, 0)),
+        ),
+        (
+            "a query that named no interval, one instant past its only one",
+            None,
+            past_the_end(None),
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "a query that named no interval, two instants past its only one",
+            None,
+            past_the_end(None) + 1,
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "a query that named no interval, far past its only instant",
+            None,
+            past_the_end(None) + 999,
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "sampled at the documented floor, at the last instant the walk reaches",
+            Some(MIN_SAMPLING_INTERVAL),
+            last_reached(Some(MIN_SAMPLING_INTERVAL)),
+            Outcome::Resumes(instant_at(
+                Some(MIN_SAMPLING_INTERVAL),
+                last_reached(Some(MIN_SAMPLING_INTERVAL)),
+            )),
+        ),
+        (
+            "sampled at the documented floor, one instant past the end",
+            Some(MIN_SAMPLING_INTERVAL),
+            past_the_end(Some(MIN_SAMPLING_INTERVAL)),
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "sampled at the documented floor, far past the end",
+            Some(MIN_SAMPLING_INTERVAL),
+            past_the_end(Some(MIN_SAMPLING_INTERVAL)) + 1_000,
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "sampled wider than the floor, at the last instant the walk reaches",
+            Some(wide_interval),
+            last_reached(Some(wide_interval)),
+            Outcome::Resumes(instant_at(
+                Some(wide_interval),
+                last_reached(Some(wide_interval)),
+            )),
+        ),
+        (
+            "sampled wider than the floor, one instant past the end",
+            Some(wide_interval),
+            past_the_end(Some(wide_interval)),
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "sampled wider than the floor, two instants past the end",
+            Some(wide_interval),
+            past_the_end(Some(wide_interval)) + 1,
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+        (
+            "sampled as long as the window itself, at its last instant",
+            Some(window_interval),
+            last_reached(Some(window_interval)),
+            Outcome::Resumes(instant_at(
+                Some(window_interval),
+                last_reached(Some(window_interval)),
+            )),
+        ),
+        (
+            "sampled as long as the window itself, one instant past the end",
+            Some(window_interval),
+            past_the_end(Some(window_interval)),
+            Outcome::Refused(NOT_A_TOKEN),
+        ),
+    ];
+
+    for (case, interval, offset, answer) in rows {
+        // The continuation leaves the optional `SamplingInterval` out: the token carries
+        // the sampling its own instants were computed at.
+        let body = with(
+            &request(IMAGES_STREAM, "PRODUCER_TIMESTAMP", from, to, "JPEG"),
+            serde_json::json!({ "NextToken": token(interval, offset), "MaxResults": 1 }),
+        );
+        let response = harness.post("/getImages", &body).await;
+        let status = match answer {
+            Outcome::Resumes(_) => 200,
+            Outcome::Refused(_) => 400,
+        };
+        assert_eq!(
+            response.status().as_u16(),
+            status,
+            "case {case:?}: expected HTTP {status}, got {} with body {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        match answer {
+            Outcome::Resumes(instant) => {
+                let page = images(&response);
+                let resumed = page.first().map(image_millis);
+                assert_eq!(
+                    resumed,
+                    Some(instant),
+                    "case {case:?}: expected the page to resume at {instant}, got {resumed:?}"
+                );
+            }
+            Outcome::Refused(sentence) => {
+                let (code, message) = reported(&response);
+                assert_eq!(
+                    code, INVALID_ARGUMENT,
+                    "case {case:?}: expected {INVALID_ARGUMENT}, got {code:?}"
+                );
+                assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected {sentence:?}, got {message:?}"
+                );
+                let page = images(&response);
+                assert!(
+                    page.is_empty(),
+                    "case {case:?}: a refusal carries no images, got {page:?}"
+                );
+            }
+        }
+    }
+
+    // The offset a FRAGMENT listing's token carries counts that listing's own matching
+    // fragments, so it is no index into an image walk's instants either — and a window
+    // the archive demonstrably plays across is what makes the difference visible: the
+    // same request without the token is served.
+    let list_from = producer_secs(0);
+    let list_to = producer_secs(SEEDED_FRAGMENTS - 1) + 1;
+    let first_listing = serde_json::json!({
+        "StreamName": IMAGES_STREAM,
+        "MaxResults": 1,
+        "FragmentSelector": {
+            "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+            "TimestampRange": { "StartTimestamp": list_from, "EndTimestamp": list_to },
+        },
+    });
+    let response = harness.post("/listFragments", &first_listing).await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "the first fragment page must be served, got {} with body {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    let list_token = body_json(&response)["NextToken"]
+        .as_str()
+        .expect("a one-fragment page of a three-fragment archive carries a NextToken")
+        .to_string();
+
+    let over_the_listing_window = request(
+        IMAGES_STREAM,
+        "PRODUCER_TIMESTAMP",
+        list_from,
+        list_to,
+        "JPEG",
+    );
+    let response = harness.post("/getImages", &over_the_listing_window).await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "case \"the window without any token\": expected HTTP 200, got {} with body {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    let page = images(&response);
+    assert!(
+        !page.is_empty(),
+        "case \"the window without any token\": expected the window to hold images, got {page:?}"
+    );
+
+    let continued = with(
+        &over_the_listing_window,
+        serde_json::json!({ "NextToken": list_token }),
+    );
+    let response = harness.post("/getImages", &continued).await;
+    assert_eq!(
+        response.status().as_u16(),
+        400,
+        "case \"a fragment listing's own token, with no sampling interval\": expected HTTP \
+         400, got {} with body {:?}",
+        response.status(),
+        String::from_utf8_lossy(response.body())
+    );
+    let (code, message) = reported(&response);
+    assert_eq!(
+        code, INVALID_ARGUMENT,
+        "case \"a fragment listing's own token, with no sampling interval\": expected \
+         {INVALID_ARGUMENT}, got {code:?}"
+    );
+    assert_eq!(
+        message, NOT_A_TOKEN,
+        "case \"a fragment listing's own token, with no sampling interval\": expected \
+         {NOT_A_TOKEN:?}, got {message:?}"
+    );
+    let page = images(&response);
+    assert!(
+        page.is_empty(),
+        "case \"a fragment listing's own token, with no sampling interval\": a refusal \
+         carries no images, got {page:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The archive as this service really holds it: Matroska fragments of coded video.
 // ---------------------------------------------------------------------------
