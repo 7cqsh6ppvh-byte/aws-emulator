@@ -210,6 +210,20 @@ pub struct StoredStack {
     /// [`settle_due_rollbacks`] — called by the operations a client drives a stack
     /// through — is what performs it and clears it.
     pub owed_rollback: Option<OwedRollback>,
+    /// The physical resources the operation in flight has SUPERSEDED and not taken down: the
+    /// old half of a replacement whose new physical resource is still being judged
+    /// ([`provisioning::Materialised::superseded`] records the whole rule).
+    ///
+    /// They are what makes a replacement the signals REJECT harmless to the resource it would
+    /// have replaced, and what the cleanup phase of one they RELEASE takes down. Held from
+    /// the walk that superseded them ([`Self::hold_superseded_resources`]) until one of those
+    /// two things becomes of them: the rollback a failure owes takes them as resources it
+    /// finds exactly where they were ([`Self::reverting`]), and a completed deployment's
+    /// cleanup takes them off the stack as it deletes them
+    /// ([`Self::take_superseded_resources`], which [`Self::settle`] will not complete the
+    /// operation ahead of). EMPTY for every operation that replaced nothing it had to wait
+    /// for, and retired by the next operation to open ([`Self::begin_transition`]).
+    pub superseded: Vec<StoredResource>,
     /// The stack CONFIGURATION in force before the update in flight applied its own
     /// ([`StackConfiguration`]) — snapshotted by the handler that applies one, because the
     /// members it replaces are written onto the stack when the update starts rather than
@@ -402,6 +416,7 @@ impl StoredStack {
             rollback_plan: None,
             held_failure: None,
             owed_rollback: None,
+            superseded: Vec::new(),
             previous_configuration: None,
             unreverted_rollback: None,
             operations: ::std::collections::VecDeque::new(),
@@ -2106,6 +2121,14 @@ impl StoredStack {
             // until then.
             return;
         }
+        if self.owes_a_replacement_cleanup() {
+            // The deployment in flight has gone through and still holds a physical resource
+            // it REPLACED: taking that one down is the operation's cleanup phase, carried out
+            // by the pass that can reach the service owning it
+            // ([`provisioning::advance_stabilisations`] drives that too). An update is not
+            // complete while the resource it replaced is still there.
+            return;
+        }
         let Some(due_at) = self.pending.as_ref().map(|pending| pending.due_at) else {
             // No operation is in flight, so a walk left over belongs to nothing: whatever
             // it still owed is recorded rather than held.
@@ -2487,6 +2510,10 @@ impl StoredStack {
         // ...and so does a failure held for an operation that is over: this one has not
         // failed ([`Self::hold_failed_deployment`]).
         self.held_failure = None;
+        // ...and so do the physical resources the operation before it superseded: the
+        // operation now starting has superseded nothing, and what it does supersede is
+        // reported by its own walk ([`Self::hold_superseded_resources`]).
+        self.superseded.clear();
         self.pending = Some(PendingStatus {
             status: settles_to.to_string(),
             // A completion carries no reason, and nothing has failed yet:
@@ -3378,7 +3405,7 @@ impl StoredStack {
             // owning services.
             return;
         }
-        let plan = self.rollback_plan.take();
+        let plan = self.rollback_plan.take().map(|plan| self.reverting(plan));
         self.begin_update_rollback(now, reason);
         // The rollback now in flight is this stack's OUTSTANDING one until it finishes: a
         // resource it is still waiting on can fail it later ([`Self::fail_stabilisation`]),
@@ -3493,6 +3520,51 @@ impl StoredStack {
     /// that is about to perform it.
     pub fn take_owed_rollback(&mut self) -> Option<OwedRollback> {
         self.owed_rollback.take()
+    }
+
+    /// `plan`, with the physical resources the operation it is the rollback OF superseded
+    /// without taking down added to what that operation left in the services that own them
+    /// ([`Self::superseded`]), and taken off this stack with it.
+    ///
+    /// A replacement the operation never switched to replaced nothing, so the rollback finds
+    /// the resource it would have replaced exactly where it was — which is what makes it
+    /// re-declare the configuration that resource already has and ask its owning service for
+    /// nothing, rather than create a resource that is already there. The one place that is
+    /// added to a plan, so the rollback a failure owes, the one `RollbackStack` asks for and
+    /// the resumption of either read the same set.
+    pub(super) fn reverting(&mut self, mut plan: OwedRollback) -> OwedRollback {
+        plan.applied
+            .extend(::std::mem::take(&mut self.superseded));
+        plan
+    }
+
+    /// Record the physical resources a deployment's walk SUPERSEDED without taking down
+    /// ([`provisioning::Materialised::superseded`]).
+    ///
+    /// Called by every operation that drives a walk, beside the resources that walk reported
+    /// ([`Self::record_materialised_resources`]): a resource one pass of an operation
+    /// superseded is one the operation still holds, so a second pass of the same operation
+    /// adds to the set rather than replacing it — and a record already held is not held
+    /// twice, so a pass that reports the same physical resource again owes no second delete.
+    pub fn hold_superseded_resources(&mut self, superseded: Vec<StoredResource>) {
+        for resource in superseded {
+            let held = self.superseded.iter().any(|already| {
+                already.logical_id == resource.logical_id
+                    && already.physical_resource_id == resource.physical_resource_id
+            });
+            if !held {
+                self.superseded.push(resource);
+            }
+        }
+    }
+
+    /// The superseded physical resources this stack holds, taken for the pass that is about
+    /// to take them down, which is the one that reaches the services that own them.
+    ///
+    /// Taken rather than read, so a second pass — the one a client's read drives beside the
+    /// one another read started — finds nothing owed and asks no owning service twice.
+    pub fn take_superseded_resources(&mut self) -> Vec<StoredResource> {
+        ::std::mem::take(&mut self.superseded)
     }
 
     /// The resources a read of this stack reports RIGHT NOW.
@@ -3785,6 +3857,18 @@ impl StoredStack {
             // failed operation is what names the resources whose change was not carried
             // through ([`provisioning::StackProvenance::reapplied`]).
             reapplied: BTreeSet::new(),
+            // The resources whose new physical resource this operation is still waiting for
+            // the SIGNALS of, which is what says a replacement is not in force yet — so the
+            // walk leaves the resource it replaces alone
+            // ([`provisioning::StackProvenance::gated_by_signals`]). A barrier that already
+            // has the signals it waits for is not one the operation is held at, so the
+            // replacement behind it IS in force and its cleanup is this walk's.
+            gated_by_signals: self
+                .wait_conditions
+                .iter()
+                .filter(|barrier| !self.barrier_satisfied(barrier))
+                .map(|barrier| barrier.logical_id().to_string())
+                .collect(),
         }
     }
 

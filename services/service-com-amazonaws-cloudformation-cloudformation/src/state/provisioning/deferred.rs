@@ -148,6 +148,10 @@ async fn resume_pass(
             let records = stack.current_resources().to_vec();
             let merged = merged_records(&records, materialised.resources);
             stack.record_materialised_resources(merged);
+            // ...and the physical resources this pass SUPERSEDED without taking down, held
+            // beside the ones the operation's first walk superseded
+            // ([`super::Materialised::superseded`]).
+            stack.hold_superseded_resources(materialised.superseded);
             // A resource this pass created whose owning service does not report it ready
             // yet — a custom resource withheld behind another one — holds the operation
             // open in turn.

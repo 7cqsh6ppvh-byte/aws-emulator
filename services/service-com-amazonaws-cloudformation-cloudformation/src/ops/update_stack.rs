@@ -1596,6 +1596,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // event stream is what the update did, in the order it did it.
             stack.schedule_resource_events(&materialised.transitions);
             stack.record_materialised_resources(materialised.resources.clone());
+            // ...and the physical resources this walk SUPERSEDED without taking down: the old
+            // half of a replacement whose new physical resource the update is still waiting
+            // for the signals of, which is not in force until they arrive
+            // ([`crate::state::provisioning::Materialised::superseded`]).
+            stack.hold_superseded_resources(materialised.superseded.clone());
             // What a rollback of THIS update would have to put back in the services that own
             // the resources — held whether or not the update has failed yet, since a wait
             // condition it is held at can still fail it with no call of its own to work that

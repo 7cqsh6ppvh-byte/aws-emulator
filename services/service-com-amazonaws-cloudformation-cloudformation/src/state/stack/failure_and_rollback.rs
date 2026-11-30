@@ -647,7 +647,8 @@ impl StoredStack {
         let held = self
             .rollback_plan
             .take()
-            .or_else(|| self.unreverted_rollback.clone());
+            .or_else(|| self.unreverted_rollback.clone())
+            .map(|plan| self.reverting(plan));
         if self.last_stable_status().is_none() {
             let discarded = self.current_resources();
             self.begin_transition(

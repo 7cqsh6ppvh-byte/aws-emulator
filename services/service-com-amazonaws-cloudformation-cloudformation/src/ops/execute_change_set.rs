@@ -1063,6 +1063,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         part_changed: materialised.part_changed.clone(),
                     };
                     stack.record_materialised_resources(materialised.resources);
+                    // ...and the physical resources this walk SUPERSEDED without taking down:
+                    // the old half of a replacement whose new physical resource this
+                    // execution is still waiting for the signals of, which is not in force
+                    // until they arrive
+                    // ([`crate::state::provisioning::Materialised::superseded`]).
+                    stack.hold_superseded_resources(materialised.superseded);
                     // WHICH operation this execution opened, read once for both arms: a
                     // CREATE change set creates the stack it had left in REVIEW_IN_PROGRESS,
                     // an UPDATE one updates a stack that already exists, and the two end and

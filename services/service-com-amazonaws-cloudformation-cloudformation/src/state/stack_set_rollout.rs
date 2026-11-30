@@ -223,6 +223,9 @@ pub async fn apply(
         if let Some(stack) = store.resolve_mut(&rollout.region, &rollout.stack_id) {
             stack.schedule_resource_events(&materialised.transitions);
             stack.record_materialised_resources(materialised.resources);
+            // ...and the physical resources this walk SUPERSEDED without taking down
+            // ([`super::provisioning::Materialised::superseded`]).
+            stack.hold_superseded_resources(materialised.superseded);
             if let Some(failure) = materialised.failure {
                 stack.fail_transition(SystemTime::now(), status::UPDATE_FAILED, failure.clone());
                 // The INSTANCE reports it as a stack instance states a failure of the stack

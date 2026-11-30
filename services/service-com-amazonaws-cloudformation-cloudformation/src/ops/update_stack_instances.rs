@@ -801,6 +801,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // event stream is what the update did, in the order it did it.
                 stack.schedule_resource_events(&materialised.transitions);
                 stack.record_materialised_resources(materialised.resources);
+                // ...and the physical resources this walk SUPERSEDED without taking down
+                // ([`crate::state::provisioning::Materialised::superseded`]).
+                stack.hold_superseded_resources(materialised.superseded);
                 if let Some(failure) = materialised.failure {
                     stack.fail_transition(
                         ::std::time::SystemTime::now(),

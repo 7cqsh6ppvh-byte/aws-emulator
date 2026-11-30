@@ -471,6 +471,11 @@ mod deferred;
 /// ([`outstanding_teardown`]).
 mod outstanding_teardown;
 
+/// The CLEANUP PHASE of a deployment that REPLACED a resource whose replacement had to be
+/// judged first: taking the superseded physical resource down once the replacement is really
+/// in force ([`replacement_cleanup`]).
+mod replacement_cleanup;
+
 /// Where each of this algorithm's questions is PUT to the module that owns a resource type
 /// ([`Owner`]'s own methods, moved out so adding a type's arms does not grow this file).
 mod owner;
@@ -949,6 +954,23 @@ pub struct StackProvenance {
     /// TEMPLATE, which asks those services for what its declarations state and compares
     /// that with the records to decide what changed.
     pub reapplied: BTreeSet<String>,
+    /// The resources of this deployment whose new physical resource is still being JUDGED:
+    /// the operation in flight is held at a resource-signal wait of theirs that has not
+    /// received the signals it waits for ([`super::wait_conditions`]).
+    ///
+    /// Such a resource is not in force yet — "CloudFormation doesn't proceed with a stack
+    /// creation or update until resources receive the required number of signals or the
+    /// timeout period is exceeded" — so the physical resource it REPLACES is not taken down
+    /// by this walk: the cleanup of what a deployment supersedes belongs to the phase after
+    /// the change has gone through ("the stack update was successful, but CloudFormation is
+    /// cleaning up the old resources"), and a deployment the signals go on to reject never
+    /// reaches it. [`reconcile`] holds those records back for the pass that takes them down
+    /// once the replacement really is in force
+    /// ([`super::StoredStack::owes_a_replacement_cleanup`]).
+    ///
+    /// Read off the stack with the store locked ([`super::StoredStack::provenance`]), like
+    /// every other member here, so the walk judges the waits the operation really opened.
+    pub gated_by_signals: BTreeSet<String>,
 }
 
 /// Whether THIS deployment is what puts back a resource whose change it could not carry
@@ -1322,6 +1344,25 @@ pub struct Materialised {
     /// CloudFormation itself refused — cannot be part-changed and is not here: there is
     /// nothing in any service to put back for it.
     pub part_changed: BTreeSet<String>,
+    /// The physical resources this deployment SUPERSEDED and did NOT take down: the old half
+    /// of a replacement whose new physical resource is not in force yet, because the
+    /// operation is held at a resource-signal wait of that resource's own
+    /// ([`StackProvenance::gated_by_signals`]).
+    ///
+    /// "CloudFormation doesn't proceed with a stack creation or update until resources
+    /// receive the required number of signals or the timeout period is exceeded", and the
+    /// cleanup of what a deployment replaced belongs to the phase AFTER its change has gone
+    /// through — "the stack update was successful, but CloudFormation is cleaning up the old
+    /// resources" — so a replacement still being judged has replaced nothing and the resource
+    /// it would replace is left exactly as it is.
+    ///
+    /// The stack holds them ([`super::StoredStack::hold_superseded_resources`]) until one of
+    /// the two things that can become of them happens: the signals RELEASE the deployment and
+    /// its cleanup phase takes them down ([`replacement_cleanup`]), or the deployment FAILS
+    /// and its rollback finds them exactly where they were, re-declares the configuration
+    /// they already have and asks their owning services for nothing
+    /// ([`super::StoredStack::reverting`] hands them to it).
+    pub superseded: Vec<StoredResource>,
 }
 
 /// One resource whose creation an owning service accepted and has not finished, or whose
@@ -2228,6 +2269,17 @@ pub async fn advance_stabilisations_in(
     //
     // BOXED for the same reason: the pass asks the services that own those resources.
     Box::pin(outstanding_teardown::settle_outstanding_teardowns(
+        ctx, state, region,
+    ))
+    .await;
+    // ...and the physical resources a deployment that has now GONE THROUGH superseded: taken
+    // down in the cleanup phase that follows the change, which is the phase a replacement
+    // held at its own `CreationPolicy` signals only reaches once those signals released it
+    // ([`replacement_cleanup`]). After the signals above, so a gate this very pass released
+    // is one whose cleanup this same pass carries out.
+    //
+    // BOXED for the same reason: the pass asks the services that own those resources.
+    Box::pin(replacement_cleanup::settle_due_replacement_cleanups(
         ctx, state, region,
     ))
     .await;
@@ -3938,6 +3990,25 @@ pub async fn reconcile(
         })
         .cloned()
         .collect();
+    // ...except the old physical resource of a replacement whose NEW ONE IS NOT IN FORCE
+    // YET: the deployment is held at a resource-signal wait of that resource's own
+    // ([`StackProvenance::gated_by_signals`]), and a replacement the signals have not
+    // released is one CloudFormation has not switched to. Taking the resource it replaces
+    // down belongs to the phase AFTER the change has gone through — "the stack update was
+    // successful, but CloudFormation is cleaning up the old resources" — so the record is
+    // reported as one this deployment SUPERSEDED without taking down
+    // ([`Materialised::superseded`]): the resource is still there, the stack holds it against
+    // both ways the deployment can end, and a deployment the signals REJECT rolls back onto
+    // it without touching it.
+    let (held_back, replaced): (Vec<StoredResource>, Vec<StoredResource>) =
+        replaced.into_iter().partition(|existing| {
+            stack.gated_by_signals.contains(&existing.logical_id)
+                && outcome
+                    .resources
+                    .iter()
+                    .any(|recorded| recorded.logical_id == existing.logical_id)
+        });
+    outcome.superseded = held_back;
     if replaced.is_empty() {
         return outcome;
     }
