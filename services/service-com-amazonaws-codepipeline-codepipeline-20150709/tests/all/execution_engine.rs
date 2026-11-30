@@ -1125,6 +1125,21 @@ async fn stopping_an_execution_settles_it_and_a_second_stop_is_refused() {
         .await;
     let execution = started["pipelineExecutionId"].as_str().unwrap().to_string();
 
+    // Creating a pipeline runs it once, and that run would deliver the same object: it is
+    // stopped too, so what the deploy bucket holds says what the stops under test did.
+    let created = creation_run(&emulator, pipeline).await;
+    emulator
+        .ok(
+            "StopPipelineExecution",
+            &json!({
+                "pipelineName": pipeline,
+                "pipelineExecutionId": created,
+                "abandon": true,
+                "reason": "the run the creation started is not what this test drives",
+            }),
+        )
+        .await;
+
     emulator
         .ok(
             "StopPipelineExecution",
@@ -1142,18 +1157,23 @@ async fn stopping_an_execution_settles_it_and_a_second_stop_is_refused() {
         "an abandoning stop settles at once"
     );
 
-    // Nothing runs after the stop, however long the clock runs on.
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    assert_eq!(
-        status_of(&emulator, pipeline, &execution).await,
-        "Stopped",
-        "a stopped execution stays stopped"
-    );
-    let (status, _) = emulator.get_object("deploy-bucket", "stopped.zip").await;
-    assert_eq!(
-        status, 404,
-        "a stopped execution delivers nothing, got {status}"
-    );
+    // Nothing runs after the stop, however long the clock runs on: both facts are
+    // re-read until the window closes, so a step that was going to be materialised would
+    // have been by the time the loop ends.
+    let watch = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < watch {
+        assert_eq!(
+            status_of(&emulator, pipeline, &execution).await,
+            "Stopped",
+            "a stopped execution stays stopped"
+        );
+        let (status, _) = emulator.get_object("deploy-bucket", "stopped.zip").await;
+        assert_eq!(
+            status, 404,
+            "a stopped execution delivers nothing, got {status}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     let (status, code) = emulator
         .error_code(

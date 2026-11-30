@@ -290,10 +290,11 @@ async fn a_custom_actions_job_carries_the_resolved_configuration() {
             None,
         );
         emulator.ok("CreatePipeline", &body).await;
-        let execution = start(&emulator, &pipeline).await;
 
-        // The job the execution queues when it reaches the custom action, polled for the
-        // way its worker polls for it.
+        // The job the pipeline's own run queues when it reaches the custom action, polled
+        // for the way its worker polls for it. Whichever run queued it, the job itself
+        // names the execution it belongs to, and that is the execution whose id the
+        // configuration it carries must have been resolved against.
         let deadline = Instant::now() + WAIT;
         let mut job = Value::Null;
         while Instant::now() < deadline {
@@ -311,14 +312,7 @@ async fn a_custom_actions_job_carries_the_resolved_configuration() {
                     }),
                 )
                 .await;
-            if let Some(found) = answer["jobs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|candidate| {
-                    candidate["data"]["pipelineContext"]["pipelineExecutionId"] == json!(execution)
-                })
-            {
+            if let Some(found) = answer["jobs"].as_array().and_then(|jobs| jobs.first()) {
                 job = found.clone();
                 break;
             }
@@ -328,6 +322,14 @@ async fn a_custom_actions_job_carries_the_resolved_configuration() {
             job["id"].is_string(),
             "case {case:?}: the execution's custom action must queue a job within {WAIT:?}, \
              got {job}"
+        );
+        let execution = job["data"]["pipelineContext"]["pipelineExecutionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !execution.is_empty(),
+            "case {case:?}: a dispatched job names the execution it belongs to, got {job}"
         );
         assert_eq!(
             job["data"]["actionConfiguration"]["configuration"]["Tag"],

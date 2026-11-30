@@ -6,11 +6,12 @@
 //!
 //! The rule under test: entering a stage is a transition the CLOCK owes, like every
 //! other step of an execution, so a run is at the boundary of its first stage for a span
-//! after the call that started it — and `PipelineDeclaration$executionMode` decides what
-//! a newer run that reaches the same boundary does to it. In `SUPERSEDED`, the default,
-//! the newer one takes the stage and the one it caught up with reaches the terminal
-//! `Superseded` status; in `QUEUED` they enter in the order they arrived; in `PARALLEL`
-//! each runs on its own. Nothing is superseded once a run is IN the stage.
+//! after the call that started it — and nothing holds that boundary against it, so it is
+//! the run that enters the stage. A newer run reaching the same boundary therefore waits
+//! BEHIND it, whatever the `PipelineDeclaration$executionMode`: the run already under way
+//! performs the stage, and what the mode decides is what happens to the runs HELD behind
+//! it (`tests/all/execution_entry_turn_taking.rs`). Nothing is superseded by a start that
+//! merely followed it.
 //!
 //! The rows span exactly what the rule generalises over: the three `ExecutionMode`
 //! values, against the two runs every one of these pipelines has — the one its creation
@@ -43,10 +44,10 @@ const ARTIFACT: &str = "SourceArtifact";
 const PAYLOAD: &[u8] = b"the entry bytes";
 
 /// RULE: a start that follows another run within the span that run is still at the
-/// boundary for is what `executionMode` decides between — and whichever run takes the
-/// stage runs it to the end and delivers.
+/// boundary for does not take its turn — the run that was already under way enters the
+/// stage and runs it to the end, and the start runs after it, in every `executionMode`.
 #[tokio::test]
-async fn what_a_following_start_does_to_the_run_at_the_boundary_is_the_execution_mode() {
+async fn a_following_start_waits_for_the_run_already_at_the_boundary() {
     // (case, the executionMode declared, the status the run the CREATION started
     //  reaches, the status the following start reaches)
     let rows: Vec<(&str, Option<&str>, &str, &str)> = vec![
@@ -55,10 +56,10 @@ async fn what_a_following_start_does_to_the_run_at_the_boundary_is_the_execution
             // a declaration stating none is the same row as the one that states it.
             "the default mode",
             None,
-            "Superseded",
+            "Succeeded",
             "Succeeded",
         ),
-        ("SUPERSEDED", Some("SUPERSEDED"), "Superseded", "Succeeded"),
+        ("SUPERSEDED", Some("SUPERSEDED"), "Succeeded", "Succeeded"),
         ("QUEUED", Some("QUEUED"), "Succeeded", "Succeeded"),
         ("PARALLEL", Some("PARALLEL"), "Succeeded", "Succeeded"),
     ];
@@ -108,16 +109,6 @@ async fn what_a_following_start_does_to_the_run_at_the_boundary_is_the_execution
             "case {case:?}: expected the run the creation started to reach \
              {created_run_status}, got {answer}"
         );
-        if created_run_status == "Superseded" {
-            let summary = answer["pipelineExecution"]["statusSummary"]
-                .as_str()
-                .unwrap_or_default();
-            assert!(
-                summary.contains("superseded"),
-                "case {case:?}: a superseded run says why, got {summary:?}"
-            );
-        }
-
         // Whatever took the stage ran it to the end: the artifact is delivered.
         let (status, bytes) = emulator.get_object(DEPLOY_BUCKET, &delivered).await;
         assert_eq!(

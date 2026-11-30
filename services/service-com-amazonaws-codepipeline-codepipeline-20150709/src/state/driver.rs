@@ -302,6 +302,16 @@ struct StepContext<'a> {
 /// execution — they enter in the order they arrived — and a `PARALLEL` execution waits for
 /// no other one at all, so neither mode supersedes anything here.
 ///
+/// What makes an execution one a later one can CATCH UP WITH is that it is HELD at the
+/// boundary: another execution holds that stage, the stage's inbound transition is
+/// disabled, or it has not entered the pipeline at all and is waiting its turn
+/// ([`PipelineExecutionRecord::queued`]). The execution the boundary is FREE for is not
+/// waiting at it — it is the one entering the stage, and the step that takes it in is a
+/// clock-owed one like every other — so a start arriving in the span before that step
+/// falls due queues BEHIND it rather than taking its turn away: the run that was already
+/// under way performs its stage, and it is the executions held behind it that the newest
+/// of them supersedes.
+///
 /// An execution that is RUNNING a stage is not waiting for anything and is never
 /// superseded, and neither is a rollback, which re-runs one stage of an execution that
 /// already ran rather than taking the pipeline's next turn.
@@ -310,12 +320,21 @@ fn supersede_waiting(
     pipeline_name: &str,
     now: SystemTime,
 ) {
+    // Which execution each stage of the pipeline belongs to right now, and which
+    // boundaries a caller has closed: together they say whether an execution waiting at a
+    // boundary is HELD there or is the one about to enter it.
+    let claims = stage_claims(store, pipeline_name);
+    let disabled = store
+        .pipelines
+        .get(pipeline_name)
+        .map(super::execution::disabled_transitions)
+        .unwrap_or_default();
     let ids = store
         .executions_by_pipeline
         .get(pipeline_name)
         .cloned()
         .unwrap_or_default();
-    // Where each execution is waiting, oldest first.
+    // Where each execution is HELD, oldest first.
     let mut waiting: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in &ids {
         let Some(record) = store.executions.get(id) else {
@@ -329,7 +348,14 @@ fn supersede_waiting(
             continue;
         }
         if let Some(run) = record.stages.iter().find(|run| run.status.is_none()) {
-            waiting.entry(run.name.clone()).or_default().push(id.clone());
+            let held = record.queued
+                || claims
+                    .get(&run.name)
+                    .is_some_and(|holder| holder != id)
+                || transition_held(&disabled, &run.name, TRANSITION_INBOUND);
+            if held {
+                waiting.entry(run.name.clone()).or_default().push(id.clone());
+            }
         }
     }
     for at_boundary in waiting.into_values() {
@@ -1523,7 +1549,7 @@ pub fn settle_stopped(record: &mut PipelineExecutionRecord, now: SystemTime) {
     for stage in &mut record.stages {
         for action in &mut stage.actions {
             if action.is_in_progress() {
-                action.status = Some("Abandoned".to_string());
+                action.status = Some(super::ACTION_STATUS_ABANDONED.to_string());
                 action.token = None;
                 action.last_status_change = now;
             }

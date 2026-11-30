@@ -20,11 +20,12 @@
 //!
 //! The rows span what the rule generalises over: how many stages follow the source, what
 //! the delivered key looks like, whether the deploy extracts the artifact, and how many
-//! entries and bytes the artifact carries. In those rows the source object is uploaded
-//! only AFTER the pipelines exist, so the run a pipeline's own creation starts fails at
-//! its source and delivers nothing: every object they observe was delivered by the
-//! execution the test started. The last test is the other side of that — the run a
-//! CREATION starts, which the service drives the same way.
+//! entries and bytes the artifact carries. Each of those pipelines has two runs — the one
+//! its creation started and the one the test starts — and a stage takes one of them at a
+//! time, so the objects a row observes were delivered by whichever of them the service
+//! drove first, and the run the test started reaches its own terminal status behind it.
+//! The last test is the other side of that — the run a CREATION starts, which the service
+//! drives the same way.
 //!
 //! The harness comes from `tests/all/execution_engine.rs`, so every assertion goes
 //! through the same router the production emulator builds.
@@ -87,6 +88,37 @@ async fn reported_status(emulator: &Emulator, pipeline: &str, execution: &str) -
         .as_str()
         .unwrap_or_default()
         .to_string()
+}
+
+/// Poll `GetPipelineExecution` until `execution` reports a terminal
+/// `PipelineExecutionStatus`, and answer that status.
+///
+/// A pipeline has more than one run — its own creation started one — and a stage takes
+/// one of them at a time, so a run whose delivery has not happened yet may still be
+/// waiting its turn behind another one. The wait is for the CONDITION, with a generous
+/// deadline.
+async fn settled_status(
+    emulator: &Emulator,
+    pipeline: &str,
+    execution: &str,
+    case: &str,
+) -> String {
+    let deadline = Instant::now() + WAIT;
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        last = reported_status(emulator, pipeline, execution).await;
+        if matches!(
+            last.as_str(),
+            "Succeeded" | "Failed" | "Stopped" | "Superseded"
+        ) {
+            return last;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    panic!(
+        "case {case:?}: {execution} never reached a terminal status within {WAIT:?}, the \
+         last one reported was {last:?}"
+    )
 }
 
 /// Start `pipeline` and answer the execution id the start minted.
@@ -205,9 +237,9 @@ async fn a_started_execution_is_driven_to_its_delivery_without_another_client_ca
             )
             .await;
 
-        // The source object appears only now, so the run the creation started has
-        // already failed at its source action and delivered nothing: every object read
-        // below belongs to the execution started next.
+        // The source object appears only now, so the objects read below are delivered by
+        // a run that read it: the run the creation started, the one started next, or both
+        // — whichever of them the service drove, it drove it with no further call.
         let borrowed: Vec<(&str, &[u8])> = row
             .entries
             .iter()
@@ -237,9 +269,10 @@ async fn a_started_execution_is_driven_to_its_delivery_without_another_client_ca
             );
         }
 
-        // The delivery has already happened, so the status the service publishes for the
-        // run it finished must be the terminal one.
-        let status = reported_status(&emulator, &pipeline, &execution).await;
+        // The delivery has already happened, so the run the test started reaches its own
+        // terminal status too — behind the run the creation started, which takes the
+        // pipeline's stages first.
+        let status = settled_status(&emulator, &pipeline, &execution, case).await;
         assert_eq!(
             status, "Succeeded",
             "case {case:?}: every action of {execution} ran, so the execution must report \
@@ -325,7 +358,7 @@ async fn a_disabled_inbound_transition_is_the_only_thing_that_withholds_a_delive
          may be delivered under {held_key}, got HTTP {held_status}"
     );
 
-    let twin_status = reported_status(&emulator, twin, &twin_run).await;
+    let twin_status = settled_status(&emulator, twin, &twin_run, "the unheld twin").await;
     assert_eq!(
         twin_status, "Succeeded",
         "case \"the unheld twin\": the execution that delivered must report Succeeded, got \

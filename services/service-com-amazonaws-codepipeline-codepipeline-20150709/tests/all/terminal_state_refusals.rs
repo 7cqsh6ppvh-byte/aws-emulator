@@ -80,8 +80,14 @@ pub(crate) async fn refusal(
     (status, code, message)
 }
 
-/// Create a pipeline whose `Build` stage is a custom action, start an execution of it,
-/// and answer `(execution id, job id, nonce)` for the job that execution queues.
+/// Create a pipeline whose `Build` stage is a custom action and answer
+/// `(execution id, job id, nonce)` for the job its run queues.
+///
+/// Creating a pipeline runs it once, and that run is the one this harness drives: it
+/// enters the pipeline's first stage because nothing holds that boundary, so it is the run
+/// that reaches the custom action and queues the job a worker polls for. The execution id
+/// answered is the one the dispatched job itself names, so the caller acts on the run that
+/// really queued it.
 ///
 /// `pub(crate)` with the harness below: the `refusal_statements` suite reports results
 /// for a claimable job through the same setup rather than growing a second copy.
@@ -130,12 +136,6 @@ pub(crate) async fn claimable_job(
             ),
         )
         .await;
-    let execution = emulator
-        .ok("StartPipelineExecution", &json!({"name": pipeline}))
-        .await["pipelineExecutionId"]
-        .as_str()
-        .expect("the start reports an execution id")
-        .to_string();
 
     let deadline = Instant::now() + WAIT;
     let mut job = Value::Null;
@@ -154,14 +154,7 @@ pub(crate) async fn claimable_job(
                 }),
             )
             .await;
-        if let Some(found) = answer["jobs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|candidate| {
-                candidate["data"]["pipelineContext"]["pipelineExecutionId"] == json!(execution)
-            })
-        {
+        if let Some(found) = answer["jobs"].as_array().and_then(|jobs| jobs.first()) {
             job = found.clone();
             break;
         }
@@ -172,6 +165,10 @@ pub(crate) async fn claimable_job(
         !job_id.is_empty(),
         "the execution's custom action must queue a job within {WAIT:?}, got {job}"
     );
+    let execution = job["data"]["pipelineContext"]["pipelineExecutionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a dispatched job names the execution it belongs to, got {job}"))
+        .to_string();
     let nonce = job["nonce"]
         .as_str()
         .unwrap_or_else(|| panic!("a dispatched job carries a nonce, got {job}"))
