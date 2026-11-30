@@ -25,7 +25,11 @@
 //! shared evaluation of resource policies ([`service_common::iam_authorization`]) over
 //! the document the owning service holds, as the service principal
 //! [`SERVICE_PRINCIPAL`], carrying the condition keys such a grant is scoped by. Nothing
-//! here reads a policy by itself.
+//! here reads a policy by itself. The destination bucket's policy, the topic's access
+//! policy and the encryption key's KEY POLICY are all read that way; the one referenced
+//! IDENTITY — the role a CloudWatch Logs delivery is made as — is resolved in IAM the way
+//! every service that stores a caller-supplied role resolves one, through the shared
+//! reading of a trust document ([`service_common::iam_trust_policy`]).
 //!
 //! LOCK ORDER: every function takes the OWNING service's store lock, holds no other
 //! while it does and hands back an owned value, so each must be called with NO guard of
@@ -246,10 +250,11 @@ pub enum EncryptionKeyVerdict {
     /// identifier the request gave is what the trail keeps.
     Accepted { key_arn: Option<String> },
     /// The identifier is a well-formed identifier of a key of the trail's OWN Region and
-    /// account that resolves to no usable key: `InsufficientEncryptionPolicyException`,
-    /// "thrown when the policy on the S3 bucket or KMS key does not have sufficient
-    /// permissions for the operation" — the one a caller fixes by creating the key or
-    /// correcting its key policy.
+    /// account that resolves to no usable key — the account holds no such key, or holds
+    /// one whose KEY POLICY does not let CloudTrail encrypt this trail's log files under
+    /// it: `InsufficientEncryptionPolicyException`, "thrown when the policy on the S3
+    /// bucket or KMS key does not have sufficient permissions for the operation" — the
+    /// one a caller fixes by creating the key or correcting its key policy.
     EncryptionPolicyInsufficient,
     /// The identifier names no key of this Region at all: it is in no form a KMS key or
     /// alias identifier, or it is an ARN pinned to another Region or another account.
@@ -272,33 +277,89 @@ pub enum EncryptionKeyVerdict {
 /// problem ([`EncryptionKeyVerdict::EncryptionPolicyInsufficient`]), while one it could
 /// never serve — a value in no key identifier form, or an ARN of another Region or
 /// account — is a key that is not there ([`EncryptionKeyVerdict::NotFound`]).
+///
+/// A key the account DOES hold is resolved one step further: its KEY POLICY has to let
+/// CloudTrail encrypt this trail's log files under it ([`key_policy_admits_delivery`]),
+/// because a key whose policy withholds that is a key the delivery could never use —
+/// which is the same key-or-policy refusal, for the trail `trail_arn`.
 pub fn encryption_key_verdict<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     key_id: &str,
+    trail_arn: &str,
 ) -> EncryptionKeyVerdict {
     let Some(state) = ::service_com_amazonaws_kms_trentservice::state::service_state(engine)
     else {
         return EncryptionKeyVerdict::Accepted { key_arn: None };
     };
+    // The KMS store's lock is taken, read and released before anything is decided: the
+    // key's own ARN and the policy attached to it, which is what `GetKeyPolicy` reports.
     let resolved = {
         let store = state.lock();
         match store.resolve(region, key_id) {
             ::service_com_amazonaws_kms_trentservice::state::KeyRef::Found(key) => {
-                Some(key.arn.clone())
+                Some((key.arn.clone(), key.policy.clone()))
             }
             _ => None,
         }
     };
     match resolved {
-        Some(key_arn) => EncryptionKeyVerdict::Accepted {
-            key_arn: Some(key_arn),
-        },
+        Some((key_arn, policy)) => {
+            if key_policy_admits_delivery(&policy, &key_arn, trail_arn) {
+                EncryptionKeyVerdict::Accepted {
+                    key_arn: Some(key_arn),
+                }
+            } else {
+                EncryptionKeyVerdict::EncryptionPolicyInsufficient
+            }
+        }
         None if names_a_key_of_this_region(region, key_id) => {
             EncryptionKeyVerdict::EncryptionPolicyInsufficient
         }
         None => EncryptionKeyVerdict::NotFound,
     }
+}
+
+/// The KMS action a log-file delivery performs to encrypt a log file under the trail's
+/// key: it asks KMS for the data key it encrypts the file with.
+///
+/// The documented CloudTrail key policy grants it as `kms:GenerateDataKey*`, which the
+/// shared evaluation reads as the wildcard it is.
+const GENERATE_DATA_KEY_ACTION: &str = "kms:GenerateDataKey";
+
+/// The KMS action a delivery performs to READ the key before it uses it, the other action
+/// the documented CloudTrail key policy grants.
+const DESCRIBE_KEY_ACTION: &str = "kms:DescribeKey";
+
+/// The encryption-context entry a CloudTrail log-file delivery carries: the trail the file
+/// belongs to. It is ANSWERED because the delivery knows it, so a key policy that scopes
+/// its grant to the trails of this account — the form CloudTrail's own documentation states
+/// — is decided rather than left undecided.
+const ENCRYPTION_CONTEXT_TRAIL_KEY: &str = "kms:EncryptionContext:aws:cloudtrail:arn";
+
+/// Whether the key policy `policy` lets CloudTrail encrypt the log files of the trail
+/// `trail_arn` under the key `key_arn`.
+///
+/// It is the ordinary IAM question over the document KMS holds for the key, asked as the
+/// service principal a delivery is made as and carrying the condition keys such a grant is
+/// scoped by ([`delivery_context`], plus the delivery's own encryption context): the key
+/// admits the delivery only when BOTH actions a delivery performs are granted, since a
+/// policy that withholds either is one no log file could be written under.
+fn key_policy_admits_delivery(policy: &str, key_arn: &str, trail_arn: &str) -> bool {
+    let principals = [SERVICE_PRINCIPAL.to_string()];
+    let mut context = delivery_context(trail_arn);
+    context.push((
+        ENCRYPTION_CONTEXT_TRAIL_KEY.to_string(),
+        trail_arn.to_string(),
+    ));
+    [GENERATE_DATA_KEY_ACTION, DESCRIBE_KEY_ACTION]
+        .iter()
+        .all(|action| {
+            let request = Request::new(action, key_arn, &principals).with_context(&context);
+            // A policy that states no grant for the delivery is as insufficient as one
+            // that denies it, exactly as for the destination bucket.
+            iam_authorization::resource_decision(policy, &request) == Decision::Allowed
+        })
 }
 
 /// Whether `key_id` is an identifier THIS Region's KMS endpoint could have served: a key
@@ -357,6 +418,11 @@ pub enum CloudWatchLogsVerdict {
     /// account"
     /// (`smithy_query(query="doc",shape="CreateTrailRequest",member="CloudWatchLogsRoleArn")`).
     UnreadableRoleArn,
+    /// The role half is an IAM role ARN of this account naming a role CloudTrail could
+    /// not write the log stream as: this account's IAM holds no such role, or holds one
+    /// whose trust policy does not let CloudTrail assume it. "You must use a role that
+    /// exists in your account", and the role has to trust [`SERVICE_PRINCIPAL`].
+    RoleUnassumable,
     /// The log-group half is not a log-group ARN of this account and Region at all, so
     /// CloudTrail cannot read which log group it names.
     UnreadableLogGroupArn,
@@ -380,8 +446,10 @@ pub enum CloudWatchLogsHalf {
 
 /// Resolve the CloudWatch Logs destination a trail would deliver to: the two members are
 /// one configuration, so they are judged together — the ROLE half first, because a
-/// delivery whose role CloudTrail cannot read writes nothing wherever the log group is —
-/// and the log group the other half names has to be one this account and Region holds.
+/// delivery whose role CloudTrail cannot take on writes nothing wherever the log group is,
+/// and that half is resolved in IAM ([`role_is_unassumable`]) and not merely read as an
+/// ARN — and the log group the other half names has to be one this account and Region
+/// holds.
 ///
 /// `log_group_arn` and `role_arn` are the halves the REQUEST carries, and `None` is a
 /// half it does not configure, which an empty value also is: neither names a log group or
@@ -411,6 +479,12 @@ pub fn cloud_watch_logs_verdict<Eng: Send + Sync + 'static>(
             .is_none_or(|arn| arn.account != ::engine::emulator_account_id())
     {
         return CloudWatchLogsVerdict::UnreadableRoleArn;
+    }
+    // WHICH role of this account that ARN names is then resolved in IAM, before the log
+    // group is judged at all: a delivery whose role CloudTrail cannot take on writes
+    // nothing wherever the log group is.
+    if role_is_unassumable(engine, role) {
+        return CloudWatchLogsVerdict::RoleUnassumable;
     }
     let arn = log_group_arn.unwrap_or_default();
     let Some(parsed) = ::service_common::arn::parse(arn) else {
@@ -449,6 +523,71 @@ pub fn cloud_watch_logs_verdict<Eng: Send + Sync + 'static>(
 const LOG_GROUP_ARN_VENDOR: &str = "logs";
 /// See [`LOG_GROUP_ARN_VENDOR`].
 const LOG_GROUP_ARN_RESOURCE_TYPE: &str = "log-group";
+
+/// Whether the account's IAM records say `role_arn` is a role CloudTrail could not write
+/// a trail's log stream as: this account's IAM holds no role that ARN names, or holds one
+/// whose trust policy withholds the assume from [`SERVICE_PRINCIPAL`].
+///
+/// The three parts are each the owning service's own: which role of this account the ARN
+/// names ([`service_common::iam_role`]: the name and the path IAM holds a role under), the
+/// lookup in IAM's OWN store, under IAM's own key function, and the reading of a trust
+/// document ([`service_common::iam_trust_policy::admits_service_principal`]) — the
+/// trust RELATIONSHIP question, which is what a service validating a role it is about to
+/// store asks, rather than the authorization of one assume.
+///
+/// `false` — nothing is refused — where nothing of the kind was answered: an engine
+/// carrying no IAM store, a value that names no role of this account, and a trust document
+/// that cannot be read as a policy at all. The IAM store's lock is taken, read and
+/// released before anything is decided, so no other lock is held across it.
+///
+/// It is asked HERE rather than through the tree's shared reading of the same question
+/// ([`service_common::iam_role::role_is_unassumable`]) because that one answers through an
+/// in-process `GetRole`, which is an `await` this module has none of: every reference a
+/// trail names is resolved synchronously, in the owning store, under the lock order the
+/// module header states. The store-reading form is therefore stated per service, as
+/// `service-com-amazonaws-codedeploy-codedeploy-20141006`'s `state::service_role` and
+/// `service-com-amazonaws-cloudformation-cloudformation`'s `state::service_role_trust`
+/// state it; it cannot move into `service_common`, which does not — and must not — depend
+/// on the IAM service crate, so no shared crate can read that store. What IS shared is
+/// every reading the answer is built from: the ARN's role name and path, IAM's own key
+/// function and store, and the one evaluation of a trust document.
+fn role_is_unassumable<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> bool {
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+
+    let Some(role_name) = ::service_common::iam_role::role_name(role_arn) else {
+        return false;
+    };
+    let Some(role_path) = ::service_common::iam_role::role_path(role_arn) else {
+        return false;
+    };
+    let Some(state) = iam::service_state(engine) else {
+        return false;
+    };
+    let held = {
+        let store = state.lock();
+        // IAM holds its roles under the case-folded name, through its own key function,
+        // and the record found has to be the one the ARN names, path included: a role
+        // held at another path is not the role this value named.
+        store
+            .roles
+            .get(&iam::name_key(role_name))
+            .filter(|role| role.path == role_path)
+            .map(|role| role.assume_role_policy_document.clone())
+    };
+    match held {
+        // IAM says this account holds no such role, so there is no role to assume.
+        None => true,
+        // A role carrying no trust document at all shows nothing either way.
+        Some(None) => false,
+        Some(Some(document)) => matches!(
+            ::service_common::iam_trust_policy::admits_service_principal(
+                &document,
+                SERVICE_PRINCIPAL
+            ),
+            Some(false)
+        ),
+    }
+}
 
 /// What the object store holds of a trail's DELIVERED log files: the instant the newest one
 /// under this trail's own log-file area was written, or `None` for a trail that has
@@ -609,6 +748,16 @@ pub const UNREADABLE_LOG_GROUP_ARN_MESSAGE: &str =
 /// as the ARN it needs ([`UNREADABLE_LOG_GROUP_ARN_MESSAGE`]), about the role.
 pub const UNREADABLE_ROLE_ARN_MESSAGE: &str =
     "CloudTrail cannot validate the specified role ARN.";
+
+/// The refusal text for a `CloudWatchLogsRoleArn` that READS as a role ARN of this account
+/// but names a role CloudTrail cannot take on — one IAM does not hold, or one whose trust
+/// policy withholds the assume ([`CloudWatchLogsVerdict::RoleUnassumable`]).
+///
+/// FIXED text, with no part derived from the request, like the other sentences that tell a
+/// caller which half of the CloudWatch Logs configuration is wrong: it points the caller at
+/// the one place both causes are fixed, the role's trust relationships in IAM.
+pub const UNASSUMABLE_ROLE_MESSAGE: &str =
+    "Access denied. Verify in IAM that the role has adequate trust relationships.";
 
 /// The refusal text for a CloudWatch Logs configuration with only one of its two halves:
 /// a log group without a role to write it with, or a role with no log group to write to,

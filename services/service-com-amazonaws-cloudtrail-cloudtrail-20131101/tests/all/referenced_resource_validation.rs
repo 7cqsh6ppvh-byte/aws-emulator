@@ -630,6 +630,9 @@ async fn a_cloudwatch_logs_destination_is_accepted_only_when_the_log_group_exist
     );
     emulator.provision_log_group(&held);
     let role = format!("arn:aws:iam::{}:role/CloudTrail_CloudWatchLogs_Role", account());
+    // The role the rows carrying a role half name: one the account holds and CloudTrail
+    // may assume, so each row is about the log-group half it varies.
+    emulator.provision_role(&role);
 
     /// What a row expects of the pair it sends.
     enum Expected {
@@ -800,6 +803,10 @@ async fn an_update_holds_every_reference_to_the_same_rule_and_changes_nothing_wh
     emulator.provision_kms_key(held_key, HOME_REGION);
     emulator.provision_topic(&held_topic_arn);
     emulator.provision_log_group(&held_log_group);
+    emulator.provision_role(&format!(
+        "arn:aws:iam::{}:role/CloudTrail_CloudWatchLogs_Role",
+        account()
+    ));
     emulator
         .call(
             "CreateTrail",

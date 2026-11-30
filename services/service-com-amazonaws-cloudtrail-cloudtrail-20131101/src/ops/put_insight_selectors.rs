@@ -296,14 +296,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match &target {
             InsightsTarget::Trail(identifier) => {
                 // A trail's Insights events are delivered as log files into the
-                // trail's own destination bucket, so writing the trail's Insights
-                // configuration resolves that destination in the object store first —
-                // the same resolution `CreateTrail` and `UpdateTrail` make
+                // trail's own destination bucket, encrypted under the trail's own
+                // `KmsKeyId`, so writing the trail's Insights configuration resolves
+                // both references the delivery needs — the same resolutions
+                // `CreateTrail` and `UpdateTrail` make
                 // ([`crate::state::referenced_resources`]). The trail is located, the
                 // delivery it carries is cloned out and the registry's lock is RELEASED
-                // again before the object store is read, which is the lock order that
-                // module documents; and the statement is written only once the
-                // destination holds, so a refused call leaves Insights as they were.
+                // again before the owning stores are read, which is the lock order that
+                // module documents; and the statement is written only once those
+                // references hold, so a refused call leaves Insights as they were.
                 let delivery = {
                     let mut store = state.lock();
                     let record = locate_trail(&mut store, identifier, &region)?;
@@ -311,9 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         trail_arn: record.trail_arn.clone(),
                         s3_bucket_name: record.s3_bucket_name.clone(),
                         s3_key_prefix: record.s3_key_prefix.clone(),
+                        kms_key_id: record.kms_key_id.clone(),
                     }
                 };
-                if let Some(refusal) = self.resolve_destination(&delivery, &region) {
+                if let Some(refusal) = self.resolve_references(&delivery, &region) {
                     return Err(refusal);
                 }
                 let mut store = state.lock();
@@ -338,15 +340,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutInsightSelectors<Eng> {
-    /// Resolve the trail's log-delivery destination in the object store, and hand back
-    /// the modelled refusal when CloudTrail may not write the trail's log files there —
-    /// or `None` when the destination holds.
+    /// Resolve the references the trail's log-file delivery needs — its destination in
+    /// the object store and, for a trail that encrypts its log files, its key in KMS —
+    /// and hand back the modelled refusal for the first one CloudTrail may not deliver
+    /// through, or `None` when both hold.
     ///
     /// Insights events a trail logs are delivered into that same bucket, under the same
-    /// key prefix, so the question this asks is the one every operation that configures
-    /// a trail's delivery asks, answered by the one resolver they share. It runs with no
-    /// guard of this service's store held.
-    fn resolve_destination(
+    /// key prefix and under the same key, so the questions this asks are the ones every
+    /// operation that configures a trail's delivery asks, answered by the one resolver
+    /// they share. It runs with no guard of this service's store held.
+    fn resolve_references(
         &self,
         delivery: &TrailDelivery,
         region: &str,
@@ -360,11 +363,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutInsightSelecto
             region,
             &delivery.trail_arn,
         ) {
-            referenced::DestinationVerdict::Accepted => None,
+            referenced::DestinationVerdict::Accepted => {}
             referenced::DestinationVerdict::NoSuchBucket => {
                 // The model says 404 for a destination that does not exist and
                 // CloudTrail answers 400 (`crate::state::S3_BUCKET_DOES_NOT_EXIST_STATUS`).
-                Some(crate::scaffolded::Scaffolded::modeled_with_status(
+                return Some(crate::scaffolded::Scaffolded::modeled_with_status(
                     PutInsightSelectorsErrorModeled::S3BucketDoesNotExistException(
                         S3BucketDoesNotExistException {
                             message: Some(crate::state::s3_bucket_does_not_exist_message(
@@ -373,12 +376,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutInsightSelecto
                         },
                     ),
                     crate::state::S3_BUCKET_DOES_NOT_EXIST_STATUS,
-                ))
+                ));
             }
             referenced::DestinationVerdict::PolicyInsufficient => {
                 // The model says 403 for an insufficient bucket policy and CloudTrail
                 // answers 400 (`referenced::INSUFFICIENT_S3_BUCKET_POLICY_STATUS`).
-                Some(crate::scaffolded::Scaffolded::modeled_with_status(
+                return Some(crate::scaffolded::Scaffolded::modeled_with_status(
                     PutInsightSelectorsErrorModeled::InsufficientS3BucketPolicyException(
                         InsufficientS3BucketPolicyException {
                             message: Some(referenced::insufficient_s3_bucket_policy_message(
@@ -387,22 +390,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutInsightSelecto
                         },
                     ),
                     referenced::INSUFFICIENT_S3_BUCKET_POLICY_STATUS,
-                ))
+                ));
             }
+        }
+
+        // The key the trail encrypts its log files under, for a trail that carries one:
+        // the delivery needs the key's own policy to let CloudTrail use it.
+        //
+        // Both ways that resolution can fail are reported as ONE refusal here,
+        // `InsufficientEncryptionPolicyException` — "this exception is thrown when the
+        // policy on the S3 bucket or KMS key does not have sufficient permissions for
+        // the operation" — rather than as the pair `CreateTrail` and `UpdateTrail` report
+        // for the same verdicts, because this operation does not model the other one
+        // (`KmsKeyNotFoundException` is not among its errors). Nor is a key that no
+        // longer resolves the modelled `KmsException`, "an issue with the specified KMS
+        // key and the trail can't be updated": that one is about the KEY SERVICE failing
+        // the call, while a key this account and Region no longer holds is exactly the
+        // key-or-policy question the encryption-policy refusal states. The trail stores
+        // its `KmsKeyId` as a fully specified in-Region key ARN, so the not-found verdict
+        // is only reachable for an identifier of another Region or account.
+        let key_id = delivery.kms_key_id.as_deref().filter(|id| !id.is_empty())?;
+        match referenced::encryption_key_verdict(
+            &*self.engine,
+            region,
+            key_id,
+            &delivery.trail_arn,
+        ) {
+            referenced::EncryptionKeyVerdict::Accepted { .. } => None,
+            referenced::EncryptionKeyVerdict::EncryptionPolicyInsufficient
+            | referenced::EncryptionKeyVerdict::NotFound => Some(
+                PutInsightSelectorsErrorModeled::InsufficientEncryptionPolicyException(
+                    InsufficientEncryptionPolicyException {
+                        message: Some(referenced::insufficient_encryption_policy_message(
+                            &delivery.s3_bucket_name,
+                            &referenced::fully_specified_key_arn(region, key_id),
+                        )),
+                    },
+                )
+                .into(),
+            ),
         }
     }
 }
 
 /// The log-delivery settings the located trail carries: where its log files — Insights
-/// events among them — are delivered, and the trail a grant to the CloudTrail service
-/// principal is scoped by.
+/// events among them — are delivered, the key they are encrypted under, and the trail a
+/// grant to the CloudTrail service principal is scoped by.
 ///
-/// Owned values, cloned out of the registry while its lock is held, so the destination
-/// can be resolved in the object store after that lock is released.
+/// Owned values, cloned out of the registry while its lock is held, so the references can
+/// be resolved in the stores that own them after that lock is released.
 struct TrailDelivery {
     trail_arn: String,
     s3_bucket_name: String,
     s3_key_prefix: Option<String>,
+    /// The `KmsKeyId` the trail carries, as the fully specified key ARN it stores, or
+    /// `None` for a trail whose log files are not encrypted under a customer key.
+    kms_key_id: Option<String>,
 }
 
 /// Which resource a `PutInsightSelectors` call configures.
@@ -559,8 +602,8 @@ fn read_selectors(
 /// would reject calls the service accepts.
 ///
 /// WHERE the trail delivers is checked, and before this writes anything: the caller
-/// resolves the destination bucket ([`PutInsightSelectors::resolve_destination`]) while
-/// no lock of this registry is held.
+/// resolves the destination bucket and the trail's encryption key
+/// ([`PutInsightSelectors::resolve_references`]) while no lock of this registry is held.
 fn configure_trail(
     store: &mut crate::state::ComAmazonawsCloudtrailCloudtrail20131101State,
     identifier: &str,

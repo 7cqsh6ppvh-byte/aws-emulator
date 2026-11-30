@@ -307,6 +307,9 @@ async fn a_cloudwatch_logs_refusal_says_which_half_of_the_pair_is_wrong() {
         account()
     );
     emulator.provision_log_group(&held);
+    // The role half of every row below that carries one: a role the account holds and
+    // CloudTrail may assume, so a row is about the half it varies.
+    emulator.provision_role(&role_arn());
 
     /// One row of the table below: a case name, the log-group half and the role half the
     /// request carries, and the error code and text the pair is refused with.

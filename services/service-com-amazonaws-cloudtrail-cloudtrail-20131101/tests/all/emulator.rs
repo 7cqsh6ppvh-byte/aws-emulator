@@ -203,9 +203,16 @@ impl Emulator {
     }
 
     /// Record a KMS key the identifier `key_id` resolves to in `region`, in every form
-    /// the `KmsKeyId` member accepts — the `CreateKey` (and `CreateAlias`) a client makes
-    /// before encrypting a trail's log files under it.
+    /// the `KmsKeyId` member accepts, carrying the key policy that lets CloudTrail
+    /// encrypt a trail's log files under it — the `CreateKey` (and `CreateAlias`) a
+    /// client makes before encrypting a trail's log files under it.
     pub fn provision_kms_key(&self, key_id: &str, region: &str) {
+        self.provision_kms_key_with_policy(key_id, region, &cloudtrail_key_policy());
+    }
+
+    /// [`Emulator::provision_kms_key`], with the key policy a suite chooses — the
+    /// document `kms:CreateKey` or `kms:PutKeyPolicy` attached.
+    pub fn provision_kms_key_with_policy(&self, key_id: &str, region: &str, policy: &str) {
         use service_com_amazonaws_kms_trentservice::state as kms;
 
         // The Region and the identifier an ARN form pins the key to; a bare id or alias
@@ -236,7 +243,7 @@ impl Emulator {
             kms::KEY_SPEC_SYMMETRIC_DEFAULT.to_string(),
             kms::ORIGIN_AWS_KMS.to_string(),
             false,
-            kms::default_key_policy(),
+            kms::attached_key_policy(policy),
             std::collections::BTreeMap::new(),
             kms::KeyMaterial::Aes256([0x5a; kms::MATERIAL_LEN]),
         ));
@@ -258,6 +265,82 @@ impl Emulator {
             kms::KeyRef::Found(key) => Some(key.arn.clone()),
             _ => None,
         }
+    }
+
+    /// Attach `policy` to the key the identifier `key_id` resolves to in `region`,
+    /// replacing the document it carried — the `kms:PutKeyPolicy` a client makes out of
+    /// band, after a trail was already pointed at the key. `false` when the account holds
+    /// no such key.
+    pub fn put_kms_key_policy(&self, key_id: &str, region: &str, policy: &str) -> bool {
+        use service_com_amazonaws_kms_trentservice::state as kms;
+
+        let state = kms::service_state(&*self.engine)
+            .expect("the in-memory engine carries the KMS store");
+        let mut store = state.lock();
+        match store.resolve_mut(region, key_id) {
+            kms::KeyRefMut::Found(key) => {
+                key.policy = kms::attached_key_policy(policy);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Take the key the identifier `key_id` resolves to in `region` out of the KMS store —
+    /// the key a client deleted out of band, after a trail was already pointed at it.
+    /// `false` when the account held no such key.
+    pub fn delete_kms_key(&self, key_id: &str, region: &str) -> bool {
+        use service_com_amazonaws_kms_trentservice::state as kms;
+
+        let state = kms::service_state(&*self.engine)
+            .expect("the in-memory engine carries the KMS store");
+        let mut store = state.lock();
+        let arn = match store.resolve(region, key_id) {
+            kms::KeyRef::Found(key) => key.arn.clone(),
+            _ => return false,
+        };
+        store.keys.remove(&arn).is_some()
+    }
+
+    /// Record the IAM role a trail's `CloudWatchLogsRoleArn` names, carrying the trust
+    /// policy that lets CloudTrail assume it — the `iam:CreateRole` a client makes before
+    /// pointing a trail's CloudWatch Logs delivery at it. A value that is not an IAM role
+    /// ARN of this account names no role and records nothing.
+    pub fn provision_role(&self, role_arn: &str) {
+        self.provision_role_with_trust(role_arn, Some(&cloudtrail_role_trust_policy()));
+    }
+
+    /// [`Emulator::provision_role`], with the trust policy a suite chooses — `None` for a
+    /// role carrying no trust document at all.
+    pub fn provision_role_with_trust(&self, role_arn: &str, trust: Option<&str>) {
+        use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+
+        let Some(name) = service_common::iam_role::role_name(role_arn) else {
+            return;
+        };
+        let Some(path) = service_common::iam_role::role_path(role_arn) else {
+            return;
+        };
+        let state =
+            iam::service_state(&*self.engine).expect("the in-memory engine carries the IAM store");
+        let mut store = state.lock();
+        store.roles.insert(
+            iam::name_key(name),
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role {
+                path: path.to_string(),
+                role_name: name.to_string(),
+                role_id: format!("AROA{}", fixture_key_id(name).replace('-', "")),
+                arn: role_arn.to_string(),
+                create_date: aws_smithy_types::DateTime::from_secs(0),
+                assume_role_policy_document: trust.map(str::to_string),
+                description: None,
+                max_session_duration: None,
+                permissions_boundary: None,
+                tags: None,
+                role_last_used: None,
+                source_role_template: None,
+            },
+        );
     }
 
     /// Record the CloudWatch Logs log group a trail's `CloudWatchLogsLogGroupArn` names —
@@ -365,6 +448,9 @@ impl Emulator {
             if let Some(log_group_arn) = member("CloudWatchLogsLogGroupArn") {
                 self.provision_log_group(&log_group_arn);
             }
+            if let Some(role_arn) = member("CloudWatchLogsRoleArn") {
+                self.provision_role(&role_arn);
+            }
         }
         // The Region a request is served in comes from its SigV4 credential scope,
         // which is also how the router resolves the service.
@@ -452,6 +538,83 @@ pub fn cloudtrail_topic_policy(topic_arn: &str) -> String {
             "Principal": {"Service": "cloudtrail.amazonaws.com"},
             "Action": "SNS:Publish",
             "Resource": topic_arn,
+        }],
+    })
+    .to_string()
+}
+
+/// The key policy a client attaches so CloudTrail may encrypt a trail's log files under
+/// the key: the account root's own access, plus the data-key and key-description grants to
+/// the CloudTrail service principal that CloudTrail's own documentation states — scoped,
+/// as that document scopes them, to the trails of this account, so one fixture serves
+/// every trail a suite points at the key.
+pub fn cloudtrail_key_policy() -> String {
+    let account = engine::emulator_account_id();
+    serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "Enable IAM User Permissions",
+                "Effect": "Allow",
+                "Principal": {"AWS": format!("arn:aws:iam::{account}:root")},
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "Allow CloudTrail to encrypt logs",
+                "Effect": "Allow",
+                "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                "Action": "kms:GenerateDataKey*",
+                "Resource": "*",
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": account},
+                    "StringLike": {
+                        "kms:EncryptionContext:aws:cloudtrail:arn":
+                            format!("arn:aws:cloudtrail:*:{account}:trail/*"),
+                    },
+                },
+            },
+            {
+                "Sid": "Allow CloudTrail to describe key",
+                "Effect": "Allow",
+                "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                "Action": "kms:DescribeKey",
+                "Resource": "*",
+            },
+        ],
+    })
+    .to_string()
+}
+
+/// The key policy a client is left with when it revokes every CloudTrail grant: the
+/// account-root statement alone, which is also the policy `kms:CreateKey` attaches when
+/// the request names none.
+pub fn account_root_key_policy() -> String {
+    serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "Enable IAM User Permissions",
+            "Effect": "Allow",
+            "Principal": {
+                "AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id()),
+            },
+            "Action": "kms:*",
+            "Resource": "*",
+        }],
+    })
+    .to_string()
+}
+
+/// The trust policy a client attaches to the role a trail's CloudWatch Logs delivery is
+/// made as, so CloudTrail may assume it.
+pub fn cloudtrail_role_trust_policy() -> String {
+    serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "AWSCloudTrailAssumeRole",
+            "Effect": "Allow",
+            "Principal": {"Service": "cloudtrail.amazonaws.com"},
+            "Action": "sts:AssumeRole",
         }],
     })
     .to_string()

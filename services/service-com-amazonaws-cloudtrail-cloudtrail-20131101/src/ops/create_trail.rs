@@ -635,7 +635,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTrail<Eng> 
 
         let mut resolved = ResolvedReferences::default();
         if let Some(key_id) = input.kms_key_id.as_deref().filter(|k| !k.is_empty()) {
-            match referenced::encryption_key_verdict(&*self.engine, region, key_id) {
+            match referenced::encryption_key_verdict(&*self.engine, region, key_id, trail_arn) {
                 referenced::EncryptionKeyVerdict::Accepted { key_arn } => {
                     resolved.kms_key_id =
                         Some(key_arn.unwrap_or_else(|| key_id.to_string()));
@@ -682,12 +682,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateTrail<Eng> 
                 return Err(cloud_watch_logs_half_missing(half));
             }
             referenced::CloudWatchLogsVerdict::UnreadableRoleArn => {
-                return Err(CreateTrailErrorModeled::InvalidCloudWatchLogsRoleArnException(
-                    InvalidCloudWatchLogsRoleArnException {
-                        message: Some(referenced::UNREADABLE_ROLE_ARN_MESSAGE.to_string()),
-                    },
-                )
-                .into());
+                return Err(role_arn_refusal(referenced::UNREADABLE_ROLE_ARN_MESSAGE));
+            }
+            referenced::CloudWatchLogsVerdict::RoleUnassumable => {
+                return Err(role_arn_refusal(referenced::UNASSUMABLE_ROLE_MESSAGE));
             }
             referenced::CloudWatchLogsVerdict::UnreadableLogGroupArn => {
                 return Err(log_group_arn_refusal(
@@ -740,6 +738,18 @@ fn cloud_watch_logs_half_missing(
             )
         }
     }
+    .into()
+}
+
+/// `InvalidCloudWatchLogsRoleArnException` carrying `message`, "thrown when the provided
+/// role is not valid" — the refusal of the ROLE half of a trail's CloudWatch Logs
+/// configuration, whichever way that half fails.
+fn role_arn_refusal(message: &str) -> CreateTrailError {
+    CreateTrailErrorModeled::InvalidCloudWatchLogsRoleArnException(
+        InvalidCloudWatchLogsRoleArnException {
+            message: Some(message.to_string()),
+        },
+    )
     .into()
 }
 
