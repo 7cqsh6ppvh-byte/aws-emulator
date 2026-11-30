@@ -29,7 +29,7 @@ hex = { workspace = true }
 # from lives in the ONE object store this emulator holds — Amazon S3's own — which
 # this service provisions a bucket in and reads the object presence of.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
-# The OpenSSH key, certificate and fingerprint formats: the temporary key pair
+# The OpenSSH key and fingerprint formats: the temporary key pair
 # `GetInstanceAccessDetails` grants, and the SSH host key it records for an
 # instance, are real Ed25519 key material described by this crate, and the
 # base64-encoded `ssh-rsa` public key `CreateKeyPair` answers is written with it

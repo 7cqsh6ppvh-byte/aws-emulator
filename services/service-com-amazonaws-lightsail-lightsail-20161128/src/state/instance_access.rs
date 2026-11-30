@@ -308,6 +308,11 @@ fn access_certificate_authority() -> Option<&'static ::ssh_key::PrivateKey> {
 ///
 /// This is what `certKey` carries, so the expiry a caller is told is the one the
 /// certificate itself bears rather than a second copy of it.
+///
+/// The certificate is built and signed by the release of the OpenSSH key crate
+/// that ISSUES one under an Ed25519 authority (`ssh_cert`); the key material it is
+/// built from crosses over as the OpenSSH text of the subject's public half and as
+/// the authority's seed, which is the whole of an Ed25519 key.
 fn temporary_access_certificate(
     key: &::ssh_key::PrivateKey,
     principal: &str,
