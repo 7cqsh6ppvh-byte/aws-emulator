@@ -50,11 +50,14 @@ impl RequestAttributes {
         } else {
             format!("{}/{}", self.resource, self.subresource)
         };
-        let qualified = if self.api_group.is_empty() {
-            self.resource.clone()
-        } else {
-            format!("{}.{}", self.resource, self.api_group)
-        };
+        // The resource the sentence OPENS with is the one qualified by its API group,
+        // read the way every other sentence of this API server reads it
+        // (`kubernetes_objects::qualified_resource`) — the core group has no name, so
+        // an empty group is that group.
+        let qualified = crate::state::kubernetes_objects::qualified_resource(
+            &self.resource,
+            Some(self.api_group.as_str()).filter(|group| !group.is_empty()),
+        );
         let scope = if self.namespace.is_empty() {
             "at the cluster scope".to_string()
         } else {

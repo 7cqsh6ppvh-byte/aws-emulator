@@ -682,7 +682,9 @@ async fn an_autoscaler_round_trips_and_a_spec_its_bounds_cannot_be_read_from_is_
     );
     assert_eq!(
         gone.body["message"],
-        json!("horizontalpodautoscalers \"web-hpa\" not found"),
+        // Outside the core group the API server names the resource by its group, the
+        // way apimachinery renders a qualified resource.
+        json!("horizontalpodautoscalers.autoscaling \"web-hpa\" not found"),
         "case the round trip: the not-found Status names what was addressed, got {gone:?}"
     );
 }

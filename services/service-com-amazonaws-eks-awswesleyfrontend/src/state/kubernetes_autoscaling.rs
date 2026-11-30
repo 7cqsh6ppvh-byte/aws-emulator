@@ -735,7 +735,13 @@ impl ClusterObjects {
         let autoscaler = held
             .autoscalers
             .get_mut(name)
-            .ok_or_else(|| ApiRefusal::not_found(HORIZONTAL_POD_AUTOSCALERS_RESOURCE, name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(
+                    HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
+                    Some(AUTOSCALING_API_GROUP),
+                    name,
+                )
+            })?;
         admits_write(
             HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
             Some(AUTOSCALING_API_GROUP),
@@ -760,7 +766,13 @@ impl ClusterObjects {
             .namespace(namespace)?
             .autoscalers
             .get(name)
-            .ok_or_else(|| ApiRefusal::not_found(HORIZONTAL_POD_AUTOSCALERS_RESOURCE, name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(
+                    HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
+                    Some(AUTOSCALING_API_GROUP),
+                    name,
+                )
+            })?;
         Ok(::serde_json::json!({
             "kind": HORIZONTAL_POD_AUTOSCALER_KIND,
             "apiVersion": AUTOSCALING_API_VERSION,
@@ -812,7 +824,13 @@ impl ClusterObjects {
             .ok_or_else(|| ApiRefusal::not_found("namespaces", namespace))?;
         held.autoscalers
             .remove(name)
-            .ok_or_else(|| ApiRefusal::not_found(HORIZONTAL_POD_AUTOSCALERS_RESOURCE, name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(
+                    HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
+                    Some(AUTOSCALING_API_GROUP),
+                    name,
+                )
+            })?;
         Ok(deleted_status_json(
             HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
             name,
@@ -985,9 +1003,11 @@ impl ClusterObjects {
         let Some((resource, workload)) = held else {
             let detail = match resource {
                 Some(resource) => format!(
-                    "{}/scale.{} \"{target_name}\" not found",
-                    resource.resource(),
-                    super::kubernetes_workloads::APPS_API_GROUP
+                    "{} \"{target_name}\" not found",
+                    super::kubernetes_objects::qualified_resource(
+                        &format!("{}/scale", resource.resource()),
+                        Some(super::kubernetes_workloads::APPS_API_GROUP)
+                    )
                 ),
                 None => format!("no matches for kind \"{kind}\" in group \"apps\""),
             };

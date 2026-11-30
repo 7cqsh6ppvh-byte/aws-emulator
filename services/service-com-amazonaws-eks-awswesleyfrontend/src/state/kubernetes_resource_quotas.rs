@@ -24,8 +24,8 @@
 use super::kubernetes_lists::{listed, ListRequest};
 use super::kubernetes_metadata::{invalid_member, ObjectMetadata};
 use super::kubernetes_objects::{
-    deleted_status_json, manifest_name, new_object_uid, ApiRefusal, ClusterObjects,
-    CORE_API_VERSION,
+    deleted_status_json, manifest_name, new_object_uid, qualified_resource, ApiRefusal,
+    ClusterObjects, CORE_API_VERSION,
 };
 use super::kubernetes_resource_versions::admits_write;
 use super::*;
@@ -410,19 +410,10 @@ impl ClusterObjects {
                     stated(&exceeded, |(_, _, used, _)| *used),
                     stated(&exceeded, |(_, _, _, hard)| *hard),
                 ),
-                Some((qualified(resource, api_group), name.to_string())),
+                Some((qualified_resource(resource, api_group), name.to_string())),
             ));
         }
         Ok(())
-    }
-}
-
-/// The resource an object-count refusal names: the plural resource of the core group
-/// as it stands, and the resource of any other group followed by that group.
-fn qualified(resource: &str, api_group: Option<&str>) -> String {
-    match api_group {
-        Some(api_group) => format!("{resource}.{api_group}"),
-        None => resource.to_string(),
     }
 }
 

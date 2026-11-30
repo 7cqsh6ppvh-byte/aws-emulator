@@ -1760,15 +1760,31 @@ pub struct ApiRefusal {
 }
 
 impl ApiRefusal {
-    /// The `Status` a read of an object that does not exist is answered with:
-    /// `404 NotFound`, worded as the API server words it
-    /// (`<resource> "<name>" not found`).
+    /// The `Status` a read of an object of the CORE group that does not exist is
+    /// answered with — [`Self::not_found_in`] for the group that has no name.
     #[must_use]
     pub fn not_found(resource: &str, name: &str) -> Self {
+        Self::not_found_in(resource, None, name)
+    }
+
+    /// The `Status` a read of an object that does not exist is answered with:
+    /// `404 NotFound`, worded as the API server words it
+    /// (`<resource> "<name>" not found`), where the resource is the one
+    /// [`qualified_resource`] names — so an object of a named group is named by that
+    /// group, as apimachinery words a not-found about a group-qualified resource.
+    ///
+    /// `api_group` is the group the resource belongs to, and `None` the core group.
+    /// `Status.details` carries the resource and the name on their own, the way a
+    /// client reads the two members apart from the sentence.
+    #[must_use]
+    pub fn not_found_in(resource: &str, api_group: Option<&str>, name: &str) -> Self {
         Self {
             status: 404,
             reason: "NotFound",
-            message: format!("{resource} \"{name}\" not found"),
+            message: format!(
+                "{} \"{name}\" not found",
+                qualified_resource(resource, api_group)
+            ),
             resource: Some((resource.to_string(), name.to_string())),
         }
     }
@@ -1798,10 +1814,7 @@ impl ApiRefusal {
     /// `None` the core group, which has no name.
     #[must_use]
     pub fn conflict(resource: &str, api_group: Option<&str>, name: &str) -> Self {
-        let qualified = match api_group {
-            Some(api_group) => format!("{resource}.{api_group}"),
-            None => resource.to_string(),
-        };
+        let qualified = qualified_resource(resource, api_group);
         Self {
             status: 409,
             reason: "Conflict",
@@ -1970,6 +1983,21 @@ impl ApiRefusal {
             "details": details,
             "code": self.status,
         })
+    }
+}
+
+/// The resource an API server's sentence about one names: the plural resource of the
+/// core group as it stands, and the resource of any other group followed by that
+/// group (`<resource>.<group>`), which is how apimachinery renders a group-qualified
+/// resource.
+///
+/// The ONE reading of that form in this service, so every sentence that names a
+/// resource — a not-found, a conflict, a quota refusal — names it alike.
+#[must_use]
+pub(super) fn qualified_resource(resource: &str, api_group: Option<&str>) -> String {
+    match api_group {
+        Some(api_group) => format!("{resource}.{api_group}"),
+        None => resource.to_string(),
     }
 }
 

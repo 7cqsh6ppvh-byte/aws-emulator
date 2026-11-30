@@ -521,7 +521,9 @@ impl ClusterObjects {
         let workload = held
             .workloads
             .get(&(resource, name.to_string()))
-            .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(resource.resource(), Some(APPS_API_GROUP), name)
+            })?;
         // What the workload RUNS, counted off the pods of this namespace: a pod
         // the store no longer holds is not a replica, and a replica is available
         // only while its containers report ready. A Deployment runs its pods through
@@ -726,7 +728,9 @@ impl ClusterObjects {
             let workload = held
                 .workloads
                 .get_mut(&key)
-                .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+                .ok_or_else(|| {
+                    ApiRefusal::not_found_in(resource.resource(), Some(APPS_API_GROUP), name)
+                })?;
             admits_write(
                 resource.resource(),
                 Some(APPS_API_GROUP),

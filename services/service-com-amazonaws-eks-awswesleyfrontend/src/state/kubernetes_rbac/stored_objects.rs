@@ -306,7 +306,9 @@ impl ClusterObjects {
         let scope = self.rbac_scope_mut(resource, namespace)?;
         let held = scope
             .get_mut(&(resource, name.to_string()))
-            .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(resource.resource(), Some(RBAC_API_GROUP), name)
+            })?;
         admits_write(
             resource.resource(),
             Some(RBAC_API_GROUP),
@@ -329,7 +331,9 @@ impl ClusterObjects {
         let held = self
             .rbac_scope(resource, namespace)?
             .get(&(resource, name.to_string()))
-            .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(resource.resource(), Some(RBAC_API_GROUP), name)
+            })?;
         Ok(held.to_json(
             resource,
             name,
@@ -374,7 +378,9 @@ impl ClusterObjects {
         let scope = self.rbac_scope_mut(resource, namespace)?;
         scope
             .remove(&(resource, name.to_string()))
-            .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+            .ok_or_else(|| {
+                ApiRefusal::not_found_in(resource.resource(), Some(RBAC_API_GROUP), name)
+            })?;
         Ok(deleted_status_json(
             resource.resource(),
             name,

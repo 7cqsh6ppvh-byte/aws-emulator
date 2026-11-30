@@ -478,9 +478,22 @@ pub(crate) async fn delivered_until(
     wanted: &[(&str, usize)],
     bodies: &mut Vec<Value>,
 ) {
+    delivered_until_in(router, REGION, case, url, wanted, bodies).await;
+}
+
+/// [`delivered_until`] on a queue of `region`, which is what a case about the Region a
+/// record BELONGS to drains: the queue of another Region is received from in that Region.
+async fn delivered_until_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    url: &str,
+    wanted: &[(&str, usize)],
+    bodies: &mut Vec<Value>,
+) {
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
-        bodies.extend(delivered_in(router, REGION, case, url).await);
+        bodies.extend(delivered_in(router, region, case, url).await);
         let held = wanted
             .iter()
             .all(|(detail_type, count)| of_type(bodies, detail_type).len() >= *count);
@@ -1187,17 +1200,40 @@ async fn a_jobs_events_reach_the_bus_of_the_region_its_vault_belongs_to() {
         "case {case:?}: the job must have settled, got {described}"
     );
 
-    let elsewhere = delivered_at_least_in(&router, ELSEWHERE, case, &other_url, 1).await;
+    // The envelopes this start owes are waited for BY DETAIL-TYPE, as every other case
+    // here waits: the start moved the job AND wrote a recovery point, whose own move is
+    // published beside the job's (`recovery_point_state_change_events.rs`), and this
+    // rule's pattern matches every envelope of the source — so the vault's Region is
+    // owed both, each exactly once, and nothing else.
+    let mut elsewhere = Vec::new();
+    delivered_until_in(
+        &router,
+        ELSEWHERE,
+        case,
+        &other_url,
+        &[
+            (BACKUP_JOB_STATE_CHANGE, 1),
+            (RECOVERY_POINT_STATE_CHANGE, 1),
+        ],
+        &mut elsewhere,
+    )
+    .await;
+    let envelopes = of_type(&elsewhere, BACKUP_JOB_STATE_CHANGE);
     assert_eq!(
-        elsewhere.len(),
-        1,
-        "case {case:?}: the vault's own Region is owed the envelope, got {elsewhere:?}"
+        (
+            envelopes.len(),
+            of_type(&elsewhere, RECOVERY_POINT_STATE_CHANGE).len(),
+            elsewhere.len()
+        ),
+        (1, 1, 2),
+        "case {case:?}: the vault's own Region is owed the job's envelope and its recovery \
+         point's, each once and nothing else, got {elsewhere:?}"
     );
     assert_eq!(
         (
-            elsewhere[0]["detail-type"].clone(),
-            elsewhere[0]["detail"]["backupJobId"].clone(),
-            elsewhere[0]["detail"]["backupVaultArn"].clone()
+            envelopes[0]["detail-type"].clone(),
+            envelopes[0]["detail"]["backupJobId"].clone(),
+            envelopes[0]["detail"]["backupVaultArn"].clone()
         ),
         (
             json!(BACKUP_JOB_STATE_CHANGE),
@@ -1205,8 +1241,19 @@ async fn a_jobs_events_reach_the_bus_of_the_region_its_vault_belongs_to() {
             json!(vault_arn(ELSEWHERE, ELSEWHERE_VAULT))
         ),
         "case {case:?}: expected the job's own members, got {:?}",
-        elsewhere[0]
+        envelopes[0]
     );
+    // Every envelope this Region's bus was handed belongs to it: the Region a record
+    // belongs to is the one its envelopes are published in, whichever record they are
+    // about.
+    for envelope in &elsewhere {
+        assert_eq!(
+            envelope["region"],
+            json!(ELSEWHERE),
+            "case {case:?}: an envelope on the vault's Region's bus is published in that \
+             Region, got {envelope:?}"
+        );
+    }
     let home = delivered(&router, case, &home_url).await;
     assert!(
         home.is_empty(),
