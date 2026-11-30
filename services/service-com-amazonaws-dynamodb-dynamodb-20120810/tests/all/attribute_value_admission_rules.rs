@@ -223,6 +223,9 @@ async fn a_null_attribute_value_must_state_true() {
             format!("{ENVELOPE}{NULL_CLAUSE}"),
         ),
         (
+            // A value in ONE ENTRY of a batched write is that entry's member rather than the
+            // request's, exactly as a transactional element's is below, so the clause is
+            // stated alone — the same split the batched write's nesting ceiling follows.
             "a NULL a batched put carries",
             "BatchWriteItem",
             json!({
@@ -231,7 +234,7 @@ async fn a_null_attribute_value_must_state_true() {
                                                      "flag": {"NULL": false}}}}],
                 },
             }),
-            format!("{ENVELOPE}{NULL_CLAUSE}"),
+            NULL_CLAUSE.to_string(),
         ),
         (
             // A value in ONE ELEMENT of a transaction is that element's member rather

@@ -397,12 +397,15 @@ fn checked_enum_overrides(operation: &str) -> Vec<(&'static str, CheckedEnumClau
 }
 
 /// How the served operation states a clause about an ENUMERATED member: which of the members
-/// stated bare ([`BARE_ENUM_MEMBERS`]) it states bare, and the forms it states a member this
-/// service checks itself in ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]).
+/// stated bare ([`BARE_ENUM_MEMBERS`]) it states bare, the forms it states a member this
+/// service checks itself in ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), and the enumerated
+/// parameters its own request code words with a sentence of its own
+/// ([`OPERATION_CHECKED_PARAMETERS`]).
 ///
-/// Both are read off the OPERATION being served, exactly as the form of a clause about a
+/// All three are read off the OPERATION being served, exactly as the form of a clause about a
 /// declared bound is ([`ClauseForms`]), so they are settled once when that operation's run is
-/// entered and read back by the refusal seam.
+/// entered and read back by the refusal seam — through this ONE value, so a wording difference
+/// about an enumerated member is another field here rather than another scope around the run.
 #[derive(Debug, Clone, Default)]
 struct EnumClauses {
     /// The members this operation states bare.
@@ -410,6 +413,9 @@ struct EnumClauses {
     /// The forms this operation states a member the service checks itself in, where they are
     /// not the ones recorded beside that member.
     checked: Vec<(&'static str, CheckedEnumClause)>,
+    /// The parameters this operation's own request code refuses in its own words, each with
+    /// the message that check states.
+    worded: Vec<CheckedParameter>,
 }
 
 impl EnumClauses {
@@ -421,6 +427,15 @@ impl EnumClauses {
             .find(|(member, _)| *member == path)
             .map_or(recorded, |(_, form)| *form)
     }
+
+    /// The message this operation's own check words for a value outside the set of the member
+    /// at `path`, or `None` where that operation words none ([`OPERATION_CHECKED_PARAMETERS`]).
+    fn worded_refusal(&self, path: &str) -> Option<String> {
+        self.worded
+            .iter()
+            .find(|(member, _)| *member == path)
+            .map(|(_, stated)| stated())
+    }
 }
 
 /// How `operation` states those clauses.
@@ -428,6 +443,7 @@ fn enum_clauses(operation: &str) -> EnumClauses {
     EnumClauses {
         bare: bare_enum_members(operation),
         checked: checked_enum_overrides(operation),
+        worded: operation_checked_parameters(operation),
     }
 }
 
@@ -520,31 +536,45 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// walk reports it under (the LAST segment of the path, so the same member is matched
 /// wherever the input nests it), beside the operations that state it that way.
 ///
-/// These are the members an operation reads INSIDE a declaration it was handed rather than
-/// off its own input: the combining operator of a legacy condition map, the projection type
-/// of an index declaration, and the distance function of a vector index. A refusal about one
-/// of them states the clause and nothing around it, while a refusal about a member of the
-/// input ITSELF (`select`, `returnConsumedCapacity`, `billingMode`, …) is counted in the
-/// envelope like every other.
+/// WHICH ENVELOPE such a clause carries is a fact of the OPERATION served and of the MEMBER
+/// the clause is about, and this table is the only place it is recorded: nothing about the
+/// model distinguishes the groups — the same trait, the same clause, a different envelope —
+/// and the same member is recorded BOTH ways on different operations, so the envelope cannot
+/// be derived from the member, from where the input nests it, or from the violation. An empty
+/// operation list is a member stated bare whichever operation carried it.
 ///
-/// WHICH operations state a member bare is recorded beside it, because the two legacy
-/// condition members are recorded both ways: the comparator of a legacy filter entry is
-/// stated bare by the two READS that narrow their result with one and inside the envelope by
-/// the single-item WRITES that state their intent through one, which is the same split this
-/// service states everywhere else about the two generations of condition members
-/// ([`ENVELOPED_SENTENCE_OPERATIONS`], [`BARE_CLAUSE_OPERATIONS`]). An empty operation list
-/// is a member stated bare whichever operation carried it.
+/// What the rows hold, so the shape of the recorded evidence is visible:
 ///
-/// Nothing about the model distinguishes the groups — the same trait, the same clause,
-/// a different envelope — so this is the only place the difference is recorded, and a
-/// member (or an operation) later found to be stated bare needs its own entry here.
-/// `tests/all/enum_refusal_envelope.rs` reads both groups back side by side, so the
+/// * the members an operation reads INSIDE a declaration it was handed — the combining
+///   operator of a legacy condition map, the projection type of an index declaration, the
+///   distance function of a vector index — the first two of them recorded bare on the READS
+///   that narrow their result with one and inside the envelope on the single-item WRITES that
+///   state their intent through one, which is the same split this service states everywhere
+///   else about the two generations of condition members ([`ENVELOPED_SENTENCE_OPERATIONS`],
+///   [`BARE_CLAUSE_OPERATIONS`]);
+/// * a member of the operation's OWN input: the capacity-report member, recorded bare on the
+///   single-item UPDATE and on the VECTOR search and inside the envelope on every other
+///   operation that carries it. Every other member of an input (`select`, `billingMode`, …) is
+///   counted in the envelope, which is what an operation and member this table does not name
+///   states.
+///
+/// A member (or an operation) later found to be stated bare needs its own entry here.
+/// `tests/all/enum_refusal_envelope.rs` and
+/// `tests/all/self_worded_parameter_refusals.rs` read both groups back side by side, so the
 /// difference is visible rather than silent.
 const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
     ("comparisonOperator", &["Query", "Scan"]),
     ("conditionalOperator", &["DeleteItem", "Query", "Scan"]),
     ("distanceFunction", EVERY_OPERATION),
     ("projectionType", EVERY_OPERATION),
+    // The member a request names the capacity report it wants under, stated bare by the
+    // single-item UPDATE and by the VECTOR search, while the single-item PUT and DELETE, the
+    // reads, the batched surfaces and the transactional ones state it inside the envelope
+    // (`tests/all/validation_message_wording.rs` and
+    // `tests/all/legacy_conditional_operator_refusals.rs` pin the enveloped side on a keyed
+    // read and on a table walk, `tests/all/multi_item_key_defects_and_precedence.rs` on a
+    // transaction, and `tests/all/self_worded_parameter_refusals.rs` reads both sides back).
+    ("returnConsumedCapacity", &["SearchVectors", "UpdateItem"]),
 ];
 
 /// The operation list of a member stated bare whichever operation carried it.
@@ -576,6 +606,52 @@ fn all_bare_enum_members(violations: &[Violation], bare: &[&str]) -> bool {
             matches!(violation.kind, ViolationKind::EnumValue(_))
                 && states_enum_clause_bare(&violation.path, bare)
         })
+}
+
+/// One row of [`OPERATION_CHECKED_PARAMETERS`]: the operation, and the parameter of it that
+/// operation's own request code words itself.
+type OperationCheckedParameter = (&'static str, CheckedParameter);
+
+/// One such parameter as the served operation reads it back: the member path the validating
+/// walk reports it under, and the message that check states for a value outside the set it
+/// accepts.
+type CheckedParameter = (&'static str, fn() -> String);
+
+/// The ENUMERATED parameters a served operation's OWN request code refuses in its own words,
+/// in place of the clause the validating walk would have rendered about the same member.
+///
+/// DynamoDB checks some of its parameters in its own request code rather than leaving them to
+/// the generic request walk, and what such a check states is its own: the table CREATE's
+/// table-class parameter is refused by naming the classes that check accepts
+/// ([`crate::state::invalid_table_class_message`]), stated ALONE — outside the
+/// `<N> validation error(s) detected: ` envelope that counts the walk's findings, because the
+/// check that states it is not that walk.
+///
+/// NOT the same seam as [`SelfWordedMember`], which is keyed by the member PATH alone, words a
+/// member whose VALUE this service RESOLVES itself (an ARN it parses, a tag the account will
+/// carry) whatever way that value failed, and whose envelope follows the single-item writes
+/// ([`ENVELOPED_SENTENCE_OPERATIONS`]). A row here is keyed by the OPERATION as well, because
+/// the same member is worded by its own check on one operation and by the walk on another.
+///
+/// Recorded per OPERATION and member, the way every other wording difference of this service
+/// is: the same `TableClass` member is stated as the walk's own enum clause by the table
+/// UPDATE (`tests/all/enum_value_set_order.rs` pins it) while nothing about the model
+/// distinguishes the two — one member, one trait, two sentences. So an operation later
+/// observed to word one of its enumerated parameters itself needs its own row here, and
+/// `tests/all/self_worded_parameter_refusals.rs` reads both sides back side by side so the
+/// difference is visible rather than silent.
+const OPERATION_CHECKED_PARAMETERS: &[OperationCheckedParameter] = &[(
+    "CreateTable",
+    ("tableClass", crate::state::invalid_table_class_message),
+)];
+
+/// The parameters `operation` words itself ([`OPERATION_CHECKED_PARAMETERS`]).
+fn operation_checked_parameters(operation: &str) -> Vec<CheckedParameter> {
+    OPERATION_CHECKED_PARAMETERS
+        .iter()
+        .filter(|(named, _)| *named == operation)
+        .map(|(_, parameter)| *parameter)
+        .collect()
 }
 
 /// The operations whose refusal of an ABSENT member this service's own request code
@@ -1074,8 +1150,9 @@ tokio::task_local! {
     /// BARE ([`BARE_CLAUSE_OPERATIONS`]), set and read back the same way.
     static SERVED_BARE_CLAUSE: bool;
 
-    /// How that operation states a clause about an ENUMERATED member ([`EnumClauses`]), set
-    /// and read back the same way.
+    /// How that operation states a clause about an ENUMERATED member ([`EnumClauses`]) — which
+    /// members it states bare, the forms it states the ones the service checks itself in, and
+    /// the parameters it words itself — set and read back the same way.
     static SERVED_ENUM_CLAUSES: EnumClauses;
 
     /// Whether that operation states the sentence of a member this service resolves itself
@@ -1940,6 +2017,22 @@ fn self_worded_refusal(violations: &[Violation]) -> Option<String> {
 ///
 /// `None` declines the whole refusal — see [`requirement`].
 fn validation_envelope(violations: &[Violation]) -> Option<String> {
+    // How the served operation words a clause about an ENUMERATED member, read once for this
+    // refusal: which members it states bare, the forms it states the ones the service checks
+    // itself in, and the parameters it words in its own sentence ([`EnumClauses`]).
+    let enums = served_enum_clauses();
+    // A PARAMETER the served operation's own request code checks is refused in that check's
+    // own words, where the refusal is about that parameter ALONE: such a check is reached by a
+    // request whose other members the validator already admitted, so a request breaking
+    // several of its input's declared bounds is refused by the validator and every clause of
+    // that refusal is the validator's ([`OPERATION_CHECKED_PARAMETERS`]).
+    if let [only] = violations {
+        if matches!(only.kind, ViolationKind::EnumValue(_)) {
+            if let Some(stated) = enums.worded_refusal(&only.path) {
+                return Some(stated);
+            }
+        }
+    }
     // The tagging surface's `ResourceArn` is resolved by the service's own table-ARN check,
     // so a violation the walk reports against that member is restated as the ARN rule it
     // broke ([`ARN_CHECKED_OPERATIONS`]): the sentence that check words for the value, or
@@ -2000,7 +2093,6 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
         return crate::state::validation_message([clause]);
     }
     // A violated idempotency token is stated alone ([`MASKING_MEMBERS`]).
-    let enums = served_enum_clauses();
     if let Some(masking) = masking_violation(violations) {
         return crate::state::validation_message([violation_clause(
             masking,

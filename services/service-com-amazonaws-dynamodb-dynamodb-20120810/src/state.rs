@@ -923,6 +923,27 @@ pub fn return_values_must_be_old_or_none() -> RequestError {
     refused("ReturnValues can only be ALL_OLD or NONE".to_string())
 }
 
+/// How a request whose TABLE-CLASS parameter states a class the service does not know is
+/// refused: the sentence that parameter's own check states, which names the classes it
+/// accepts and nothing of the value it refused.
+///
+/// A parameter the service checks in its own request code is refused in that check's words
+/// rather than as the clause the generic request walk would state about the member, and
+/// outside the `<N> validation error(s) detected: ` envelope that counts the walk's findings
+/// ([`validation_message`]) — the check is not one of them.
+///
+/// The classes are the ones the model declares for the member
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableClass")` gives
+/// `STANDARD STANDARD_INFREQUENT_ACCESS`), read off the generated value list so the sentence
+/// cannot drift from the member it is about.
+pub fn invalid_table_class_message() -> String {
+    format!(
+        "Invalid table-class parameter provided. Please try again with a valid table-class \
+         value: [{}].",
+        crate::ops::types::TABLE_CLASS_VALUES.join(", ")
+    )
+}
+
 /// The refusal for an item whose attributes nest deeper than
 /// [`MAX_ATTRIBUTE_DEPTH`]: AWS's fixed clause for that quota, inside the same
 /// envelope, naming the quota and nothing of which attribute reached it.

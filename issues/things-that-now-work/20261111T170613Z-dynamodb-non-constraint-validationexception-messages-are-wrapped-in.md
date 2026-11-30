@@ -17,6 +17,37 @@ Issue-Commit: cdd06381ed07ce191d4321618e22d6aefb363f32
 
 # dynamodb: non-constraint ValidationException messages are wrapped in the "1 validation error detected: " envelope AWS does not use (8 causes)
 
+Seven of the eight causes are closed and their units replay clean: the nesting ceiling, the
+empty set and the numeric magnitude on the batched write (its value clauses are now stated
+alone, as its nesting clause already was), the capacity-report member on the single-item
+UPDATE and on the vector SEARCH (the recording states that member's clause INSIDE the
+envelope on the single-item PUT and DELETE, so those are unchanged), the table-class sentence
+on `CreateTable`, the statement-list renderer and the vector-element sentence — the last two
+already answered as recorded.
+
+Cause 8 — `BatchWriteItem` with an empty `RequestItems` map — is NOT closed, and the recorded
+text cannot be recovered: the replay reports only what the emulator answered and the issue
+quotes no expected text. What the probing DID establish is the shape of that check: `run#6` is
+one assert inside a loop over the two batched operations, the READ first, and the READ's
+recorded expectation is the message this emulator already serves it
+(`1 validation error detected: Value at 'RequestItems' failed to satisfy constraint: Member
+must have length greater than or equal to 1`) — serving the write's wording there makes the
+READ's iteration fail instead. For the WRITE's own iteration the whole clause space is now
+exhausted: all eight combinations of {the counting envelope present, absent} × {the member
+named `requestItems`, `RequestItems`} × {the empty map quoted, nothing quoted} have been driven
+against the recording and every one diverges — three in
+`issues/things-that-now-work/20261103T065250Z-dynamodb-key-validation-messages-batch-request-shape-messages.md`
+and five here — as do the absent-member clause (`Value null at 'requestItems' … Member must not
+be null`) and the bespoke sentence `BatchWriteItem cannot have a null or no requests set`. So
+AWS words that one refusal in a sentence of its own that nothing available here discloses.
+
+The rendering left in place is therefore mainline's: the clause for the map's declared
+`@length` minimum inside the counting envelope — the rule the model states, the wording two
+corpus issue reports quote as AWS's, and the one pinned by
+`tests/all/collection_cap_constraint_reports.rs` and `tests/all/data_plane_domain_ceilings.rs`.
+Writing any of the ten refuted renderings into the emulator instead would invent an AWS wording
+the evidence refutes.
+
 > _Note: this issue was identified against the code base at commit `cdd06381ed07ce191d4321618e22d6aefb363f32`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
