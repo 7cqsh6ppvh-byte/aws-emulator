@@ -191,6 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that sets none reports none, which is what "if the endpoint configuration
             // sets one" says.
             cross_region_traffic_config: config.cross_region_traffic_config.clone(),
+            // The tracing configuration the create declared, replayed as it was stored; a
+            // configuration that declared none reports none, which is what "If you don't
+            // specify TracingConfig, tracing is disabled" says.
+            tracing_config: config.tracing_config.clone(),
         })
     }
 }

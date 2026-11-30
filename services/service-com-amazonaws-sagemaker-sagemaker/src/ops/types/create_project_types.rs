@@ -19,6 +19,7 @@ pub struct CreateProjectInput {
     pub service_catalog_provisioning_details: Option<ServiceCatalogProvisioningDetails>,
     pub tags: Option<Vec<Tag>>,
     pub template_providers: Option<Vec<CreateTemplateProvider>>,
+    pub project_config: Option<ProjectConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CreateTemplateProvider")]
@@ -41,6 +42,13 @@ pub struct CfnCreateTemplateProvider {
 pub struct CfnStackCreateParameter {
     pub key: String,
     pub value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ProjectConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct ProjectConfig {
+    pub repository_config: Option<RepositoryConfig>,
+    pub leaderboard_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CreateProjectOutput")]

@@ -17,6 +17,7 @@ pub struct QueryLineageInput {
     pub start_arns: Option<Vec<String>>,
     pub direction: Option<String>,
     pub include_edges: Option<bool>,
+    pub include_source: Option<bool>,
     pub filters: Option<QueryFilters>,
     pub max_depth: Option<i32>,
     pub max_results: Option<i32>,
@@ -49,6 +50,13 @@ pub struct Vertex {
     pub arn: Option<String>,
     pub r#type: Option<String>,
     pub lineage_type: Option<String>,
+    pub source: Option<VertexSource>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#VertexSource")]
+#[derive(Debug, Clone, Default)]
+pub struct VertexSource {
+    pub source_uri: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#Edge")]

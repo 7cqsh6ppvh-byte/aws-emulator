@@ -110,6 +110,7 @@ pub mod pipeline_execution_parameters;
 pub use pipeline_execution_parameters::*;
 
 use crate::ops::types::{
+    AccessControlConfiguration,
     AdditionalInferenceSpecificationDefinition, AppSpecification, ArtifactSource,
     AsyncInferenceConfig, AutoMLComputeConfig, AutoMLDataSplitConfig, AutoMLJobChannel,
     AutoMLJobObjective, AutoMLOutputDataConfig, AutoMLProblemTypeConfig, AutoMLSecurityConfig,
@@ -130,7 +131,7 @@ use crate::ops::types::{
     RecommendationJobInputConfig, RecommendationJobOutputConfig,
     RecommendationJobStoppingConditions, ResourceSpec, SecondaryStatusTransition,
     SelectiveExecutionConfig,
-    SourceAlgorithmSpecification, Tag, TransformInput, TransformOutput,
+    SourceAlgorithmSpecification, Tag, TracingConfig, TransformInput, TransformOutput,
     TransformResources,
     UserContext, VpcConfig,
 };
@@ -2167,6 +2168,10 @@ pub struct MlflowApp {
     pub artifact_store_uri: String,
     pub role_arn: String,
     pub kms_key_id: Option<String>,
+    /// The fine-grained access control configuration the create (or a later update)
+    /// declared, or `None` for an app that declared none: "If you don't specify this
+    /// parameter, the app doesn't use FGAC" (`AccessControlConfiguration$Status`).
+    pub access_control_configuration: Option<AccessControlConfiguration>,
     pub model_registration_mode: String,
     pub weekly_maintenance_window_start: Option<String>,
     pub account_default_status: Option<String>,

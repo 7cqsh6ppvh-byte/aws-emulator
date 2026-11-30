@@ -201,6 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             mlflow_version: None,
             role_arn: Some(app.role_arn.clone()),
             kms_key_id: app.kms_key_id.clone(),
+            // The access control the create declared, replayed as it was stored; an app
+            // that declared none uses IAM-only access and reports none.
+            access_control_configuration: app.access_control_configuration.clone(),
             status: Some(app.status.clone()),
             model_registration_mode: Some(app.model_registration_mode.clone()),
             account_default_status: app.account_default_status.clone(),

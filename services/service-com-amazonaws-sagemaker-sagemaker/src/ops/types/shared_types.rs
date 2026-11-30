@@ -23,18 +23,54 @@ pub struct ResourceNotFound {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#GlobalInferenceGatewayMember")]
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LeaderboardCandidateConfig")]
 #[derive(Debug, Clone, Default)]
-pub struct GlobalInferenceGatewayMember {
-    pub name: String,
-    pub namespace: String,
-    pub cluster_arn: String,
+pub struct LeaderboardCandidateConfig {
+    pub customer_model_config: Option<LeaderboardCustomerModelConfig>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LeaderboardCustomerModelConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct LeaderboardCustomerModelConfig {
+    pub model_ref: String,
+    pub dataset_arn: Option<String>,
+    pub eval_criteria_arn: String,
+    pub prompt_template_arn: Option<String>,
+    pub dimensions: Option<Vec<LeaderboardCandidateDimension>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LeaderboardCandidateDimension")]
+#[derive(Debug, Clone, Default)]
+pub struct LeaderboardCandidateDimension {
+    pub key: String,
+    pub value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LeaderboardEvaluationResult")]
+#[derive(Debug, Clone)]
+pub struct LeaderboardEvaluationResult {
+    pub criterion_name: String,
+    pub metrics: std::collections::HashMap<String, f64>,
+    pub producer: Option<String>,
+    pub source_id: Option<String>,
+    pub source_url: Option<String>,
+    pub references: Option<std::collections::HashMap<String, String>>,
+    pub recorded_at: ::aws_smithy_types::DateTime,
+    pub ingested_at: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
     pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#GlobalInferenceGatewayMember")]
+#[derive(Debug, Clone, Default)]
+pub struct GlobalInferenceGatewayMember {
+    pub name: String,
+    pub namespace: String,
+    pub cluster_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ResourceInUse")]
@@ -1992,6 +2028,15 @@ pub struct MetricsConfig {
     pub metric_publish_frequency_in_seconds: Option<i32>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#TracingConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct TracingConfig {
+    pub enable_tracing: bool,
+    pub initial_sampling_percentage: i32,
+    pub large_payload_delivery_s3_uri: Option<String>,
+    pub kms_key_id: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CrossRegionTrafficConfig")]
 #[derive(Debug, Clone, Default)]
 pub struct CrossRegionTrafficConfig {
@@ -2618,6 +2663,12 @@ pub struct RoutingTargetAsyncInferenceClientConfig {
     pub max_time_in_backlog_seconds: Option<i32>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ResourceAlreadyExists")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceAlreadyExists {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LabelingJobInputConfig")]
 #[derive(Debug, Clone, Default)]
 pub struct LabelingJobInputConfig {
@@ -2708,6 +2759,20 @@ pub struct UiConfig {
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationConsolidationConfig {
     pub annotation_consolidation_lambda_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#LeaderboardRequiredMetric")]
+#[derive(Debug, Clone, Default)]
+pub struct LeaderboardRequiredMetric {
+    pub criterion_name: String,
+    pub metric_names: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#AccessControlConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AccessControlConfiguration {
+    pub status: Option<String>,
+    pub admin_principal_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ContainerDefinition")]
@@ -2813,6 +2878,57 @@ pub struct ModelExplainabilityAppSpecification {
 pub struct ModelExplainabilityJobInput {
     pub endpoint_input: Option<EndpointInput>,
     pub batch_transform_input: Option<BatchTransformInput>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.sagemaker#MonitoringSource")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum MonitoringSource {
+    SageMakerEndpoint(SageMakerEndpointSource),
+    BedrockModel(BedrockModelSource),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#SageMakerEndpointSource")]
+#[derive(Debug, Clone, Default)]
+pub struct SageMakerEndpointSource {
+    pub endpoint_name: String,
+    pub variant_name: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#BedrockModelSource")]
+#[derive(Debug, Clone, Default)]
+pub struct BedrockModelSource {
+    pub model_id: String,
+    pub request_metadata: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.sagemaker#EvaluationConfig")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum EvaluationConfig {
+    EvalCriteria(EvalCriteriaConfig),
+    EvalCriteriaList(Vec<EvalCriteriaConfig>),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#EvalCriteriaConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct EvalCriteriaConfig {
+    pub eval_criteria_arn: String,
+    pub eval_criteria_version: Option<String>,
+    pub sampling: ModelMonitorSampling,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ModelMonitorSampling")]
+#[derive(Debug, Clone, Default)]
+pub struct ModelMonitorSampling {
+    pub sampling_percentage: f64,
+    pub max_records: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ModelMonitorScheduleConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct ModelMonitorScheduleConfig {
+    pub schedule_expression: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ModelPackageValidationSpecification")]
@@ -3354,6 +3470,18 @@ pub struct ServiceCatalogProvisioningDetails {
 pub struct ProvisioningParameter {
     pub key: Option<String>,
     pub value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RepositoryConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct RepositoryConfig {
+    pub code_commit_config: Option<CodeCommitConfig>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#CodeCommitConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct CodeCommitConfig {
+    pub repository_name: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#SpaceSettings")]
@@ -4220,6 +4348,15 @@ pub struct CfnStackDetail {
     pub status_message: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ProjectConfigDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct ProjectConfigDetails {
+    pub repository_config: Option<RepositoryConfig>,
+    pub repository_url: Option<String>,
+    pub leaderboard_arn: Option<String>,
+    pub status_message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#SubscribedWorkteam")]
 #[derive(Debug, Clone, Default)]
 pub struct SubscribedWorkteam {
@@ -4482,6 +4619,10 @@ pub const A_I_RECOMMENDATION_METRIC_VALUES: &[&str] = &["cost", "throughput", "t
 
 /// The values `AIRecommendationOptimizationType` accepts on the wire.
 pub const A_I_RECOMMENDATION_OPTIMIZATION_TYPE_VALUES: &[&str] = &["KernelTuning", "SpeculativeDecoding"];
+
+
+/// The values `AccessControlStatus` accepts on the wire.
+pub const ACCESS_CONTROL_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `AccountDefaultStatus` accepts on the wire.
@@ -5201,7 +5342,7 @@ pub const IS_TRACKING_SERVER_ACTIVE_VALUES: &[&str] = &["Active", "Inactive"];
 
 
 /// The values `JobCategory` accepts on the wire.
-pub const JOB_CATEGORY_VALUES: &[&str] = &["AgentRFT", "AgentRFTEvaluation", "DataQualityEvaluation", "DataTransformation", "SyntheticDataGeneration"];
+pub const JOB_CATEGORY_VALUES: &[&str] = &["AgentRFT", "AgentRFTEvaluation", "DataQualityEvaluation", "DataTransformation", "GapAnalysis", "GenAIEvaluation", "SyntheticDataGeneration"];
 
 
 /// The values `JobSecondaryStatus` accepts on the wire.
@@ -5226,6 +5367,22 @@ pub const LABELING_JOB_STATUS_VALUES: &[&str] = &["Completed", "Failed", "InProg
 
 /// The values `LastUpdateStatusValue` accepts on the wire.
 pub const LAST_UPDATE_STATUS_VALUE_VALUES: &[&str] = &["Failed", "InProgress", "Successful"];
+
+
+/// The values `LeaderboardCandidateProducer` accepts on the wire.
+pub const LEADERBOARD_CANDIDATE_PRODUCER_VALUES: &[&str] = &["EXTERNAL", "MLFLOW"];
+
+
+/// The values `LeaderboardSortBy` accepts on the wire.
+pub const LEADERBOARD_SORT_BY_VALUES: &[&str] = &["CREATION_TIME", "METRIC"];
+
+
+/// The values `LeaderboardSortOrder` accepts on the wire.
+pub const LEADERBOARD_SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDING"];
+
+
+/// The values `LeaderboardType` accepts on the wire.
+pub const LEADERBOARD_TYPE_VALUES: &[&str] = &["CUSTOMER_MODEL"];
 
 
 /// The values `LifecycleManagement` accepts on the wire.
@@ -5309,7 +5466,7 @@ pub const METRIC_SET_SOURCE_VALUES: &[&str] = &["Test", "Train", "Validation"];
 
 
 /// The values `MlTools` accepts on the wire.
-pub const ML_TOOLS_VALUES: &[&str] = &["AutoMl", "Comet", "DataWrangler", "Datasets", "DeepchecksLLMEvaluation", "EmrClusters", "Endpoints", "Evaluators", "Experiments", "FeatureStore", "Fiddler", "HyperPodClusters", "InferenceOptimization", "InferenceRecommender", "JumpStart", "LakeraGuard", "ModelEvaluation", "Models", "PerformanceEvaluation", "Pipelines", "Projects", "RunningInstances", "Training"];
+pub const ML_TOOLS_VALUES: &[&str] = &["AutoMl", "Comet", "DataWrangler", "Datasets", "DeepchecksLLMEvaluation", "EmrClusters", "Endpoints", "Evaluators", "Experiments", "FeatureStore", "Fiddler", "HyperPodClusters", "InferenceOptimization", "InferenceRecommender", "JumpStart", "LakeraGuard", "ModelEvaluation", "Models", "Optimizer", "PerformanceEvaluation", "Pipelines", "Projects", "RunningInstances", "Training"];
 
 
 /// The values `MlflowAppStatus` accepts on the wire.
@@ -5366,6 +5523,22 @@ pub const MODEL_INFRASTRUCTURE_TYPE_VALUES: &[&str] = &["RealTimeInference"];
 
 /// The values `ModelMetadataFilterType` accepts on the wire.
 pub const MODEL_METADATA_FILTER_TYPE_VALUES: &[&str] = &["Domain", "Framework", "FrameworkVersion", "Task"];
+
+
+/// The values `ModelMonitorConfigStatus` accepts on the wire.
+pub const MODEL_MONITOR_CONFIG_STATUS_VALUES: &[&str] = &["Active", "Creating", "DeleteFailed", "Deleting", "Failed", "Inactive", "Updating"];
+
+
+/// The values `ModelMonitorExecutionReasonCode` accepts on the wire.
+pub const MODEL_MONITOR_EXECUTION_REASON_CODE_VALUES: &[&str] = &["AllUnevaluable", "MostlyUnparsable", "NoTraffic", "NoUsableSpans", "SamplingExcludedAll", "SpansMissingTraceId", "TraceFormatNotSupported", "TracesIncomplete"];
+
+
+/// The values `ModelMonitorExecutionStatus` accepts on the wire.
+pub const MODEL_MONITOR_EXECUTION_STATUS_VALUES: &[&str] = &["Completed", "Failed", "InProgress", "Pending", "Stopped", "Stopping"];
+
+
+/// The values `ModelMonitorTargetType` accepts on the wire.
+pub const MODEL_MONITOR_TARGET_TYPE_VALUES: &[&str] = &["BedrockModel", "SageMakerEndpoint"];
 
 
 /// The values `ModelPackageGroupSortBy` accepts on the wire.
@@ -5606,6 +5779,10 @@ pub const PROJECT_SORT_ORDER_VALUES: &[&str] = &["Ascending", "Descending"];
 
 /// The values `ProjectStatus` accepts on the wire.
 pub const PROJECT_STATUS_VALUES: &[&str] = &["CreateCompleted", "CreateFailed", "CreateInProgress", "DeleteCompleted", "DeleteFailed", "DeleteInProgress", "Pending", "UpdateCompleted", "UpdateFailed", "UpdateInProgress"];
+
+
+/// The values `ProjectType` accepts on the wire.
+pub const PROJECT_TYPE_VALUES: &[&str] = &["CLASSIC", "STANDARD"];
 
 
 /// The values `RStudioServerProAccessStatus` accepts on the wire.

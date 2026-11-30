@@ -21,6 +21,7 @@ pub struct ListProjectsInput {
     pub next_token: Option<String>,
     pub sort_by: Option<String>,
     pub sort_order: Option<String>,
+    pub project_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ListProjectsOutput")]
@@ -39,5 +40,6 @@ pub struct ProjectSummary {
     pub project_id: String,
     pub creation_time: ::aws_smithy_types::DateTime,
     pub project_status: String,
+    pub project_type: Option<String>,
 }
 

@@ -26,6 +26,7 @@ pub struct CreateEndpointConfigInput {
     pub vpc_config: Option<VpcConfig>,
     pub enable_network_isolation: Option<bool>,
     pub metrics_config: Option<MetricsConfig>,
+    pub tracing_config: Option<TracingConfig>,
     pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
 }
 

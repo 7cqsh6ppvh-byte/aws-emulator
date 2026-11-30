@@ -26,6 +26,11 @@ pub struct EndpointConfig {
     /// declared it, or `None` for a configuration that caps nothing: "If you don't specify
     /// it, these requests aren't limited" (`CreateEndpointConfigInput`'s own member).
     pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
+    /// The CloudWatch tracing configuration this configuration sets, as
+    /// `CreateEndpointConfig` declared it, or `None` for a configuration that sets none:
+    /// "If you don't specify `TracingConfig`, tracing is disabled" (`TracingConfig`'s own
+    /// `EnableTracing` member).
+    pub tracing_config: Option<TracingConfig>,
     pub kms_key_id: Option<String>,
     pub execution_role_arn: Option<String>,
     pub vpc_config: Option<VpcConfig>,
@@ -79,6 +84,9 @@ pub struct Endpoint {
     /// snapshotted by the create like every other property of the fleet it stands up — so
     /// a later edit of that configuration does not change what the endpoint reports.
     pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
+    /// The tracing configuration of the configuration this endpoint is serving,
+    /// snapshotted by the create with every other property of the fleet it stands up.
+    pub tracing_config: Option<TracingConfig>,
     pub tags: Vec<Tag>,
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
@@ -118,6 +126,9 @@ pub struct EndpointUpdate {
     /// The cross-Region traffic cap of the configuration being deployed, snapshotted with
     /// the variants for the same reason.
     pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
+    /// The tracing configuration of the configuration being deployed, snapshotted with
+    /// the variants for the same reason.
+    pub tracing_config: Option<TracingConfig>,
     pub started_at: SystemTime,
     pub in_service_at: SystemTime,
 }
@@ -642,6 +653,7 @@ impl Endpoint {
             explainer_config: config.explainer_config.clone(),
             metrics_config: config.metrics_config.clone(),
             cross_region_traffic_config: config.cross_region_traffic_config.clone(),
+            tracing_config: config.tracing_config.clone(),
             started_at: now,
             in_service_at: now + ENDPOINT_UPDATED_AFTER,
         }
@@ -684,6 +696,7 @@ impl Endpoint {
         self.explainer_config = update.explainer_config;
         self.metrics_config = update.metrics_config;
         self.cross_region_traffic_config = update.cross_region_traffic_config;
+        self.tracing_config = update.tracing_config;
         self.status = STATUS_IN_SERVICE.to_string();
         self.last_modified_time = update.in_service_at;
         true

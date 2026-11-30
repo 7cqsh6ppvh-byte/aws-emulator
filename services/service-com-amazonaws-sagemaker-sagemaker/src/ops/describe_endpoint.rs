@@ -307,6 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cap of the configuration this endpoint is serving, as the create or the last
             // settled deployment snapshotted it.
             cross_region_traffic_config: endpoint.cross_region_traffic_config.clone(),
+            // The tracing configuration of the configuration this endpoint is serving, as
+            // the create or the last settled deployment snapshotted it.
+            tracing_config: endpoint.tracing_config.clone(),
         };
         drop(store);
 

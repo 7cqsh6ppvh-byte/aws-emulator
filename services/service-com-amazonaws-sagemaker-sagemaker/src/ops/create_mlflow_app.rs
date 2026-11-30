@@ -232,6 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 artifact_store_uri: input.artifact_store_uri,
                 role_arn: input.role_arn,
                 kms_key_id: input.kms_key_id,
+                // The access control the request declared, as sent: an app that declared
+                // none uses IAM-only access, so nothing is reported for it.
+                access_control_configuration: input.access_control_configuration,
                 // The one member the model documents a default for: absent means
                 // `AutoModelRegistrationDisabled`.
                 model_registration_mode: input.model_registration_mode.unwrap_or_else(|| {

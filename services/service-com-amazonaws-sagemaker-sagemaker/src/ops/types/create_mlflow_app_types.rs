@@ -18,6 +18,7 @@ pub struct CreateMlflowAppInput {
     pub artifact_store_uri: String,
     pub role_arn: String,
     pub kms_key_id: Option<String>,
+    pub access_control_configuration: Option<AccessControlConfiguration>,
     pub model_registration_mode: Option<String>,
     pub weekly_maintenance_window_start: Option<String>,
     pub account_default_status: Option<String>,

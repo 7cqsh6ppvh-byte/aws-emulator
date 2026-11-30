@@ -15,6 +15,7 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod add_association_types;
+pub mod add_candidate_types;
 pub mod add_inference_gateway_types;
 pub mod add_tags_types;
 pub mod associate_trial_component_types;
@@ -67,12 +68,14 @@ pub mod create_inference_recommendations_job_types;
 pub mod create_inference_router_types;
 pub mod create_job_types;
 pub mod create_labeling_job_types;
+pub mod create_leaderboard_types;
 pub mod create_mlflow_app_types;
 pub mod create_mlflow_tracking_server_types;
 pub mod create_model_bias_job_definition_types;
 pub mod create_model_card_export_job_types;
 pub mod create_model_card_types;
 pub mod create_model_explainability_job_definition_types;
+pub mod create_model_monitor_config_types;
 pub mod create_model_package_group_types;
 pub mod create_model_package_types;
 pub mod create_model_quality_job_definition_types;
@@ -110,6 +113,7 @@ pub mod delete_app_image_config_types;
 pub mod delete_app_types;
 pub mod delete_artifact_types;
 pub mod delete_association_types;
+pub mod delete_candidate_types;
 pub mod delete_cluster_extension_types;
 pub mod delete_cluster_scheduler_config_types;
 pub mod delete_cluster_types;
@@ -140,11 +144,13 @@ pub mod delete_inference_component_types;
 pub mod delete_inference_experiment_types;
 pub mod delete_inference_router_types;
 pub mod delete_job_types;
+pub mod delete_leaderboard_types;
 pub mod delete_mlflow_app_types;
 pub mod delete_mlflow_tracking_server_types;
 pub mod delete_model_bias_job_definition_types;
 pub mod delete_model_card_types;
 pub mod delete_model_explainability_job_definition_types;
+pub mod delete_model_monitor_config_types;
 pub mod delete_model_package_group_policy_types;
 pub mod delete_model_package_group_types;
 pub mod delete_model_package_types;
@@ -257,10 +263,14 @@ pub mod disable_sagemaker_servicecatalog_portfolio_types;
 pub mod disassociate_trial_component_types;
 pub mod enable_sagemaker_servicecatalog_portfolio_types;
 pub mod extend_training_plan_types;
+pub mod get_candidate_types;
 pub mod get_capacity_reservation_usage_types;
 pub mod get_device_fleet_report_types;
 pub mod get_endpoint_policy_types;
+pub mod get_leaderboard_types;
 pub mod get_lineage_group_policy_types;
+pub mod get_model_monitor_config_types;
+pub mod get_model_monitor_execution_types;
 pub mod get_model_package_group_policy_types;
 pub mod get_sagemaker_servicecatalog_portfolio_status_types;
 pub mod get_scaling_configuration_recommendation_types;
@@ -278,6 +288,7 @@ pub mod list_artifacts_types;
 pub mod list_associations_types;
 pub mod list_auto_ml_jobs_types;
 pub mod list_candidates_for_auto_ml_job_types;
+pub mod list_candidates_types;
 pub mod list_capacity_reservations_types;
 pub mod list_cluster_events_types;
 pub mod list_cluster_extension_versions_types;
@@ -319,6 +330,7 @@ pub mod list_job_schema_versions_types;
 pub mod list_jobs_types;
 pub mod list_labeling_jobs_for_workteam_types;
 pub mod list_labeling_jobs_types;
+pub mod list_leaderboards_types;
 pub mod list_lineage_groups_types;
 pub mod list_mlflow_apps_types;
 pub mod list_mlflow_tracking_servers_types;
@@ -328,6 +340,8 @@ pub mod list_model_card_versions_types;
 pub mod list_model_cards_types;
 pub mod list_model_explainability_job_definitions_types;
 pub mod list_model_metadata_types;
+pub mod list_model_monitor_configs_types;
+pub mod list_model_monitor_executions_types;
 pub mod list_model_package_groups_types;
 pub mod list_model_packages_types;
 pub mod list_model_quality_job_definitions_types;
@@ -436,6 +450,7 @@ pub mod update_inference_router_types;
 pub mod update_mlflow_app_types;
 pub mod update_mlflow_tracking_server_types;
 pub mod update_model_card_types;
+pub mod update_model_monitor_config_types;
 pub mod update_model_package_types;
 pub mod update_monitoring_alert_types;
 pub mod update_monitoring_schedule_types;
@@ -456,6 +471,8 @@ pub mod update_workteam_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use add_candidate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_inference_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -561,6 +578,8 @@ pub use create_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_labeling_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_leaderboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_mlflow_app_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_mlflow_tracking_server_types::*;
@@ -572,6 +591,8 @@ pub use create_model_card_export_job_types::*;
 pub use create_model_card_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_model_explainability_job_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_model_monitor_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_model_package_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -647,6 +668,8 @@ pub use delete_artifact_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_association_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_candidate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_cluster_extension_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_cluster_scheduler_config_types::*;
@@ -707,6 +730,8 @@ pub use delete_inference_router_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_leaderboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_mlflow_app_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_mlflow_tracking_server_types::*;
@@ -716,6 +741,8 @@ pub use delete_model_bias_job_definition_types::*;
 pub use delete_model_card_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_model_explainability_job_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_model_monitor_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_model_package_group_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -941,13 +968,21 @@ pub use enable_sagemaker_servicecatalog_portfolio_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use extend_training_plan_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_candidate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_capacity_reservation_usage_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_device_fleet_report_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_endpoint_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_leaderboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_lineage_group_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_model_monitor_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_model_monitor_execution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_model_package_group_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -982,6 +1017,8 @@ pub use list_associations_types::*;
 pub use list_auto_ml_jobs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_candidates_for_auto_ml_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_candidates_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_capacity_reservations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1065,6 +1102,8 @@ pub use list_labeling_jobs_for_workteam_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_labeling_jobs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_leaderboards_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_lineage_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_mlflow_apps_types::*;
@@ -1082,6 +1121,10 @@ pub use list_model_cards_types::*;
 pub use list_model_explainability_job_definitions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_model_metadata_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_model_monitor_configs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_model_monitor_executions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_model_package_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1299,6 +1342,8 @@ pub use update_mlflow_tracking_server_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_model_card_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_model_monitor_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_model_package_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_monitoring_alert_types::*;
@@ -1332,4 +1377,3 @@ pub use update_user_profile_types::*;
 pub use update_workforce_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_workteam_types::*;
-

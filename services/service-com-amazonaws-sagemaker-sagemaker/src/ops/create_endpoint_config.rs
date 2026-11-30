@@ -292,6 +292,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The cross-Region traffic cap the configuration sets, as sent: a
                 // configuration that names none caps nothing, so nothing is reported for it.
                 cross_region_traffic_config: input.cross_region_traffic_config,
+                // The tracing configuration the request declared, as sent: a configuration
+                // that names none traces nothing ("If you don't specify TracingConfig,
+                // tracing is disabled"), so nothing is reported for it.
+                tracing_config: input.tracing_config,
                 kms_key_id: input.kms_key_id,
                 execution_role_arn: input.execution_role_arn,
                 vpc_config: input.vpc_config,

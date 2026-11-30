@@ -21,6 +21,7 @@ pub struct UpdateMlflowAppInput {
     pub weekly_maintenance_window_start: Option<String>,
     pub default_domain_id_list: Option<Vec<String>>,
     pub account_default_status: Option<String>,
+    pub access_control_configuration: Option<AccessControlConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#UpdateMlflowAppResponse")]

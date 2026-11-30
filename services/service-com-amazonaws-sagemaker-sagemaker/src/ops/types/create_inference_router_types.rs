@@ -26,9 +26,3 @@ pub struct CreateInferenceRouterOutput {
     pub inference_router_arn: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#ResourceAlreadyExists")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceAlreadyExists {
-    pub message: Option<String>,
-}
-

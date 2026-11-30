@@ -26,6 +26,7 @@ pub struct DescribeMlflowAppOutput {
     pub mlflow_version: Option<String>,
     pub role_arn: Option<String>,
     pub kms_key_id: Option<String>,
+    pub access_control_configuration: Option<AccessControlConfiguration>,
     pub status: Option<String>,
     pub model_registration_mode: Option<String>,
     pub account_default_status: Option<String>,

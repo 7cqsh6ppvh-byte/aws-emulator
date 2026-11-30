@@ -35,6 +35,7 @@ pub struct DescribeEndpointOutput {
     pub explainer_config: Option<ExplainerConfig>,
     pub shadow_production_variants: Option<Vec<ProductionVariantSummary>>,
     pub metrics_config: Option<MetricsConfig>,
+    pub tracing_config: Option<TracingConfig>,
     pub cross_region_traffic_config: Option<CrossRegionTrafficConfig>,
 }
 

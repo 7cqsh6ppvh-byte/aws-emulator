@@ -458,6 +458,8 @@ pub struct Project {
     pub tags: Option<Vec<Tag>>,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
     pub last_modified_by: Option<UserContext>,
+    pub project_type: Option<String>,
+    pub project_config_details: Option<ProjectConfigDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#HyperParameterTuningJobSearchEntity")]

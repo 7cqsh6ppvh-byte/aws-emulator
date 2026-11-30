@@ -32,5 +32,7 @@ pub struct DescribeProjectOutput {
     pub creation_time: ::aws_smithy_types::DateTime,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
     pub last_modified_by: Option<UserContext>,
+    pub project_type: Option<String>,
+    pub project_config_details: Option<ProjectConfigDetails>,
 }
 
