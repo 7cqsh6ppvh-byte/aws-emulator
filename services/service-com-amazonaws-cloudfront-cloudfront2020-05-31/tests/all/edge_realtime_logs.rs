@@ -465,15 +465,20 @@ async fn distribution_from_xml(
 }
 
 /// What the edge answered one viewer request with.
-struct Viewed {
-    status: u16,
+pub(crate) struct Viewed {
+    pub(crate) status: u16,
     /// `X-Amz-Cf-Id`, the identifier the edge stamped on the request it served.
-    request_id: String,
+    pub(crate) request_id: String,
 }
 
 /// One VIEWER request, addressed host-style at the name the distribution published and
 /// carrying no credential — which is what a viewer is.
-async fn view(router: &MultiServiceRouter, domain: &str, method: &str, target: &str) -> Viewed {
+pub(crate) async fn view(
+    router: &MultiServiceRouter,
+    domain: &str,
+    method: &str,
+    target: &str,
+) -> Viewed {
     let request = ::http::Request::builder()
         .method(method)
         .uri(target)
