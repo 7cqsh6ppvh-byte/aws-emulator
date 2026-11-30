@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-fis-faultinjectionsimulator.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.fis#UpdateTargetAccountConfigurationRequest")]
+// `skip_validation` names the `@httpLabel` this operation resolves its parent template by:
+// FIS does not turn such an identifier's `pattern ^[\S]+$` into a request-rejection, so the
+// handler applies the published `@length` maximum and leaves everything else to the lookup
+// (see `crate::state::resource_id_labels`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.fis#UpdateTargetAccountConfigurationRequest",
+    skip_validation = ["experimentTemplateId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateTargetAccountConfigurationInput {
     pub experiment_template_id: String,

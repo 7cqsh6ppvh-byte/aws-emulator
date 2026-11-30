@@ -165,6 +165,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // by its (experimentTemplateId, accountId) pair — so nothing here reads the
         // request's credential scope.
         let _ = ctx;
+        // The template id is a NAME this call resolves, so the only thing refused about it
+        // ahead of the lookup is its published `@length` maximum — and before the two
+        // server-side rules below, because a length refusal is the one rule that holds of
+        // every member and is what the boundary validator reported first (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `CreateTargetAccountConfigurationInput`).
+        if let Some(refusal) = crate::state::path_id_refusal(
+            "experimentTemplateId",
+            crate::state::EXPERIMENT_TEMPLATE_ID_CEILING,
+            &input.experiment_template_id,
+        ) {
+            return Err(
+                CreateTargetAccountConfigurationErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,
@@ -172,12 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every modelled constraint on this input — the required `experimentTemplateId`,
-        // `accountId` and `roleArn`, and the lengths and patterns on all four members —
-        // was already refused at the boundary. What the model cannot express is what the
-        // two members this configuration names MEAN: `accountId` has to be written as an
-        // AWS account number, and `roleArn` has to be a well-formed IAM role ARN naming a
-        // role of THAT account — so neither a value that names no account nor a role of
-        // another account is persisted.
+        // `accountId` and `roleArn`, and the lengths and patterns on the members the
+        // boundary still walks — was already refused before this point. What the model
+        // cannot express is what the two members this configuration names MEAN:
+        // `accountId` has to be written as an AWS account number, and `roleArn` has to be a
+        // well-formed IAM role ARN naming a role of THAT account — so neither a value that
+        // names no account nor a role of another account is persisted.
         if let Some(refusal) = crate::state::target_account_id_refusal(input.account_id.as_str()) {
             return Err(
                 CreateTargetAccountConfigurationErrorModeled::ValidationException(refusal).into(),

@@ -145,6 +145,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (experimentTemplateId, accountId) pair — so nothing here reads the request's
         // credential scope.
         let _ = ctx;
+        // The template id is a NAME this call resolves, so the only thing refused about it
+        // ahead of the lookup is its published `@length` maximum (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `DeleteTargetAccountConfigurationInput`).
+        if let Some(refusal) = crate::state::path_id_refusal(
+            "experimentTemplateId",
+            crate::state::EXPERIMENT_TEMPLATE_ID_CEILING,
+            &input.experiment_template_id,
+        ) {
+            return Err(
+                DeleteTargetAccountConfigurationErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,
@@ -152,10 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every modelled constraint on this input — the required `experimentTemplateId`
-        // and `accountId`, and the lengths and patterns on both — was already refused at
-        // the boundary, and the model states no further rule this handler could check:
-        // this operation declares no `ConflictException`, so a configuration is removable
-        // whatever state the template's experiments are in.
+        // and `accountId`, the account half's length and pattern, and the template id's own
+        // bound above — is behind us, and the model states no further rule this handler
+        // could check: this operation declares no `ConflictException`, so a configuration is
+        // removable whatever state the template's experiments are in.
         let mut store = state.lock();
 
         // The configuration lives on the template that owns it, so ONE lookup resolves

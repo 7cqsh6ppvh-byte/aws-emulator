@@ -165,6 +165,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An update changes a template that already carries its `id` and `arn`, and this
         // request mints neither, so nothing here reads the credential scope's region.
         let _ = ctx;
+        // The id is a NAME this call resolves, so the only thing refused about it ahead of
+        // the lookup is its published `@length` maximum (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `UpdateExperimentTemplateInput`).
+        if let Some(refusal) = crate::state::path_id_refusal(
+            "id",
+            crate::state::EXPERIMENT_TEMPLATE_ID_CEILING,
+            &input.id,
+        ) {
+            return Err(UpdateExperimentTemplateErrorModeled::ValidationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,
@@ -172,9 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every modelled constraint on this input — the required `id`, the lengths and
-        // patterns on `id`, `description` and `roleArn`, the bounds on the collections —
-        // was refused at the boundary, except a map's KEY target, which the boundary
-        // validator does not reach and which the admissibility sequence below judges first.
+        // patterns on `description` and `roleArn`, the bounds on the collections — was
+        // refused at the boundary, except a map's KEY target, which the boundary validator
+        // does not reach and which the admissibility sequence below judges first, and the
+        // `id` label, whose bound is applied above.
         // What the model cannot express is that a `roleArn`
         // the request carries names an IAM ROLE; it is the one rule judged over the
         // REQUEST here, BEFORE the lookup and before any write, so a malformed role is

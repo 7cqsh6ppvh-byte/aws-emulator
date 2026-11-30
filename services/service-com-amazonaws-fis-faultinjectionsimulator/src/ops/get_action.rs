@@ -141,6 +141,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store: it is bound here only to keep the constructor seam honest.
         let _ = &self.engine;
 
+        // The id is a NAME this call resolves against the catalog, so the only thing
+        // refused about it ahead of that lookup is its published `@length` maximum (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on `GetActionInput`).
+        if let Some(refusal) =
+            crate::state::path_id_refusal("id", crate::state::ACTION_ID_CEILING, &input.id)
+        {
+            return Err(GetActionErrorModeled::ValidationException(refusal).into());
+        }
+
         // Reporting only: nothing here writes, so two reads at any two instants report
         // the same action and a later caller sees exactly what this one saw.
         let Some(entry) = crate::state::action_catalog_entry(&input.id) else {

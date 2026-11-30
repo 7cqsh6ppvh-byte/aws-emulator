@@ -257,10 +257,11 @@ fn invalid_safety_lever_status(violation: &smithy_server_runtime::Violation) -> 
 ///
 /// The ONE place that sentence is written, so a value past a modelled `@length` maximum is
 /// refused the same way wherever the bound was applied. A refusal the boundary validator
-/// raised reaches it through [`EmulatedService::override_refusal`]; the one modelled leaf
-/// that validator does not reach — a map's KEY, whose bounds are applied in
-/// [`crate::state::map_key_refusal`] — reaches it from the handler, with the dotted path
-/// of the map it keys.
+/// raised reaches it through [`EmulatedService::override_refusal`]; the modelled leaves
+/// that validator does not judge — a map's KEY, whose bounds are applied in
+/// [`crate::state::map_key_refusal`], and the path identifier an operation RESOLVES, whose
+/// bound is applied in [`crate::state::resource_id_labels`] — reach it from the handler,
+/// with the dotted path of the member they belong to.
 pub(crate) fn max_length_message(path: &str) -> String {
     format!("Maximum length exceeded: {}", member_of(path))
 }

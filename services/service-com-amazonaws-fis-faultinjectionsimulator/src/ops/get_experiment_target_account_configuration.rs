@@ -144,6 +144,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The experiment id is a NAME this call resolves, so the only thing refused about it
+        // ahead of the lookup is its published `@length` maximum (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `GetExperimentTargetAccountConfigurationInput`).
+        if let Some(refusal) = crate::state::path_id_refusal(
+            "experimentId",
+            crate::state::EXPERIMENT_ID_CEILING,
+            &input.experiment_id,
+        ) {
+            return Err(
+                GetExperimentTargetAccountConfigurationErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,

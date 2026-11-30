@@ -179,6 +179,9 @@ pub mod experiment_logs;
 /// The granularity every instant this service reports is projected at
 /// ([`reported_time`]).
 pub mod reported_time;
+/// What an identifier carried in the request PATH is held to, and what is left to the
+/// lookup that resolves it ([`resource_id_labels`]).
+pub mod resource_id_labels;
 pub mod stop_conditions;
 mod catalog;
 mod experiment_reports;
@@ -193,6 +196,7 @@ pub use api_fault_injection::*;
 pub use template_validation::*;
 pub use experiment_reports::*;
 pub use reported_time::*;
+pub use resource_id_labels::*;
 pub use catalog::*;
 
 /// The IAM store this service resolves an execution role against.

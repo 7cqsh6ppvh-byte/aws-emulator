@@ -137,6 +137,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The id is a NAME this call resolves, so the only thing refused about it ahead of
+        // that resolution is its published `@length` maximum (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `GetSafetyLeverInput`). This operation's model declares no client-input error, so
+        // the refusal travels through the error channel's own `ValidationException` — the
+        // code and status the boundary validator answered this class with.
+        if let Some(message) = crate::state::overlong_path_id(
+            "id",
+            crate::state::SAFETY_LEVER_ID_CEILING,
+            &input.id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,

@@ -153,6 +153,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A resolved target carries the ARN its target named and no ARN this service
         // mints, so nothing here reads the request's credential scope.
         let _ = ctx;
+        // The experiment id is a NAME this call resolves, so the only thing refused about it
+        // ahead of the lookup is its published `@length` maximum — and before the token
+        // below, because a length refusal is the one rule that holds of every member and is
+        // what the boundary validator reported first (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `ListExperimentResolvedTargetsInput`).
+        if let Some(refusal) = crate::state::path_id_refusal(
+            "experimentId",
+            crate::state::EXPERIMENT_ID_CEILING,
+            &input.experiment_id,
+        ) {
+            return Err(
+                ListExperimentResolvedTargetsErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,

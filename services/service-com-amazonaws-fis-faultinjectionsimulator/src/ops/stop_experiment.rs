@@ -10,7 +10,10 @@
 //! `GetExperiment` sees it stopped. Stopping an experiment that is already stopping
 //! changes nothing, so `endTime` never moves once it is set; stopping one already in a
 //! FINAL state is refused with `ValidationException` (HTTP 400) and leaves the record
-//! untouched. An id naming no record answers `ResourceNotFoundException` (HTTP 404).
+//! untouched. An id naming no record answers `ResourceNotFoundException` (HTTP 404) —
+//! including one its target's `pattern ^[\S]+$` does not admit, which names no record
+//! either and is resolved rather than rejected (see
+//! [`crate::state::resource_id_labels`]).
 //!
 //! Stopping SETTLES the experiment first, so the stop lands on the status the clock
 //! already owed — which can be the END of a run that elapsed, the event that makes the
@@ -149,6 +152,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The id is a NAME this call resolves, so the only thing refused about it ahead of
+        // the lookup is its published `@length` maximum: whatever else the value carries,
+        // the store is what decides whether it names an experiment (see
+        // [`crate::state::resource_id_labels`], and `skip_validation` on
+        // `StopExperimentInput`).
+        if let Some(refusal) = crate::state::path_id_refusal(
+            "id",
+            crate::state::EXPERIMENT_ID_CEILING,
+            &input.id,
+        ) {
+            return Err(StopExperimentErrorModeled::ValidationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 crate::state::STORE_UNAVAILABLE,
