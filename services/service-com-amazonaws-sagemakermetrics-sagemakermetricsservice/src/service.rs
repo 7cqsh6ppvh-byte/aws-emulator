@@ -61,7 +61,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 pub mod authorization;
-mod envelope;
+pub(crate) mod envelope;
 pub(crate) mod member_text;
 mod unset_members;
 

@@ -144,10 +144,12 @@ static SAGEMAKER_RESOURCE_ARN: LazyLock<regex::Regex> = LazyLock::new(|| {
         .expect("the modelled SageMakerResourceArn pattern is a valid expression")
 });
 
-/// The error code a value outside [`SAGEMAKER_RESOURCE_ARN_PATTERN`] is refused under —
-/// the same code every other boundary refusal of this restJson1 service carries, so a
-/// client keeps branching on one code.
-pub const INVALID_RESOURCE_ARN_CODE: &str = "ValidationException";
+/// The error code a value outside [`SAGEMAKER_RESOURCE_ARN_PATTERN`] is refused under:
+/// this service's code for a constraint-style 4xx refusal, which is stated ONCE, beside
+/// the other codes this service answers, rather than restated here —
+/// [`crate::service::envelope::VALIDATION_EXCEPTION`] is what this name reads, so the two
+/// cannot come apart and which class carries which code is described in one place.
+pub const INVALID_RESOURCE_ARN_CODE: &str = crate::service::envelope::VALIDATION_EXCEPTION;
 
 /// The WHOLE message that refusal states: this service validates a SageMaker resource
 /// reference itself, ahead of anything else in the request, and says only that the

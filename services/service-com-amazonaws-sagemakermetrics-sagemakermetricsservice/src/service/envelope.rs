@@ -104,9 +104,21 @@ use smithy_server_runtime::{
 /// the same refusal one unreadable member earns.
 pub const SERIALIZATION_EXCEPTION: &str = "SerializationException";
 
-/// The error code the refusal of a request that names no resource carries: the same code
-/// every other 4xx refusal of this restJson1 service carries, so a client keeps branching
-/// on one code.
+/// The error code every CONSTRAINT-style 4xx refusal of this service carries: a request
+/// this service read and then judged wrong about what it named or asked for — a call
+/// naming no resource to associate its metrics with here, a resource reference outside the
+/// expression its member is constrained by in a handler
+/// ([`crate::ops::batch_get_metrics::INVALID_RESOURCE_ARN_CODE`], which is this constant
+/// rather than a second spelling of it).
+///
+/// It is NOT the code every 4xx answer of this service carries, and the two other classes
+/// are the reason a client reads the code at all: a value the codec never read never
+/// became a judgement about what the request asked for and carries
+/// [`SERIALIZATION_EXCEPTION`] at the same status ([`Refusal::code`]), and a caller IAM
+/// refuses carries [`crate::scaffolded::ACCESS_DENIED_CODE`] at
+/// [`crate::scaffolded::ACCESS_DENIED_STATUS`] (`crate::service::authorization`). So the
+/// three classes stay tellable apart from the code alone, and this constant is the one of
+/// them that says the REQUEST was wrong.
 pub const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The error code this service's 5xx envelope refusals carry — the AWS front door's name
