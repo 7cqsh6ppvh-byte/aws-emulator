@@ -210,17 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx);
-        // A parameter this call requires that the request states no value for is MISSING
-        // rather than carrying a value that is not valid, and the idempotency token this
-        // create is replayed on is such a parameter ([`crate::state`]). Decided from the
-        // REQUEST alone, so it is answered before the store is touched and before
-        // anything else the request names is resolved, and a refused create mints nothing.
-        if crate::state::states_no_idempotency_token(input.client_token.as_deref()) {
-            return Err(CreateEventBusErrorModeled::InvalidInputException(
-                crate::state::idempotency_token_required(),
-            )
-            .into());
-        }
         // The key an encryption configuration names has to be one KMS holds: the
         // member's own constraints cannot say whether a key EXISTS, and a bus whose
         // key is not there could encrypt nothing. Asked before the store is
@@ -243,9 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone replays nothing and its name is free again. The lookup is per
         // region, because a bus belongs to the region its create named.
         //
-        // A request that states no token was refused above, so the token read
-        // here is one the request carries.
-        if let Some(token) = input.client_token.as_deref() {
+        // A create that states no token is replayed by nothing: the member is
+        // what an idempotent retry is matched on, so a request carrying none
+        // mints a bus of its own.
+        if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
             if let Some(bus) = state.bus_by_client_token(&region, token) {
                 if !matches_stored(bus, &input) {
                     return Err(CreateEventBusErrorModeled::IdempotentParameterMismatchException(

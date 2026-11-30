@@ -133,9 +133,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The entry is built first: its routing table holds the one instance of each
+        // generated operation, which is what each front door reads the auth schemes of
+        // the operation it fronts from ([`validation::refusal_table`]).
+        let entry = crate::ServiceDefinition::new(engine);
         Self {
-            refusals: validation::refusal_table::<Eng>(),
-            entry: crate::ServiceDefinition::new(engine),
+            refusals: validation::refusal_table::<Eng>(&entry),
+            entry,
         }
     }
 }

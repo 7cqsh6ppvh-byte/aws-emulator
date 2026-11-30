@@ -286,17 +286,6 @@ fn create(
     // before the bus the request names is resolved. A request whose own parameters are not
     // valid is refused for them — not for the resource it happens to name — and a refused
     // create mints nothing.
-    //
-    // A parameter this call requires that the request states no value for comes first: it
-    // is MISSING rather than carrying a value that is not valid, and the idempotency token
-    // this create is replayed on is such a parameter ([`crate::state`]).
-    if crate::state::states_no_idempotency_token(input.client_token.as_deref()) {
-        return Err(CreateSubscriberErrorModeled::InvalidInputException(
-            crate::state::idempotency_token_required(),
-        )
-        .into());
-    }
-
     let run_state = requested_run_state(input)?;
 
     // A filter configuration is stored only if it is one this service can
@@ -413,9 +402,10 @@ fn create(
     // one that is gone replays nothing and its name is free again. The lookup
     // is per region, because a subscriber belongs to the region of its bus.
     //
-    // A request that states no token was refused above, so the token read here
-    // is one the request carries.
-    if let Some(token) = input.client_token.as_deref() {
+    // A request that states no token is matched against nothing and mints a
+    // subscriber of its own: there is no token for a later retry to replay, which
+    // is the whole of what omitting it costs the caller.
+    if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(subscriber) = state.subscriber_by_client_token(&region, token) {
             if !matches_stored(subscriber, input) {
                 return Err(

@@ -102,14 +102,17 @@
 //! * `TooManyRequestsException` (HTTP 429) — Returns information about an error.
 //! * `UnauthorizedException` (HTTP 401) — Returns information about an error.
 //!
-//! The operation's modelled error union carries NO `NotFoundException`, and the
-//! service answers none here: `kafka:CreateVpcConnection` is an action only the
-//! TARGET cluster's own resource-based policy can grant, so a target this
-//! endpoint resolves no cluster for carries no document that could grant it and
-//! the call reaches no grant
-//! ([`crate::state::authorization::no_grant_for_unaddressed_target`]) — the
-//! authorization denial, taken over the wildcard because the target is named in
-//! the body rather than addressed by the request.
+//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   the absence this service answers a resource reference it holds no record of.
+//!
+//! A `TargetClusterArn` this endpoint resolves no cluster for is that absence, and
+//! it is answered as one: the service reports a reference it holds nothing for with
+//! its 404 ([`crate::state::resource_not_found`], naming the cluster member at
+//! fault) whatever an operation's published error union lists, which is what the
+//! cluster-scoped operations of this crate whose target is named in the BODY answer
+//! for it too (`GetCompatibleKafkaVersions`). The authorization decision this call
+//! takes is taken on the REQUEST, before the target is resolved, so a caller whose
+//! own policies deny the action is still refused ahead of it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -125,15 +128,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-kafka-kafka.json");
 // here — hence the `CreateVpcConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// The union carries exactly what the model declares: no `NotFoundException`. A
-// `TargetClusterArn` this endpoint resolves no cluster for is answered by the
-// authorization decision instead
-// ([`crate::state::authorization::no_grant_for_unaddressed_target`]), which is the
-// refusal the real service answers for it.
-#[smithy_macros::operation_error("com.amazonaws.kafka#CreateVpcConnection")]
+// `NotFoundException` is widened in through `extra_errors`: this SERVICE models the
+// shape (HTTP 404) and answers it for a resource reference it holds no record of,
+// which a `TargetClusterArn` naming no cluster of this endpoint is, but this
+// operation's published union does not list it.
+#[smithy_macros::operation_error(
+    "com.amazonaws.kafka#CreateVpcConnection",
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum CreateVpcConnectionErrorModeled {
     BadRequestException(BadRequestException),
+    NotFoundException(NotFoundException),
     ForbiddenException(ForbiddenException),
     InternalServerErrorException(InternalServerErrorException),
     ServiceUnavailableException(ServiceUnavailableException),
@@ -250,18 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whether or not anybody called.
             let Some(cluster) = state.settled_cluster_in(&region, &input.target_cluster_arn, now)
             else {
-                // A reference this endpoint resolves no cluster for reaches no
-                // GRANT: this action can be granted only by the target
-                // cluster's own resource-based policy, and a cluster this
-                // endpoint holds no record of carries no such document. So the
-                // answer is the authorization decision that was actually taken
-                // — not an absence, which this operation's modelled error union
-                // cannot carry at all.
-                return Err(crate::state::authorization::no_grant_for_unaddressed_target(
-                    &*self.engine,
-                    ctx,
-                    Self::NAME,
-                ));
+                // A reference this endpoint holds no cluster under is an
+                // ABSENCE, and that is what it is answered as: the service's
+                // 404 for a resource it holds no record of, naming the cluster
+                // member at fault and carrying its one fixed sentence, so
+                // nothing of the submitted value reaches the message.
+                return Err(target_cluster_not_found());
             };
             cluster_admits_connection(
                 &*self.engine,
@@ -372,13 +372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.authentication,
                 &input.client_subnets,
             )?,
-            None => {
-                return Err(crate::state::authorization::no_grant_for_unaddressed_target(
-                    &*self.engine,
-                    ctx,
-                    Self::NAME,
-                ))
-            }
+            None => return Err(target_cluster_not_found()),
         }
 
         // The monotonic counter is what makes each connection's ARN distinct; it
@@ -447,6 +441,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         Ok(output)
     }
+}
+
+/// The absence a `TargetClusterArn` this endpoint resolves no cluster for earns:
+/// the service's 404 for a reference it holds no record of
+/// ([`crate::state::resource_not_found`]), naming the cluster member at fault as
+/// every cluster-scoped refusal of this service names it.
+///
+/// Built in one place, so the resolution taken before the body is validated and the
+/// one taken under the lock that registers the connection answer one condition one
+/// way.
+fn target_cluster_not_found() -> CreateVpcConnectionError {
+    CreateVpcConnectionErrorModeled::NotFoundException(crate::state::resource_not_found(
+        crate::state::CLUSTER_ARN_MEMBER,
+    ))
+    .into()
 }
 
 /// The modelled 400 for a request member this operation cannot act on, naming

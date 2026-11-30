@@ -17,12 +17,11 @@
 //! ARN this endpoint's region holds no cluster for is `NotFoundException`, and a
 //! cluster whose client authentication does not turn SASL/SCRAM on has nothing
 //! to authenticate with those secrets ([`crate::state::SASL_SCRAM_NOT_ENABLED_MESSAGE`]).
-//! The ORDER between the first two follows what the value could stand for: an
-//! entry that is not an ARN at all references no resource of any service, so it
-//! is refused from the request alone, ahead of the cluster; an entry that IS an
-//! ARN references some resource, and whether it references a Secrets Manager
-//! secret is asked after the cluster the batch acts on has been resolved — so a
-//! request against an absent cluster is answered about that cluster.
+//! The ORDER between them is the request's: the cluster this batch is ADDRESSED
+//! to is resolved before any entry of the body is read, so a request against a
+//! cluster this endpoint holds no record of is answered about that cluster
+//! whatever its `SecretArnList` carried — only the addressed `ClusterArn`'s own
+//! shape is decided ahead of it, that value being what the resolution reads.
 //! Before the client-authentication test, the cluster's STATE is what decides
 //! whether its secret set can be acted on at all: a cluster outside
 //! [`crate::state::CLUSTER_STATES_SCRAM_SECRETS_ARE_SERVED_FROM`] is refused on
@@ -225,31 +224,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A `SecretArnList` entry that is not an ARN AT ALL is decided from the
-        // REQUEST alone, ahead of the cluster: such a value references no
-        // resource of any service, so there is nothing for this call to resolve
-        // it against and no lookup can make it usable. The service's fixed
-        // sentence for it, naming the member that carried it; the batch
-        // associates nothing.
-        //
-        // An entry that IS an ARN is a reference to SOME resource, and whether it
-        // is a Secrets Manager secret of this cluster is a question about
-        // resources — asked below, after the cluster the batch acts on has been
-        // resolved, so a request against a cluster this endpoint holds none of is
-        // still answered about that absent cluster.
-        if input
-            .secret_arn_list
-            .iter()
-            .any(|arn| !crate::state::is_arn(arn))
-        {
-            return Err(secret_arn_invalid());
-        }
-
-        // The CLUSTER the call acts on is resolved before anything in the body
-        // is looked at: the batch names secrets of one cluster, so a request
+        // The CLUSTER the call is ADDRESSED to is resolved before any entry of
+        // the body is read: the batch names secrets of one cluster, so a request
         // whose cluster this endpoint holds none of acts on nothing, and the
         // caller is told about the cluster rather than sent to correct a member
-        // of a request that could not have been served anyway. Resolved through
+        // of a request that could not have been served anyway — whichever of the
+        // two the caller got wrong. Resolved through
         // the settling lookup, as every operation that reaches a cluster does,
         // so this writer and the readers agree about which clusters this
         // endpoint holds and about what the clock already owed them; the lock is
@@ -268,11 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every entry must name a Secrets Manager secret, since that is what the
-        // member carries and what a SASL/SCRAM client's credentials live in. An
-        // ARN of another service, or one of Secrets Manager naming no secret,
-        // references a resource that is not one of those — refused here, with the
-        // syntax gate above, so a batch carrying one unusable ARN associates none
-        // of its secrets, and before the lock and before anything is stored.
+        // member carries and what a SASL/SCRAM client's credentials live in. A
+        // value that is no ARN at all, an ARN of another service, or one of Secrets
+        // Manager naming no secret, references a resource that is not one of those
+        // — one condition with one answer, refused here, after the addressed
+        // cluster and before the lock and before anything is stored, so a batch
+        // carrying one unusable ARN associates none of its secrets.
         if input
             .secret_arn_list
             .iter()
@@ -386,9 +367,6 @@ const SECRET_ARN_LIST_MEMBER: &str = "secretArnList";
 /// Manager secret reference earns: the modelled 400 naming that member and
 /// carrying the service's fixed sentence for the condition, so the offending
 /// entry is not echoed back into it.
-///
-/// Built in one place, so the syntax gate taken before the cluster is resolved
-/// and the reference gate taken after it answer one condition one way.
 fn secret_arn_invalid() -> BatchAssociateScramSecretError {
     BatchAssociateScramSecretErrorModeled::BadRequestException(BadRequestException {
         invalid_parameter: Some(SECRET_ARN_LIST_MEMBER.to_string()),

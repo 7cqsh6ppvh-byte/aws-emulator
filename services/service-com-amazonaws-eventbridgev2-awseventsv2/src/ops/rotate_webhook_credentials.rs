@@ -221,19 +221,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
-        // A parameter this call requires that the request states no value for is MISSING
-        // rather than carrying a value that is not valid, and the idempotency token this
-        // rotation is replayed on is such a parameter ([`crate::state`]). Decided from the
-        // REQUEST alone, so it is answered before the store is touched and before the
-        // EventSource the request names is resolved, and a refused rotation rotates
-        // nothing.
-        if crate::state::states_no_idempotency_token(input.client_token.as_deref()) {
-            return Err(RotateWebhookCredentialsErrorModeled::InvalidInputException(
-                crate::state::idempotency_token_required(),
-            )
-            .into());
-        }
-
         // Every refusal is settled under the store's guard, which is released
         // before anything is awaited: the credential is written in AWS Secrets
         // Manager, and no guard of this store may be held across that call.
@@ -412,7 +399,7 @@ fn judge(
 
     match crate::state::rotation_replay(
         &source.webhook_rotations,
-        input.client_token.as_deref(),
+        crate::state::idempotency_token_of(input.client_token.as_deref()),
         supplied.as_deref(),
         now,
     ) {

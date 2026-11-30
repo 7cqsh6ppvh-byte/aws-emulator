@@ -55,12 +55,15 @@
 //! document lives ON the cluster, so a value that stands for no resource this
 //! endpoint could hold a document on can reach no grant, and the authorization
 //! refusal is the answer for a value that is no ARN too — which is why
-//! `CreateVpcConnection`'s target has always been decided that way
+//! `CreateVpcConnection`'s target is decided that way
 //! ([`authorize_target_cluster`]). WHAT such a refusal names depends on whether the
 //! request ADDRESSED that target: a value carried in the URI is named as it
 //! arrived, and a target named in the BODY is no addressed resource, so the
 //! decision over it is taken against the wildcard
-//! ([`UngrantedResource::Unaddressed`]).
+//! ([`UngrantedResource::Unaddressed`]). It decides a value that REFERENCES no
+//! resource and nothing more: a well-formed reference this endpoint resolves no
+//! cluster under is a resource reference, so it passes this gate and the operation
+//! answers it as the absence it is ([`crate::state::resource_not_found`]).
 //!
 //! That is one decision for every call whose target is a cluster, whichever plane
 //! it acts on: the control-plane gate ([`authorize_caller_operation`], taken by
@@ -89,8 +92,9 @@
 //! a report of what this registry holds. That is the recorded answer for
 //! `RejectClientVpcConnection` and for `UpdateConnectivity`, whose own recorded
 //! refusal closes on the clause naming a resource-based policy as what did not
-//! allow the action, and the one `CreateVpcConnection`'s target has always been
-//! decided by for a value it can hold no document on
+//! allow the action; `CreateVpcConnection`'s own target is decided the same way
+//! for a value it can hold no document on, and answered as an absence for a
+//! reference this endpoint simply holds no cluster under
 //! ([`authorize_target_cluster`]).
 //!
 //! A call that CHANGES or REPORTS any other part of a cluster — its storage, its
@@ -646,37 +650,6 @@ pub fn authorize_target_cluster<Eng: Send + Sync + 'static, E>(
         target_arn,
         UngrantedResource::Unaddressed,
     )
-}
-
-/// The refusal a call whose target cluster is named in the BODY earns when that
-/// target resolves to no cluster of this endpoint at all.
-///
-/// Same reading as the gate above, carried through to the RESOLUTION: the actions
-/// taken over such a target are ones only the target cluster's OWN resource-based
-/// policy can grant ([`CLUSTER_POLICY_ACTIONS`]), that document lives ON the
-/// cluster, and a cluster this endpoint holds no record of carries no document —
-/// so the call reaches no grant whether the submitted value was no ARN at all, an
-/// identifier no cluster of this service was ever issued under, or a reference to
-/// a cluster that is simply not here. One condition, one answer: the
-/// authorization refusal, in the sentence AWS words a request nothing granted
-/// ([`no_grant_for_cluster`]), taken over the wildcard because a target named in
-/// the body is not the resource the request ADDRESSED
-/// ([`UngrantedResource::Unaddressed`]) — so nothing of the submitted value
-/// reaches the message and a caller it refuses learns nothing about what this
-/// registry holds.
-///
-/// It is what such a call answers INSTEAD of an absence: an operation whose
-/// modelled error union carries no `NotFoundException` cannot report one, so the
-/// resolution's miss is reported as the decision that was actually taken.
-///
-/// `operation` is the caller's own `Operation::NAME`, so the action can never
-/// drift from the operation taking the decision.
-pub fn no_grant_for_unaddressed_target<Eng: Send + Sync + 'static, E>(
-    engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    operation: &str,
-) -> crate::scaffolded::Scaffolded<E> {
-    no_grant_for_cluster(engine, ctx, &control_plane_action(operation), ANY_RESOURCE)
 }
 
 /// The refusal for a request whose target value identifies no cluster of this

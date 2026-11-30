@@ -13,14 +13,18 @@
 //! satisfy constraint: <requirement>`. The violation count, the value as submitted, the
 //! member and its modelled requirement are the variable parts; everything else is fixed.
 //! No operation of this service answers the framework's synthetic `ValidationException`,
-//! which its model does not declare at all.
+//! which its model does not declare at all. The front door every operation is served
+//! through is held to one more thing: it reports the AUTH SCHEMES of the operation it
+//! fronts, so standing in front of an operation cannot change what authentication its
+//! requests are held to.
 //!
 //! RULE 2 — the `@idempotencyToken` `ClientToken` each create of this service models,
 //! which the model leaves optional because a code-generated client fills it in: a request
 //! stating one is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
 //! of a name already taken under a token of its own is the name collision. What a create
-//! stating NO token is answered is `crate::an_idempotency_token_is_required`'s rule.
+//! stating NO value in that member is answered is
+//! `crate::an_idempotency_token_is_required`'s rule.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -436,8 +440,8 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that states no token at all, which this service requires
-/// (`crate::an_idempotency_token_is_required`).
+/// `None` is the request that states no token at all, which the model leaves optional and
+/// this service serves (`crate::an_idempotency_token_is_required`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
@@ -747,16 +751,65 @@ async fn every_modelled_operation_states_its_refusal_in_the_modelled_shape() {
     }
 }
 
+/// RULE 1's other census: standing in front of an operation changes nothing about what
+/// AUTHENTICATION its requests are held to. For EVERY operation the model binds, the
+/// front door the service routes the request through reports the auth schemes of the
+/// generated operation it fronts — the same values, and reported rather than left unsaid
+/// — so the validation wrapper can neither drop a scheme the model declares nor add one
+/// it does not.
+#[tokio::test]
+async fn every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fronts() {
+    use smithy_server_runtime::Service;
+
+    let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+    let service = eventsv2::EmulatedService::new(engine);
+
+    for operation in EVERY_OPERATION {
+        let probe = http::Request::builder()
+            .method("POST")
+            .uri(format!("/service/AWSEventsV2/operation/{operation}"))
+            .header("content-type", "application/cbor")
+            .header("smithy-protocol", "rpc-v2-cbor")
+            .body(::aws_smithy_types::body::SdkBody::from(
+                EMPTY_CBOR_MAP.to_vec(),
+            ))
+            .unwrap_or_else(|error| panic!("case {operation:?}: the probe must build: {error}"));
+        let probe = ::aws_smithy_runtime_api::http::Request::try_from(probe)
+            .unwrap_or_else(|error| panic!("case {operation:?}: the probe must convert: {error}"));
+
+        let fronted = service
+            .override_operation(&probe)
+            .unwrap_or_else(|| panic!("case {operation:?}: must be served through the front door"))
+            .auth_schemes();
+        let generated = service
+            .definition()
+            .routing_table()
+            .get(operation)
+            .unwrap_or_else(|| panic!("case {operation:?}: must be in the routing table"))
+            .auth_schemes();
+
+        assert!(
+            fronted.is_some(),
+            "case {operation:?}: the front door must report the operation's auth schemes, got \
+             {fronted:?}"
+        );
+        assert_eq!(
+            fronted, generated,
+            "case {operation:?}: the front door must report the generated operation's schemes, \
+             got {fronted:?} against {generated:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // RULE 2: a create is served when it states the idempotency token its input models
 // ---------------------------------------------------------------------------
-
 /// RULE 2 on the create whose whole output the model states: a request stating the
 /// `ClientToken` the model gives it is served and mints the bus — over rows varying the
 /// name grammar and the storage configuration, so neither the answer nor the mint is keyed
-/// to one request shape — and the bus it reports is the bus the store holds. The same row
-/// stating no token at all is refused for that member, which
-/// `crate::an_idempotency_token_is_required` drives across every call that takes it.
+/// to one request shape — and the bus it reports is the bus the store holds. What the same
+/// row stating no value in that member is answered is
+/// `crate::an_idempotency_token_is_required`'s rule, driven across every call that takes it.
 #[tokio::test]
 async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {
     let wire = Wire::new();

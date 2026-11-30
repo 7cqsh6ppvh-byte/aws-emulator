@@ -4,10 +4,10 @@
 //! wire, member by member.
 //!
 //! The premise this suite was first written on — that a create stating no idempotency token
-//! is served — was the service's recorded wire proving otherwise: a create that states no
-//! `ClientToken` is refused, which `crate::an_idempotency_token_is_required` pins. So every
-//! request below states a token, and what is pinned HERE is unchanged: the whole BODY a
-//! served create answers.
+//! is served — is this service's rule after all: the model leaves `ClientToken` optional and
+//! only a request that STATES the member with no value in it is refused, which
+//! `crate::an_idempotency_token_is_required` pins. Every request below states a token anyway,
+//! and what is pinned HERE is unchanged: the whole BODY a served create answers.
 //!
 //! The rule under test: **a create answers the operation's WHOLE modelled success body,
 //! computed from the resource it minted — no output member is dropped, defaulted differently

@@ -13,11 +13,10 @@
 //!    with the request member at fault carried in `invalidParameter` —
 //!    by the camelCase wire name the request itself uses — and nothing of the
 //!    request or of this endpoint's own state (no ARN, no region, no account) in
-//!    the text. It holds for every operation whose modelled error union carries
-//!    that shape. `CreateVpcConnection` is NOT one of them — its union binds no
-//!    not-found error, and a target it resolves nothing for reaches no grant, so
-//!    it answers the authorization denial
-//!    (`vpc_connection_target_reaches_no_grant.rs`). Every
+//!    the text. It holds for every operation that resolves such a reference,
+//!    `CreateVpcConnection` included — the shape is this SERVICE's, so an
+//!    operation whose own union does not list it widens it in and answers the
+//!    same payload (`vpc_connection_target_resolution.rs`). Every
 //!    resource family of this service words that one sentence the same way,
 //!    whether or not this endpoint ever held one.
 //! 2. A reference is resolved BEFORE the rest of the body is read, so a request

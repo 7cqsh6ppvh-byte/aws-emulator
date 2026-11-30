@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Retired: the rule this suite used to pin — that a create of this service stating no
-//! `ClientToken` is SERVED and mints its resource — is not this service's.
+//! Retired: this suite's cases live in `crate::an_idempotency_token_is_required`, which pins
+//! BOTH halves of the rule about this service's `ClientToken` member.
 //!
 //! The model marks the member `@idempotencyToken` and not `@required`, which is why a
-//! code-generated client fills it in, but the recorded wire shows the service REQUIRING a
-//! value in it: a create that states none is refused `400` `InvalidInputException` with the
-//! whole `Message` `ClientToken is required`, before the bus the request names is resolved.
-//! `crate::an_idempotency_token_is_required` pins that, over every call of this service that
-//! takes the token and each way a request states no value in it, and carries on the one case
-//! of this suite that was never about the absence: the operations that take no token at all,
-//! served without one. `crate::modelled_input_refusal` keeps the refusals the model's own
-//! constraints declare.
+//! code-generated client fills it in and why a request that OMITS it is a legal
+//! non-idempotent call: it is served, and the only thing the absence costs the caller is
+//! that no later retry can replay it. What the recorded wire refuses is the request that
+//! STATES the member with no value in it — a parameter that is missing, answered `400`
+//! `InvalidInputException` with the whole `Message` `ClientToken is required`, before the
+//! resource the request names is resolved. That suite drives both over every call of this
+//! service that takes the member, and carries on the one case of this suite that was never
+//! about the absence: the operations that take no token at all, served without one.
+//! `crate::modelled_input_refusal` keeps the refusals the model's own constraints declare.

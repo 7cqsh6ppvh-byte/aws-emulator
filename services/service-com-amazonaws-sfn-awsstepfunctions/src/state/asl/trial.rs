@@ -357,8 +357,8 @@ impl Interpreter<'_> {
         // And what that count says about the state: a `Map` state whose failed
         // iterations went past the threshold it declared fails with the BREACH of that
         // threshold, which supersedes whatever the iterations themselves failed with —
-        // the same rule the items of an execution's `Map` state are judged by
-        // ([`super::map_items`]).
+        // weighed with the same reading of the two members an execution's `Map` state
+        // weighs its items by ([`super::super::within_tolerated_failures`]).
         if let Some(failure) = bounds.breached(test.map_iteration_failures) {
             // The state's own error handling is still REPORTED for that error — the
             // `Retry` entry that answers for it, and the `Catch` entry that would have
@@ -513,12 +513,13 @@ impl Interpreter<'_> {
             iterations: None,
             tolerated_count: tolerated_count.unwrap_or(0.0),
             tolerated_percentage: tolerated_percentage.unwrap_or(0.0),
-            // A tolerated-failure threshold is a MAP RUN's failure budget, which only a
-            // DISTRIBUTED `Map` starts one of: an inline state has no threshold for its
-            // failed iterations to exceed however its definition writes those members, so
-            // the iteration's own error stands — the rule its items are judged by where
-            // they really run ([`super::map_items`]).
-            tolerant: map_processor(test.name, state).is_ok_and(|(_, distributed)| distributed),
+            // This operation starts no Map Run and iterates nothing: it tests ONE state
+            // against the configuration its definition declares and the invocation the
+            // request stands in for. So the threshold it weighs the request's
+            // failed-iteration count against is the one the state DECLARES — in either
+            // member, in either processor mode — and a state that declares neither has no
+            // threshold for a failure to exceed, so the iteration's own error stands.
+            tolerant: tolerated_count.is_some() || tolerated_percentage.is_some(),
         };
         // "ItemReader — specifies a dataset and its location": a state that declares
         // one iterates THAT dataset rather than anything its own input carries, and

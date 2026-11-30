@@ -8,25 +8,24 @@
 //! RULE under test, for `BatchAssociateScramSecret` (POST
 //! `/v1/clusters/{ClusterArn}/scram-secrets`, `ClusterArn` an `@httpLabel`,
 //! `SecretArnList` a body member, both `@required`, binding BadRequestException
-//! 400 and NotFoundException 404): a request member is judged from the REQUEST
-//! alone when nothing could be resolved for it, and against RESOURCES only after
-//! the resource the call acts on has been resolved. So
+//! 400 and NotFoundException 404): the resource the request ADDRESSES is resolved
+//! before any member of the body is read. So
 //!
-//! * an entry that is not an ARN at all references no resource of any service —
-//!   there is nothing for the call to resolve it against and no state could make
-//!   it usable — and is refused 400 `BadRequestException`, with the service's
-//!   fixed secret-ARN sentence, BEFORE the path cluster is looked for; while
-//! * an entry that IS an ARN references some resource, so whether it references a
-//!   Secrets Manager secret is asked after the cluster: a well-formed reference
-//!   against a cluster this endpoint holds none of is the cluster's own 404
-//!   `NotFoundException`.
+//! * a request against a cluster this endpoint holds no record of is answered as
+//!   that absence — 404 `NotFoundException` naming `clusterArn`, with the
+//!   service's one fixed not-found sentence — whatever its `SecretArnList`
+//!   carried, and whether an entry of it is no ARN at all or an ARN of no Secrets
+//!   Manager secret; while
+//! * once that cluster resolves, an entry the call cannot read as a secret
+//!   reference is refused 400 `BadRequestException` with the service's fixed
+//!   secret-ARN sentence — one condition with one answer for both kinds of entry.
 //!
 //! The rows differ along what the rule generalises over: what makes the entry
 //! unreadable (free text, an empty entry, a secret NAME rather than an ARN, a
-//! truncated ARN, a non-ASCII value), where it sits in the list, and how the path
-//! cluster resolves to nothing (never created, deleted, another region's) —
-//! crossed, for the resource half, with the kinds of ARN that are not a Secrets
-//! Manager secret's.
+//! truncated ARN, a non-ASCII value, another service's ARN, one of this service's
+//! own, a Secrets Manager ARN naming no secret), where it sits in the list, and
+//! how the path cluster resolves to nothing (never created, deleted, another
+//! region's).
 //!
 //! The controls pin both other sides: the same lists against a cluster this
 //! endpoint DOES hold are refused about the list, and a batch that is wrong in
@@ -162,12 +161,13 @@ fn assert_cluster_not_found(reply: &Reply, case: &str) {
     );
 }
 
-/// RULE: an entry that is not an ARN at all is refused from the request alone,
-/// ahead of the cluster — so the SAME refusal comes back whether the path cluster
-/// is there or not — while an entry that IS an ARN defers to the cluster, whose
-/// absence is answered as the absence it is.
+/// RULE: the ADDRESSED cluster is resolved before any entry of the body is read,
+/// so a cluster this endpoint holds none of is answered as the absence it is
+/// whichever kind of unreadable entry the batch carried — and once that cluster
+/// resolves, the same batch is refused about the entry, in one fixed sentence for
+/// both kinds.
 #[tokio::test]
-async fn an_entry_that_references_nothing_is_refused_before_the_cluster_is_resolved() {
+async fn the_addressed_cluster_is_resolved_before_any_entry_of_the_batch() {
     let emulator = Emulator::new();
 
     // The cluster every "resolves" half runs against: live and SASL/SCRAM
@@ -208,14 +208,20 @@ async fn an_entry_that_references_nothing_is_refused_before_the_cluster_is_resol
         ("another-region", elsewhere.as_str()),
     ];
 
-    for (entry_case, entry) in entries_that_are_no_arn() {
+    // Both kinds of unreadable entry, judged by one rule: neither is read before
+    // the cluster the request addresses has been resolved.
+    let mut entries = entries_that_are_no_arn();
+    entries.extend(entries_that_are_arns_of_no_secret());
+
+    for (entry_case, entry) in entries {
         for (position_case, batch) in positions(&entry) {
             // Against every cluster this endpoint resolves nothing for: the
-            // entry references no resource, so it is refused first.
+            // absence of the ADDRESSED resource is the answer, and nothing of
+            // the request reaches its sentence.
             for (cluster_case, cluster) in unresolvable {
                 let case = format!("{entry_case} {position_case} against a {cluster_case} cluster");
                 let reply = associate(&emulator, cluster, &batch).await;
-                assert_secret_arn_invalid(&reply, &case);
+                assert_cluster_not_found(&reply, &case);
                 for leaked in [cluster, REGION, ACCOUNT] {
                     assert!(
                         !reply.error_message().contains(leaked),
@@ -225,26 +231,9 @@ async fn an_entry_that_references_nothing_is_refused_before_the_cluster_is_resol
                     );
                 }
             }
-            // And against the cluster that IS there: the same refusal, which is
-            // what makes the answer above the entry's own rather than the
-            // cluster's.
-            let case = format!("{entry_case} {position_case} against a live cluster");
-            let reply = associate(&emulator, &live, &batch).await;
-            assert_secret_arn_invalid(&reply, &case);
-        }
-    }
-
-    for (entry_case, entry) in entries_that_are_arns_of_no_secret() {
-        for (position_case, batch) in positions(&entry) {
-            // An entry that IS an ARN references some resource, so the cluster
-            // the call acts on is resolved first and its absence wins.
-            for (cluster_case, cluster) in unresolvable {
-                let case = format!("{entry_case} {position_case} against a {cluster_case} cluster");
-                let reply = associate(&emulator, cluster, &batch).await;
-                assert_cluster_not_found(&reply, &case);
-            }
-            // Once the cluster resolves, the same batch is refused about the
-            // entry — in the same fixed sentence, since the condition is one.
+            // And against the cluster that IS there: the entry is what the batch
+            // is then refused about, which is what makes the answers above the
+            // cluster's own rather than the entry's.
             let case = format!("{entry_case} {position_case} against a live cluster");
             let reply = associate(&emulator, &live, &batch).await;
             assert_secret_arn_invalid(&reply, &case);

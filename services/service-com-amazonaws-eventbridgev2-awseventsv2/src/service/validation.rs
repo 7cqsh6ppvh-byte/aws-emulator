@@ -36,17 +36,18 @@
 //!
 //! The model's rules are the WHOLE of what this door enforces: a member the model leaves
 //! optional is optional here too, including an `@idempotencyToken` member, which this door
-//! neither requires nor refuses for absence. This door adds no requirement of its own: it
-//! restates the model's refusals in the modelled shape, and refuses nothing the model
-//! accepts. Whether a call needs the token it takes is the OPERATION's rule, decided in its
-//! handler from the request alone ([`crate::state::states_no_idempotency_token`]).
+//! neither requires nor refuses for absence — a request that OMITS it is a legal
+//! non-idempotent call, with no token for a later retry to replay
+//! ([`crate::state::idempotency_token_of`], the one reading of the member a handler makes).
+//! This door adds no requirement of its own: it restates the model's refusals in the
+//! modelled shape, and refuses nothing the model accepts.
 //!
 //! What it does decide is HOW one of those refusals is worded. A member stated with a value
 //! of zero length states no value for it at all, so it is a request parameter that is
 //! MISSING rather than one carrying a value that is not valid, and the idempotency token is
 //! the member of this service for which the two read differently to a caller: the model's own
-//! `@length` would otherwise state an empty token in the constraint envelope, where the call
-//! that takes it words it as the missing parameter it is ([`states_no_token`] and
+//! `@length` would otherwise state an empty token in the constraint envelope, where the
+//! service words it as the missing parameter it is ([`states_no_token`] and
 //! [`crate::state::idempotency_token_required`], the ONE wording of that refusal). Every
 //! other value the model's constraints exclude keeps the constraint envelope.
 
@@ -56,8 +57,8 @@ use service_common::unstated_members::{stating_every_absence, unstated_members, 
 use service_common::validation::{refusing_violations, submitted_leaves, MAX_VIOLATIONS};
 use service_common::validation_message::aws_validation_refusal;
 use smithy_server_runtime::{
-    BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Refusal,
-    ServerHttpProtocol, Service,
+    BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    OperationContext, Refusal, ServerHttpProtocol, Service,
 };
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -127,13 +128,13 @@ fn stated<Op: Operation>(walked: Vec<Violation>, unapplied: Vec<Violation>) -> V
 ///
 /// A member stated empty states no value for it, so the parameter is MISSING rather than
 /// carrying one that is not valid, and that is the refusal this service words for it
-/// ([`crate::state::idempotency_token_required`]) — the same text the call that takes the
-/// token answers a request stating none at all, so the two cannot
-/// drift apart. The neighbouring reading is deliberately left alone: a value that DOES carry
-/// characters the member's grammar excludes is a value that is not valid, stated in the
-/// constraint envelope every other bad value is stated in. A request that OMITS the member
-/// states nothing for this door to re-word; whether the call needs a token is its handler's
-/// rule.
+/// ([`crate::state::idempotency_token_required`]), in one place for every call that takes
+/// the member. The neighbouring readings are deliberately left alone: a value that DOES
+/// carry characters the member's grammar excludes is a value that is not valid, stated in
+/// the constraint envelope every other bad value is stated in; and a request that OMITS
+/// the member states nothing to refuse at all — the model leaves it optional, so such a
+/// call is served and is simply idempotent on nothing
+/// ([`crate::state::idempotency_token_of`]).
 ///
 /// Read off `Op`'s own input schema, so an operation whose input declares no such member
 /// pays for nothing: the request is not read again for a clause that cannot arise in it.
@@ -174,19 +175,30 @@ fn one_variant_required(member: &str) -> String {
 ///
 /// Holds no operation and no engine: it carries the operation TYPE, which is all the
 /// check needs (the input shape to read the request into and the input `Schema` to
-/// validate it against). A request that passes is delegated to the one operation instance
+/// validate it against), beside the auth schemes the generated operation reports for
+/// itself. A request that passes is delegated to the one operation instance
 /// the generated routing table built from the shared engine, so there is no second
 /// instance of any operation and no second store.
 struct ModelledInputRefusal<Op: Operation> {
     /// The operation this wrapper stands in front of, carried as a type alone.
     operation: PhantomData<fn() -> Op>,
+    /// The auth schemes the GENERATED operation of this key reports, read off the
+    /// service's own routing table when this table was built and answered verbatim
+    /// ([`ErasedOperation::auth_schemes`]), so standing in front of an operation
+    /// cannot change what authentication its requests are held to.
+    auth_schemes: Option<&'static [&'static str]>,
 }
 
 impl<Op: Operation> ModelledInputRefusal<Op> {
-    /// The wrapper for one modelled operation.
-    const fn new() -> Self {
+    /// The wrapper for one modelled operation, carrying the auth schemes the generated
+    /// operation registered under this key reports.
+    fn new(served: &dyn ErasedServiceDefinition) -> Self {
         Self {
             operation: PhantomData,
+            auth_schemes: served
+                .routing_table()
+                .get(Op::NAME)
+                .and_then(ErasedOperation::auth_schemes),
         }
     }
 
@@ -309,10 +321,14 @@ impl<Op: Operation> ErasedOperation for ModelledInputRefusal<Op> {
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // The wrapper is not an operation of its own: the request is signed (or not) as
-        // the MODEL says for the operation it names, so authentication is decided by
-        // the modelled operation this wrapper stands in front of.
-        None
+        // The wrapper is not an operation of its own: a request is signed (or not) as
+        // the MODEL says for the operation it names, so what is answered here is what
+        // the GENERATED operation of this key reports — read off the service's routing
+        // table when this table was built and carried on the wrapper, since this method
+        // is handed no service to look it up through. Standing in front of an operation
+        // therefore reports that operation's own requirement, and can neither drop a
+        // scheme the model declares nor add one it does not.
+        self.auth_schemes
     }
 }
 
@@ -330,8 +346,15 @@ impl<Op: Operation> ErasedOperation for ModelledInputRefusal<Op> {
 /// defect this check removes — so the list is not left to review:
 /// `every_modelled_operation_states_its_refusal_in_the_modelled_shape` in
 /// `tests/all/modelled_input_refusal.rs` drives every operation the model declares and
-/// fails when one of them is not served through the wrapper.
+/// fails when one of them is not served through the wrapper, and
+/// `every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fronts` in the
+/// same suite holds each wrapper's reported schemes to the generated operation's.
+///
+/// `served` is this service's own generated definition, whose routing table holds the
+/// one instance of each operation: every wrapper is built from it, so each reports the
+/// auth schemes of the operation it fronts.
 pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
+    served: &dyn ErasedServiceDefinition,
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut refusals: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
     macro_rules! register {
@@ -339,8 +362,9 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
             $({
                 refusals.insert(
                     <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                    Box::new(ModelledInputRefusal::<crate::ops::$module::$operation<Eng>>::new())
-                        as Box<dyn ErasedOperation>,
+                    Box::new(ModelledInputRefusal::<crate::ops::$module::$operation<Eng>>::new(
+                        served,
+                    )) as Box<dyn ErasedOperation>,
                 );
             })+
         };

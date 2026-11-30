@@ -19,9 +19,10 @@
 //!    themselves failed with; a count the threshold still tolerates leaves the
 //!    iteration's own error standing; the breach ENDS the state, so what the state's own
 //!    `Catch` declares for that error does not save it — and an EXECUTION's `Map` state,
-//!    whose items really run, ends with the same error and the same sentence. The
-//!    threshold is a MAP RUN's failure budget, so an INLINE state has none and its
-//!    iteration's own error is what it fails with;
+//!    whose items really run, ends with the same error and the same sentence. This
+//!    operation starts no Map Run, so the threshold it weighs the count against is the
+//!    one the state DECLARES, in either processor mode; a state that declares none has
+//!    no threshold and its iteration's own error is what it fails with;
 //! 3. a failed-iteration count describing more iterations than the state HAS is a
 //!    defect of the request, refused 400 in the service's own sentence;
 //! 4. a failure a `Catch` of the state took over reports the document that catcher's
@@ -347,10 +348,9 @@ struct ThresholdCase {
     cause: &'static str,
 }
 
-/// A DISTRIBUTED `Map` state whose failed-iteration count goes past the threshold it
-/// declared fails with the BREACH of that threshold; a count the threshold still
-/// tolerates — and an INLINE state, which has no threshold for one to exceed whatever
-/// figure its definition carries — leaves the iteration's own error standing.
+/// A `Map` state whose failed-iteration count goes past the threshold it declared fails
+/// with the BREACH of that threshold; a count the threshold still tolerates — and a state
+/// that declares no threshold at all — leaves the iteration's own error standing.
 ///
 /// Rows vary along the processor's mode, which form of the threshold the state declares
 /// (count, percentage, both, neither), where the count falls against it (under, at,
@@ -464,23 +464,32 @@ async fn a_map_state_past_its_tolerated_failure_threshold_fails_with_the_breach(
             error: THRESHOLD_ERROR,
             cause: THRESHOLD_CAUSE,
         },
-        // An INLINE state starts no Map Run, so there is no threshold for its failed
-        // iterations to exceed however its definition writes those members: the
-        // iteration's own error is the state's, past the declared figure as well as
-        // inside it.
+        // This operation starts no Map Run: it weighs the count the request states
+        // against the threshold the state DECLARES, so the processor's mode decides
+        // nothing about it and an inline state that declares one is judged by it too.
         ThresholdCase {
-            case: "an inline state past the figure it declares still reports the iteration",
+            case: "an inline state past the figure it declares reports the breach",
             members: r#""ItemsPath":"$.refs","ToleratedFailureCount":1"#.to_string(),
             distributed: false,
             items: "[1,2,3]",
             failures: Some(3),
             status: "FAILED",
-            error: ITERATION_ERROR,
-            cause: ITERATION_CAUSE,
+            error: THRESHOLD_ERROR,
+            cause: THRESHOLD_CAUSE,
         },
         ThresholdCase {
-            case: "an inline state's threshold catcher never takes the iteration's error",
+            case: "an inline state's own threshold catcher does not save it either",
             members: format!(r#""ItemsPath":"$.refs","ToleratedFailureCount":0,{CATCH_THRESHOLD}"#),
+            distributed: false,
+            items: "[1,2,3]",
+            failures: Some(2),
+            status: "FAILED",
+            error: THRESHOLD_ERROR,
+            cause: THRESHOLD_CAUSE,
+        },
+        ThresholdCase {
+            case: "an inline state inside the figure it declares reports the iteration",
+            members: r#""ItemsPath":"$.refs","ToleratedFailureCount":2"#.to_string(),
             distributed: false,
             items: "[1,2,3]",
             failures: Some(2),

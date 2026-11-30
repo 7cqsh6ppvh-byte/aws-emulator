@@ -13,9 +13,8 @@
 //! walked exhaustively over the published value set rather than sampled.
 
 use serde_json::json;
-use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 use service_com_amazonaws_kafka_kafka::state::{
-    BAD_REQUEST_MESSAGE, VPC_CONNECTION_AUTHENTICATION_TYPES,
+    BAD_REQUEST_MESSAGE, RESOURCE_NOT_FOUND_MESSAGE, VPC_CONNECTION_AUTHENTICATION_TYPES,
 };
 
 use crate::kafka_harness::{
@@ -500,9 +499,9 @@ async fn delete_is_observable_by_every_later_reader() {
 /// `BadRequestException` (400) naming the member at fault — an authentication
 /// type the service does not publish, a VPC, subnet or security-group id that
 /// is not an EC2 resource id, or an empty id list — and registers nothing for
-/// it; a target cluster this endpoint resolves nothing for is the authorization
-/// denial instead (403 `AccessDeniedException`), this operation's action being
-/// one only the target cluster's own policy can grant.
+/// it; a target cluster this endpoint resolves nothing for is the ABSENCE this
+/// service reports every unresolvable reference as (404 `NotFoundException`
+/// naming the cluster member).
 #[tokio::test]
 async fn create_refuses_a_request_it_cannot_act_on() {
     let emulator = Emulator::new();
@@ -511,7 +510,7 @@ async fn create_refuses_a_request_it_cannot_act_on() {
     let valid = ConnectionRequest::to(&target);
 
     // Rows: one per way a request can be unusable, with the HTTP status the
-    // service answers it (400 for a body member it cannot act on, 403 for a
+    // service answers it (400 for a body member it cannot act on, 404 for a
     // target cluster this endpoint holds none of), plus the shapes that must
     // still be ACCEPTED (both published EC2 id lengths, every authentication
     // type) so the refusal is not merely a blanket no.
@@ -627,11 +626,11 @@ async fn create_refuses_a_request_it_cannot_act_on() {
         ),
         // Target cluster: a well-formed cluster ARN nothing holds, and a live
         // cluster belonging to ANOTHER region. Neither resolves to a cluster of
-        // this endpoint, so neither carries the resource-based policy that is the
-        // only thing able to grant `kafka:CreateVpcConnection`: each is the
-        // authorization denial rather than a complaint about the body. A value
-        // that is not a cluster ARN at all is refused by that same decision,
-        // taken before the body is read (`vpc_connection_admission.rs`).
+        // this endpoint, so each is the ABSENCE this service reports a reference
+        // it holds no record of — rather than a complaint about the body. A value
+        // that stands for no cluster resource at all is refused by the
+        // authorization decision instead, taken before the body is read
+        // (`vpc_connection_admission.rs`).
         (
             ConnectionRequest {
                 target_cluster_arn: format!(
@@ -639,14 +638,14 @@ async fn create_refuses_a_request_it_cannot_act_on() {
                 ),
                 ..valid.clone()
             },
-            403,
+            404,
         ),
         (
             ConnectionRequest {
                 target_cluster_arn: elsewhere.clone(),
                 ..valid.clone()
             },
-            403,
+            404,
         ),
     ];
     for authentication in VPC_CONNECTION_AUTHENTICATION_TYPES {
@@ -678,9 +677,9 @@ async fn create_refuses_a_request_it_cannot_act_on() {
         }
         // The code goes with the status: a body member the service cannot act on
         // is its `BadRequestException`, a target cluster this endpoint holds none
-        // of reaches no grant and is the authorization denial.
-        let expected_code = if *expected_status == 403 {
-            "AccessDeniedException"
+        // of is the absence it reports every unresolvable reference as.
+        let expected_code = if *expected_status == 404 {
+            "NotFoundException"
         } else {
             "BadRequestException"
         };
@@ -692,19 +691,21 @@ async fn create_refuses_a_request_it_cannot_act_on() {
             reply.body
         );
         // Each class keeps its own envelope: the body refusal names the member at
-        // fault, and the denial is the whole sentence AWS words a request nothing
-        // granted in, over the wildcard — the target being named in the body
-        // rather than addressed, so the submitted value never reaches it.
-        if *expected_status == 403 {
+        // fault, and the absence carries the service's one fixed not-found
+        // sentence, naming the cluster member — so the submitted value never
+        // reaches the message either way.
+        if *expected_status == 404 {
             assert_eq!(
                 reply.error_message(),
-                format!(
-                    "User: {} is not authorized to perform: kafka:CreateVpcConnection on \
-                     resource: *",
-                    caller_principal()
-                ),
-                "case {request:?}: expected the denial over the wildcard, got {:?}",
+                RESOURCE_NOT_FOUND_MESSAGE,
+                "case {request:?}: expected the fixed not-found sentence, got {:?}",
                 reply.error_message()
+            );
+            assert_eq!(
+                reply.at("/invalidParameter").as_str(),
+                Some("clusterArn"),
+                "case {request:?}: expected the refusal to name the cluster member, got {}",
+                reply.body
             );
         } else {
             assert!(

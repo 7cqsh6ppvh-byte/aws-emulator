@@ -13,10 +13,10 @@
 //!   another account's cluster, or a value naming no cluster of this account at
 //!   all — is refused HTTP 403 `AccessDeniedException` with the sentence AWS words
 //!   that denial in, never a parameter complaint, and whatever else the body
-//!   carried. The same denial answers a well-formed target this endpoint resolves
-//!   no cluster for, that cluster carrying none of the resource-based policy this
-//!   action's only grant could rest on
-//!   (`vpc_connection_target_reaches_no_grant.rs`).
+//!   carried. A well-formed reference of THIS account is a resource reference, so
+//!   it passes that gate and a target this endpoint resolves no cluster for is
+//!   answered as the absence it is
+//!   (`vpc_connection_target_resolution.rs`).
 //! * The cluster's own RESOURCE-BASED POLICY: an explicit deny of the action
 //!   refuses the call with the same code and status, ahead of every precondition
 //!   below, and the call reverts to its previous answer once the policy is
@@ -783,11 +783,13 @@ async fn an_explicit_deny_in_the_cluster_policy_refuses_the_readers_it_governs()
 /// the request NAMES, before that target is resolved or parsed, so a
 /// `TargetClusterArn` the caller holds no grant over is refused HTTP 403
 /// `AccessDeniedException` naming the principal, the IAM action and the resource
-/// the decision was taken over — the wildcard, because a target that resolves to no
-/// cluster leaves the action scoped to no resource, whatever the value was written
-/// as — and never a parameter complaint about the value's shape. A value naming a
-/// resource of another KIND is no cluster reference at all, so that gate decides
-/// nothing about it and the operation answers.
+/// the decision was taken over — the wildcard, because a value that stands for no
+/// cluster resource at all leaves the action scoped to none, whatever the value was
+/// written as — and never a parameter complaint about the value's shape. A value
+/// naming a resource of another KIND is no cluster reference at all, so that gate
+/// decides nothing about it and the operation answers; a well-formed reference of
+/// this account that this endpoint holds no cluster under IS a resource reference,
+/// so it is resolved and answered as the absence it is.
 #[tokio::test]
 async fn a_target_that_names_no_cluster_of_this_account_is_an_authorization_refusal() {
     let emulator = Emulator::new();
@@ -903,10 +905,9 @@ async fn a_target_that_names_no_cluster_of_this_account_is_an_authorization_refu
     );
 
     // A well-formed cluster ARN of THIS account names a cluster the account could
-    // hold, so it is resolved rather than refused on its shape — and a cluster
-    // this endpoint holds none of carries no resource-based policy either, which
-    // is the only document able to grant this action: the same denial over the
-    // wildcard. Nothing was registered by any of the denials above.
+    // hold, so it is resolved rather than refused on its shape — and a reference
+    // this endpoint holds no cluster under is an ABSENCE, which is what the
+    // service answers it as. Nothing was registered by any of the denials above.
     let absent = format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/{GHOST_ID}");
     let reply = emulator
         .create_vpc_connection(&ConnectionRequest {
@@ -914,10 +915,12 @@ async fn a_target_that_names_no_cluster_of_this_account_is_an_authorization_refu
             ..ConnectionRequest::to("")
         })
         .await;
-    assert_access_denied(
-        &reply,
-        "an absent cluster of this account",
-        &not_authorized(action, wildcard),
+    assert_eq!(
+        (reply.status, reply.error_code()),
+        (404, "NotFoundException"),
+        "case an absent cluster of this account: expected the service's absence, got {} {}",
+        reply.status,
+        reply.body
     );
     assert!(
         listed_connections(&emulator).await.is_empty(),

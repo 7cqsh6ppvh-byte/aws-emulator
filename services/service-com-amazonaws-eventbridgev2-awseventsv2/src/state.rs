@@ -176,26 +176,34 @@ pub fn idempotent_parameter_mismatch() -> IdempotentParameterMismatchException {
 /// rotation of a webhook credential.
 pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 
-/// Whether `client_token` states no idempotency token for the call to be
-/// idempotent on.
+/// Whether `client_token` carries an idempotency token for the call to be
+/// idempotent ON — the member stated, with a value the member can carry.
 ///
-/// A member stated with a value of zero length states no token either — the
-/// shape's own `@length` starts at one — so the member omitted and the member
-/// stated empty are the same request to this reading: neither carries a token.
+/// A member stated with a value of zero length carries no token — the shape's own
+/// `@length` starts at one — so the member omitted and the member stated empty are
+/// the same request to this reading: neither call is idempotent on anything.
+///
+/// It decides REPLAY and nothing else. Whether a request that states no value in
+/// the member is SERVED is the model's own reading: the member is
+/// `@idempotencyToken` and not `@required`, so a request that omits it is a legal
+/// non-idempotent call, while a request that STATES it and states a value the
+/// member cannot carry has a parameter that is missing — refused before any
+/// handler runs, in the one wording of that refusal
+/// ([`idempotency_token_required`], raised by [`crate::service::validation`]).
 #[must_use]
-pub fn states_no_idempotency_token(client_token: Option<&str>) -> bool {
-    client_token.is_none_or(str::is_empty)
+pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
+    client_token.filter(|token| !token.is_empty())
 }
 
 /// The `InvalidInputException` a call that takes an idempotency token answers
-/// when the request states none ([`states_no_idempotency_token`]).
+/// when the request STATES that member and states a value it cannot carry
+/// ([`idempotency_token_of`]).
 ///
-/// This service requires a value in that member even though the model leaves it
-/// optional for a code-generated client, so the refusal is the MISSING-parameter
-/// wording of that error class: fixed text whose one variable part is the member
-/// name the model declares. Nothing of the request and nothing of the store
-/// reaches it. Named once here because every call that takes the token must word
-/// the refusal the same way.
+/// Such a parameter is MISSING rather than carrying a value that is not valid, so
+/// the refusal is the missing-parameter wording of that error class: fixed text
+/// whose one variable part is the member name the model declares. Nothing of the
+/// request and nothing of the store reaches it. Named once here because every
+/// call that takes the token must word the refusal the same way.
 pub fn idempotency_token_required() -> InvalidInputException {
     InvalidInputException {
         message: Some(format!("{CLIENT_TOKEN_MEMBER} is required")),
