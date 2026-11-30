@@ -305,6 +305,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/clouddirectory/service/2017-01-11/clouddirectory-2017-01-11.json"
     },
     {
+      "shape_id": "com.amazonaws.cloudextensions#ControlPlane",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/a1da0bc9d6861a87acff780146319b8a05e48b59/models/cloudextensions/service/2026-11-29/cloudextensions-2026-11-29.json"
+    },
+    {
       "shape_id": "com.amazonaws.cloudformation#CloudFormation",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/cloudformation/service/2010-05-15/cloudformation-2010-05-15.json"
     },

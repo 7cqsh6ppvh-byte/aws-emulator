@@ -76,6 +76,7 @@ members = [
     "services/service-com-amazonaws-cloud9-awscloud9workspacemanagementservice",
     "services/service-com-amazonaws-cloudcontrol-cloudapiservice",
     "services/service-com-amazonaws-clouddirectory-amazonclouddirectory-20170111",
+    "services/service-com-amazonaws-cloudextensions-controlplane",
     "services/service-com-amazonaws-cloudformation-cloudformation",
     "services/service-com-amazonaws-cloudfront-cloudfront2020-05-31",
     "services/service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore",
@@ -560,6 +561,7 @@ service-com-amazonaws-cleanroomsml-awsstarkcontrolservice = { path = "services/s
 service-com-amazonaws-cloud9-awscloud9workspacemanagementservice = { path = "services/service-com-amazonaws-cloud9-awscloud9workspacemanagementservice" }
 service-com-amazonaws-cloudcontrol-cloudapiservice = { path = "services/service-com-amazonaws-cloudcontrol-cloudapiservice" }
 service-com-amazonaws-clouddirectory-amazonclouddirectory-20170111 = { path = "services/service-com-amazonaws-clouddirectory-amazonclouddirectory-20170111" }
+service-com-amazonaws-cloudextensions-controlplane = { path = "services/service-com-amazonaws-cloudextensions-controlplane" }
 service-com-amazonaws-cloudformation-cloudformation = { path = "services/service-com-amazonaws-cloudformation-cloudformation" }
 service-com-amazonaws-cloudfront-cloudfront2020-05-31 = { path = "services/service-com-amazonaws-cloudfront-cloudfront2020-05-31" }
 service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore = { path = "services/service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore" }

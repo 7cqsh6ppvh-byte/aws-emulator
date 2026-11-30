@@ -87,6 +87,7 @@ service-com-amazonaws-cleanroomsml-awsstarkcontrolservice = { workspace = true }
 service-com-amazonaws-cloud9-awscloud9workspacemanagementservice = { workspace = true }
 service-com-amazonaws-cloudcontrol-cloudapiservice = { workspace = true }
 service-com-amazonaws-clouddirectory-amazonclouddirectory-20170111 = { workspace = true }
+service-com-amazonaws-cloudextensions-controlplane = { workspace = true }
 service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 service-com-amazonaws-cloudfront-cloudfront2020-05-31 = { workspace = true }
 service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore = { workspace = true }
