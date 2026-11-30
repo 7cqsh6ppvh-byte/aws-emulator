@@ -436,8 +436,24 @@ const SIMILARITY_ONLY_RANK: usize = 0;
 const MAX_FILTER_DEPTH: usize = 10;
 
 /// How many terms one filter object, or branches one `$and`/`$or` array, may carry.
-/// Bounds the breadth of the walk the way [`MAX_FILTER_DEPTH`] bounds its depth.
+/// Bounds the breadth of the walk the way [`MAX_FILTER_DEPTH`] bounds its depth. Every
+/// operand container in the grammar carries between [`MIN_FILTER_TERMS`] and this many
+/// operands.
 const MAX_FILTER_TERMS: usize = 100;
+
+/// The fewest operands any container in the filter grammar carries: an expression's terms,
+/// a `$and`/`$or` branch array, a field's operator object and `$in`'s candidate array all
+/// name at least one operand, because a container carrying nothing names nothing to
+/// evaluate and so cannot narrow or widen a result set.
+const MIN_FILTER_TERMS: usize = 1;
+
+/// Whether an operand container carrying `count` operands is outside the breadth every
+/// container in the filter grammar carries, so the walk refuses it: the one bound test the
+/// expression's terms, a `$and`/`$or` branch array, a field's operator object and `$in`'s
+/// candidate array all apply.
+fn outside_term_bounds(count: usize) -> bool {
+    !(MIN_FILTER_TERMS..=MAX_FILTER_TERMS).contains(&count)
+}
 
 /// The `customMetadata.{key}` form the `filters` member's own doc documents.
 const CUSTOM_METADATA_PREFIX: &str = "customMetadata.";
@@ -590,7 +606,10 @@ fn matches_metadata_filter(
 /// operators `$eq`, `$ne` and `$in`, and the logical operators `$and` and `$or`.
 /// Several keys in one object are conjunctive, as `$and` spelled implicitly. Every
 /// term is walked — the walk never short-circuits on a term that does not hold —
-/// so a malformed term is refused wherever it sits in the expression.
+/// so a malformed term is refused wherever it sits in the expression. Every operand
+/// container the walk reaches names between [`MIN_FILTER_TERMS`] and
+/// [`MAX_FILTER_TERMS`] operands, so an expression or operand list carrying nothing is
+/// refused here rather than evaluated into an answer it decides by its emptiness.
 fn walk(
     expression: &Document,
     record: Option<&RegistryRecord>,
@@ -604,9 +623,9 @@ fn walk(
     let Document::Object(entries) = expression else {
         return Err("a filter expression must be a JSON object.".to_string());
     };
-    if entries.len() > MAX_FILTER_TERMS {
+    if outside_term_bounds(entries.len()) {
         return Err(format!(
-            "a filter expression carries at most {MAX_FILTER_TERMS} terms, got {}.",
+            "a filter expression carries between {MIN_FILTER_TERMS} and {MAX_FILTER_TERMS} terms, got {}.",
             entries.len()
         ));
     }
@@ -633,14 +652,16 @@ fn walk(
     Ok(holds)
 }
 
-/// The branches of a `$and` / `$or`, which must be a bounded array of expressions.
+/// The branches of a `$and` / `$or`, which must be a bounded, NON-EMPTY array of
+/// expressions: an operand array carrying nothing carries no expression to combine, so it
+/// is refused here rather than combined into whatever the arm's seed happens to be.
 fn branches<'a>(operator: &str, value: &'a Document) -> Result<&'a Vec<Document>, String> {
     let Document::Array(branches) = value else {
         return Err(format!("{operator} takes an array of filter expressions."));
     };
-    if branches.len() > MAX_FILTER_TERMS {
+    if outside_term_bounds(branches.len()) {
         return Err(format!(
-            "{operator} takes at most {MAX_FILTER_TERMS} filter expressions, got {}.",
+            "{operator} takes between {MIN_FILTER_TERMS} and {MAX_FILTER_TERMS} filter expressions, got {}.",
             branches.len()
         ));
     }
@@ -701,9 +722,9 @@ fn field_matches(
             "'{field}' takes an object naming one of $eq, $ne or $in."
         ));
     };
-    if operators.is_empty() || operators.len() > MAX_FILTER_TERMS {
+    if outside_term_bounds(operators.len()) {
         return Err(format!(
-            "'{field}' takes an object naming between 1 and {MAX_FILTER_TERMS} of $eq, $ne or $in."
+            "'{field}' takes an object naming between {MIN_FILTER_TERMS} and {MAX_FILTER_TERMS} of $eq, $ne or $in."
         ));
     }
     let stored = record.and_then(|record| field_value(record, field));
@@ -716,9 +737,9 @@ fn field_matches(
                 let Document::Array(candidates) = operand else {
                     return Err("$in takes an array of strings or booleans.".to_string());
                 };
-                if candidates.is_empty() || candidates.len() > MAX_FILTER_TERMS {
+                if outside_term_bounds(candidates.len()) {
                     return Err(format!(
-                        "$in takes between 1 and {MAX_FILTER_TERMS} values, got {}.",
+                        "$in takes between {MIN_FILTER_TERMS} and {MAX_FILTER_TERMS} values, got {}.",
                         candidates.len()
                     ));
                 }

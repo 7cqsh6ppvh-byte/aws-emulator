@@ -2412,6 +2412,180 @@ async fn a_metadata_filter_is_evaluated_only_as_deep_as_the_service_states() {
     }
 }
 
+/// The fewest and the most operands one container of a metadata filter carries: the breadth
+/// bounds the search handler states (`MIN_FILTER_TERMS` / `MAX_FILTER_TERMS`), which hold for
+/// every container the documented grammar has — an expression's terms, a `$and`/`$or` branch
+/// array, a field's operator object and `$in`'s candidate array.
+const NARROWEST_FILTER: usize = 1;
+const WIDEST_FILTER: usize = 100;
+
+/// `count` filter branches no seeded record satisfies, so what a `$or` over them answers is
+/// decided by the one branch beside them and its breadth is the case's.
+fn filler_branches(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|index| json!({ "name": { "$eq": format!("no-such-record-{index}") } }))
+        .collect()
+}
+
+/// A `$or` whose branch array carries `count` branches, the last of which every `MCP`
+/// record satisfies.
+fn or_over_branches(count: usize) -> Value {
+    let mut branches = filler_branches(count - 1);
+    branches.push(json!({ "recordType": { "$eq": "MCP" } }));
+    json!({ "$or": branches })
+}
+
+/// A `$in` whose candidate array carries `count` values, the last of which every
+/// discoverable record carries.
+fn in_over_values(count: usize) -> Value {
+    let mut values: Vec<Value> = (0..count - 1)
+        .map(|index| json!(format!("no-such-status-{index}")))
+        .collect();
+    values.push(json!("APPROVED"));
+    json!({ "status": { "$in": values } })
+}
+
+/// An expression carrying `count` terms, each naming a `customMetadata.{key}` field no
+/// seeded record carries and so satisfied by every one of them.
+fn expression_of_terms(count: usize) -> Value {
+    let terms: serde_json::Map<String, Value> = (0..count)
+        .map(|index| (format!("customMetadata.absent-{index}"), json!({ "$ne": "x" })))
+        .collect();
+    Value::Object(terms)
+}
+
+/// Every operand container of a metadata filter carries between one operand and the breadth
+/// this service states, whichever container of the grammar it is: one carrying nothing names
+/// nothing to evaluate, so the request is refused 400 naming `filters` rather than answered
+/// by whatever the empty container's arm happens to seed — an empty `$or` is not "no record
+/// matched" and an empty `$and` is not "the filter narrowed nothing". The rows span the
+/// container kinds (expression, `$and`/`$or` branch array, operator object, `$in` candidate
+/// array), each at its empty breadth, at one operand, at the stated breadth and one past it,
+/// and an empty container both at the top of an expression and nested inside one.
+#[tokio::test]
+async fn a_metadata_filter_container_carries_between_one_operand_and_the_stated_breadth() {
+    let router = seeded_router();
+    let mcp = vec!["rec000000001"];
+    // (case, filters, the record ids the search answers, or None when it is refused 400)
+    let cases: [(&str, Value, Option<Vec<&str>>); 18] = [
+        ("$or over no branch", json!({ "$or": [] }), None),
+        ("$and over no branch", json!({ "$and": [] }), None),
+        (
+            "$and over no branch beside a term every record satisfies",
+            json!({ "status": { "$in": ["APPROVED"] }, "$and": [] }),
+            None,
+        ),
+        (
+            "$or over no branch nested inside a $and",
+            json!({ "$and": [{ "$or": [] }] }),
+            None,
+        ),
+        (
+            "an expression carrying no term as a $or branch",
+            json!({ "$or": [{}] }),
+            None,
+        ),
+        (
+            "an expression carrying no term",
+            expression_of_terms(0),
+            None,
+        ),
+        (
+            "a field naming no operator",
+            json!({ "name": {} }),
+            None,
+        ),
+        ("$in over no value", json!({ "recordType": { "$in": [] } }), None),
+        (
+            "$or at the narrowest breadth",
+            or_over_branches(NARROWEST_FILTER),
+            Some(mcp.clone()),
+        ),
+        (
+            "$or at the widest breadth",
+            or_over_branches(WIDEST_FILTER),
+            Some(mcp.clone()),
+        ),
+        (
+            "$or one branch past the widest breadth",
+            or_over_branches(WIDEST_FILTER + 1),
+            None,
+        ),
+        (
+            "$and at the narrowest breadth",
+            json!({ "$and": [{ "recordType": { "$eq": "MCP" } }] }),
+            Some(mcp.clone()),
+        ),
+        (
+            "a field naming one operator",
+            json!({ "recordType": { "$eq": "SKILL" } }),
+            Some(vec!["rec000000004"]),
+        ),
+        (
+            "$in at the narrowest breadth",
+            in_over_values(NARROWEST_FILTER),
+            Some(DISCOVERABLE.to_vec()),
+        ),
+        (
+            "$in at the widest breadth",
+            in_over_values(WIDEST_FILTER),
+            Some(DISCOVERABLE.to_vec()),
+        ),
+        (
+            "$in one value past the widest breadth",
+            in_over_values(WIDEST_FILTER + 1),
+            None,
+        ),
+        (
+            "an expression at the widest breadth",
+            expression_of_terms(WIDEST_FILTER),
+            Some(DISCOVERABLE.to_vec()),
+        ),
+        (
+            "an expression one term past the widest breadth",
+            expression_of_terms(WIDEST_FILTER + 1),
+            None,
+        ),
+    ];
+    for (case, filters, expected) in cases {
+        let mut body = search_body(REGISTRY, "", Some(KEYWORD));
+        body["maxResults"] = json!(20);
+        body["filters"] = filters;
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        let Some(expected) = expected else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status}: {response}"
+            );
+            assert!(
+                response["__type"]
+                    .as_str()
+                    .is_some_and(|code| code.contains("ValidationException")),
+                "case {case:?}: expected a ValidationException, got {response}"
+            );
+            assert!(
+                response["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("filters")),
+                "case {case:?}: the refusal must name the member it refused, got {response}"
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {response}"
+        );
+        let mut found = record_ids(case, &response);
+        found.sort();
+        let mut expected: Vec<String> = expected.iter().map(|id| (*id).to_string()).collect();
+        expected.sort();
+        assert_eq!(
+            found, expected,
+            "case {case:?}: expected {expected:?}, got {found:?}"
+        );
+    }
+}
+
 /// A member the discovery surface publishes for content no store holds is ABSENT, not
 /// empty: a record's skill package (`artifact`, which only a batch-get would carry) and its
 /// signature agent card (the seventh descriptor entry key) are content the control plane is
