@@ -47,6 +47,14 @@ use super::provisioned_limits::{
 /// twice, so the answer is asserted beyond the first repeat.
 const REPEATS: usize = 3;
 
+/// A rate no account's Service Quotas ceiling reaches, as a client asking for an
+/// absurd rate sends it.
+///
+/// Shared with the sibling suites that send it (`provisioned_limit_first_write.rs`,
+/// `provisioned_limit_per_limit_scope.rs`), so the rate has one home in this test
+/// crate.
+pub const FAR_PAST_ANY_CEILING: i32 = 2_000_000_000;
+
 /// How far above a limit's included rate a granted Service Quotas increase raises the
 /// account's ceiling, in the rows that open the range.
 ///

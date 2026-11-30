@@ -39,13 +39,9 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
     assert_stored, granted_increase, provision, rate_in_force, read_back, rendered,
-    router_and_engine, GRANTED_INCREASE,
+    router_and_engine, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, already_in_force_message};
-
-/// A rate no account's Service Quotas ceiling reaches, as a client asking for an
-/// absurd rate sends it.
-const FAR_PAST_ANY_CEILING: i32 = 2_000_000_000;
 
 #[tokio::test]
 async fn the_first_write_of_any_rate_in_the_range_is_stored_and_the_repeat_is_refused() {
