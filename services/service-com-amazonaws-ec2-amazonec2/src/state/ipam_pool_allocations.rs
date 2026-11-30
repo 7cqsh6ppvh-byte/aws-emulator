@@ -785,6 +785,73 @@ pub fn first_free_cidr_block(
     Ok(None)
 }
 
+/// The EC2 filter names a read of IPAM pool allocations resolves.
+///
+/// Neither read of this store documents a list of its own — "One or more filters for the
+/// request" is all of either
+/// (`smithy_query(query="doc",shape="DescribeIpamPoolAllocationsRequest",member="Filters")`) —
+/// so the names are the ones EC2's filtering convention gives: each member of the resource the
+/// operation reports, spelled in kebab-case. This list is therefore derived mechanically from
+/// the `IpamPoolAllocation` shape (`smithy_query(query="shape",shape="IpamPoolAllocation")`),
+/// one entry per SCALAR member; `Tags` is a LIST, whose entries carry no single value to
+/// compare a filter value against, so it is not one.
+///
+/// Held here rather than in either handler because both reads of this store report the SAME
+/// shape, so neither can resolve a name the other refuses. Every entry must be answered by
+/// [`ipam_pool_allocation_filter_values`].
+pub const IPAM_POOL_ALLOCATION_FILTERS: [&str; 7] = [
+    "cidr",
+    "description",
+    "ipam-pool-allocation-id",
+    "resource-id",
+    "resource-owner",
+    "resource-region",
+    "resource-type",
+];
+
+/// The values the EC2 filter `name` compares against this allocation.
+///
+/// A filter naming an attribute this record does not carry compares against NO values, so it
+/// selects nothing — the same answer AWS gives for, say, `resource-id` on an allocation held by
+/// no resource. The ONE such lookup in this crate, so the two reads of this store cannot select
+/// one allocation differently.
+pub fn ipam_pool_allocation_filter_values<'a>(
+    allocation: &'a IpamPoolAllocation,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
+        value.map(Cow::Borrowed).into_iter().collect()
+    };
+    match name {
+        "cidr" => text(allocation.cidr.as_deref()),
+        "description" => text(allocation.description.as_deref()),
+        "ipam-pool-allocation-id" => text(allocation.ipam_pool_allocation_id.as_deref()),
+        "resource-id" => text(allocation.resource_id.as_deref()),
+        "resource-owner" => text(allocation.resource_owner.as_deref()),
+        "resource-region" => text(allocation.resource_region.as_deref()),
+        "resource-type" => text(allocation.resource_type.as_deref()),
+        _ => Vec::new(),
+    }
+}
+
+/// Is the allocation `allocation` one the CALLER owns?
+///
+/// "This action returns only allocations DIRECTLY OWNED BY YOU. To view all allocations in a
+/// pool you own or that has been shared with you, including allocations owned by other
+/// accounts, use GetIpamPoolAllocations" (`DescribeIpamPoolAllocations`): the two reads of this
+/// store differ in exactly this, so the question is asked once, here, off the owner the
+/// allocation itself reports (`IpamPoolAllocation$ResourceOwner`) against the account this
+/// emulator serves ([`::engine::emulator_account_id`]). An allocation reporting no owner at all
+/// names no other account, so it is the caller's.
+pub fn ipam_pool_allocation_is_owned_by_caller(allocation: &IpamPoolAllocation) -> bool {
+    allocation
+        .resource_owner
+        .as_deref()
+        .is_none_or(|owner| owner == ::engine::emulator_account_id())
+}
+
 /// How many candidate blocks [`first_free_cidr_block`] may try inside ONE range.
 ///
 /// A bound on the WORK one request can ask for, not an AWS quota: without it a request naming

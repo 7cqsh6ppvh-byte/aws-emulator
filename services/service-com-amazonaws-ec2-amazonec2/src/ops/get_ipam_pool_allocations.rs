@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
-            if !IPAM_POOL_ALLOCATION_FILTERS.contains(&name) {
+            if !crate::state::IPAM_POOL_ALLOCATION_FILTERS.contains(&name) {
                 return Err(crate::state::invalid_parameter_value(format!(
                     "The filter '{name}' is invalid"
                 )));
@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             if crate::state::matches_every_filter(&selectors, &mut budget, &|name| {
-                filter_values(&record.view, name)
+                crate::state::ipam_pool_allocation_filter_values(&record.view, name)
             }) {
                 selected.push(record.view.clone());
             }
@@ -326,49 +326,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The filter names this operation resolves.
-///
-/// `GetIpamPoolAllocationsRequest$Filters` documents no list of its own — "One or more filters
-/// for the request" is all of it
-/// (`smithy_query(query="doc",shape="GetIpamPoolAllocationsRequest",member="Filters")`) — so
-/// the names are the ones EC2's filtering convention gives: each member of the resource the
-/// operation reports, spelled in kebab-case. This list is therefore derived mechanically from
-/// the `IpamPoolAllocation` shape (`smithy_query(query="shape",shape="IpamPoolAllocation")`),
-/// one entry per SCALAR member; `Tags` is a LIST, whose entries carry no single value to
-/// compare a filter value against, so it is not one. Every entry must be answered by
-/// [`filter_values`].
-const IPAM_POOL_ALLOCATION_FILTERS: [&str; 7] = [
-    "cidr",
-    "description",
-    "ipam-pool-allocation-id",
-    "resource-id",
-    "resource-owner",
-    "resource-region",
-    "resource-type",
-];
-
-/// The values the EC2 filter `name` compares against this allocation.
-///
-/// A filter naming an attribute this record does not carry compares against NO values, so it
-/// selects nothing — the same answer AWS gives for, say, `resource-id` on an allocation held by
-/// no resource.
-fn filter_values<'a>(
-    allocation: &'a IpamPoolAllocation,
-    name: &str,
-) -> Vec<::std::borrow::Cow<'a, str>> {
-    use ::std::borrow::Cow;
-
-    let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
-        value.map(Cow::Borrowed).into_iter().collect()
-    };
-    match name {
-        "cidr" => text(allocation.cidr.as_deref()),
-        "description" => text(allocation.description.as_deref()),
-        "ipam-pool-allocation-id" => text(allocation.ipam_pool_allocation_id.as_deref()),
-        "resource-id" => text(allocation.resource_id.as_deref()),
-        "resource-owner" => text(allocation.resource_owner.as_deref()),
-        "resource-region" => text(allocation.resource_region.as_deref()),
-        "resource-type" => text(allocation.resource_type.as_deref()),
-        _ => Vec::new(),
-    }
-}
+// The filter names this operation resolves, and the values each compares against one
+// allocation, are `crate::state::IPAM_POOL_ALLOCATION_FILTERS` and
+// `crate::state::ipam_pool_allocation_filter_values`: both reads of this store report the same
+// `IpamPoolAllocation` shape, so the catalog and the lookup are defined once there rather than
+// once per handler.
+//
+// The AND/OR evaluation of the whole `Filters` member is `crate::state::matches_every_filter`,
+// the one place this crate defines it: "if you specify multiple filters, the filters are joined
+// with an AND" (`Filter`), and within one filter "if you specify multiple values for a filter,
+// the values are joined with an OR" (`Filter$Values`).
