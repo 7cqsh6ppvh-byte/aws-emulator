@@ -2,14 +2,12 @@
 
 //! Every report definition a read serves states the delivery recorded against it.
 //!
-//! The rule: the modelled `ReportStatus` is "a two element dictionary with a
-//! `lastDelivery` and `lastStatus` key whose values describe the date and status of the
-//! last delivered report for a particular report definition"
-//! (`smithy_query(shape="ReportStatus")`), so the read path states that dictionary, with
-//! both of its keys, for EVERY report definition it serves: the instant of the delivery
-//! and the outcome it ended with for a report a delivery HAS been recorded against, and
-//! both keys empty for one none has — the dictionary is unconditional and only its values
-//! report the delivery.
+//! The rule: every report definition a read serves states the `ReportStatus` the helper that
+//! implements it computes for the stored record. The rule itself is stated once, there
+//! (`cur::state::StoredReport::delivery_status`), and asserted here through the one shared
+//! expectation (`super::report_definition_lifecycle::assert_delivery_status`); this suite's
+//! own subject is the READ SURFACE it has to hold over — every definition of every page, and
+//! every call a read can follow.
 //!
 //! The rows span what the rule generalises over: how many definitions the account holds
 //! (one, several, more than one page's worth), which position in the page a definition

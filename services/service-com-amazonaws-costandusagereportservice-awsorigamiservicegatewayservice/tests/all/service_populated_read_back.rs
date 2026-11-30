@@ -9,10 +9,11 @@
 //!    answers the stored definition PLUS every member the service itself populates: the
 //!    billing view the report is scoped to (the one the request named, or the account's
 //!    primary billing view when it named none), the status of the report's last delivery
-//!    (stated for a report a delivery has been recorded against, and left out while
-//!    nothing has delivered the report) and the date the definition was
-//!    created. Each comes from the stored record, so every read answers the same value and
-//!    none of them can be dictated by the caller.
+//!    (whatever `cur::state::StoredReport::delivery_status` computes for the stored record —
+//!    the one statement of that rule, asserted through the shared
+//!    `super::report_definition_lifecycle::assert_delivery_status`) and the date the
+//!    definition was created. Each comes from the stored record, so every read answers the
+//!    same value and none of them can be dictated by the caller.
 //! 2. **An optional output member the service does not populate is not serialized.**
 //!    `DeleteReportDefinition` answers HTTP 200 with the empty object on both of its legs
 //!    — the one that removed a report and the one that found nothing to remove — so no

@@ -5,13 +5,11 @@
 //!
 //! Three rules, all about the read path:
 //!
-//! 1. **A read states the delivery recorded against the report.** The modelled
-//!    `ReportStatus` is "a two element dictionary with a `lastDelivery` and `lastStatus`
-//!    key whose values describe the date and status of the last delivered report for a
-//!    particular report definition" (`smithy_query(shape="ReportStatus")`), so every read
-//!    states that dictionary: a report a delivery HAS been recorded against carries the
-//!    instant of the delivery and the outcome it ended with, and a report none has been
-//!    recorded against carries both keys EMPTY.
+//! 1. **A read states the delivery recorded against the report.** Every read states the
+//!    `ReportStatus` the helper that implements the rule computes for the stored record; the
+//!    rule is stated once, there (`cur::state::StoredReport::delivery_status`), and asserted
+//!    here through the one shared expectation
+//!    (`super::report_definition_lifecycle::assert_delivery_status`).
 //! 2. **Every member a CALLER may submit holds a value the model admits for it.** Those
 //!    members are constrained like every other: `BillingViewArn` is length 0..128 and each
 //!    enum member is its own catalog — so a member the service holds no value for is left

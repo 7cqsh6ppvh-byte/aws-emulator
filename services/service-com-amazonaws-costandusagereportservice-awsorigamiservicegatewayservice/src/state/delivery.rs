@@ -17,10 +17,10 @@
 //! definition record the instant the next delivery falls due
 //! ([`StoredReport::next_delivery_due`]) and [`materialise_due_deliveries`] performs
 //! whatever that stored instant has already made due, against the clock of the emulator the
-//! store belongs to ([`::service_common::clock`]). Nothing sleeps for one, and a report
-//! whose first delivery is not due yet reports the delivery-status dictionary with both
-//! keys empty, which is how "never delivered" is spelled on the wire
-//! ([`super::NO_DELIVERY`]).
+//! store belongs to ([`::service_common::clock`]). Nothing sleeps for one, and a report whose
+//! first delivery is not due yet has no delivery recorded against it, so a read of it reports
+//! what [`StoredReport::delivery_status`] — the one statement of the read path's rule —
+//! computes for such a report.
 //!
 //! WHAT A DELIVERY WRITES is the report's MANIFEST ([`manifest`]), into the destination
 //! bucket of the Amazon S3 service mounted on this same engine — an object that service's

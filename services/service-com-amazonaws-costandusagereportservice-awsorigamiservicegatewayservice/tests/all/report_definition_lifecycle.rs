@@ -191,9 +191,9 @@ pub(crate) fn primary_billing_view_arn() -> String {
 /// service resolved them — no additional artifacts is the empty list, an unstated refresh
 /// preference is on, an unstated versioning preference delivers a new version, and an
 /// unstated billing view is the account's primary one. The report's delivery status is the
-/// service's and not the caller's: nothing in this service delivers a report, so a report
-/// created through the API has never been delivered and its read-back states the
-/// delivery-status dictionary with both keys EMPTY — whatever the request put there.
+/// service's and not the caller's: nothing in this service's modelled surface delivers a
+/// report, so a report created through the API has none recorded against it yet and its
+/// read-back states [`never_delivered`] — whatever the request put there.
 /// `ReportCreationDate` is a per-run instant, so [`read_back_of`] checks its form
 /// and drops it rather than this expectation carrying a value.
 pub(crate) fn expected_read_back(definition: &Value) -> Value {
@@ -217,23 +217,25 @@ pub(crate) fn expected_read_back(definition: &Value) -> Value {
     expected
 }
 
-/// The delivery status a read states for a report NO delivery has been recorded against:
-/// the two-element dictionary with the empty string in both keys, which is what the
-/// recorded service answers for such a report.
+/// The delivery status a read states for a report NO delivery has been recorded against, as
+/// the wire states it: `cur::state::NO_DELIVERY` in each of the two keys.
+///
+/// The rule that says WHEN a read states this is not restated here; it is stated once, on the
+/// helper that implements it (`cur::state::StoredReport::delivery_status`).
 pub(crate) fn never_delivered() -> Value {
     json!({ "lastDelivery": "", "lastStatus": "" })
 }
 
 /// The `ReportStatus` a read states for a report, checked against the delivery (if any)
-/// recorded against it. Shared by every suite of this target that reads a definition back.
+/// recorded against it. Shared by every suite of this target that reads a definition back,
+/// and the one place that expectation is written down.
 ///
-/// A report a delivery HAS been recorded against states the instant of that delivery, in
-/// the form this service states a report timestamp in, and the outcome it ended with. A
-/// report none has been recorded against states the SAME two-element dictionary with the
-/// empty string in both keys ([`never_delivered`]): the dictionary is unconditional on the
-/// read path — "a two element dictionary with a `lastDelivery` and `lastStatus` key"
-/// (`smithy_query(shape="ReportStatus")`) — and only its values depend on whether and when
-/// the report was last delivered, as the recorded service answers it.
+/// The rule it holds a read to is stated once, on the helper that implements it
+/// (`cur::state::StoredReport::delivery_status`), and `delivery_status_one_statement.rs`
+/// drives that helper's own output over the wire — so neither this assertion nor a suite
+/// calling it says the rule again. What is checked here is only what a test can check: the
+/// two keys the shape declares, the FORM of the reported instant (its value is the service's
+/// own fact), and the outcome the recorded delivery ended with.
 pub(crate) fn assert_delivery_status(
     case: &str,
     reported: &Value,

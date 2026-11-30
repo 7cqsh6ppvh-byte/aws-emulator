@@ -282,9 +282,9 @@ impl TagLimitExceeded {
 /// What [`StoredReport::delivery_status`] reports as the modelled `ReportStatus`. No API
 /// call delivers a report — delivery is work the SERVICE does, on the schedule a definition
 /// it accepts starts ([`StoredReport::next_delivery_due`]) — so a report holds no delivery
-/// until that schedule has made one due and [`materialise_due_deliveries`] has performed it,
-/// and a read of such a report states the delivery-status dictionary with [`NO_DELIVERY`] in
-/// both of its keys.
+/// until that schedule has made one due and [`materialise_due_deliveries`] has performed it.
+/// What a read states for a report that holds none is not restated here: the read path's rule
+/// is stated once, on [`StoredReport::delivery_status`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportDelivery {
     /// The instant the report was delivered, reported through [`report_timestamp`].
@@ -294,9 +294,11 @@ pub struct ReportDelivery {
     pub status: String,
 }
 
-/// How a report NO delivery has been recorded against states each key of its delivery
-/// status: the empty string, which is what the recorded service answers for both
-/// `lastDelivery` and `lastStatus` of such a report ([`StoredReport::delivery_status`]).
+/// The value a key of the delivery status holds for a report NO delivery has been recorded
+/// against: the empty string, which is what the recorded service answers for such a report.
+///
+/// WHERE this spelling is used, and why, is the read path's rule, stated once on
+/// [`StoredReport::delivery_status`] — this constant is only the spelling itself.
 pub const NO_DELIVERY: &str = "";
 
 /// One persisted report definition: the definition exactly as the caller supplied it,
@@ -354,9 +356,8 @@ impl StoredReport {
     /// versioning preference is [`DEFAULT_REPORT_VERSIONING`], and an unstated billing view
     /// is the account's primary one ([`primary_billing_view_arn`]) — and the service's own
     /// facts about the report: the status of its last delivery ([`Self::delivery_status`],
-    /// the two-element dictionary this read states for every report) and the date it was
-    /// created, which is the STORED instant and so the same on every read rather than the
-    /// moment of the read.
+    /// which states the rule that member follows) and the date it was created, which is the
+    /// STORED instant and so the same on every read rather than the moment of the read.
     ///
     /// Every member a CALLER may submit holds a value the shape's constraints admit, so the
     /// definition a read serves is one the operations taking the same shape
@@ -399,6 +400,10 @@ impl StoredReport {
     /// `lastDelivery` and `lastStatus` key whose values describe the date and status of the
     /// last delivered report for a particular report definition" (the modelled
     /// `ReportStatus` doc, `smithy_query(shape="ReportStatus")`).
+    ///
+    /// THE ONE STATEMENT of the read path's delivery-status rule: every other place that has
+    /// to mention it — the delivery schedule, the read handler, the suites that assert it —
+    /// points here instead of saying it again, so there is nothing to drift.
     ///
     /// The dictionary itself is UNCONDITIONAL on this read path — the recorded service
     /// states both keys on every report definition it serves — and only the VALUES depend

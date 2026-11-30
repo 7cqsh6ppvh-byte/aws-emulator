@@ -12,8 +12,10 @@
 //! `ERROR_NO_BUCKET` when the object store holds no such bucket, the modelled
 //! `ERROR_PERMISSIONS` when it holds the bucket but its policy does not grant the delivery,
 //! and the modelled `SUCCESS` once the report's manifest IS an object of that bucket. Until
-//! the first delivery falls due the two keys of the dictionary are empty, which is how
-//! "never delivered" is spelled on the wire.
+//! the first delivery falls due the report has none recorded against it, so a read of it
+//! states what `cur::state::StoredReport::delivery_status` computes for such a report — the
+//! one statement of the read path's own rule, asserted by
+//! `super::report_definition_lifecycle::assert_delivery_status`.
 //!
 //! The rows differ along what the rule generalises over: the destination the definition
 //! names, the prefix the report is delivered under (none, one segment, several, and one
