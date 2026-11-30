@@ -102,7 +102,7 @@ async fn read(emulator: &Emulator, reader: &Reader, id: &str, wait: Option<i32>)
 
 /// Assert that `answer` is what `reader` says about a statement that has NOT
 /// stopped running: the description reports a non-terminal status and no outcome,
-/// and a result read is refused because the statement has not finished.
+/// and a result read is refused because the statement has no result to read yet.
 fn assert_still_running(reader: &Reader, case: &str, answer: &(u16, Value)) {
     let (status, body) = answer;
     if reader.operation == "DescribeStatement" {
@@ -131,18 +131,18 @@ fn assert_still_running(reader: &Reader, case: &str, answer: &(u16, Value)) {
     }
     assert_eq!(
         *status, 400,
-        "case {case}: {} must refuse a statement that has not finished, got {status} {body}",
+        "case {case}: {} must refuse a statement with no result to read, got {status} {body}",
         reader.operation
     );
     assert_eq!(
         error_code(body),
-        "ValidationException",
-        "case {case}: expected the modelled refusal for a statement still running, got {body}"
+        "ResourceNotFoundException",
+        "case {case}: a result that does not exist is the missing-result refusal, got {body}"
     );
-    let message = body["Message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("has not finished running"),
-        "case {case}: the refusal must say the statement has not finished running, got {body}"
+    assert_eq!(
+        body["Message"].as_str(),
+        Some("Query does not have result. Please check query status with DescribeStatement."),
+        "case {case}: expected the service's fixed missing-result wording, got {body}"
     );
 }
 

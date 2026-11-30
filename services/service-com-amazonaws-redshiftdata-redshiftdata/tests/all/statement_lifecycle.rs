@@ -678,8 +678,8 @@ async fn a_submitted_statement_reaches_its_terminal_status_when_its_execution_do
     );
     assert_eq!(
         error_code(&refused),
-        "ValidationException",
-        "expected ValidationException, got {refused}"
+        "ResourceNotFoundException",
+        "a statement that has not produced a result has no result to read: {refused}"
     );
 
     // Stopped rather than left running: the statement was submitted to be

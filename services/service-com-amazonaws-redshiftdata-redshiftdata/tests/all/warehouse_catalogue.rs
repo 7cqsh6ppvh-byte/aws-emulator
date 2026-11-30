@@ -189,15 +189,15 @@ async fn a_warehouse_lists_the_database_it_was_provisioned_with() {
                 .data("ListDatabases", &connect(&row.target, &other.provisioned))
                 .await;
             assert_eq!(
-                status, 404,
-                "case {label}: {:?} belongs to another warehouse, expected 404, got {status} \
-                 {response}",
+                status, 400,
+                "case {label}: {:?} belongs to another warehouse, so it cannot be connected \
+                 to, expected 400, got {status} {response}",
                 other.provisioned
             );
             assert_eq!(
                 error_code(&response),
-                "ResourceNotFoundException",
-                "case {label}: expected ResourceNotFoundException for {:?}, got {response}",
+                "ValidationException",
+                "case {label}: expected ValidationException for {:?}, got {response}",
                 other.provisioned
             );
         }
@@ -317,20 +317,20 @@ async fn describe_table_reads_the_provisioned_databases_catalogue() {
              empty component for the schema the request did not name, got {described}"
         );
 
-        // A database the warehouse holds no database of that name for is the
-        // missing resource too, and the refusal names the database.
+        // A database the warehouse holds no database of that name for cannot be
+        // connected to, and the backend's own fatal line names it.
         let (status, response) = warehouses
             .data("DescribeTable", &connect(&row.target, "no-such-database"))
             .await;
         assert_eq!(
-            status, 404,
-            "case {label}: a database the warehouse does not hold is a missing resource, got \
+            status, 400,
+            "case {label}: a database the warehouse does not hold cannot be connected to, got \
              {status} {response}"
         );
         assert_eq!(
             message(&response),
-            Some("Database does not exist: no-such-database"),
-            "case {label}: expected the missing DATABASE to be named, got {response}"
+            Some("FATAL: database \"no-such-database\" does not exist"),
+            "case {label}: expected the backend's fatal line naming the DATABASE, got {response}"
         );
 
         // And the round trip: a table created in the warehouse's own database is

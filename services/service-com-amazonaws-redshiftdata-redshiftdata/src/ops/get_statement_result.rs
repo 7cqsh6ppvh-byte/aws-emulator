@@ -107,7 +107,7 @@
 use super::types::*;
 use crate::state::{
     decode_cursor, encode_cursor, result_page_end, BATCH_PARENT_RESULT_MESSAGE, CURSOR_ROWS,
-    INVALID_TOKEN_MESSAGE, JSON_READER_FORMAT_MISMATCH_MESSAGE, NO_RESULT_MESSAGE,
+    INVALID_RESULT_TOKEN_MESSAGE, JSON_READER_FORMAT_MISMATCH_MESSAGE, NO_RESULT_MESSAGE,
     NO_RESULT_STATUS, UNKNOWN_QUERY_MESSAGE, UNKNOWN_QUERY_STATUS,
 };
 
@@ -226,22 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Only a statement that ran to completion AND produced a result set has
-        // rows to fetch. A statement that FAILED or was ABORTED, and a FINISHED
-        // one with no result set (DDL, or DML such as INSERT), has no RESULT to
-        // read: that is a missing result resource, served at the status the
-        // service answers this refusal at, and never an empty page a client
-        // would read as "no rows".
+        // rows to fetch. A statement that FAILED or was ABORTED, a FINISHED one
+        // with no result set (DDL, or DML such as INSERT), and one that is still
+        // running all have no RESULT to read: that is a missing result resource,
+        // served at the status the service answers this refusal at, and never an
+        // empty page a client would read as "no rows". A statement that has not
+        // stopped yet is the same answer — its result does not exist, and the
+        // refusal points the caller at the operation that reports how far it has
+        // got — so a client polling for rows is never told its own request was
+        // malformed.
         if !statement.has_fetchable_result() {
-            // A statement still running is a different answer: its result does
-            // not exist YET, and the caller's own request is what is wrong — it
-            // asked before the statement reached a terminal status.
-            if !statement.status.is_terminal() {
-                return Err(validation(format!(
-                    "Query {} has not finished running; its status is {}",
-                    input.id,
-                    statement.status.as_str()
-                )));
-            }
             return Err(no_result(&input.id));
         }
 
@@ -263,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .filter(|position| *position <= rows.len());
                 match position {
                     Some(position) => position,
-                    None => return Err(validation(INVALID_TOKEN_MESSAGE.to_string())),
+                    None => return Err(validation(INVALID_RESULT_TOKEN_MESSAGE.to_string())),
                 }
             }
         };

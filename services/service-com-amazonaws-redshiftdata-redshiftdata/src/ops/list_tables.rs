@@ -133,9 +133,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    decode_cursor, encode_cursor, identifier_case, non_empty, split_relation, BadConnection,
-    CatalogFilter, ConnectionRequest, TargetSelectors, ABSENT_ENDPOINT_MESSAGE, CURSOR_TABLES,
-    DEFAULT_PAGE_SIZE, INVALID_TOKEN_MESSAGE,
+    decode_cursor, encode_cursor, identifier_case, listing_continues, non_empty, split_relation,
+    BadConnection, CatalogFilter, ConnectionRequest, TargetSelectors, ABSENT_ENDPOINT_MESSAGE,
+    CURSOR_TABLES, DEFAULT_PAGE_SIZE, INVALID_PAGINATION_TOKEN_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: its input shape models
@@ -227,15 +227,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same connection combinations every operation of this service
         // documents: one data warehouse, one database, one authorization
         // method. `Database` is "the name of the database that contains the
-        // tables to list", so it is the database whose catalog is read;
-        // `ConnectedDatabase` names the one the credentials connect to, which
-        // this emulator does not need to tell apart because a statement reaches
-        // exactly the database it names.
+        // tables to list. If ConnectedDatabase is not specified, this is also
+        // the database to connect to with your authentication credentials", so
+        // the CONNECTION is made to the connected database whenever the request
+        // names one and to `Database` otherwise, while the catalog read is of
+        // `Database` either way.
+        let connected_database = non_empty(input.connected_database.as_ref());
         let requested = ConnectionRequest {
             cluster_identifier: input.cluster_identifier.as_ref(),
             workgroup_name: input.workgroup_name.as_ref(),
             session_id: None,
-            database: Some(&input.database),
+            database: connected_database.as_ref().or(Some(&input.database)),
             db_user: input.db_user.as_ref(),
             secret_arn: input.secret_arn.as_ref(),
         };
@@ -273,13 +275,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let schema_pattern = non_empty(input.schema_pattern.as_ref());
         let table_pattern = non_empty(input.table_pattern.as_ref());
 
+        // The database whose catalog this request reads, which is `Database`
+        // whether or not the connection was made to another one.
+        let listed_database = input.database.clone();
+
         // The cursor is an offset into the filtered listing, and its kind names
         // the database and both patterns the page was issued for, so a token
         // minted while paging one listing is refused for any other rather than
         // silently resolving to the same offset in a different one.
         let cursor_kind = format!(
             "{CURSOR_TABLES}:{}:{}:{}",
-            connection.database,
+            listed_database,
             schema_pattern.as_deref().unwrap_or_default(),
             table_pattern.as_deref().unwrap_or_default()
         );
@@ -289,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|position| usize::try_from(position).ok())
             {
                 Some(offset) => offset,
-                None => return Err(validation(INVALID_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
             },
         };
 
@@ -297,19 +303,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // would find one this read had created — so the catalog is read from
         // the database this emulator already holds, and a database the
         // warehouse has but no statement has opened simply holds no table yet.
-        // Only a database the warehouse does not hold at all is the missing
-        // resource the refusal names.
-        let handle = state
-            .lock()
-            .open_database(&connection.target, &connection.database);
-        if handle.is_none() && !facts.provisions_database(&connection.database) {
-            return Err(ListTablesErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!("Database does not exist: {}", connection.database),
-                    resource_id: connection.database.clone(),
-                },
+        //
+        // The CONNECTION is what a database decides: the warehouse's catalogue
+        // of databases — the ones its own control plane provisioned it with
+        // together with the ones statements created on it — holds the database
+        // the credentials connect to, or the connection cannot be made and the
+        // caller is answered the backend's own fatal line for the attempt, as an
+        // invalid request. The database whose catalog is READ is a different
+        // question: a connected caller asking about a database the warehouse
+        // holds none of is served the empty listing its catalog query matches,
+        // which is what the listing of a database holding no table is too.
+        let (handle, connected) = {
+            let store = state.lock();
+            (
+                store.open_database(&connection.target, &listed_database),
+                store.holds_database(&connection.target, &connection.database),
             )
-            .into());
+        };
+        if !connected && !facts.provisions_database(&connection.database) {
+            return Err(validation(
+                &crate::state::warehouse::absent_database_message(&connection.database),
+            ));
         }
 
         // The catalog is read on the blocking pool with only this database's
@@ -399,7 +413,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         if offset > tables.len() {
-            return Err(validation(INVALID_TOKEN_MESSAGE));
+            return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE));
         }
         let page_size = usize::try_from(input.max_results)
             .ok()
@@ -409,7 +423,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListTablesOutput {
             tables: Some(tables[offset..end].to_vec()),
-            next_token: (end < tables.len())
+            // A page filled to the size the caller asked for carries the token
+            // that resumes the walk, pointing just past this page so the next
+            // one continues exactly where this stopped; the walk ends at the
+            // first page this operation did not fill.
+            next_token: listing_continues(end.saturating_sub(offset), page_size)
                 .then(|| encode_cursor(&cursor_kind, u64::try_from(end).unwrap_or(u64::MAX))),
         })
     }

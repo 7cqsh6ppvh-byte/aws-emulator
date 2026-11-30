@@ -125,8 +125,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    decode_cursor, encode_cursor, non_empty, BadConnection, ConnectionRequest, TargetSelectors,
-    ABSENT_ENDPOINT_MESSAGE, CURSOR_SCHEMAS, DEFAULT_PAGE_SIZE, INVALID_TOKEN_MESSAGE,
+    decode_cursor, encode_cursor, listing_continues, non_empty, BadConnection, ConnectionRequest,
+    TargetSelectors, ABSENT_ENDPOINT_MESSAGE, CURSOR_SCHEMAS, DEFAULT_PAGE_SIZE,
+    INVALID_PAGINATION_TOKEN_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: its input shape models
@@ -218,15 +219,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same connection combinations every operation of this service
         // documents: one data warehouse, one database, one authorization
         // method. `Database` is "the name of the database that contains the
-        // schemas to list", so it is the database whose catalogue is read;
-        // `ConnectedDatabase` names the one the credentials connect to, which
-        // this emulator does not need to tell apart because a statement reaches
-        // exactly the database it names.
+        // schemas to list. If ConnectedDatabase is not specified, this is also
+        // the database to connect to with your authentication credentials", so
+        // the CONNECTION is made to the connected database whenever the request
+        // names one and to `Database` otherwise, while the catalogue read is of
+        // `Database` either way.
+        let connected_database = non_empty(input.connected_database.as_ref());
         let requested = ConnectionRequest {
             cluster_identifier: input.cluster_identifier.as_ref(),
             workgroup_name: input.workgroup_name.as_ref(),
             session_id: None,
-            database: Some(&input.database),
+            database: connected_database.as_ref().or(Some(&input.database)),
             db_user: input.db_user.as_ref(),
             secret_arn: input.secret_arn.as_ref(),
         };
@@ -263,6 +266,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let schema_pattern = non_empty(input.schema_pattern.as_ref());
 
+        // The database whose catalogue this request reads, which is `Database`
+        // whether or not the connection was made to another one.
+        let listed_database = input.database.clone();
+
         // The cursor is an offset into the filtered listing, and its kind names
         // the warehouse, the database and the pattern the page was issued for,
         // so a token minted while paging one listing is refused for any other
@@ -270,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cursor_kind = format!(
             "{CURSOR_SCHEMAS}:{}:{}:{}",
             connection.target.key(),
-            connection.database,
+            listed_database,
             schema_pattern.as_deref().unwrap_or_default()
         );
         let offset = match input.next_token.as_deref() {
@@ -279,32 +286,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|position| usize::try_from(position).ok())
             {
                 Some(offset) => offset,
-                None => return Err(validation(INVALID_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
             },
         };
 
         // A reporting operation must not OPEN a database, or a later caller
         // would find one this read had created — so the catalogue is read from
-        // the database this emulator already holds. Only a database the
-        // warehouse does not hold at all is the missing resource the refusal
-        // names.
-        let handle = state
-            .lock()
-            .open_database(&connection.target, &connection.database);
-        if handle.is_none() && !facts.provisions_database(&connection.database) {
-            return Err(ListSchemasErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!("Database does not exist: {}", connection.database),
-                    resource_id: connection.database.clone(),
-                },
+        // the database this emulator already holds.
+        //
+        // The CONNECTION is what a database decides: the warehouse's catalogue
+        // of databases — the ones its own control plane provisioned it with
+        // together with the ones statements created on it — holds the database
+        // the credentials connect to, or the connection cannot be made and the
+        // caller is answered the backend's own fatal line for the attempt, as an
+        // invalid request. The database whose catalogue is READ is a different
+        // question: a connected caller asking about a database the warehouse
+        // holds none of is served the empty listing its catalogue query matches,
+        // which is what the listing of a database holding no schema is too.
+        let (handle, connected, held) = {
+            let store = state.lock();
+            (
+                store.open_database(&connection.target, &listed_database),
+                store.holds_database(&connection.target, &connection.database),
+                store.holds_database(&connection.target, &listed_database),
             )
-            .into());
+        };
+        if !connected && !facts.provisions_database(&connection.database) {
+            return Err(validation(
+                &crate::state::warehouse::absent_database_message(&connection.database),
+            ));
         }
+        let listed = held || facts.provisions_database(&listed_database);
 
         let schemas = match handle {
             // A database of the warehouse no statement has opened yet holds the
-            // schema every Redshift database has from the moment it exists.
-            None => crate::state::unopened_schemas(schema_pattern.as_deref()),
+            // schema every Redshift database has from the moment it exists; one
+            // the warehouse holds none of holds nothing at all.
+            None if listed => crate::state::unopened_schemas(schema_pattern.as_deref()),
+            None => Vec::new(),
             // The catalogue of an open database is read on the blocking pool,
             // because the lock guarding it is held for a whole execution:
             // bounded exactly as a catalog read is, so a read queued behind a
@@ -348,7 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         if offset > schemas.len() {
-            return Err(validation(INVALID_TOKEN_MESSAGE));
+            return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE));
         }
         // `MaxResults` is modelled with a default of 0, which names no page
         // size; the page then holds as much as the modelled maximum allows.
@@ -360,10 +379,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListSchemasOutput {
             schemas: Some(schemas[offset..end].to_vec()),
-            // A token only when schemas remain past this page, pointing at the
-            // first of them so the next page resumes exactly where this one
-            // stopped.
-            next_token: (end < schemas.len())
+            // A page filled to the size the caller asked for carries the token
+            // that resumes the walk, pointing just past this page so the next
+            // one continues exactly where this stopped; the walk ends at the
+            // first page this operation did not fill.
+            next_token: listing_continues(end.saturating_sub(offset), page_size)
                 .then(|| encode_cursor(&cursor_kind, u64::try_from(end).unwrap_or(u64::MAX))),
         })
     }

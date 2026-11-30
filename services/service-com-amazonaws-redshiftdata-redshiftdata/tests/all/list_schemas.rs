@@ -10,8 +10,9 @@
 //! ones they dropped — in name order, narrowed by the pattern the operation
 //! documents for `SchemaPattern` ("`%` means match any substring of 0 or more
 //! characters and `_` means match any one character"), and paged with an opaque
-//! `NextToken`. It REPORTS: it opens no database and creates no schema, and only
-//! a database the warehouse does not hold at all is a missing resource.
+//! `NextToken`. It REPORTS: it opens no database and creates no schema, and a
+//! database the warehouse does not hold at all cannot be connected to, which is
+//! refused with the backend's own fatal line.
 
 use serde_json::{json, Value};
 
@@ -118,22 +119,23 @@ async fn every_schema_the_database_holds_is_listed() {
         "a dropped schema leaves the listing and a created one joins it, got {listed}"
     );
 
-    // A database the warehouse holds none of is the missing resource, and the
-    // refusal names it.
+    // A database the warehouse holds none of cannot be connected to: the
+    // backend's own fatal line for that connection attempt, as an invalid
+    // request.
     let (status, response) = emulator.call("ListSchemas", &connect(&cluster(), "absent")).await;
     assert_eq!(
-        status, 404,
-        "a database the warehouse does not hold is a missing resource, got {status} {response}"
+        status, 400,
+        "a database the warehouse does not hold cannot be connected to, got {status} {response}"
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "expected ResourceNotFoundException, got {response}"
+        "ValidationException",
+        "expected ValidationException, got {response}"
     );
     assert_eq!(
         message(&response),
-        Some("Database does not exist: absent"),
-        "expected the missing database to be named, got {response}"
+        Some("FATAL: database \"absent\" does not exist"),
+        "expected the backend's fatal line naming the database, got {response}"
     );
 }
 
@@ -418,20 +420,20 @@ async fn a_provisioned_database_holds_the_public_schema_before_any_statement() {
             "case {label}: the created table is listed under the created schema, got {tables}"
         );
 
-        // A database of ANOTHER warehouse is not this one's, so it is the
-        // missing resource — the refusal names the database.
+        // A database of ANOTHER warehouse is not this one's, so a connection
+        // through it cannot be made — the backend's own fatal line names it.
         let (status, response) = warehouses
             .data("ListSchemas", &connect(target, "no-such-database"))
             .await;
         assert_eq!(
-            status, 404,
-            "case {label}: a database the warehouse does not hold is a missing resource, got \
+            status, 400,
+            "case {label}: a database the warehouse does not hold cannot be connected to, got \
              {status} {response}"
         );
         assert_eq!(
             message(&response),
-            Some("Database does not exist: no-such-database"),
-            "case {label}: expected the missing database to be named, got {response}"
+            Some("FATAL: database \"no-such-database\" does not exist"),
+            "case {label}: expected the backend's fatal line naming the database, got {response}"
         );
     }
 }

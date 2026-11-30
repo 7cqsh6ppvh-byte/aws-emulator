@@ -107,8 +107,8 @@
 use super::types::*;
 use crate::state::{
     decode_cursor, encode_cursor, result_page_end, BATCH_PARENT_RESULT_MESSAGE,
-    CSV_READER_FORMAT_MISMATCH_MESSAGE, CURSOR_ROWS, INVALID_TOKEN_MESSAGE, NO_RESULT_MESSAGE,
-    NO_RESULT_STATUS, UNKNOWN_QUERY_MESSAGE, UNKNOWN_QUERY_STATUS,
+    CSV_READER_FORMAT_MISMATCH_MESSAGE, CURSOR_ROWS, INVALID_RESULT_TOKEN_MESSAGE,
+    NO_RESULT_MESSAGE, NO_RESULT_STATUS, UNKNOWN_QUERY_MESSAGE, UNKNOWN_QUERY_STATUS,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -224,15 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only a statement that ran to completion AND produced a result set has
         // rows to fetch: "no result set" and "an empty result set" are
         // different answers, so a statement that produced none is refused as a
-        // missing result rather than served an empty page.
+        // missing result rather than served an empty page. A statement that has
+        // not stopped yet has no result either — which is how a long poll that
+        // expires while the query still runs ends — and the refusal points the
+        // caller at the operation that reports how far it has got.
         if !statement.has_fetchable_result() {
-            if !statement.status.is_terminal() {
-                return Err(validation(format!(
-                    "Query {} has not finished running; its status is {}",
-                    input.id,
-                    statement.status.as_str()
-                )));
-            }
             return Err(no_result(&input.id));
         }
 
@@ -254,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .filter(|position| *position <= rows.len());
                 match position {
                     Some(position) => position,
-                    None => return Err(validation(INVALID_TOKEN_MESSAGE.to_string())),
+                    None => return Err(validation(INVALID_RESULT_TOKEN_MESSAGE.to_string())),
                 }
             }
         };

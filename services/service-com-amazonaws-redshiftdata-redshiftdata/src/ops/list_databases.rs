@@ -117,8 +117,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    decode_cursor, encode_cursor, BadConnection, ConnectionRequest, TargetSelectors,
-    ABSENT_ENDPOINT_MESSAGE, CURSOR_DATABASES, DEFAULT_PAGE_SIZE, INVALID_TOKEN_MESSAGE,
+    decode_cursor, encode_cursor, listing_continues, BadConnection, ConnectionRequest,
+    TargetSelectors, ABSENT_ENDPOINT_MESSAGE, CURSOR_DATABASES, DEFAULT_PAGE_SIZE,
+    INVALID_PAGINATION_TOKEN_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: its input shape models
@@ -262,17 +263,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::warehouse::catalogue_databases(held, &facts.provisioned_databases);
 
         // The list is read through a connection to ONE of those databases, and
-        // a database the warehouse does not hold cannot be connected to: such a
-        // request names a missing resource, which is what a catalog read of the
-        // same database answers.
+        // a database the warehouse does not hold cannot be connected to: the
+        // warehouse itself is there and only the database the request named is
+        // not, so what the caller is answered is the backend's own fatal line
+        // for that connection attempt, as an invalid request — exactly as every
+        // other catalogue reader of this service answers it.
         if !databases.contains(&connection.database) {
-            return Err(ListDatabasesErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!("Database does not exist: {}", connection.database),
-                    resource_id: connection.database.clone(),
-                },
-            )
-            .into());
+            return Err(validation(
+                &crate::state::warehouse::absent_database_message(&connection.database),
+            ));
         }
 
         // The cursor is an offset into that name-ordered list, and its kind
@@ -286,11 +285,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|position| usize::try_from(position).ok())
             {
                 Some(offset) => offset,
-                None => return Err(validation(INVALID_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
             },
         };
         if offset > databases.len() {
-            return Err(validation(INVALID_TOKEN_MESSAGE));
+            return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE));
         }
 
         // `MaxResults` is modelled with a default of 0, which names no page
@@ -303,10 +302,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListDatabasesOutput {
             databases: Some(databases[offset..end].to_vec()),
-            // A token only when databases remain past this page, pointing at
-            // the first of them so the next page resumes exactly where this one
-            // stopped.
-            next_token: (end < databases.len())
+            // A page filled to the size the caller asked for carries the token
+            // that resumes the walk, pointing just past this page so the next
+            // one continues exactly where this stopped; the walk ends at the
+            // first page this operation did not fill.
+            next_token: listing_continues(end.saturating_sub(offset), page_size)
                 .then(|| encode_cursor(&cursor_kind, u64::try_from(end).unwrap_or(u64::MAX))),
         })
     }

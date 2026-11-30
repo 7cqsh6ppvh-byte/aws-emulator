@@ -113,8 +113,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    decode_cursor, encode_cursor, non_empty, to_timestamp, Statement, CURSOR_STATEMENTS,
-    DEFAULT_LIST_PAGE_SIZE, INVALID_TOKEN_MESSAGE,
+    decode_cursor, encode_cursor, listing_continues, non_empty, to_timestamp, Statement,
+    CURSOR_STATEMENTS, DEFAULT_LIST_PAGE_SIZE, INVALID_PAGINATION_TOKEN_MESSAGE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -205,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => u64::MAX,
             Some(token) => match decode_cursor(CURSOR_STATEMENTS, token) {
                 Some(cursor) => cursor,
-                None => return Err(validation(INVALID_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
             },
         };
 
@@ -271,10 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = &matching[..page_size.min(matching.len())];
         Ok(ListStatementsOutput {
             statements: page.iter().copied().map(statement_data).collect(),
-            // A token only when the filtered set has more statements than this
-            // page returned, pointing at the last one returned so the next page
-            // resumes exactly where this one stopped.
-            next_token: (matching.len() > page.len()).then(|| {
+            // A page filled to the size the caller asked for carries the token
+            // that resumes the walk, pointing at the last statement it returned
+            // so the next page continues strictly before it; the walk ends at
+            // the first page this operation did not fill.
+            next_token: listing_continues(page.len(), page_size).then(|| {
                 encode_cursor(
                     CURSOR_STATEMENTS,
                     page.last().map_or(0, |statement| statement.seq),

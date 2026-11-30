@@ -159,8 +159,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    non_empty, to_timestamp, BadConnection, ConnectionRequest, NoDatabase, Statement, Submission,
-    SubmissionKind, TargetSelectors, ABSENT_ENDPOINT_MESSAGE, UNKNOWN_SESSION_MESSAGE,
+    non_empty, to_timestamp, BadConnection, ConnectionRequest, NoDatabase, SessionUse, Statement,
+    Submission, SubmissionKind, TargetSelectors, ABSENT_ENDPOINT_MESSAGE,
+    SESSION_UNAVAILABLE_MESSAGE, UNKNOWN_SESSION_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: beside the two
@@ -263,13 +264,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(connection) => connection,
             Err(BadConnection::SessionOnly) => {
                 let session = non_empty(input.session_id.as_ref()).unwrap_or_default();
-                match state.lock().session_connection(&session) {
-                    Some(connection) => connection,
-                    // A `SessionId` that names no live session names no
-                    // warehouse and no database either, so there is nothing to
-                    // run the statement on: a missing resource, not a malformed
-                    // request.
-                    None => return Err(no_such_session(&session)),
+                match resolve_session(&state, &session) {
+                    Ok(connection) => connection,
+                    Err(refusal) => return Err(refusal),
                 }
             }
             Err(problem) => {
@@ -403,11 +400,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service really holds.
         let session_id = non_empty(input.session_id.as_ref());
         if let Some(session) = session_id.as_deref() {
-            // A statement submitted into a session that no longer exists, or
-            // that the clock has closed, has no session to run in.
-            if state.lock().session_connection(session).is_none() {
-                return Err(no_such_session(session));
-            }
+            // A statement submitted into a session that no longer exists, that
+            // the clock has closed, or that is already running a statement has
+            // no session to run in.
+            resolve_session(&state, session)?;
         }
 
         // What the statement may reach BEYOND its own database: Amazon S3, IAM
@@ -752,4 +748,31 @@ fn no_such_session(session_id: &str) -> ExecuteStatementError {
         resource_id: session_id.to_string(),
     })
     .into()
+}
+
+/// The connection a statement named `SessionId` runs on, or the refusal that
+/// `SessionId` earns.
+///
+/// One session is one connection, and a connection runs one statement at a
+/// time: a session already running one, and a session the clock has closed, are
+/// both sessions this service HOLDS which cannot take this statement, so each
+/// is refused as an invalid request in the service's fixed words for a session
+/// that is not available. Only an id naming no session at all is the
+/// missing-resource refusal.
+fn resolve_session(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsRedshiftdataRedshiftdataState>,
+    session_id: &str,
+) -> Result<crate::state::Connection, ExecuteStatementError> {
+    let resolved = {
+        let mut store = state.lock();
+        // The session's own status follows the statements that ran in it, so the
+        // outcomes their executions already reported are materialised first.
+        store.materialise_due_transitions();
+        store.session_use(session_id)
+    };
+    match resolved {
+        SessionUse::Ready(connection) => Ok(connection),
+        SessionUse::Unavailable => Err(validation(SESSION_UNAVAILABLE_MESSAGE)),
+        SessionUse::Unknown => Err(no_such_session(session_id)),
+    }
 }

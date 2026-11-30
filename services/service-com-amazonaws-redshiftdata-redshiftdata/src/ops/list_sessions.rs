@@ -110,9 +110,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    decode_cursor, encode_cursor, mutually_exclusive_message, non_empty, to_timestamp, Session,
-    SessionStatus, CURSOR_SESSIONS, DEFAULT_LIST_PAGE_SIZE, INVALID_TOKEN_MESSAGE,
-    UNKNOWN_SESSION_MESSAGE, UNKNOWN_SESSION_STATUS,
+    decode_cursor, encode_cursor, listing_continues, mutually_exclusive_message, non_empty,
+    to_timestamp, Session, SessionStatus, CURSOR_SESSIONS, DEFAULT_LIST_PAGE_SIZE,
+    INVALID_PAGINATION_TOKEN_MESSAGE, UNKNOWN_SESSION_MESSAGE, UNKNOWN_SESSION_STATUS,
 };
 
 /// The message the Data API answers a `ListSessions` request that supplies
@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => u64::MAX,
             Some(token) => match decode_cursor(CURSOR_SESSIONS, token) {
                 Some(cursor) => cursor,
-                None => return Err(validation(INVALID_TOKEN_MESSAGE)),
+                None => return Err(validation(INVALID_PAGINATION_TOKEN_MESSAGE)),
             },
         };
 
@@ -292,7 +292,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut page: Vec<SessionData> = Vec::new();
-        let mut remaining = 0_usize;
         let mut last_seq = 0_u64;
         for session in store.sessions_newest_first() {
             if session.seq >= cursor {
@@ -323,17 +322,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if page.len() < page_size {
                 last_seq = session.seq;
                 page.push(session_data(session, session_status, current_statement));
-            } else {
-                remaining += 1;
             }
         }
 
         Ok(ListSessionsOutput {
+            // A page filled to the size the caller asked for carries the token
+            // that resumes the walk, pointing at the last session it returned so
+            // the next page continues strictly before it; the walk ends at the
+            // first page this operation did not fill.
+            next_token: listing_continues(page.len(), page_size)
+                .then(|| encode_cursor(CURSOR_SESSIONS, last_seq)),
             sessions: page,
-            // A token only when the filtered set holds more sessions than this
-            // page returned, pointing at the last one returned so the next page
-            // resumes exactly where this one stopped.
-            next_token: (remaining > 0).then(|| encode_cursor(CURSOR_SESSIONS, last_seq)),
         })
     }
 }

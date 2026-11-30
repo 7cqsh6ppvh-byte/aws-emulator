@@ -16,8 +16,9 @@
 //! 3. a target is resolved against the service that OWNS it before a statement
 //!    is admitted, so a cluster or workgroup that does not exist in the Region is
 //!    refused and stores nothing — whether it is named by name or by ARN;
-//! 4. a continuation token the service did not issue is refused with the one
-//!    fixed message every paginated operation of the service shares;
+//! 4. a continuation token the service did not issue is refused with the fixed
+//!    message for the KIND of token it is: a listing's pagination token and a
+//!    statement result's fetch token have one message each;
 //! 5. a member outside its modelled `@pattern` is refused with the constraint
 //!    envelope, which quotes the pattern WITHOUT the anchors that wrap the whole
 //!    value.
@@ -43,8 +44,12 @@ const NO_SUCH_QUERY: &str = "Query does not exist.";
 /// AWS's refusal of a target that resolves to no endpoint in the Region.
 const NO_SUCH_ENDPOINT: &str = "Redshift endpoint doesn't exist in this region.";
 
-/// AWS's refusal of a continuation token it did not issue.
-const INVALID_TOKEN: &str = "Invalid token value";
+/// AWS's refusal of a LISTING's continuation token it did not issue.
+const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token provided.";
+
+/// AWS's refusal of a statement RESULT's fetch token it did not issue, which is
+/// a different sentence from the listing one.
+const INVALID_RESULT_TOKEN: &str = "Failed to process fetch result token.";
 
 /// The `@pattern` of the `UUID` shape every statement `Id` targets, as the model
 /// writes it. Source:
@@ -442,8 +447,9 @@ async fn a_target_that_resolves_to_no_endpoint_is_refused() {
 // Rule 4: a continuation token the service did not issue
 // ---------------------------------------------------------------------------
 
-/// Every paginated operation refuses a `NextToken` it did not issue with the one
-/// fixed message the service states for an invalid token.
+/// Every paginated operation refuses a `NextToken` it did not issue with the
+/// fixed message for the kind of token it takes: the listings share one
+/// sentence, and a statement's result reader has its own.
 #[tokio::test]
 async fn a_continuation_token_the_service_did_not_issue_is_refused() {
     let emulator = Emulator::new();
@@ -461,12 +467,17 @@ async fn a_continuation_token_the_service_did_not_issue_is_refused() {
         "73746174656d656e74733a616263",
     ];
 
-    // Each row is a paginated operation and the request that reaches its token
-    // check, so the rule is asserted on every reader that takes a token.
-    let operations: [(&str, Value); 4] = [
-        ("ListStatements", json!({})),
-        ("ListSessions", json!({})),
-        ("GetStatementResult", json!({"Id": id})),
+    // Each row is a paginated operation, the request that reaches its token
+    // check and the message that kind of token is refused with, so the rule is
+    // asserted on every reader that takes a token.
+    let operations: [(&str, Value, &str); 4] = [
+        ("ListStatements", json!({}), INVALID_PAGINATION_TOKEN),
+        ("ListSessions", json!({}), INVALID_PAGINATION_TOKEN),
+        (
+            "GetStatementResult",
+            json!({"Id": id}),
+            INVALID_RESULT_TOKEN,
+        ),
         (
             "DescribeTable",
             json!({
@@ -475,10 +486,11 @@ async fn a_continuation_token_the_service_did_not_issue_is_refused() {
                 "DbUser": "awsuser",
                 "Table": "tokens",
             }),
+            INVALID_PAGINATION_TOKEN,
         ),
     ];
 
-    for (operation, base) in &operations {
+    for (operation, base, stated) in &operations {
         for token in tokens {
             let mut request = base.clone();
             request["NextToken"] = json!(token);
@@ -494,8 +506,8 @@ async fn a_continuation_token_the_service_did_not_issue_is_refused() {
             );
             assert_eq!(
                 message(&response),
-                Some(INVALID_TOKEN),
-                "case {operation} {token:?}: expected the fixed wording, got {response}"
+                Some(*stated),
+                "case {operation} {token:?}: expected {stated:?}, got {response}"
             );
         }
     }

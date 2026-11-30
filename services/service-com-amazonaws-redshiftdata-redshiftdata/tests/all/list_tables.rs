@@ -9,8 +9,8 @@
 //! schema that contains it, its name and what kind of relation it is — narrowed
 //! by the two patterns the operation documents ("`%` means match any substring
 //! of 0 or more characters and `_` means match any one character"), and paged
-//! with an opaque `NextToken`. Only a database the warehouse does not hold is a
-//! missing resource.
+//! with an opaque `NextToken`. A database the warehouse does not hold cannot be
+//! connected to, which is refused with the backend's own fatal line.
 
 use serde_json::{json, Value};
 
@@ -19,6 +19,11 @@ use super::emulator::{error_code, list, Emulator};
 /// The connection every request in this suite is made through.
 fn cluster() -> Value {
     json!({"ClusterIdentifier": "my-cluster", "Database": "dev", "DbUser": "awsuser"})
+}
+
+/// The `Message` an error body carries, or `None` when it carries none.
+fn message(response: &Value) -> Option<&str> {
+    response["Message"].as_str()
 }
 
 /// The `Tables` a response reports, as `<schema>.<name> <type>` triples, which
@@ -76,19 +81,25 @@ async fn every_relation_the_database_holds_is_listed() {
         "one page held every table, so no continuation token is issued, got {listed}"
     );
 
-    // A database the warehouse holds that no statement has built anything in
-    // holds no table — an empty list, not a refusal.
+    // A database the warehouse does not hold cannot be connected to, so the
+    // backend's own fatal line for that connection attempt is what the caller
+    // is answered, as an invalid request.
     let mut request = cluster();
     request["Database"] = json!("dev2");
     let (status, response) = emulator.call("ListTables", &request).await;
     assert_eq!(
-        status, 404,
-        "a database the warehouse does not hold is a missing resource, got {status} {response}"
+        status, 400,
+        "a database the warehouse does not hold cannot be connected to, got {status} {response}"
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "expected ResourceNotFoundException, got {response}"
+        "ValidationException",
+        "expected ValidationException, got {response}"
+    );
+    assert_eq!(
+        message(&response),
+        Some("FATAL: database \"dev2\" does not exist"),
+        "expected the backend's fatal line for the database the request named, got {response}"
     );
 }
 

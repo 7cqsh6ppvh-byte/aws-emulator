@@ -290,12 +290,23 @@ pub const UNKNOWN_QUERY_MESSAGE: &str = "Query does not exist.";
 /// the error code to move the status.
 pub const UNKNOWN_QUERY_STATUS: u16 = 400;
 
-/// The message the Data API answers a continuation token it did not issue with.
+/// The message the Data API answers a LISTING's continuation token it did not
+/// issue with.
 ///
-/// Fixed text for every paginated operation of the service: a token is opaque to
-/// the caller, so the refusal says only that the value is not a token and never
-/// which operation minted (or did not mint) it.
-pub const INVALID_TOKEN_MESSAGE: &str = "Invalid token value";
+/// Fixed text for every operation that pages a listing — the catalogue readers
+/// and the readers of this service's own statements and sessions: a token is
+/// opaque to the caller, so the refusal says only that the value is not a
+/// pagination token and never which operation minted (or did not mint) it.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token provided.";
+
+/// The message the Data API answers a RESULT read's continuation token it did
+/// not issue with.
+///
+/// A token that pages one statement's rows is a FETCH token and not a listing's
+/// cursor, and the service states its own fixed sentence for one it cannot
+/// read — so the two readers of a statement's result refuse a forged token in
+/// these words rather than in [`INVALID_PAGINATION_TOKEN_MESSAGE`].
+pub const INVALID_RESULT_TOKEN_MESSAGE: &str = "Failed to process fetch result token.";
 
 /// The message the Data API answers a `SessionId` it holds no session for with.
 ///
@@ -316,6 +327,29 @@ pub const UNKNOWN_SESSION_MESSAGE: &str = "Session not found.";
 /// ([`crate::scaffolded::Scaffolded::ModeledWithStatus`]) rather than swapping
 /// the error code to move the status.
 pub const UNKNOWN_SESSION_STATUS: u16 = 400;
+
+/// The message the Data API answers a submission into a session it holds that
+/// cannot take a statement with.
+///
+/// Fixed text, carrying no part of the request: one session is one CONNECTION,
+/// so it runs one statement at a time and stops running them altogether once
+/// its keep-alive has passed ("the session is closed and can no longer run SQL
+/// statements"). Either way the session is there and the caller's submission is
+/// what cannot be served, so the two submit operations state this sentence
+/// rather than the missing-resource one.
+pub const SESSION_UNAVAILABLE_MESSAGE: &str = "Session is not available";
+
+/// Whether a LISTING that has just answered `returned` entries for a caller who
+/// asked for `page_size` of them carries a continuation token.
+///
+/// A page the service filled to the size the caller asked for leaves the walk
+/// unfinished, so it carries the token that resumes it; the caller learns the
+/// walk is over from the first page the service did NOT fill, which is the only
+/// page that carries no token. One function, so every paginated listing of this
+/// service decides it the same way.
+pub fn listing_continues(returned: usize, page_size: usize) -> bool {
+    returned >= page_size
+}
 
 /// The message the Data API answers a request that supplies members it documents
 /// as MUTUALLY EXCLUSIVE with.
@@ -764,6 +798,24 @@ impl SessionStatus {
             Self::Closed => "CLOSED",
         }
     }
+}
+
+/// What a `SessionId` a submit operation names resolves to.
+///
+/// A submit operation needs more than whether a session exists: a session this
+/// service holds may be unable to take the statement — which is the service's
+/// own refusal and not a missing resource — so the three outcomes are kept
+/// apart here and answered apart by both submit operations.
+#[derive(Debug)]
+pub enum SessionUse {
+    /// Open with nothing running in it: the connection the submission's
+    /// statements run on.
+    Ready(Connection),
+    /// Held, but unable to take a statement: already running one, or closed by
+    /// its keep-alive clock.
+    Unavailable,
+    /// No session of this id at all.
+    Unknown,
 }
 
 /// One Data API session: the connection a caller's later statements reuse, and
@@ -3846,6 +3898,30 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
             db_user: session.db_user.clone(),
             secret_arn: session.secret_arn.clone(),
         })
+    }
+
+    /// Whether the session with this `SessionId` can take a statement now, and
+    /// the connection it would run on.
+    ///
+    /// One session is one CONNECTION, so it runs one statement at a time: a
+    /// session already running one cannot take another, and a session the clock
+    /// has closed can take none at all — both are sessions this service HOLDS,
+    /// which is a different answer from a `SessionId` naming nothing. Call
+    /// [`Self::materialise_due_transitions`] first, so the statuses this reads
+    /// are the ones the clock already owes.
+    pub fn session_use(&self, id: &str) -> SessionUse {
+        let Some(session) = self.sessions.get(id) else {
+            return SessionUse::Unknown;
+        };
+        match self.session_activity(session).0 {
+            SessionStatus::Available => SessionUse::Ready(Connection {
+                target: session.target.clone(),
+                database: session.database.clone(),
+                db_user: session.db_user.clone(),
+                secret_arn: session.secret_arn.clone(),
+            }),
+            SessionStatus::Busy | SessionStatus::Closed => SessionUse::Unavailable,
+        }
     }
 
     /// The status a session reports now, and the statement that makes it BUSY.

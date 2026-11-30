@@ -917,8 +917,18 @@ async fn a_session_s_status_follows_its_statements_and_its_ttl() {
         )
         .await;
     assert_eq!(
-        status, 404,
+        status, 400,
         "a closed session can no longer run SQL statements, got {status} {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "ValidationException",
+        "a session that cannot take a statement is not a missing resource, got {response}"
+    );
+    assert_eq!(
+        response["Message"].as_str(),
+        Some("Session is not available"),
+        "expected the service's fixed words for a session that is not available, got {response}"
     );
 }
 
@@ -1123,39 +1133,46 @@ async fn describe_table_pages_its_column_list() {
     }
 }
 
-/// A database the warehouse does not hold is not found, a name the catalog
-/// matches nothing for describes no column, and a request that names no data
-/// warehouse is refused.
+/// A database the warehouse does not hold cannot be connected to, a name the
+/// catalog matches nothing for describes no column, and a request that names no
+/// data warehouse is refused.
 #[tokio::test]
 async fn describe_table_refuses_what_the_catalog_does_not_hold() {
     let emulator = Emulator::new();
     emulator.run("CREATE TABLE present (id INTEGER)").await;
 
-    // Only a DATABASE the warehouse does not hold is the missing resource.
-    let not_found: [(&str, Value); 2] = [
+    // Only a DATABASE the warehouse does not hold makes the connection fail.
+    let not_found: [(&str, Value, &str); 2] = [
         (
             "a table of a database the warehouse does not hold",
             json!({"Database": "reporting", "Table": "present"}),
+            "FATAL: database \"reporting\" does not exist",
         ),
         (
             "a database no statement has opened",
             json!({"Database": "never-used", "Table": "present"}),
+            "FATAL: database \"never-used\" does not exist",
         ),
     ];
-    for (label, overrides) in &not_found {
+    for (label, overrides, stated) in &not_found {
         let mut request = cluster();
         for (member, value) in overrides.as_object().expect("an object of overrides") {
             request[member] = value.clone();
         }
         let (status, response) = emulator.call("DescribeTable", &request).await;
         assert_eq!(
-            status, 404,
-            "case {label}: expected 404, got {status} {response}"
+            status, 400,
+            "case {label}: expected 400, got {status} {response}"
         );
         assert_eq!(
             error_code(&response),
-            "ResourceNotFoundException",
-            "case {label}: expected ResourceNotFoundException, got {response}"
+            "ValidationException",
+            "case {label}: expected ValidationException, got {response}"
+        );
+        assert_eq!(
+            response["Message"].as_str(),
+            Some(*stated),
+            "case {label}: expected {stated:?}, got {response}"
         );
     }
 

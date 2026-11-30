@@ -200,7 +200,11 @@ async fn list_databases_pages_its_database_list() {
             ],
             "case MaxResults {page_size}: paging must return every database once, in name order"
         );
-        let expected_pages = 3_usize.div_ceil(page_size);
+        let expected_pages = 3_usize.div_ceil(page_size)
+            // A page the service filled leaves the walk unfinished, so it
+            // carries a token: a page size that divides the listing exactly is
+            // followed by one empty page, which is where the walk ends.
+            + usize::from(3 % page_size == 0);
         assert_eq!(
             pages, expected_pages,
             "case MaxResults {page_size}: expected {expected_pages} page(s), walked {pages}"
@@ -234,34 +238,41 @@ async fn list_databases_pages_its_database_list() {
     }
 }
 
-/// A connection through a database this emulator does not hold names a missing
-/// resource, and a request that does not name one warehouse, one database and
-/// one authorization method is refused as invalid.
+/// A connection through a database this emulator does not hold cannot be made,
+/// and a request that does not name one warehouse, one database and one
+/// authorization method is refused as invalid.
 #[tokio::test]
 async fn list_databases_refuses_a_request_it_cannot_serve() {
     let emulator = Emulator::new();
     create_database(&emulator, &cluster(), "dev").await;
 
-    let missing: [(&str, Value); 2] = [
+    let missing: [(&str, Value, &str); 2] = [
         (
             "a database no statement has ever run against",
             connect(&cluster(), "never-used"),
+            "FATAL: database \"never-used\" does not exist",
         ),
         (
             "a warehouse no statement has ever run against",
             connect(&json!({"ClusterIdentifier": "empty-cluster", "DbUser": "awsuser"}), "dev"),
+            "FATAL: database \"dev\" does not exist",
         ),
     ];
-    for (label, request) in &missing {
+    for (label, request, stated) in &missing {
         let (status, response) = emulator.call("ListDatabases", request).await;
         assert_eq!(
-            status, 404,
-            "case {label}: expected 404, got {status} {response}"
+            status, 400,
+            "case {label}: expected 400, got {status} {response}"
         );
         assert_eq!(
             error_code(&response),
-            "ResourceNotFoundException",
-            "case {label}: expected ResourceNotFoundException, got {response}"
+            "ValidationException",
+            "case {label}: expected ValidationException, got {response}"
+        );
+        assert_eq!(
+            response["Message"].as_str(),
+            Some(*stated),
+            "case {label}: expected {stated:?}, got {response}"
         );
     }
 
