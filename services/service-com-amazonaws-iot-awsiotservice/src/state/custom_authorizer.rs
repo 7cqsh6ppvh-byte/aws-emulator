@@ -90,12 +90,16 @@ pub fn invocation_refused_message(error_class: &str, request_id: &str) -> String
 /// How this service refuses a `TestInvokeAuthorizer` that describes no authorization
 /// request at all.
 ///
-/// An `httpContext` "specifies a test HTTP authorization request", an `mqttContext` a test
-/// MQTT one and a `tlsContext` a test TLS one, and every one of the three is optional — so
-/// a request carrying none of them asks for no authorization request to be tested, which
-/// is refused with the modelled `InvalidRequestException` (HTTP 400) BEFORE the authorizer
-/// is run. FIXED text with no variable part: the requirement is the same whatever was
-/// sent.
+/// A `token` is "the token returned by your custom authentication service" and a
+/// `tokenSignature` "the signature made with the token and your custom authentication
+/// service's private key", while an `httpContext` "specifies a test HTTP authorization
+/// request", an `mqttContext` a test MQTT one and a `tlsContext` a test TLS one. Every one
+/// of those members is optional and the operation requires only the authorizer's name, so
+/// a request presenting a token — with or without a protocol context beside it — DOES
+/// describe an authorization request and is run; only a request carrying none of them asks
+/// for no authorization request to be tested, which is refused with the modelled
+/// `InvalidRequestException` (HTTP 400) BEFORE the authorizer is run. FIXED text with no
+/// variable part: the requirement is the same whatever was sent.
 pub const MISSING_AUTHORIZATION_CONTEXT_MESSAGE: &str = "Request must have Http/Mqtt/Tls context.";
 
 /// Why running an authorizer produced no authorization answer.

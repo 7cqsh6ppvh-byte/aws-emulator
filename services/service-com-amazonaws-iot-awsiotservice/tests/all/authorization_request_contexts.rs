@@ -8,14 +8,16 @@
 //! Both rules are about the operation as a whole rather than about one authorizer, so each
 //! is driven over a TABLE spanning what it generalises over.
 //!
-//! * **A request with no protocol context is no authorization request.** `httpContext`
-//!   "specifies a test HTTP authorization request", `mqttContext` a test MQTT one and
-//!   `tlsContext` a test TLS one, and all three are optional
-//!   (`smithy_query(query="operation",operation="TestInvokeAuthorizer")`) — so a request
-//!   carrying none of them asks for nothing to be authorized and is refused
-//!   `InvalidRequestException` (400) with the sentence that refusal carries, whatever token,
-//!   signature or authorizer it names, and before any function is invoked. A request
-//!   carrying ANY of the three gets past it.
+//! * **A request describing no authorization request at all is refused; any request that
+//!   describes one is run.** Only `authorizerName` is required
+//!   (`smithy_query(query="operation",operation="TestInvokeAuthorizer")`): `token` is "the
+//!   token returned by your custom authentication service" and `tokenSignature` the
+//!   signature over it, while `httpContext` "specifies a test HTTP authorization request",
+//!   `mqttContext` a test MQTT one and `tlsContext` a test TLS one — so a request carrying a
+//!   token, a signature over one, or any of the three contexts describes an authorization
+//!   request and reaches the authorizer, and only a request carrying none of them asks for
+//!   nothing to be authorized and is refused `InvalidRequestException` (400) with the
+//!   sentence that refusal carries, before any function is invoked.
 //! * **The invocation is admitted only by the function's resource-based policy.** An
 //!   authorizer names only its `authorizerFunctionArn` — there is no role beside it — so
 //!   AWS IoT invokes the function as its own service principal, which `lambda:AddPermission`
@@ -44,8 +46,8 @@ use crate::custom_authorizer_invocation::{
     Reply, ECHO_SOURCE, IOT_PRINCIPAL,
 };
 
-/// The refusal AWS IoT answers a `TestInvokeAuthorizer` that names none of the three
-/// protocol contexts with — fixed text, with no part of the request in it.
+/// The refusal AWS IoT answers a `TestInvokeAuthorizer` that describes no authorization
+/// request at all with — fixed text, with no part of the request in it.
 const NO_CONTEXT_MESSAGE: &str = "Request must have Http/Mqtt/Tls context.";
 
 /// The fixed half of the refusal of an invocation AWS Lambda did not admit: the error class
@@ -72,11 +74,12 @@ async fn authorizer_over(
         .to_string()
 }
 
-/// RULE: a `TestInvokeAuthorizer` carrying none of `httpContext`, `mqttContext` and
-/// `tlsContext` is refused `InvalidRequestException` (400) with the sentence that refusal
-/// carries, and one carrying any of them is not refused for it.
+/// RULE: a `TestInvokeAuthorizer` carrying none of `token`, `tokenSignature`,
+/// `httpContext`, `mqttContext` and `tlsContext` is refused `InvalidRequestException` (400)
+/// with the sentence that refusal carries, and one carrying any of them is not refused for
+/// it.
 #[tokio::test]
-async fn a_request_naming_no_protocol_context_is_refused() {
+async fn a_request_describing_no_authorization_request_is_refused() {
     let router = router();
     let function = create_function(&router, "context-rule-authorizer", ECHO_SOURCE).await;
     wait_active(&router, "context-rule-authorizer").await;
@@ -90,24 +93,29 @@ async fn a_request_naming_no_protocol_context_is_refused() {
     .await;
     let _ = authorizer_over(&router, "contextrule", &function).await;
 
-    // The rows span what the rule generalises over: which of the three contexts a request
-    // carries (none, each one alone, all three), and what else it carries beside them — no
-    // token at all, a token, a token with a signature, and a long token — since none of
-    // that is what the rule reads.
+    // The rows span what the rule generalises over: which of the five members that describe
+    // an authorization request the request carries — none of them, a token alone, a token
+    // with a signature, a long token, a signature alone, each context alone, a context
+    // beside a signed token, and all three contexts at once.
     let signature = "YWJjZA==";
     let long_token = "t".repeat(6_000);
-    let rows: [(&str, Value, bool); 10] = [
+    let rows: [(&str, Value, bool); 11] = [
         ("nothing at all", json!({}), false),
-        ("a token alone", json!({ "token": "tok" }), false),
+        ("a token alone", json!({ "token": "tok" }), true),
         (
             "a token and a signature",
             json!({ "token": "tok", "tokenSignature": signature }),
-            false,
+            true,
         ),
         (
             "a 6000-character token and a signature",
             json!({ "token": long_token, "tokenSignature": signature }),
-            false,
+            true,
+        ),
+        (
+            "a signature with no token beside it",
+            json!({ "tokenSignature": signature }),
+            true,
         ),
         (
             "an empty http context",
@@ -149,11 +157,12 @@ async fn a_request_naming_no_protocol_context_is_refused() {
         ),
     ];
 
-    for (case, body, names_a_context) in rows {
+    for (case, body, describes_a_request) in rows {
         let answer = test_invoke(&router, "contextrule", &body).await;
-        if names_a_context {
-            // The authorizer's function is staged and granted, so a request that names a
-            // context is ANSWERED: whatever this row gets, it is not the refusal above.
+        if describes_a_request {
+            // The authorizer's function is staged and granted, so a request that describes
+            // an authorization request is ANSWERED: whatever this row gets, it is not the
+            // refusal above.
             assert_eq!(
                 answer.status, 200,
                 "case {case:?}: expected the authorizer to be run, got {} ({})",

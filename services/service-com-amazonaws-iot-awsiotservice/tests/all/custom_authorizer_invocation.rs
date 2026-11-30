@@ -5,8 +5,9 @@
 //! authorizer, AWS Lambda holds the function that authorizes for it. Both are mounted on
 //! ONE shared engine, exactly as the assembled emulator mounts them.
 //!
-//! The rule under test: `TestInvokeAuthorizer` refuses a request that carries none of the
-//! three protocol contexts (`InvalidRequestException`, 400 — covered as a class in
+//! The rule under test: `TestInvokeAuthorizer` refuses a request that describes no
+//! authorization request at all — no token, no signature over one and none of the three
+//! protocol contexts (`InvalidRequestException`, 400 — covered as a class in
 //! `authorization_request_contexts.rs`), resolves the named authorizer (a name the
 //! account does not hold is `ResourceNotFoundException`, 404) and — unless the
 //! authorizer's `signingDisabled` turned signature validation off — verifies the
@@ -111,14 +112,18 @@ def lambda_handler(event, context):
 /// An RSA key pair a custom authentication service signs its tokens with: the public
 /// half as the PEM block `tokenSigningPublicKeys` carries, the private half to sign
 /// with.
-struct SigningKey {
+///
+/// `pub(crate)` for the reason [`package`] is: the suite that drives the same operation's
+/// token-only request shape ([`crate::authorizer_token_without_protocol_context`]) signs
+/// its tokens the same way.
+pub(crate) struct SigningKey {
     private_key_pkcs8: Vec<u8>,
-    public_key_pem: String,
+    pub(crate) public_key_pem: String,
 }
 
 impl SigningKey {
     /// A fresh RSA-2048 key pair.
-    fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         let private_key =
             aws_lc_rs::rsa::PrivateDecryptingKey::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
                 .expect("an RSA key pair");
@@ -145,7 +150,7 @@ impl SigningKey {
     /// `token` signed with this key's private half, RSASSA-PKCS1-v1_5 over SHA-256,
     /// base-64 encoded — which is what signing a token with an RSA private key and
     /// `sha256` and then base-64 encoding it produces.
-    fn sign(&self, token: &str) -> String {
+    pub(crate) fn sign(&self, token: &str) -> String {
         let pair = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(&self.private_key_pkcs8)
             .expect("the key pair");
         let mut signature = vec![0u8; pair.public_modulus_len()];
@@ -208,7 +213,7 @@ impl Reply {
 
     /// The authorization event the echo function handed back inside its single policy
     /// document.
-    fn echoed_event(&self) -> Value {
+    pub(crate) fn echoed_event(&self) -> Value {
         let document = self.body["policyDocuments"][0]
             .as_str()
             .unwrap_or_else(|| panic!("the answer must carry one policy document, got {}", self.body));
@@ -547,8 +552,9 @@ async fn a_token_signed_with_any_registered_key_reaches_the_authorizer_function(
         let answer = test_invoke(
             &router,
             "eitherkey",
-            // Every request carries a protocol context, because an authorization request
-            // without one is no authorization request at all.
+            // Every request here carries a protocol context beside the signed token; the
+            // same rows without one are driven by
+            // `crate::authorizer_token_without_protocol_context`.
             &json!({
                 "token": token,
                 "tokenSignature": signature,
@@ -624,7 +630,7 @@ async fn signature_validation_follows_the_authorizers_own_setting() {
     // (case, authorizer, request body, expected status, expected code, expected message)
     //
     // Every body carries a protocol context: what varies across the rows is the token and
-    // the signature, not whether there is an authorization request to test.
+    // the signature, not which members describe the authorization request.
     let rows: [(&str, &str, Value, u16, &str, String); 6] = [
         (
             "signing off, nothing but the context presented",
@@ -735,8 +741,8 @@ async fn the_event_carries_the_protocol_contexts_the_request_named() {
     let signature = key.sign(token);
     // (case, the contexts the request carries, the protocols the event must name)
     //
-    // Every row carries at least one context: a request with none of them is no
-    // authorization request, which `authorization_request_contexts.rs` covers.
+    // Every row carries at least one context: the same operation driven with a signed
+    // token and NO context is `crate::authorizer_token_without_protocol_context`.
     let rows: [(&str, Value, Value); 4] = [
         (
             "an HTTP context alone",

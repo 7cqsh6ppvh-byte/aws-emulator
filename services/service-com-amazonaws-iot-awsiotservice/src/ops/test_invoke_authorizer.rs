@@ -2,20 +2,22 @@
 
 //! @op TestInvokeAuthorizer
 //!
-//! RUNS the custom authorizer the request names: it refuses a request that names none of
-//! the three protocol contexts — there is no authorization request to test then — resolves
-//! the authorizer in this service's authorizer store, verifies the presented token
-//! signature against the authorizer's token signing public keys unless the authorizer
-//! disables signing, and invokes the authorizer's Lambda function with the authorization
-//! event — the answer is the one that function returned.
+//! RUNS the custom authorizer the request names: it resolves the authorizer in this
+//! service's authorizer store, refuses a request that describes no authorization request at
+//! all — one carrying neither a token nor a signature over one nor any of the three
+//! protocol contexts — verifies the presented token signature against the authorizer's
+//! token signing public keys unless the authorizer disables signing, and invokes the
+//! authorizer's Lambda function with the authorization event — the answer is the one that
+//! function returned.
 //!
 //! The signature check and the function invocation both live in
 //! [`crate::state::custom_authorizer`], so what this handler does is order them and
 //! turn each refusal into the modelled error for it: `ResourceNotFoundException` (404)
 //! for a name the store does not hold, `InvalidRequestException` (400) for a request
-//! carrying no protocol context and for a token whose signature verifies against none of
-//! the authorizer's keys (and for a missing token or signature where the authorizer
-//! validates one), and `InvalidResponseException` (400) where the function answered
+//! describing no authorization request at all and for a token whose signature verifies
+//! against none of the authorizer's keys (and for a missing token or signature where the
+//! authorizer validates one), and `InvalidResponseException` (400) where the function
+//! answered
 //! something other than an authorization answer, or where AWS Lambda refused the
 //! invocation so no function ran at all.
 //!
@@ -205,12 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // Which authorization request is being tested is what the three protocol contexts
-        // say, and every one of them is optional — so a request carrying none of them asks
-        // for nothing to be authorized. That is a statement about the REQUEST, so it is
-        // refused with the modelled `InvalidRequestException` (HTTP 400) before the
-        // authorizer is run.
-        if input.http_context.is_none()
+        // Which authorization request is being tested is what the request DESCRIBES, and
+        // every member that describes one is optional: the `token` a custom authentication
+        // service returned and the `tokenSignature` over it describe a token-based
+        // authorization request on their own, and each of the three protocol contexts
+        // describes one of the protocol flavours of one. So a request carrying a token, a
+        // signature over it, or any of the three contexts is RUN, and only a request
+        // carrying none of them asks for nothing to be authorized — a statement about the
+        // REQUEST, refused with the modelled `InvalidRequestException` (HTTP 400) before
+        // the authorizer is run.
+        if input.token.is_none()
+            && input.token_signature.is_none()
+            && input.http_context.is_none()
             && input.mqtt_context.is_none()
             && input.tls_context.is_none()
         {
