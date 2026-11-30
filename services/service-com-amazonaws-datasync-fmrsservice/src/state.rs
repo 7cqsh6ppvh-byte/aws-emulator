@@ -1330,45 +1330,17 @@ impl ComAmazonawsDatasyncFmrsserviceState {
         Ok((location, config))
     }
 
-    /// The transfer tasks that still name `location_arn` as one of their two endpoints,
-    /// earliest-created first.
-    ///
-    /// A task names its endpoints by ARN and nothing else resolves them, so a location
-    /// is referenced exactly while a stored task carries its ARN as either endpoint —
-    /// whatever lifecycle status that task is in.
-    pub fn tasks_referencing_location(&self, location_arn: &str) -> Vec<&Task> {
-        let mut referencing: Vec<&Task> = self
-            .tasks
-            .values()
-            .filter(|task| {
-                task.source_location_arn == location_arn
-                    || task.destination_location_arn == location_arn
-            })
-            .collect();
-        referencing.sort_by_key(|task| task.seq);
-        referencing
-    }
-
     /// Remove the location stored under `arn`, as `DeleteLocation` does.
     ///
-    /// Two refusals, and in this order, because an ARN that resolves to nothing cannot
-    /// be in use by anything:
+    /// Exactly ONE refusal: an ARN naming no location this account holds. The service
+    /// holds a location only because a create stored it, so a delete of an ARN that
+    /// resolves to nothing is a client error and removes nothing.
     ///
-    /// * an ARN naming no location this account holds — the service holds a location
-    ///   only because a create stored it, so a delete of an ARN that resolves to nothing
-    ///   is a client error;
-    /// * a location a stored transfer task still names as an endpoint — the task would
-    ///   be left pointing at a resource nothing resolves, so the delete is refused and
-    ///   the location stays.
-    ///
-    /// Nothing is removed in either case.
+    /// A location another resource still REFERENCES is removed like any other: a task
+    /// names its endpoints by ARN alone, and the model declares no refusal for a
+    /// reference, so the delete goes through and the task that pointed at the location is
+    /// left unable to run rather than keeping the location alive.
     pub fn remove_location(&mut self, arn: &str) -> Result<Location, LocationRefusal> {
-        if !self.locations.contains_key(arn) {
-            return Err(LocationRefusal::not_found(arn));
-        }
-        if !self.tasks_referencing_location(arn).is_empty() {
-            return Err(LocationRefusal::in_use(arn));
-        }
         self.locations
             .remove(arn)
             .ok_or_else(|| LocationRefusal::not_found(arn))
@@ -1541,13 +1513,6 @@ pub fn resolved_qop_configuration(requested: Option<&QopConfiguration>) -> QopCo
 /// it there.
 pub const LOCATION_NOT_FOUND_CODE: &str = "LocationNotFound";
 
-/// The class discriminator DataSync reports for a request to delete a location another
-/// resource this account holds still references.
-///
-/// Carried by both code members of the modelled client error, like every other refusal
-/// class of this service, so a caller ordering its teardown branches on it.
-pub const LOCATION_IN_USE_CODE: &str = "LocationInUse";
-
 /// The class discriminator DataSync reports for a request whose parameters it will not
 /// accept — a member outside the values the operation takes, or a dependency between
 /// members that the shapes alone cannot state.
@@ -1555,6 +1520,16 @@ pub const LOCATION_IN_USE_CODE: &str = "LocationInUse";
 /// Carried by both code members of the modelled client error, like every other refusal
 /// class of this service.
 pub const INVALID_PARAMETER_CODE: &str = "InvalidParameter";
+
+/// The class discriminator DataSync reports for a set of task options whose members
+/// contradict each other \u2014 each value legal on its own, the COMBINATION not.
+///
+/// A combination is a rule about the sync options as a whole rather than about one bad
+/// value, so it has a class of its own: a caller that can fix a bad pair by changing the
+/// options it sends branches on this, where [`INVALID_PARAMETER_CODE`] tells it only that
+/// some parameter was not accepted. Carried by both code members of the modelled client
+/// error, like every other refusal class of this service.
+pub const INVALID_SYNC_OPTION_CODE: &str = "InvalidSyncOption";
 
 /// The class discriminator DataSync reports for a task whose two `LocationArn` members
 /// name the SAME location.
@@ -1582,6 +1557,33 @@ pub fn task_not_found(task_arn: &str) -> InvalidRequestException {
     let code = Some(SYNC_SET_NOT_FOUND_CODE.to_string());
     InvalidRequestException {
         message: Some(format!("Task {} is not found.", resource_id(task_arn))),
+        error_code: code.clone(),
+        datasync_error_code: code,
+    }
+}
+
+/// The class discriminator DataSync reports for a request naming a task EXECUTION the
+/// account does not hold.
+///
+/// Like the task's own not-found discriminator ([`SYNC_SET_NOT_FOUND_CODE`]) it is the
+/// name the surface holding transfer runs uses for the thing it could not resolve — a sync
+/// task — rather than the resource name the caller used, and it is carried by both code
+/// members of the modelled client error like every other refusal class of this service.
+pub const SYNC_TASK_NOT_FOUND_CODE: &str = "SyncTaskNotFound";
+
+/// The refusal a `TaskExecutionArn` that names no execution this account holds earns,
+/// wherever an operation resolves one.
+///
+/// Worded like the task refusal beside it ([`task_not_found`]): the execution is identified
+/// by its bare resource id ([`resource_id`] — the `exec-…` segment), never by the ARN that
+/// addressed it, and both code members carry the one class discriminator.
+pub fn execution_not_found(task_execution_arn: &str) -> InvalidRequestException {
+    let code = Some(SYNC_TASK_NOT_FOUND_CODE.to_string());
+    InvalidRequestException {
+        message: Some(format!(
+            "Task execution {} is not found.",
+            resource_id(task_execution_arn)
+        )),
         error_code: code.clone(),
         datasync_error_code: code,
     }
@@ -1649,24 +1651,6 @@ impl LocationRefusal {
         }
     }
 
-    /// The refusal a delete of a location a transfer task still names as an endpoint
-    /// earns.
-    ///
-    /// The message names ONLY the resource the request addressed — the location that
-    /// cannot go, by its bare resource id, the way this service identifies a resource in
-    /// a refusal ([`resource_id`]). Which resource still holds it is state the caller did
-    /// not ask about and is not part of the sentence: the refusal states that the location
-    /// is in use, not by what.
-    pub fn in_use(location_arn: &str) -> Self {
-        Self {
-            message: format!(
-                "Location {location} is in use.",
-                location = resource_id(location_arn)
-            ),
-            error_code: Some(LOCATION_IN_USE_CODE.to_string()),
-        }
-    }
-
     /// This refusal as the modelled client error every location operation reports it
     /// through: one discriminator fills both code members.
     pub fn into_invalid_request(self) -> InvalidRequestException {
@@ -1708,10 +1692,10 @@ pub fn default_options(task_mode: &str) -> Options {
     Options {
         preserve_nfs_acls: Some(PRESERVE_METADATA_NONE.to_string()),
         verify_mode: Some(
-            if task_mode == "ENHANCED" {
+            if task_mode == ENHANCED_TASK_MODE {
                 "ONLY_FILES_TRANSFERRED"
             } else {
-                "POINT_IN_TIME_CONSISTENT"
+                VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT
             }
             .to_string(),
         ),
@@ -1966,7 +1950,7 @@ pub fn conflicting_options(options: &Options, task_mode: &str) -> Option<String>
     OPTION_CONFLICTS
         .iter()
         .find(|conflict| {
-            (!conflict.basic_mode_only || task_mode != "ENHANCED")
+            (!conflict.basic_mode_only || task_mode != ENHANCED_TASK_MODE)
                 && value(conflict.first.0) == conflict.first.1
                 && value(conflict.second.0) == conflict.second.1
         })
@@ -1979,6 +1963,42 @@ pub fn conflicting_options(options: &Options, task_mode: &str) -> Option<String>
                 second_value = conflict.second.1,
             )
         })
+}
+
+/// The `TaskMode` whose transfer DataSync lists, prepares, transfers and verifies in
+/// parallel, and which for that reason both takes a different `VerifyMode` default and
+/// lifts the metadata dependencies the other mode has.
+pub const ENHANCED_TASK_MODE: &str = "ENHANCED";
+
+/// The `VerifyMode` value the mode above cannot be configured with: `Options$VerifyMode`'s
+/// own documentation says of `POINT_IN_TIME_CONSISTENT` that it "is the default option for
+/// Basic mode tasks and isn't currently supported with Enhanced mode tasks".
+const VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT: &str = "POINT_IN_TIME_CONSISTENT";
+
+/// The whole message a set of options asking an Enhanced mode task to verify that both
+/// locations are fully synchronized is refused with.
+///
+/// FIXED text for this refusal class: the rule holds for one task mode and one verification
+/// option, so the sentence names no value the request carried and has no slot to fill.
+const VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT_MESSAGE: &str =
+    "Invalid parameter: With TaskMode ENHANCED, DataSync can't verify that both locations \
+     are fully synchronized. Specify a different task verification option. We recommend \
+     verifying only what DataSync transfers..";
+
+/// The refusal the EFFECTIVE options of a task or of a task execution earn for asking for a
+/// verification the task's MODE does not support, if they do.
+///
+/// A dependency BETWEEN a member of `Options` and the task's mode, which no shape can state:
+/// the two modelled values the mode admits differ in what their transfer can verify, and the
+/// one above is documented as not supported by the parallel mode. The options passed in are
+/// the resolved ones — the request's values over the defaults — because the mode does not
+/// support that verification whether the caller spelled it or inherited it, and `Some` is the
+/// message the calling operation reports through its own modelled client error, so every
+/// operation that resolves a set of options against a mode words this refusal identically.
+pub fn unsupported_verify_mode(options: &Options, task_mode: &str) -> Option<String> {
+    (task_mode == ENHANCED_TASK_MODE
+        && options.verify_mode.as_deref() == Some(VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT))
+        .then(|| VERIFY_MODE_WITHOUT_ENHANCED_SUPPORT_MESSAGE.to_string())
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

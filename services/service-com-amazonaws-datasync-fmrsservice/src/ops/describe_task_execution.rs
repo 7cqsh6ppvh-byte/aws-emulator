@@ -298,15 +298,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(now);
         let Some(execution) = store.task_executions.get(&input.task_execution_arn) else {
+            // One refusal for an unresolvable execution reference, worded and classified in
+            // `crate::state` beside the task's own, so every operation that resolves a
+            // `TaskExecutionArn` names the execution by its bare resource id and carries the
+            // same class discriminator in both code members.
             return Err(DescribeTaskExecutionErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(format!(
-                        "Task execution {} is not found.",
-                        input.task_execution_arn
-                    )),
-                    error_code: None,
-                    datasync_error_code: None,
-                },
+                crate::state::execution_not_found(&input.task_execution_arn),
             )
             .into());
         };

@@ -168,8 +168,10 @@ async fn given_location(router: &MultiServiceRouter, bucket: &str, case: &str) -
 /// refuses with the `SyncSetNotFound` class and identifies the task by its bare resource id.
 ///
 /// The rows differ along what the rule generalises over: which operation of that surface was
-/// called — a read, a delete, an update, a start and a list — and which unheld task id it
-/// named.
+/// called — a read, a delete, an update and a start — and which unheld task id it named. A
+/// LIST of a task's runs is not one of them: its `TaskArn` is an optional filter rather than
+/// a resource the operation addresses, so it answers an empty page (asserted in
+/// `refusal_surface_rules`).
 #[tokio::test]
 async fn the_task_surface_names_an_absent_task_by_its_resource_id() {
     let router = service();
@@ -177,12 +179,11 @@ async fn the_task_surface_names_an_absent_task_by_its_resource_id() {
     let other_absent = never_minted("task/task-1234567890abcdef0");
 
     // (case, operation, the member carrying the task ARN, the ARN it carried)
-    let rows: [(&str, &str, &str, &String); 6] = [
+    let rows: [(&str, &str, &str, &String); 5] = [
         ("a read", "DescribeTask", "TaskArn", &absent),
         ("a delete", "DeleteTask", "TaskArn", &absent),
         ("an update", "UpdateTask", "TaskArn", &absent),
         ("a start", "StartTaskExecution", "TaskArn", &absent),
-        ("a list of its runs", "ListTaskExecutions", "TaskArn", &absent),
         ("another unheld task", "DescribeTask", "TaskArn", &other_absent),
     ];
 

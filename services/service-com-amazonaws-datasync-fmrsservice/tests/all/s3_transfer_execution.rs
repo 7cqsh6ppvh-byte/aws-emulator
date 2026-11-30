@@ -816,10 +816,12 @@ async fn a_task_runs_again_once_its_role_allows_the_transfer() {
 
 /// RULE: `ListTaskExecutions` reports the executions this account holds — all of them,
 /// or only the ones of the task the request names — in the order they were started, one
-/// page at a time, and refuses a `TaskArn` that resolves to no task.
+/// page at a time.
 ///
 /// The rows span a task with two runs, a task with one, every page size that can split
-/// the executions, and a request that names no task at all.
+/// the executions, and a request that names no task at all. A `TaskArn` that resolves to
+/// no task is a FILTER that selects nothing rather than a refusal, which
+/// `refusal_surface_rules` asserts over the whole class of such ARNs.
 #[tokio::test]
 async fn list_task_executions_pages_over_the_runs_it_holds() {
     let case = "execution listing";
@@ -947,18 +949,24 @@ async fn list_task_executions_pages_over_the_runs_it_holds() {
     }
 
     // A well-formed `TaskArn` (`task/task-` and 17 hexadecimal digits) this account holds
-    // no task under.
+    // no task under selects no run of the ones held, so the page is empty.
     let unknown = format!(
         "arn:aws:datasync:{REGION}:{account}:task/task-{id}",
         account = engine::emulator_account_id(),
         id = "f".repeat(17),
     );
-    aws.invalid_request(
-        "ListTaskExecutions",
-        json!({ "TaskArn": unknown }),
-        "a TaskArn that resolves to no task",
-    )
-    .await;
+    let unmatched = aws
+        .ok(
+            "ListTaskExecutions",
+            json!({ "TaskArn": unknown }),
+            "a TaskArn that resolves to no task",
+        )
+        .await;
+    assert_eq!(
+        arns(&unmatched),
+        Vec::<String>::new(),
+        "case \"a TaskArn that resolves to no task\": expected an empty page, got {unmatched}"
+    );
 }
 
 /// RULE: an execution's steps happen in order and each one's outcome is recorded once,

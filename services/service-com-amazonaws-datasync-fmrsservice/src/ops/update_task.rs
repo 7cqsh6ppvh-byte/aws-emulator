@@ -233,6 +233,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And for the same reason, an update that leaves the task asking for a
+        // verification its MODE does not support is refused: a task's mode is fixed when
+        // it is created, so the options an update writes are judged against that mode.
+        if let Some(message) = crate::state::unsupported_verify_mode(&options, &task.task_mode) {
+            let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
+            return Err(UpdateTaskErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    error_code: code.clone(),
+                    datasync_error_code: code,
+                },
+            )
+            .into());
+        }
+
         task.options = options;
         if input.name.is_some() {
             task.name = input.name;

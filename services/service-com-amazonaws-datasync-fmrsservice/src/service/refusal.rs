@@ -21,7 +21,7 @@
 //! expression the value had to match is not disclosed.
 //!
 //! Every OTHER refusal decided before a handler runs is the validation layer's, under the
-//! code that layer answers with, and keeps its envelope clause for clause — with three
+//! code that layer answers with, and keeps its envelope clause for clause — with four
 //! differences this service owns:
 //!
 //! * a `@required` member carrying a nested CONFIGURATION STRUCTURE that the request omitted
@@ -30,11 +30,15 @@
 //! * an enumerated type's admissible values are listed in the order the TABLE holding them
 //!   is walked, in ascending bucket of each value's own string hash
 //!   (`service_common::validation_message::in_hashed_enum_order`, the tree's one home for
-//!   that order), whatever order the model declares them in; and
+//!   that order), whatever order the model declares them in;
 //! * a clause about a COLLECTION member quotes the collection the request carried
 //!   (`service_common::validation_message::quoting_the_submitted_collection`), where the
 //!   framework's walk has only a summary of that collection's SIZE — which is not a value
-//!   any caller sent.
+//!   any caller sent; and
+//! * the clauses about ONE member are stated with its `@pattern` requirement first
+//!   (`service_common::validation_message::in_pattern_first_order`), because the expression a
+//!   value must match is the shape of that value and every other requirement is a bound on
+//!   it.
 //!
 //! # Why a per-operation wrapper
 //!
@@ -61,7 +65,7 @@ use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::ProtocolError;
 use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho};
 use service_common::validation_message::{
-    envelope_over, in_hashed_enum_order, quoting_the_submitted_collection,
+    envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service, Violation,
@@ -126,11 +130,27 @@ pub fn stated_violations(refusal: &Refusal) -> Option<Refused> {
         return None;
     };
     let stated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
-    let clauses: Vec<String> = stated.iter().map(Violation::message).collect();
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_string(),
-        message: envelope_over(&clauses)?,
+        message: envelope_over(&clauses_in_stated_order(&stated))?,
     })
+}
+
+/// The clauses of one refusal, in the order this service states them: a member's
+/// `@pattern` requirement BEFORE that member's other requirements, the members themselves
+/// in the order the validating walk found them.
+///
+/// The expression a value must match is the SHAPE of that value and every other requirement
+/// is a bound on it, so a request that breaks two requirements of one member is refused with
+/// the expression first — which is the one thing about the report this service owns beside
+/// the sentences above. Only the ORDER changes: each clause is the framework's own
+/// ([`Violation::message`]), and the order itself is the tree's one home for it
+/// ([`in_pattern_first_order`]).
+fn clauses_in_stated_order(stated: &[Violation]) -> Vec<String> {
+    in_pattern_first_order(stated)
+        .into_iter()
+        .map(Violation::message)
+        .collect()
 }
 
 /// The modelled client error a value that is not a well-formed ARN of one of this service's
@@ -213,10 +233,11 @@ fn absent_configuration(input_schema: &Schema, violations: &[Violation]) -> Opti
     })
 }
 
-/// `refusing` as the validation layer's own report, with the three halves this service
+/// `refusing` as the validation layer's own report, with the four halves this service
 /// states differently: the sentence an absent configuration structure is named by, an
-/// enumerated type's value set in this service's order, and a clause about a collection
-/// quoting the collection the request carried.
+/// enumerated type's value set in this service's order, a clause about a collection
+/// quoting the collection the request carried, and a member's requirements ordered with its
+/// expression first.
 ///
 /// Every other clause is the framework's own sentence over the violation as stated, and the
 /// envelope over them is the framework's own, so nothing else about the report moves — the
@@ -235,10 +256,7 @@ fn constraint_refusal<Op: Operation>(
         .collect();
     let message = match absent_configuration(Op::INPUT_SCHEMA, &stated) {
         Some(member) => must_specify(&member),
-        None => {
-            let clauses: Vec<String> = stated.iter().map(Violation::message).collect();
-            envelope_over(&clauses)?
-        }
+        None => envelope_over(&clauses_in_stated_order(&stated))?,
     };
     Some(svc.definition().refusal_response(
         ProtocolError::Invalid(stated),

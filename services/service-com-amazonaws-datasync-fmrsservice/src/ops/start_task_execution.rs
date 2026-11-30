@@ -257,9 +257,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let task_mode = task.task_mode.clone();
 
         // The options in effect for this run are the ones the execution is judged by, so
-        // an override that makes them contradictory is refused here for the same reason
-        // `CreateTask` refuses one: the run would have two options that cancel out.
+        // an override that makes them contradictory, or that asks for a verification the
+        // task's mode does not support, is refused here for the same reason `CreateTask`
+        // refuses one: the run would be configured in a way the service never permits.
+        // The two are different refusal CLASSES — a contradictory PAIR of sync options is
+        // the option-combination class, where an unsupported verification value is a bad
+        // parameter.
         if let Some(message) = crate::state::conflicting_options(&options, &task_mode) {
+            let code = Some(crate::state::INVALID_SYNC_OPTION_CODE.to_string());
+            return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    error_code: code.clone(),
+                    datasync_error_code: code,
+                },
+            )
+            .into());
+        }
+
+        if let Some(message) = crate::state::unsupported_verify_mode(&options, &task_mode) {
             let code = Some(crate::state::INVALID_PARAMETER_CODE.to_string());
             return Err(StartTaskExecutionErrorModeled::InvalidRequestException(
                 InvalidRequestException {

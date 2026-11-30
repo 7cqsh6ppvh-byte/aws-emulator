@@ -170,18 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(now);
 
-        // A `TaskArn` the account holds no task under names no executions, which is a
-        // client error rather than an empty page — the same reading every operation of
-        // this service that resolves a `TaskArn` takes of one.
-        if let Some(task_arn) = input.task_arn.as_deref() {
-            if !store.tasks.contains_key(task_arn) {
-                return Err(ListTaskExecutionsErrorModeled::InvalidRequestException(
-                    crate::state::task_not_found(task_arn),
-                )
-                .into());
-            }
-        }
-
+        // `TaskArn` is a FILTER, not a resource this operation addresses: the member is
+        // optional and the operation is paginated over `TaskExecutions`, so an ARN the
+        // account holds no task under selects no execution and the answer is an empty
+        // page rather than a client error. A deleted task's ARN reads the same way.
         // Every execution the request asks for, in the order they were started, from the
         // cursor on. `TaskArn` is optional, and a request that names none asks about
         // every execution this account holds.
