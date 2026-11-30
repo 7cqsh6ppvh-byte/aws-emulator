@@ -17,8 +17,8 @@
 //!    source version … If you specify additional launch parameters for the new version, they
 //!    overwrite any corresponding launch parameters inherited from the source version"
 //!    (`CreateLaunchTemplateVersionRequest$SourceVersion`);
-//! 3. every version a template holds is reported by one describe, NEWEST FIRST, each with
-//!    its own launch parameters;
+//! 3. every version a template holds is reported by one describe, in ASCENDING version-number
+//!    order, each with its own launch parameters;
 //! 4. a request that cannot be served is refused with EC2's own code and stores nothing,
 //!    `DryRun` performs nothing, and one `ClientToken` creates one version.
 //!
@@ -163,12 +163,13 @@ async fn template_counters(
 
 /// RULES 1 and 3: each create stores the NEXT version of the template, moves its latest
 /// version number and leaves its default alone, and one describe reports every version it
-/// holds — newest first, each with the launch parameters it was created with.
+/// holds — in ascending version-number order, each with the launch parameters it was created
+/// with.
 ///
 /// The rows differ along how many versions the template already holds and which launch
 /// parameter the new version sets.
 #[tokio::test]
-async fn each_create_stores_the_next_version_and_the_describe_reports_them_newest_first() {
+async fn each_create_stores_the_next_version_and_the_describe_reports_them_in_version_order() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "versions created one after another";
     let launch_template_id = create_template(
@@ -258,20 +259,18 @@ async fn each_create_stores_the_next_version_and_the_describe_reports_them_newes
              to stay at {FIRST_LAUNCH_TEMPLATE_VERSION}, got {counters:?}"
         );
 
-        // Every version held so far is reported, newest first.
-        expected.insert(
-            0,
-            (
-                number,
-                "false".to_string(),
-                image_id.map(str::to_string),
-                Some((*instance_type).to_string()),
-            ),
-        );
+        // Every version held so far is reported, in ascending version-number order.
+        expected.push((
+            number,
+            "false".to_string(),
+            image_id.map(str::to_string),
+            Some((*instance_type).to_string()),
+        ));
         let reported = described_versions(case, &router, &launch_template_id).await;
         assert_eq!(
             reported, expected,
-            "case {case:?}: expected the versions {expected:?}, newest first, got {reported:?}"
+            "case {case:?}: expected the versions {expected:?}, in ascending version-number \
+             order, got {reported:?}"
         );
     }
 }
@@ -583,9 +582,9 @@ async fn a_create_that_cannot_be_served_is_refused_and_stores_nothing() {
     );
     assert_eq!(
         reported,
-        vec![2, 1],
-        "after the token's repeat the template holds two versions, newest first, \
-         got {reported:?}"
+        vec![1, 2],
+        "after the token's repeat the template holds two versions, in ascending \
+         version-number order, got {reported:?}"
     );
 
     // The token is scoped to the template it was used against: the SAME token naming another

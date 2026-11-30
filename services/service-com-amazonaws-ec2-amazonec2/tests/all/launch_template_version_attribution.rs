@@ -15,11 +15,11 @@
 //!    the template does not hold succeeds PER ITEM, and the `DescribeLaunchTemplateVersions`
 //!    that follows reports exactly the versions that survived, each with its own launch
 //!    parameters — so a client that deletes a version and re-reads the template can see that
-//!    it is gone. The versions a read reports come NEWEST FIRST, which is the order the page
-//!    cursor cuts a page of this operation in
+//!    it is gone. The versions a read reports come in ASCENDING version-number order, which
+//!    is the order the page cursor cuts a page of this operation in
 //!    (`crate::ops::describe_launch_template_versions`'s `page_cursor`) and the order the
 //!    recorded responses of this operation carry: a page smaller than the versions held
-//!    starts at the newest version, so the survivors below are expected in that order rather
+//!    starts at the oldest version, so the survivors below are expected in that order rather
 //!    than as a set.
 //!
 //! Each table row is a distinct input along what those rules generalise over — how a version
@@ -421,7 +421,6 @@ async fn the_read_after_a_partial_failure_delete_reports_only_the_survivors() {
         // attributed to the calling principal.
         let expected: Vec<ReportedVersion> = (1..=row.held)
             .filter(|number| !row.deleted.contains(number))
-            .rev()
             .map(|number| ReportedVersion {
                 number,
                 default_version: if number == 1 { "true" } else { "false" }.to_string(),

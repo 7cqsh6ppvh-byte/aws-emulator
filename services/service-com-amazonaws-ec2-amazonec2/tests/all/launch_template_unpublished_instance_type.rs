@@ -338,8 +338,8 @@ async fn each_version_is_reported_on_its_own_instance_type() {
         .map(|(number, _, instance_type)| (number.clone(), instance_type.clone()))
         .collect();
     let expected = vec![
-        ("2".to_string(), Some(unpublished.to_string())),
         ("1".to_string(), Some("t3.micro".to_string())),
+        ("2".to_string(), Some(unpublished.to_string())),
     ];
     assert_eq!(
         kept, expected,

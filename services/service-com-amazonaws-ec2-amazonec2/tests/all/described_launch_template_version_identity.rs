@@ -292,12 +292,12 @@ async fn each_selection_answers_the_version_it_named_with_its_own_data_and_opera
             (
                 "two versions held, both aliases at once",
                 vec!["$Latest", "$Default"],
-                vec![(2, false, 1), (1, true, 0)],
+                vec![(1, true, 0), (2, false, 1)],
             ),
             (
                 "two versions held, naming no version",
                 Vec::new(),
-                vec![(2, false, 1), (1, true, 0)],
+                vec![(1, true, 0), (2, false, 1)],
             ),
         ] {
             let case = &format!("{template_case}: {case}");
@@ -329,7 +329,7 @@ async fn each_selection_answers_the_version_it_named_with_its_own_data_and_opera
             (
                 "three versions held, naming no version",
                 Vec::new(),
-                vec![(3, false, 2), (2, false, 1), (1, true, 0)],
+                vec![(1, true, 0), (2, false, 1), (3, false, 2)],
             ),
         ];
         for (case, selectors, expected) in before_move {
@@ -374,7 +374,7 @@ async fn each_selection_answers_the_version_it_named_with_its_own_data_and_opera
             (
                 "the default moved to the newest, naming no version",
                 Vec::new(),
-                vec![(3, true, 2), (2, false, 1), (1, false, 0)],
+                vec![(1, false, 0), (2, false, 1), (3, true, 2)],
             ),
         ];
         for (case, selectors, expected) in after_move {
