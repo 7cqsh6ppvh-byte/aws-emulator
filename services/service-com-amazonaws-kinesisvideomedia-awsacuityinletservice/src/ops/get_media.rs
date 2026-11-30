@@ -857,10 +857,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // stream) names no chunk.
                 "CONTINUATION_TOKEN" => {
                     let token = selector.continuation_token.as_deref().unwrap_or_default();
-                    match store.continuation(token, &stream.arn, fragments.len()) {
+                    match store.continuation(token, &stream.arn) {
                         Some(index) => SessionStart::At(index),
                         // A cursor of THIS log whose fragment has since been dropped
-                        // off its oldest end still names a fragment of the stream —
+                        // still names a fragment of the stream —
                         // one that is not there to resume at — which is the same
                         // documented condition the fragment-number arm above reports,
                         // and reported the same way.
@@ -945,7 +945,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One continuation token per emitted chunk, each resuming immediately after
         // the chunk that carries it — which is what makes two sequential calls
-        // neither repeat nor skip a fragment.
+        // neither repeat nor skip a fragment. The cursor is recorded on the stream's own
+        // log, which moves it with the fragments every later write shifts, so it keeps
+        // naming that chunk's successor however the log is written to in between.
         let tokens: Vec<String> = (0..chunks)
             .map(|offset| store.record_continuation(&stream_arn, stream_id, start + offset + 1))
             .collect();
