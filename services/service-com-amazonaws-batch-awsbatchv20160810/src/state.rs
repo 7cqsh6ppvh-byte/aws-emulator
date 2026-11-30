@@ -1295,6 +1295,14 @@ pub struct ComputeEnvironment {
     /// instances behind that figure have joined the environment's cluster, which is what a
     /// job waiting for capacity waits for.
     pub capacity_ready_at: Option<i64>,
+    /// When the capacity this environment scaled out for its queues' jobs is GIVEN BACK, and
+    /// `None` while nothing is owed — either because the environment is still holding capacity
+    /// for outstanding demand, or because it has none scaled out at all ([`ec2_capacity`]).
+    ///
+    /// Internal bookkeeping, not a modelled member: the instances a demand launched are not
+    /// torn down at the instant the last job finished with them, so this is the instant the
+    /// scale-in falls due and what a reader materialises when it has passed.
+    pub capacity_release_due_at: Option<i64>,
     /// The environment's unique identifier, minted once at creation.
     pub uuid: String,
     /// The Amazon ECS cluster BACKING this environment, as that service keys one, or `None`
@@ -2943,6 +2951,10 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         if let Some(at) = capacity_at {
             self.rearm_resting_jobs(at);
         }
+        // The other side of the same scaling: the capacity an environment scaled out for a
+        // demand that has since gone away is given back once the idle span the scale-in is
+        // owed over has passed ([`ec2_capacity`]).
+        self.release_idle_capacity(now);
         // A queue leaves its transient status (`CREATING` after a create, `UPDATING`
         // after an update) for `VALID` once the span the clock owes has elapsed, and
         // stops existing when the deletion a `DeleteJobQueue` started falls due.
@@ -3182,16 +3194,16 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         })
     }
 
-    /// Owe the dispatch span again to every service job resting in `RUNNABLE` that the
-    /// capacity a call has just published now admits ([`Self::service_job_is_placeable`]).
+    /// Owe the placement again to every service job resting in `RUNNABLE` that the capacity a
+    /// call has just published now admits ([`Self::service_job_is_placeable`]).
     ///
-    /// A resting job owes nothing while its queue's service environments cannot hold it, so
-    /// the call that publishes the capacity it needs — one that raises an environment's own
-    /// `capacityLimits` (`UpdateServiceEnvironment`), or one that gives the queue a
-    /// different `serviceEnvironmentOrder` (`UpdateJobQueue`) — is what places it, and its
-    /// work is then owed to the downstream service one [`SERVICE_JOB_DISPATCH_MILLIS`]
-    /// later, measured from the instant the capacity was published rather than from when a
-    /// reader looked.
+    /// A resting job owes nothing while its queue's service environments cannot hold it, so the
+    /// call that publishes the capacity it needs — one that raises an environment's own
+    /// `capacityLimits` (`UpdateServiceEnvironment`), one that gives the queue a different
+    /// `serviceEnvironmentOrder` (`UpdateJobQueue`), or one that gives back the capacity another
+    /// job of the same environment was holding — is what places it, and its work is then owed to
+    /// the downstream service one [`SERVICE_JOB_DISPATCH_MILLIS`] later, measured from the
+    /// instant the capacity was published rather than from when a reader looked.
     pub fn rearm_resting_service_jobs(&mut self, now: i64) {
         let resting: Vec<String> = self
             .service_jobs

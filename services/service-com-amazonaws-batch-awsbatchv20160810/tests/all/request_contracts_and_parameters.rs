@@ -73,8 +73,10 @@ const FAILED: &str = "FAILED";
 /// The sentence `UpdateComputeEnvironment` refuses an Amazon EC2-only member with, spelled
 /// out here rather than imported so a wrong constant in the implementation cannot make this
 /// pass. Wholly fixed text: it names the member set that does not apply to Fargate compute
-/// resources and nothing of the request.
-const FARGATE_PARAMETERS_SENTENCE: &str = "The following parameters can't be updated for \
+/// resources and nothing of the request — down to the ESCAPED apostrophe AWS sends, a
+/// backslash and then the apostrophe in the wire text itself (`can\'t`), which a client
+/// matching on that text matches.
+const FARGATE_PARAMETERS_SENTENCE: &str = "The following parameters can\\'t be updated for \
      Fargate compute environment: allocationStrategy, bidPercentage, ec2Configuration, \
      ec2KeyPair, imageId, instanceRole, instanceTypes, launchTemplate, placementGroup, tags, \
      type, updatePolicy, updateToLatestImageVersion.";

@@ -25,6 +25,12 @@
 //! environment that already maintains capacity is placed one span after the scheduler looked
 //! at it, as is every job on a Fargate environment.
 //!
+//! The capacity a demand raised is not given back where the last job of it finished: the
+//! scale-in is a move the CLOCK owes, one idle span later ([`CAPACITY_IDLE_MILLIS`]), so an
+//! environment that has scaled out reports what it scaled out to for as long as it is idle —
+//! which is what a client polling `DescribeComputeEnvironments` on its own cadence reads the
+//! scaling through — and a job that arrives inside that span is placed on capacity already up.
+//!
 //! Nothing here reports a resource of another service: the capacity is this service's own
 //! record of what it scaled out to, which is the member AWS Batch publishes for it.
 
@@ -46,6 +52,19 @@ pub const CAPACITY_STEP_MILLIS: i64 = 3_000;
 /// placed on it. Each step is one span, so an environment that maintains no capacity costs
 /// both.
 pub const CAPACITY_STEPS: i64 = 2;
+
+/// How long the capacity a demand scaled an environment out to is HELD once that demand is
+/// gone, before the scale-in falls due.
+///
+/// `desiredvCpus` is what Batch "modifies between the minimum and maximum values based on job
+/// queue demand", and the instances behind it are not torn down at the instant the last job
+/// finished with them: an environment that has scaled out stays scaled out while it is idle
+/// and is scaled back in afterwards. The span is the one it took to provision that capacity —
+/// an instance that joined the environment's cluster leaves it the same way — so a client
+/// reading `DescribeComputeEnvironments` on its own cadence reads the capacity a job's demand
+/// raised rather than only an environment that happens to be idle at the instant it looked,
+/// and the next job to arrive inside the span is placed on capacity that is already up.
+pub const CAPACITY_IDLE_MILLIS: i64 = CAPACITY_STEPS * CAPACITY_STEP_MILLIS;
 
 /// The vCPUs a job is taken to demand when its container states none this service can read.
 ///
@@ -89,20 +108,27 @@ impl ComputeEnvironment {
     /// `desiredvCpus` is what the service has scaled out to, "between the minimum and the
     /// maximum values based on job queue demand", so the demand is held between `minvCpus` and
     /// `maxvCpus` ("the maximum number of vCPUs that a compute environment can support"). A
-    /// demand of nothing scales the environment back to the vCPUs it maintains, and the
-    /// capacity it had launched for that demand goes with it — so the next job to arrive waits
-    /// for an instance again, exactly as the first one did.
+    /// demand of NOTHING does not give that capacity back where it stands: the scale-in falls
+    /// due [`CAPACITY_IDLE_MILLIS`] later ([`Self::release_scaled_out_capacity`] is what
+    /// performs it), so an environment that has scaled out reports what it scaled out to while
+    /// it is idle, and a job arriving inside that span is placed on capacity already up rather
+    /// than waiting for an instance again.
     fn scale_to(&mut self, vcpus: i32, at: i64) -> i64 {
         let one_span = at + JOB_PHASE_MILLIS;
         let maintained = self.maintained_vcpus();
-        if let Some(resources) = self.compute_resources.as_mut() {
-            let ceiling = resources.maxv_cpus.max(maintained);
-            resources.desiredv_cpus = Some(vcpus.clamp(maintained, ceiling));
-        }
-        if vcpus <= 0 {
-            self.capacity_ready_at = None;
-        } else if self.capacity_ready_at.is_none() {
-            self.capacity_ready_at = Some(at + CAPACITY_STEPS * CAPACITY_STEP_MILLIS);
+        if vcpus > 0 {
+            if let Some(resources) = self.compute_resources.as_mut() {
+                let ceiling = resources.maxv_cpus.max(maintained);
+                resources.desiredv_cpus = Some(vcpus.clamp(maintained, ceiling));
+            }
+            // There is demand again, so nothing of what is up is given back: a scale-in the
+            // idle span had armed is called off.
+            self.capacity_release_due_at = None;
+            if self.capacity_ready_at.is_none() {
+                self.capacity_ready_at = Some(at + CAPACITY_STEPS * CAPACITY_STEP_MILLIS);
+            }
+        } else if self.capacity_release_due_at.is_none() && self.has_scaled_out_capacity() {
+            self.capacity_release_due_at = Some(at + CAPACITY_IDLE_MILLIS);
         }
         // Instances it maintains are already running, so a job of such an environment waits
         // for nothing but the scheduler; otherwise the placement waits for the capacity this
@@ -111,6 +137,31 @@ impl ComputeEnvironment {
             return one_span;
         }
         self.capacity_ready_at.unwrap_or(one_span).max(one_span)
+    }
+
+    /// Whether this environment is holding capacity it scaled out for a demand: vCPUs above
+    /// the ones it maintains, or instances it has launched for one.
+    fn has_scaled_out_capacity(&self) -> bool {
+        let maintained = self.maintained_vcpus();
+        self.capacity_ready_at.is_some()
+            || self
+                .compute_resources
+                .as_ref()
+                .and_then(|resources| resources.desiredv_cpus)
+                .is_some_and(|desired| desired > maintained)
+    }
+
+    /// Give the capacity this environment scaled out for a demand BACK: it is idle and the
+    /// span the scale-in was owed over has passed, so it holds the vCPUs it maintains and
+    /// nothing more, and the next job to arrive waits for an instance again as the first one
+    /// did.
+    fn release_scaled_out_capacity(&mut self) {
+        let maintained = self.maintained_vcpus();
+        if let Some(resources) = self.compute_resources.as_mut() {
+            resources.desiredv_cpus = Some(maintained);
+        }
+        self.capacity_ready_at = None;
+        self.capacity_release_due_at = None;
     }
 }
 
@@ -147,6 +198,44 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         self.compute_environments
             .get_mut(name)
             .map(|environment| environment.scale_to(demand, at))
+    }
+
+    /// Release the capacity every compute environment whose IDLE span has run out had scaled
+    /// out for a demand that is gone ([`CAPACITY_IDLE_MILLIS`]).
+    ///
+    /// One clock-owed move like every other this store materialises: the instant was recorded
+    /// when the demand went away ([`ComputeEnvironment::scale_to`]) and nothing is released
+    /// before it has passed, so two readers at one instant read one `desiredvCpus`. The demand
+    /// at THIS instant decides, so an environment a job arrived on while the span ran keeps the
+    /// capacity it scaled out to and the release is simply called off.
+    ///
+    /// Costs one walk of the compute environments ([`limits::MAX_COMPUTE_ENVIRONMENTS`]) plus,
+    /// for each one that is due, the demand walk every scale already makes.
+    pub(super) fn release_idle_capacity(&mut self, now: i64) {
+        let due: Vec<String> = self
+            .compute_environments
+            .values()
+            .filter(|environment| {
+                environment
+                    .capacity_release_due_at
+                    .is_some_and(|at| at <= now)
+            })
+            .map(|environment| environment.name.clone())
+            .collect();
+        for name in due {
+            let arn = self
+                .compute_environments
+                .get(&name)
+                .map(|environment| environment.arn.clone());
+            let demand = arn.map_or(0, |arn| self.vcpu_demand_on(&arn));
+            if let Some(environment) = self.compute_environments.get_mut(&name) {
+                if demand > 0 {
+                    environment.capacity_release_due_at = None;
+                } else {
+                    environment.release_scaled_out_capacity();
+                }
+            }
+        }
     }
 
     /// Scale every compute environment the queue `arn` orders to the demand its jobs now make,

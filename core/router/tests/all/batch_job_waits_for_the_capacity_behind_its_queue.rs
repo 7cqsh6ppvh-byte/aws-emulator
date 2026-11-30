@@ -537,9 +537,22 @@ async fn a_job_on_a_cloudformation_deployed_ec2_queue_is_reported_at_the_front_o
     );
     assert_placed(case, &watched);
 
-    // Nothing of the queue's is outstanding any more, so the capacity scaled out for it is
-    // back to the vCPUs the environment maintains.
-    let settled = described_environment(&router, case, &environment).await;
+    // Nothing of the queue's is outstanding any more, so the capacity scaled out for it goes
+    // back to the vCPUs the environment maintains — once the scale-in the clock owes falls due,
+    // which is looked for rather than assumed of the instant the job settled.
+    let deadline = Instant::now() + DEADLINE;
+    let settled = loop {
+        let read = described_environment(&router, case, &environment).await;
+        if read["computeResources"]["desiredvCpus"].as_i64() == Some(0) {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the environment to scale back to the vCPUs it maintains, \
+             last {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         settled["computeResources"]["desiredvCpus"].as_i64(),
         Some(0),

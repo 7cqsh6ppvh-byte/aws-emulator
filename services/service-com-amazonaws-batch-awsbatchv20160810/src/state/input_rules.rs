@@ -376,12 +376,25 @@ pub const FARGATE_UNUPDATABLE_PARAMETERS: &[&str] = &[
 /// only guide to which field was wrong — and nothing of the request, so two callers that
 /// named different members of the set read one sentence. The list is interpolated from the
 /// set the check reads, so the sentence and the check cannot drift apart.
+///
+/// The apostrophe of the contraction travels ESCAPED — `can\'t`, with the backslash in the
+/// wire text itself — because that is how AWS Batch words this refusal: the sentence it sends
+/// carries the escape its own composition put there, and a client matching on the text AWS
+/// sends matches a backslash before the apostrophe. The escape is part of the fixed text, so
+/// it is written here exactly as it goes out ([`FARGATE_PARAMETERS_NOT_UPDATABLE_ESCAPE`]
+/// spells the two characters once).
 pub fn fargate_parameters_not_updatable_message() -> String {
     format!(
-        "The following parameters can't be updated for Fargate compute environment: {}.",
+        "The following parameters can{FARGATE_PARAMETERS_NOT_UPDATABLE_ESCAPE}t be updated for \
+         Fargate compute environment: {}.",
         FARGATE_UNUPDATABLE_PARAMETERS.join(", ")
     )
 }
+
+/// The escaped apostrophe AWS Batch's Fargate-parameters refusal carries in its wire text: a
+/// backslash and then the apostrophe, two characters of
+/// [`fargate_parameters_not_updatable_message`]'s fixed sentence.
+const FARGATE_PARAMETERS_NOT_UPDATABLE_ESCAPE: &str = "\\'";
 
 /// The smallest capacity a `capacityLimits` entry may allocate.
 ///

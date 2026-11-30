@@ -91,7 +91,14 @@ pub const MAX_REVEALED_CONTAINER_WORK: Duration =
 /// the work IN PROGRESS over several reads and can read the resources it occupies while it
 /// holds them; few enough that a client waiting a job out, and every lifecycle that waits on
 /// this one, still settles inside one budget of its own.
-const REVEALED_WORK_WALKS: u32 = 2;
+///
+/// Several rather than a pair, because what a client DOES with the occupancy takes clock-owed
+/// moves of its own: a client that reads the resource this job holds, submits the next claimant
+/// for it and then reads this job again pays a span for each of those steps — in another
+/// service's clock as well as this one's — and every one of them has to fall inside the window
+/// for the contention to be observable at all. A window of a couple of walks is gone while the
+/// second claimant is still making its own first move.
+const REVEALED_WORK_WALKS: u32 = 4;
 
 /// When the clock owes the stage that FOLLOWS `stages_before` stages of work which the
 /// accepting call performed server-side and reported at `reported_at`.
