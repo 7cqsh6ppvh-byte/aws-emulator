@@ -8,7 +8,9 @@
 //!
 //! The tables at the end of this file pin WHICH CALLER may create a preference at the
 //! organization level: "for management accounts of an organization only"
-//! (`PutRecommendationPreferences$scope`).
+//! (`PutRecommendationPreferences$scope`), and WHICH SCOPE LEVEL a read reports for a stored
+//! record: the level its (resourceType, scope) key names, so both spellings of "no scope
+//! level" address one account-default record and report it one way.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
@@ -1734,5 +1736,281 @@ async fn an_organization_level_read_and_delete_report_the_records_the_caller_hol
         json!("DAYS_93"),
         "case \"the account-level record\": a delete at another scope must leave it alone, got \
          {read}"
+    );
+}
+
+/// The preference every row of the scope-level tables below writes so a record is stored:
+/// `inferredWorkloadTypes` applies to every `ResourceType` — its documentation restricts it
+/// to none — so the row's SCOPE LEVEL is the only thing that varies.
+const ANY_RESOURCE_TYPE_PREFERENCE: &str = "inferredWorkloadTypes";
+
+/// A `PutRecommendationPreferences` request setting [`ANY_RESOURCE_TYPE_PREFERENCE`] to
+/// `value` for `resource_type`, carrying `scope` when the row supplies one and omitting the
+/// member entirely when it does not.
+fn scope_level_write(resource_type: &str, scope: Option<&Value>, value: &str) -> Value {
+    let mut request = json!({
+        "resourceType": resource_type,
+        ANY_RESOURCE_TYPE_PREFERENCE: value,
+    });
+    if let Some(scope) = scope {
+        request["scope"] = scope.clone();
+    }
+    request
+}
+
+/// The one detail a read reported, which must be the only one.
+fn only_reported_record<'a>(case: &str, read: &'a Value) -> &'a Value {
+    assert_eq!(
+        reported_records(read),
+        1,
+        "case {case:?}: expected exactly one preference record to be reported, got {read}"
+    );
+    &read["recommendationPreferencesDetails"][0]
+}
+
+/// One row of [`scope_level_rows`]: the scope a write carries and the scope level a read of
+/// the record it stored must report.
+struct ScopeLevelRow {
+    /// What this row is, for the assertion messages.
+    case: &'static str,
+    /// The `ResourceType` the row writes its preference for.
+    resource_type: &'static str,
+    /// The `scope` member the write carries, or `None` for a write that sends none.
+    written: Option<Value>,
+    /// The `scope` the read must report, or `None` when the key names no scope level and the
+    /// detail must carry no `scope` member at all.
+    reported: Option<Value>,
+}
+
+/// One row per scope level a preference can be written at: the two spellings of "no scope
+/// level" — no `scope` member, and a `Scope` object with neither member set — and each of the
+/// three `ScopeName` values the model admits (`crate::ops::types::SCOPE_NAME_VALUES`), every
+/// one on a resource type that admits it.
+fn scope_level_rows() -> Vec<ScopeLevelRow> {
+    vec![
+        ScopeLevelRow {
+            case: "no scope member at all",
+            resource_type: "EbsVolume",
+            written: None,
+            reported: None,
+        },
+        ScopeLevelRow {
+            case: "an empty scope object",
+            resource_type: "LambdaFunction",
+            written: Some(json!({})),
+            reported: None,
+        },
+        ScopeLevelRow {
+            case: "an account-level scope",
+            resource_type: "Ec2Instance",
+            written: Some(json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT})),
+            reported: Some(json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT})),
+        },
+        ScopeLevelRow {
+            case: "an organization-level scope",
+            resource_type: "RdsDBInstance",
+            written: Some(organization_scope()),
+            reported: Some(organization_scope()),
+        },
+        ScopeLevelRow {
+            case: "a resource-level scope on an instance",
+            resource_type: "Ec2Instance",
+            written: Some(
+                json!({"name": SCOPE_RESOURCE_ARN, "value": instance_arn("i-00a0b0c0d0e0f0001")}),
+            ),
+            reported: Some(
+                json!({"name": SCOPE_RESOURCE_ARN, "value": instance_arn("i-00a0b0c0d0e0f0001")}),
+            ),
+        },
+        ScopeLevelRow {
+            case: "a resource-level scope on an Auto Scaling group",
+            resource_type: "AutoScalingGroup",
+            written: Some(
+                json!({"name": SCOPE_RESOURCE_ARN, "value": auto_scaling_group_arn("web-tier")}),
+            ),
+            reported: Some(
+                json!({"name": SCOPE_RESOURCE_ARN, "value": auto_scaling_group_arn("web-tier")}),
+            ),
+        },
+    ]
+}
+
+/// A read reports the scope LEVEL the record's key names: the named scope for a record
+/// written at one, and no `scope` member at all for a record whose key names no scope level —
+/// whichever of the two spellings of "no scope level" the write that created it used.
+#[tokio::test]
+async fn a_read_reports_the_scope_level_the_records_key_names() {
+    for ScopeLevelRow {
+        case,
+        resource_type,
+        written,
+        reported,
+    } in scope_level_rows()
+    {
+        // A fresh emulator per row, so the one record reported is this row's write alone. One
+        // row writes at the organization-level scope, which the model admits "for management
+        // accounts of an organization only" (`PutRecommendationPreferences$scope`), so every
+        // row's caller manages an organization.
+        let (router, _engine) = management_account_emulator();
+        opt_in(&router).await;
+        put_preference(
+            &router,
+            &scope_level_write(resource_type, written.as_ref(), "Active"),
+        )
+        .await;
+
+        // Read by the resource type alone, so nothing this request carries can be the source
+        // of the scope the answer reports.
+        let read = get_preferences(&router, resource_type, None).await;
+        let detail = only_reported_record(case, &read);
+        assert_eq!(
+            detail[ANY_RESOURCE_TYPE_PREFERENCE],
+            json!("Active"),
+            "case {case:?}: expected the stored preference to be read back, got {read}"
+        );
+        match &reported {
+            Some(scope) => assert_eq!(
+                detail["scope"], *scope,
+                "case {case:?}: expected the record's scope level {scope}, got {read}"
+            ),
+            None => assert!(
+                detail["scope"].is_null(),
+                "case {case:?}: a key naming no scope level must be reported with no scope \
+                 member, got {}",
+                detail["scope"]
+            ),
+        }
+    }
+}
+
+/// The spellings of "no scope level" a request can use: a `Scope` object with neither member
+/// set, and no `scope` member at all.
+fn no_scope_spellings() -> Vec<(&'static str, Option<Value>)> {
+    vec![
+        ("an empty scope object", Some(json!({}))),
+        ("no scope member", None),
+    ]
+}
+
+/// Both spellings of "no scope level" address ONE record and read it back ONE way: whichever
+/// spelling created the record, whichever updated it afterwards and whichever a read selects
+/// by, the answer is the same single detail, carrying no `scope` member.
+#[tokio::test]
+async fn both_spellings_of_no_scope_are_one_record_reported_one_way() {
+    for resource_type in ["Ec2Instance", "EbsVolume", "Idle"] {
+        for (created_with, first) in no_scope_spellings() {
+            for (updated_with, second) in no_scope_spellings() {
+                let case = format!(
+                    "{resource_type}: created with {created_with}, updated with {updated_with}"
+                );
+                let router = emulator();
+                opt_in(&router).await;
+
+                put_preference(
+                    &router,
+                    &scope_level_write(resource_type, first.as_ref(), "Active"),
+                )
+                .await;
+                // The second write carries the other spelling and the other value, so it is
+                // visible whether it updated that same record or stored a second one.
+                put_preference(
+                    &router,
+                    &scope_level_write(resource_type, second.as_ref(), "Inactive"),
+                )
+                .await;
+
+                // Read by every spelling of the selection, including the one the writes did
+                // not use: each must report the same one record.
+                let mut answers: Vec<Value> = Vec::new();
+                for (read_by, selected) in no_scope_spellings() {
+                    let read = get_preferences(&router, resource_type, selected.as_ref()).await;
+                    let detail =
+                        only_reported_record(&format!("{case}, read by {read_by}"), &read);
+                    assert!(
+                        detail["scope"].is_null(),
+                        "case {case:?}: read by {read_by}: the account-default record must be \
+                         reported with no scope member, got {read}"
+                    );
+                    assert_eq!(
+                        detail[ANY_RESOURCE_TYPE_PREFERENCE],
+                        json!("Inactive"),
+                        "case {case:?}: read by {read_by}: expected the second write's value \
+                         on the one record, got {read}"
+                    );
+                    answers.push(detail.clone());
+                }
+                assert!(
+                    answers.windows(2).all(|pair| pair[0] == pair[1]),
+                    "case {case:?}: every spelling of the selection must report the same \
+                     record, got {answers:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A record whose key names no scope level and records written at named levels coexist: each
+/// is reported at its OWN key, so the account default neither borrows another record's scope
+/// nor reports one of its own, and reading again reports exactly the same details.
+#[tokio::test]
+async fn each_record_is_reported_at_its_own_key() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    let account_scope = json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT});
+    let resource_scope =
+        json!({"name": SCOPE_RESOURCE_ARN, "value": instance_arn("i-0123456789abcdef0")});
+    // The account default, written with the empty-object spelling, plus one record at each
+    // named level this resource type admits.
+    for scope in [json!({}), account_scope.clone(), resource_scope.clone()] {
+        put_preference(
+            &router,
+            &scope_level_write("Ec2Instance", Some(&scope), "Active"),
+        )
+        .await;
+    }
+
+    let read = get_preferences(&router, "Ec2Instance", None).await;
+    assert_eq!(
+        reported_records(&read),
+        3,
+        "expected the three records written at three keys, got {read}"
+    );
+    let scopes: Vec<Value> = read["recommendationPreferencesDetails"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|detail| detail["scope"].clone())
+        .collect();
+    for expected in [Value::Null, account_scope.clone(), resource_scope.clone()] {
+        assert!(
+            scopes.contains(&expected),
+            "expected a record reported at scope {expected}, got {scopes:?}"
+        );
+    }
+    assert_eq!(
+        scopes.iter().filter(|scope| scope.is_null()).count(),
+        1,
+        "exactly one record — the account default — names no scope level, got {scopes:?}"
+    );
+
+    // And what a narrowed read reports agrees with it: each named scope selects its own
+    // record, carrying that same scope.
+    for selected in [account_scope, resource_scope] {
+        let narrowed = get_preferences(&router, "Ec2Instance", Some(&selected)).await;
+        let case = format!("read at {selected}");
+        let detail = only_reported_record(&case, &narrowed);
+        assert_eq!(
+            detail["scope"], selected,
+            "case {case:?}: expected the record stored at that scope level, got {narrowed}"
+        );
+    }
+
+    // A read is a read: reading the records again reports exactly the same details.
+    let again = get_preferences(&router, "Ec2Instance", None).await;
+    assert_eq!(
+        again["recommendationPreferencesDetails"], read["recommendationPreferencesDetails"],
+        "the records reported must be stable across reads, got {again}"
     );
 }

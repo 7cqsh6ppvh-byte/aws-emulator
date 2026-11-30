@@ -643,6 +643,21 @@ impl PreferenceKey {
             scope_value: scope.and_then(|s| s.value.clone()),
         }
     }
+
+    /// The scope level this key names, as a read reports it: `None` for the account-level
+    /// default, the key both a request that supplies no scope and a request carrying a
+    /// `Scope` object with neither member set address ([`PreferenceKey::new`],
+    /// [`selected_scope`]).
+    ///
+    /// A stored record's scope is reported from THIS — its identity — and never from the
+    /// member as the write that created it happened to spell it, so one record is reported
+    /// one way.
+    pub fn scope(&self) -> Option<Scope> {
+        (self.scope_name.is_some() || self.scope_value.is_some()).then(|| Scope {
+            name: self.scope_name.clone(),
+            value: self.scope_value.clone(),
+        })
+    }
 }
 
 /// The scope a request SELECTS by: `None` both for a request that supplies no scope and for
@@ -658,12 +673,11 @@ pub fn selected_scope(scope: Option<&Scope>) -> Option<&Scope> {
 
 /// One stored recommendation preference record: every preference field a
 /// `PutRecommendationPreferences` call can set for one (resourceType, scope) key.
+/// A record holds the preference VALUES only: the (resourceType, scope) identity is the
+/// [`PreferenceKey`] it is stored under, and a read derives both from that key
+/// ([`PreferenceRecord::to_detail`]), so no second copy of the identity can disagree with it.
 #[derive(Debug, Clone, Default)]
 pub struct PreferenceRecord {
-    /// The scope exactly as written, so a read reports it back unchanged.
-    pub scope: Option<Scope>,
-    /// The `ResourceType` this record was written for.
-    pub resource_type: String,
     /// `EnhancedInfrastructureMetrics`.
     pub enhanced_infrastructure_metrics: Option<String>,
     /// `InferredWorkloadTypes`.
@@ -681,15 +695,6 @@ pub struct PreferenceRecord {
 }
 
 impl PreferenceRecord {
-    /// A record for a key that has nothing written to it yet.
-    pub fn for_key(resource_type: &str, scope: Option<&Scope>) -> Self {
-        Self {
-            scope: scope.cloned(),
-            resource_type: resource_type.to_string(),
-            ..Self::default()
-        }
-    }
-
     /// Apply a `PutRecommendationPreferences` request: "Creates a new recommendation
     /// preference or updates an existing recommendation preference" — so a supplied
     /// field replaces the stored one and a field the request omits is left alone.
@@ -745,11 +750,14 @@ impl PreferenceRecord {
             || !self.preferred_resources.is_empty()
     }
 
-    /// This record as `GetRecommendationPreferences` reports it.
-    pub fn to_detail(&self) -> RecommendationPreferencesDetail {
+    /// This record as `GetRecommendationPreferences` reports it, at the `key` it is stored
+    /// under: `RecommendationPreferencesDetail$scope` is "an object that describes the scope
+    /// of the recommendation preference", so it is the scope level that key names
+    /// ([`PreferenceKey::scope`]) rather than the member as it arrived.
+    pub fn to_detail(&self, key: &PreferenceKey) -> RecommendationPreferencesDetail {
         RecommendationPreferencesDetail {
-            scope: self.scope.clone(),
-            resource_type: Some(self.resource_type.clone()),
+            scope: key.scope(),
+            resource_type: Some(key.resource_type.clone()),
             enhanced_infrastructure_metrics: self.enhanced_infrastructure_metrics.clone(),
             inferred_workload_types: self.inferred_workload_types.clone(),
             external_metrics_preference: self.external_metrics_preference.clone(),

@@ -276,9 +276,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(invalid_next_token());
         };
+        // Each record is reported AT the key it is stored under, so the `scope` reported is
+        // the scope level that key names — none at all for the account-level default,
+        // whichever spelling the write that created it used
+        // ([`crate::state::PreferenceKey::scope`]).
         let details: Vec<RecommendationPreferencesDetail> = page
             .iter()
-            .map(|(_, record)| record.to_detail())
+            .map(|(key, record)| record.to_detail(key))
             .collect();
 
         Ok(GetRecommendationPreferencesOutput {

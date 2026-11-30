@@ -280,13 +280,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // preference": one record per (resourceType, scope) key, with the supplied fields
         // merged into whatever that key already holds.
         let key = crate::state::PreferenceKey::new(&input.resource_type, input.scope.as_ref());
-        // The record this request leaves at that key: whatever the key already holds, or a
-        // record for a key it does not, with the supplied fields merged into it. Computed
-        // before anything is stored, so what is stored is decided by what the merge
-        // actually holds.
-        let mut record = guard.preferences.get(&key).cloned().unwrap_or_else(|| {
-            crate::state::PreferenceRecord::for_key(&input.resource_type, input.scope.as_ref())
-        });
+        // The record this request leaves at that key: whatever the key already holds, or an
+        // empty record for a key it does not, with the supplied fields merged into it.
+        // Computed before anything is stored, so what is stored is decided by what the merge
+        // actually holds. A record carries preference VALUES only — the (resourceType, scope)
+        // identity is the key it is stored under, so the scope a read reports is the scope
+        // level that key names rather than this request's spelling of it
+        // ([`crate::state::PreferenceKey::scope`]).
+        let mut record = guard.preferences.get(&key).cloned().unwrap_or_default();
         record.apply(&input);
 
         // A record holding no preference is not a preference: a request that sets none
