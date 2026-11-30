@@ -2323,8 +2323,9 @@ pub const WRONG_SCOPE_MESSAGE: &str =
     "The item requests does not belong to that app or environment";
 
 /// The `ResourceNotFoundException` payload a reporting or updating call answers
-/// for an id that names no resource in the app environment the request
-/// addressed.
+/// for an id that names no resource of its kind ANYWHERE — the
+/// [`IdMiss::Absent`] class. An id some other app environment owns is the
+/// [`IdMiss::WrongScope`] class instead and carries [`item_wrong_scope`].
 pub fn item_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(ITEM_NOT_FOUND_MESSAGE.to_string()),
@@ -2332,8 +2333,10 @@ pub fn item_not_found() -> ResourceNotFoundException {
 }
 
 /// The `ResourceNotFoundException` payload a DELETE answers for an id that names
-/// no resource in the app environment the request addressed: the delete path has
-/// its own literal, so it is not the read path's payload.
+/// no resource of its kind ANYWHERE — the [`IdMiss::Absent`] class, an id some
+/// other app environment owns being [`IdMiss::WrongScope`] and carrying
+/// [`item_wrong_scope`]. The delete path has its own literal, so this is not the
+/// read path's payload.
 pub fn item_to_delete_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(ITEM_TO_DELETE_NOT_FOUND_MESSAGE.to_string()),

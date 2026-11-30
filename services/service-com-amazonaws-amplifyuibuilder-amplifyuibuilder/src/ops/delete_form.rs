@@ -2,11 +2,10 @@
 
 //! @op DeleteForm
 //! Removes the stored form the request names and answers an empty 2xx. An id that names
-//! no form in the app environment the request addressed answers the modelled
-//! `ResourceNotFoundException` (HTTP 404) with the delete path's own message, and an id
-//! that names a form ANOTHER app environment owns answers the modelled
-//! `InvalidParameterException` (HTTP 400) — the same two failures `DeleteComponent`
-//! tells apart.
+//! no form anywhere answers the modelled `ResourceNotFoundException` (HTTP 404) with the
+//! delete path's own message, and an id that names a form ANOTHER app environment owns
+//! answers the modelled `InvalidParameterException` (HTTP 400) — the same two failures
+//! `DeleteComponent` tells apart.
 //!
 //! ## Shape of an operation
 //!

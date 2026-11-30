@@ -29,6 +29,14 @@
 //! addressed scope holds resources of its own, and the FORM of an id that resolves
 //! nowhere.
 //!
+//! The rule is written down twice over — as code in the handlers, and as prose in the
+//! module doc of each file that states what a read or a delete addressed by the triple
+//! answers for an id it cannot resolve. The last case below holds every such statement to
+//! the wire: a statement must name both classes of the pair, state the predicate that
+//! decides which class an id falls in — WHERE the id resolves, never the scope the request
+//! addressed, which both classes get wrong — and pair each class with the status this run
+//! observed it being answered with.
+//!
 //! Each suite in this crate carries its own request harness, so this one does too.
 
 use std::sync::Arc;
@@ -152,6 +160,17 @@ impl Kind {
             Self::Component => "components",
             Self::Form => "forms",
             Self::Theme => "themes",
+        }
+    }
+
+    /// The singular name this kind's operations are spelled with: its read handler lives
+    /// at `src/ops/get_<stem>.rs` and its delete handler at `src/ops/delete_<stem>.rs`,
+    /// which is how the prose census below finds the handlers without listing them.
+    fn stem(self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::Form => "form",
+            Self::Theme => "theme",
         }
     }
 
@@ -502,6 +521,289 @@ async fn an_id_that_resolves_nowhere_is_reported_absent_on_read_and_delete() {
                 "case {case:?}: expected the message {expected:?}, got {:?}",
                 answer.message()
             );
+        }
+    }
+}
+
+/// One of the two classes an id the service cannot resolve falls in, with the prose this
+/// crate's rule is stated in: the shape the class is reported as, and the predicate that
+/// decides membership of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissClass {
+    WrongScope,
+    Absent,
+}
+
+impl MissClass {
+    const ALL: [Self; 2] = [Self::WrongScope, Self::Absent];
+
+    /// The modelled shape the class is reported as.
+    fn shape(self) -> &'static str {
+        match self {
+            Self::WrongScope => "InvalidParameterException",
+            Self::Absent => "ResourceNotFoundException",
+        }
+    }
+
+    /// The phrasings this crate's prose states membership of the class with — all of them
+    /// about WHERE the id resolves, which is what decides the class. A statement that
+    /// gives none of them describes the class by the scope the request addressed, which
+    /// the ids of BOTH classes fail to name a resource in, so it tells its reader that one
+    /// refusal answers every unresolvable id.
+    fn predicates(self) -> &'static [&'static str] {
+        match self {
+            Self::WrongScope => &[
+                "another app environment",
+                "different app environment",
+                "another app or environment",
+            ],
+            Self::Absent => &["anywhere", "nowhere"],
+        }
+    }
+}
+
+/// Every prose statement of the rule this suite holds to the wire: the module doc of the
+/// READ and the DELETE handler of each kind, and of each suite that states what a read or
+/// a delete answers for an id it cannot resolve. Every kind's pair of handlers must be
+/// here — `stated_copies_cover_every_kind` below is what holds this list to that.
+const STATED_COPIES: [(&str, &str); 9] = [
+    (
+        "src/ops/get_component.rs",
+        include_str!("../../src/ops/get_component.rs"),
+    ),
+    (
+        "src/ops/delete_component.rs",
+        include_str!("../../src/ops/delete_component.rs"),
+    ),
+    (
+        "src/ops/get_form.rs",
+        include_str!("../../src/ops/get_form.rs"),
+    ),
+    (
+        "src/ops/delete_form.rs",
+        include_str!("../../src/ops/delete_form.rs"),
+    ),
+    (
+        "src/ops/get_theme.rs",
+        include_str!("../../src/ops/get_theme.rs"),
+    ),
+    (
+        "src/ops/delete_theme.rs",
+        include_str!("../../src/ops/delete_theme.rs"),
+    ),
+    (
+        "tests/all/read_and_delete_scope_classes.rs",
+        include_str!("read_and_delete_scope_classes.rs"),
+    ),
+    (
+        "tests/all/theme_deletion.rs",
+        include_str!("theme_deletion.rs"),
+    ),
+    ("tests/all/form_delete.rs", include_str!("form_delete.rs")),
+];
+
+/// The census above states the rule for every kind addressed by the triple: the read and
+/// the delete handler of each one is in it, so a kind whose handlers nobody listed fails
+/// here rather than going unheld.
+#[test]
+fn stated_copies_cover_every_kind() {
+    for kind in Kind::ALL {
+        for operation in ["get", "delete"] {
+            let expected = format!("src/ops/{operation}_{}.rs", kind.stem());
+            assert!(
+                STATED_COPIES.iter().any(|(path, _)| *path == expected),
+                "case {expected:?}: the {kind:?} {operation} handler states what it answers for \
+                 an id it cannot resolve, so its module doc must be among the statements held to \
+                 the wire, got {:?}",
+                STATED_COPIES.map(|(path, _)| path)
+            );
+        }
+    }
+}
+
+/// The SUMMARY of a file's module doc: its `//!` lines down to the first `//!` heading,
+/// which in a handler is where the generated contract of the modelled operation begins.
+/// The summary is the first prose a reader and an editor of the file meet, and so the one
+/// place a rule can be stated as something the service does not do.
+fn module_doc_summary(source: &str) -> String {
+    source
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("//!"))
+        .map(|line| line.trim_start_matches("//!").trim())
+        .take_while(|line| !line.starts_with("##"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Every character offset at which `summary` writes `status` as an HTTP status — the
+/// spellings this crate's prose uses, `HTTP 404`, `(404)` and a bare `404` in a table cell
+/// — and never the digits of a longer number that merely contains them.
+fn status_offsets(summary: &str, status: u16) -> Vec<usize> {
+    let digits = status.to_string();
+    let bytes = summary.as_bytes();
+    summary
+        .match_indices(&digits)
+        .filter(|(at, _)| {
+            let before = at.checked_sub(1).and_then(|index| bytes.get(index)).copied();
+            let after = bytes.get(at + digits.len()).copied();
+            !before.is_some_and(|byte| byte.is_ascii_digit())
+                && !after.is_some_and(|byte| byte.is_ascii_digit())
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The status `summary` writes nearest to the class named at `offset` — the status that
+/// statement pairs the class with.
+///
+/// `None` when the summary writes neither status (a statement that names the classes by
+/// shape alone pairs them with no status, and so contradicts none) or writes two of them
+/// equally near, which pairs the class with neither.
+fn paired_status(summary: &str, offset: usize, statuses: [u16; 2]) -> Option<u16> {
+    let mut distances: Vec<(usize, u16)> = statuses
+        .iter()
+        .flat_map(|status| {
+            status_offsets(summary, *status)
+                .into_iter()
+                .map(move |at| (at.abs_diff(offset), *status))
+        })
+        .collect();
+    distances.sort_unstable();
+    let (nearest, status) = *distances.first()?;
+    if distances
+        .iter()
+        .any(|(distance, other)| *distance == nearest && *other != status)
+    {
+        return None;
+    }
+    Some(status)
+}
+
+/// Drive both classes of the pair through the READ and the DELETE of every kind and report
+/// the status each class is answered with, so what the prose is held to below is what this
+/// run observed rather than a number written down beside it. Fails when two calls of one
+/// class answer different statuses.
+async fn status_of_each_class() -> [(MissClass, u16); 2] {
+    /// A well-formed version 4 UUID nothing ever created.
+    const NEVER_CREATED_ID: &str = "22222222-2222-4222-8222-222222222222";
+
+    let mut observed: Vec<(MissClass, String, u16)> = Vec::new();
+
+    for kind in Kind::ALL {
+        let router = emulator();
+        let owned = create(&router, kind, APP_ID, ENVIRONMENT, "Owned").await;
+
+        for (class, row, answer) in [
+            (
+                MissClass::WrongScope,
+                "the read of an id another app owns",
+                read(&router, kind, "d9999zzzz", ENVIRONMENT, &owned).await,
+            ),
+            (
+                MissClass::WrongScope,
+                "the delete of an id another environment of this app owns",
+                delete(&router, kind, APP_ID, "production", &owned).await,
+            ),
+            (
+                MissClass::Absent,
+                "the read of a UUID nothing created",
+                read(&router, kind, APP_ID, ENVIRONMENT, NEVER_CREATED_ID).await,
+            ),
+            (
+                MissClass::Absent,
+                "the delete of an id that is no UUID at all",
+                delete(&router, kind, APP_ID, ENVIRONMENT, "not-a-resource").await,
+            ),
+        ] {
+            let case = format!("{row}, on a {kind:?}");
+            assert_names_no_error_type(&case, &answer);
+            observed.push((class, case, answer.status));
+        }
+
+        // None of those refusals removed the resource the home scope owns.
+        let still_there = read(&router, kind, APP_ID, ENVIRONMENT, &owned).await;
+        assert_eq!(
+            still_there.status, 200,
+            "case {kind:?}: a refused call must leave the resource readable, got {} with {:?}",
+            still_there.status, still_there.body
+        );
+    }
+
+    MissClass::ALL.map(|class| {
+        let rows: Vec<&(MissClass, String, u16)> = observed
+            .iter()
+            .filter(|(observed_class, _, _)| *observed_class == class)
+            .collect();
+        let (_, first_case, status) = rows
+            .first()
+            .expect("every class of the pair is driven for every kind");
+        for (_, case, other) in &rows {
+            assert_eq!(
+                other, status,
+                "case {case:?}: every call of the {class:?} class must answer one status, but \
+                 {first_case:?} answered {status} and this one {other}"
+            );
+        }
+        (class, *status)
+    })
+}
+
+/// Every prose statement of the miss rule is the rule the emulator answers: it names both
+/// classes of the pair, states each one's membership by WHERE the id resolves, and pairs
+/// each with the status that class was observed being answered with. A statement that
+/// names one class, or that describes a class by the scope the request addressed (which
+/// the ids of both classes fail to name a resource in), or that pairs a class with the
+/// other's status, is a contract no caller gets.
+#[tokio::test]
+async fn every_stated_copy_of_the_miss_rule_is_the_rule_the_wire_answers() {
+    let statuses = status_of_each_class().await;
+    let [(first_class, first_status), (second_class, second_status)] = statuses;
+    assert_ne!(
+        first_status, second_status,
+        "the {first_class:?} and {second_class:?} classes are two refusals, so they must not \
+         answer one status, got {first_status} for both"
+    );
+    let answered = statuses.map(|(_, status)| status);
+
+    for (path, source) in STATED_COPIES {
+        let summary = module_doc_summary(source);
+        assert!(
+            !summary.is_empty(),
+            "case {path:?}: expected a module doc stating what the operation answers for an id \
+             it cannot resolve, found none"
+        );
+        let lowercase = summary.to_lowercase();
+
+        for (class, status) in statuses {
+            assert!(
+                summary.contains(class.shape()),
+                "case {path:?}: the stated rule must name the {class:?} class ({}, the status \
+                 {status} answers it), got {summary:?}",
+                class.shape()
+            );
+            assert!(
+                class
+                    .predicates()
+                    .iter()
+                    .any(|predicate| lowercase.contains(predicate)),
+                "case {path:?}: the stated rule must say which ids fall in the {class:?} class \
+                 by where the id resolves (one of {:?}), not by the scope the request \
+                 addressed, got {summary:?}",
+                class.predicates()
+            );
+
+            for (at, _) in summary.match_indices(class.shape()) {
+                let Some(paired) = paired_status(&summary, at, answered) else {
+                    continue;
+                };
+                assert_eq!(
+                    paired, status,
+                    "case {path:?}: the stated rule pairs the {class:?} class ({}) with HTTP \
+                     {paired}, but the emulator answers HTTP {status} for it, got {summary:?}",
+                    class.shape()
+                );
+            }
         }
     }
 }
