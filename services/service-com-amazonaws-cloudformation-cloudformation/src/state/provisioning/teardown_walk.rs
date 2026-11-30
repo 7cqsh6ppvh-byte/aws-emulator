@@ -4,11 +4,13 @@
 //! first, and recording what became of each.
 //!
 //! One concern, in its own file so [`super`] stays inside the length the build holds every file
-//! to: the pass itself ([`delete_pass`]), and the re-asked pass a ROLLBACK drives
-//! ([`unwind`]) while an owning service has not let a resource go yet. What the walk is judged
-//! by ([`Teardown`]), what it reports back ([`Deleted`]), what a refusal does
-//! ([`OnRefusal`]) and the entry points that drive it ([`super::delete`]) live beside it in
-//! [`super`], which also states the relation a refusal holds back ([`super::needed_by`]).
+//! to: the pass itself ([`delete_pass`]) and the re-asking over it ([`reattempted`]) — which a
+//! ROLLBACK drives while an owning service has not let a resource that is still coming up go
+//! ([`unwind`]), and which a DELETION drives while another resource that is itself being
+//! released still holds one ([`super::delete`], [`Reask`]). What the walk is judged by
+//! ([`Teardown`]), what it reports back ([`Deleted`]), what a refusal does ([`OnRefusal`]) and
+//! the entry points that drive it live beside it in [`super`], which also states the relation a
+//! refusal holds back ([`super::needed_by`]).
 
 use super::*;
 
@@ -43,6 +45,7 @@ pub(super) async fn delete_pass(
         transitions: Vec::new(),
         removing: Vec::new(),
         refused: Vec::new(),
+        held_by_another: Vec::new(),
     };
     // The resources an owning service REFUSED to delete, and everything those resources need
     // ([`needed_by`]): the refusals are what the teardown reports as its failure, and what
@@ -316,6 +319,15 @@ pub(super) async fn delete_pass(
                 // it: CloudFormation deletes what it can and reports what it could not, so a
                 // sibling the refused resource has nothing to do with is deleted rather than
                 // left behind by the refusal of another.
+                //
+                // A refusal that says something ELSE still holds the resource is noted as
+                // such: that holder can itself be on its way out, so it is the one refusal a
+                // deletion re-asks ([`reattempted`]).
+                if HELD_BY_ANOTHER_RESOURCE.contains(&refusal.code.as_str()) {
+                    outcome
+                        .held_by_another
+                        .push(outcome.resources[index].logical_id.clone());
+                }
                 let resource = &outcome.resources[index];
                 refused.push(resource.logical_id.clone());
                 still_needed.extend(needed_by(needs, &resource.logical_id));
@@ -419,6 +431,27 @@ pub(super) const UNWIND_ATTEMPTS: usize = 20;
 /// attempt after one of those elapses carries the delete through.
 pub(super) const UNWIND_RETRY_DELAY: ::std::time::Duration = ::std::time::Duration::from_millis(200);
 
+/// How many times a stack's DELETION asks the owning services again to delete a resource one
+/// of them refused because something ELSE still holds it.
+///
+/// The same reason the unwind above re-asks, for the other direction of the same relation: the
+/// service that owns a resource refuses to delete it while something of its own still holds it
+/// ("if you attempt to delete a security group that is associated with an instance or network
+/// interface … the operation fails with `DependencyViolation`", `DeleteSecurityGroup`), and
+/// that holder can itself be ON ITS WAY OUT — the instances a workload has just released still
+/// hold their subnet and their security groups until the service that owns them has finished
+/// releasing them. A deletion is not finished while that is going on: `DELETE_IN_PROGRESS` is
+/// the status a stack's deletion sits in until its resources are gone, and `DELETE_FAILED` is
+/// the status of a resource the owning service would not delete, not of one it had not let go
+/// of yet.
+///
+/// Bounded for the reason the unwind's bound exists: together with [`UNWIND_RETRY_DELAY`] it
+/// has to outlast the longest span a called service takes to let a resource go (a few seconds
+/// here), and only the one refusal class above is re-asked at all
+/// ([`super::HELD_BY_ANOTHER_RESOURCE`]), so a refusal about the resource's own state is
+/// reported rather than waited on.
+pub(super) const DELETE_ATTEMPTS: usize = 30;
+
 /// Delete what a FAILED create had already made, for the stack operation that is rolling
 /// back — [`delete`], re-asked while an owning service has not let a resource go yet.
 ///
@@ -441,15 +474,72 @@ pub async fn unwind(
     resources: &[StoredResource],
     walk: &Teardown<'_>,
 ) -> Deleted {
+    // An unwind is not a `DeleteStack`, so no `DeletionMode` chose for it: a refusal that
+    // outlives the retries is the rollback's own failure. What it waits out is a resource that
+    // is still COMING UP, which the owning service reports by refusing that resource's own
+    // delete, so the re-ask is owed whatever else the pass left in flight.
+    reattempted(
+        ctx,
+        region,
+        resources,
+        walk,
+        UNWIND_ATTEMPTS,
+        Reask::EveryRefusal,
+    )
+    .await
+}
+
+/// When a teardown's re-ask is made at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reask {
+    /// EVERY refusal, whatever it was about and whatever else the pass left in flight — what
+    /// a ROLLBACK waits out is a resource that is still COMING UP, which the owning service
+    /// reports by refusing that resource's own delete.
+    EveryRefusal,
+    /// Only a refusal that says something ELSE still holds the resource
+    /// ([`super::HELD_BY_ANOTHER_RESOURCE`]), and only where the pass left NO removal in
+    /// flight.
+    ///
+    /// Such a holder can itself be on its way out, so the teardown waits for it; a refusal
+    /// about the resource's OWN state — a stream that is still creating, a bucket that still
+    /// holds objects — says nothing about another resource going away and is reported as it
+    /// is. And a teardown that ACCEPTED a removal already owes a pass of its own once that
+    /// removal answers ([`super::outstanding_teardown`]), which can land while this one is
+    /// still re-asking — so such a teardown is left to the pass that is owed it rather than
+    /// being re-asked across it.
+    WhileAnotherResourceHoldsIt,
+}
+
+/// [`delete_pass`], re-asked up to `attempts` times while an owning service has not let a
+/// resource go yet — the ONE place a teardown's re-asking is written, so a rollback
+/// ([`unwind`]) and a deletion ([`super::delete`]) wait for a release in flight in exactly the
+/// same way and differ only in how long they wait.
+///
+/// The resources still carrying `materialised` are the ones left to delete, which is what each
+/// re-ask narrows to, so nothing is asked for twice. [`Deleted::failure`] is what the LAST
+/// attempt answered: a refusal that outlives the bound is the operation's own failure,
+/// reported on the stack rather than passed off as a teardown that removed what it did not.
+pub(super) async fn reattempted(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resources: &[StoredResource],
+    walk: &Teardown<'_>,
+    attempts: usize,
+    reask: Reask,
+) -> Deleted {
     // The deletions already opened, carried across the attempts: a re-ask of one still in
     // flight does not open it again, and one a stopped pass never reached is opened by the
     // pass that does reach it.
     let mut opened = BTreeSet::new();
-    // An unwind is not a `DeleteStack`, so no `DeletionMode` chose for it: a refusal that
-    // outlives the retries is the rollback's own failure.
     let mut outcome = delete_pass(ctx, region, resources, walk, &mut opened).await;
-    for _ in 1..UNWIND_ATTEMPTS {
-        if outcome.failure.is_none() {
+    for _ in 1..attempts.max(1) {
+        let owed = match reask {
+            Reask::EveryRefusal => outcome.failure.is_some(),
+            Reask::WhileAnotherResourceHoldsIt => {
+                !outcome.held_by_another.is_empty() && outcome.removing.is_empty()
+            }
+        };
+        if !owed {
             break;
         }
         ::tokio::time::sleep(UNWIND_RETRY_DELAY).await;
@@ -475,8 +565,8 @@ pub async fn unwind(
         removing.append(&mut outcome.removing);
         outcome.removing = removing;
     }
-    // The last attempt's refusal is the rollback's own failure, which concludes the
-    // operation: the removals these passes accepted are carried out before it does.
+    // The last attempt's refusal is the operation's own failure, which concludes it: the
+    // removals these passes accepted are carried out before it does.
     settle_accepted_removals(ctx, region, &mut outcome).await;
     outcome
 }

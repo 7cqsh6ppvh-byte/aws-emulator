@@ -4278,7 +4278,23 @@ pub struct Deleted {
     /// the refusal has already been reported on each of them, so a pass that asks about the
     /// resources an unfinished removal held back asks about none of these a second time.
     pub refused: Vec<String>,
+    /// The refused resources whose refusal says something ELSE still holds them
+    /// ([`HELD_BY_ANOTHER_RESOURCE`]) — the only refusals a teardown RE-ASKS, because the
+    /// resource holding one of them can itself be on its way out.
+    pub held_by_another: Vec<String>,
 }
+
+/// The error codes an owning service answers a delete with when something ELSE still holds the
+/// resource — as against a refusal about the resource's OWN state, which says nothing about
+/// another resource going away.
+///
+/// "If you attempt to delete a security group that is associated with an instance or network
+/// interface, is referenced by another security group in the same VPC, or has a VPC
+/// association, the operation fails with `DependencyViolation`" (`DeleteSecurityGroup`), and
+/// the same code answers the subnet an instance is still in and the VPC a subnet is still in
+/// (`DeleteSubnet`, `DeleteVpc`): one code, for one meaning. A service that words that class
+/// with another code belongs in this list beside it.
+pub const HELD_BY_ANOTHER_RESOURCE: &[&str] = &["DependencyViolation"];
 
 /// What a teardown does with a resource the service that owns it REFUSES to delete.
 ///
@@ -4340,15 +4356,27 @@ pub enum OnRefusal {
 /// yet is reported in [`Deleted::removing`]: the operation that drove this teardown holds its
 /// completion on those, so no stack operation is reported complete while a resource it
 /// deleted is still there.
+///
+/// A resource an owning service REFUSES because something that is ITSELF being released still
+/// holds it ([`HELD_BY_ANOTHER_RESOURCE`]) is asked about again, up to [`DELETE_ATTEMPTS`]
+/// times: a deletion waits for a release in flight instead of reporting a resource it could
+/// have deleted as one it could not. A refusal about the resource's OWN state is reported as
+/// it is.
 pub async fn delete(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resources: &[StoredResource],
     walk: &Teardown<'_>,
 ) -> Deleted {
-    let mut outcome = delete_pass(ctx, region, resources, walk, &mut BTreeSet::new()).await;
-    settle_accepted_removals(ctx, region, &mut outcome).await;
-    outcome
+    teardown_walk::reattempted(
+        ctx,
+        region,
+        resources,
+        walk,
+        DELETE_ATTEMPTS,
+        teardown_walk::Reask::WhileAnotherResourceHoldsIt,
+    )
+    .await
 }
 
 /// How many times a teardown whose own FAILURE ends the stack operation asks the owning
@@ -4804,9 +4832,9 @@ mod repointed_token_tests;
 mod handler_error_class_tests;
 
 /// The TEARDOWN WALK itself: the pass that asks the owning services to delete a stack's
-/// resources, and the re-asked pass a rollback drives ([`teardown_walk`]). Its own file so this
-/// one stays inside the length the build holds every file to; what the walk is judged by, what
-/// it reports back and the entry points that drive it are here.
+/// resources, and the re-asking a rollback and a deletion drive over it ([`teardown_walk`]).
+/// Its own file so this one stays inside the length the build holds every file to; what the
+/// walk is judged by, what it reports back and the entry points that drive it are here.
 mod teardown_walk;
-use teardown_walk::delete_pass;
+use teardown_walk::{DELETE_ATTEMPTS, delete_pass};
 pub use teardown_walk::unwind;
