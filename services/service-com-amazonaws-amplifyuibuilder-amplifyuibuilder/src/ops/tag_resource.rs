@@ -8,7 +8,9 @@
 //! ([`crate::state::with_resource_tags_mut`]). An ARN this store holds no resource for
 //! is refused in the SAME class the resource's own reader refuses it in — an id another
 //! app environment owns is the wrong scope (400), an id no app environment holds in the
-//! ARN's collection is absent (404) — and nothing is written either way.
+//! ARN's collection is absent (404) — and nothing of this caller's is written either
+//! way. Like every handler that reaches a record the clock owes a status change, it
+//! first materialises the change that was already due.
 //!
 //! ## Shape of an operation
 //!
@@ -159,11 +161,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Additive, and `@idempotent`: the request's pairs are merged into the tag set
         // the resource carries, so a key it already holds takes the new value and every
         // other key stays. The modelled `Tags` key and value constraints are refused by
-        // the framework's own walk before this handler runs.
+        // the framework's own walk before this handler runs. The clock is read AFTER the
+        // store lock is taken, as every settling handler of this service reads it: the
+        // transition this call materialises first is the one that was already due at the
+        // instant it owned the store.
         let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
         let written = crate::state::with_resource_tags_mut(
             &mut store,
             &input.resource_arn,
+            now,
             |tags| tags.extend(input.tags),
         );
         if let Err(miss) = written {

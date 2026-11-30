@@ -27,17 +27,24 @@
 //!    changes nothing — unless the id names a job ANOTHER app environment owns, which is a
 //!    request made in the wrong scope: HTTP 400 and the wrong-scope sentence, the same
 //!    class `GetCodegenJob` answers over that triple.
+//! 5. A tagging call reaches a job's record, so — like every other handler that reaches a
+//!    record the clock owes a status change — it materialises the change that was already
+//!    due before it reports or changes anything, and materialises no change that was not
+//!    due yet. No tagging response reports a job's `status`, so the last two tests assert
+//!    that over this service's own store.
 //!
 //! `resource_tagging.rs` owns the surface's rules over every kind at once; this suite is the
 //! codegen job's own end-to-end coverage, including the members a tag write must leave
 //! alone.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::WRONG_SCOPE_MESSAGE;
+use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::state::{
+    service_state, CODEGEN_JOB_IN_PROGRESS, CODEGEN_JOB_TERMINAL_STATUSES, WRONG_SCOPE_MESSAGE,
+};
 use service_com_amazonaws_amplifyuibuilder_amplifyuibuilder::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -659,4 +666,406 @@ async fn a_job_id_another_app_environment_owns_is_the_wrong_scope_on_every_taggi
         &json!({"team": "ui"}),
     )
     .await;
+}
+
+// ---------------------------------------------------------------------------
+// The status transition the clock owes a job, and the tagging calls that reach its record.
+// ---------------------------------------------------------------------------
+
+/// The other app environment a row starts its second job in, so a case can assert that a
+/// tagging call settles every job the store holds and not only the one its ARN names.
+const OTHER_ENVIRONMENT: &str = "production";
+
+/// How long a case waits for the clock to carry a started job's transition past its due
+/// instant before it gives up. The wait is for the CONDITION — the case looks at the
+/// store's own due instant again and again — so this bound is only a deadline, set far
+/// above the span itself: a slow host makes the wait longer, never the outcome different.
+const WAIT_FOR_THE_DUE_INSTANT: Duration = Duration::from_secs(30);
+
+/// How often that wait looks again.
+const LOOK_AGAIN_EVERY: Duration = Duration::from_millis(10);
+
+/// One emulator whose engine the case keeps a handle on.
+///
+/// No tagging response reports a job's `status`, `statusMessage` or `modifiedAt`, so this
+/// service's own store is where the transition a tagging call materialises is observable.
+struct Probed {
+    router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
+}
+
+fn probed_emulator() -> Probed {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    Probed { router, engine }
+}
+
+/// What the store holds for one codegen job: the members a settle moves, at the precision
+/// the record keeps them in.
+#[derive(Debug, Clone)]
+struct StoredJob {
+    status: String,
+    created_at: SystemTime,
+    modified_at: SystemTime,
+    /// The instant the clock owes this job its terminal status from, for as long as the
+    /// job still owes one.
+    next_status_due: Option<SystemTime>,
+}
+
+impl StoredJob {
+    fn is_terminal(&self) -> bool {
+        CODEGEN_JOB_TERMINAL_STATUSES.contains(&self.status.as_str())
+    }
+}
+
+/// The job's record as the store holds it. Reading it here settles nothing, which is what
+/// lets a case tell what the call under test materialised from what it did not.
+fn stored_job(probed: &Probed, case: &str, environment: &str, id: &str) -> StoredJob {
+    let state =
+        service_state(&*probed.engine).expect("the in-memory engine carries this service's store");
+    let store = state.lock();
+    let job = store
+        .codegen_job(APP_ID, environment, id)
+        .unwrap_or_else(|| panic!("case {case:?}: the store holds codegen job {id}"));
+    StoredJob {
+        status: job.status.clone(),
+        created_at: job.created_at,
+        modified_at: job.modified_at,
+        next_status_due: job.next_status_due.map(|(due, _)| due),
+    }
+}
+
+/// Wait until the clock has passed the instant the job's owed transition falls due, and
+/// answer that instant. Nothing has settled the job when this returns: the record still
+/// carries the transition, which is exactly the state a tagging call must materialise.
+async fn due_instant_passed(
+    probed: &Probed,
+    case: &str,
+    environment: &str,
+    id: &str,
+) -> SystemTime {
+    let give_up_at = Instant::now() + WAIT_FOR_THE_DUE_INSTANT;
+    loop {
+        let job = stored_job(probed, case, environment, id);
+        let Some(due) = job.next_status_due else {
+            panic!(
+                "case {case:?}: nothing has settled job {id}, so it must still carry the \
+                 transition the clock owes it, got {job:?}"
+            );
+        };
+        if SystemTime::now() >= due {
+            return due;
+        }
+        assert!(
+            Instant::now() < give_up_at,
+            "case {case:?}: the clock did not reach the instant job {id} owes its transition \
+             from ({due:?}) within {WAIT_FOR_THE_DUE_INSTANT:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_EVERY).await;
+    }
+}
+
+/// The one tagging operation a row drives. Each of the three reaches a job's record
+/// through the tagging surface's shared read or shared write.
+#[derive(Debug, Clone, Copy)]
+enum Tagging {
+    List,
+    Tag,
+    Untag,
+}
+
+impl Tagging {
+    const ALL: [Tagging; 3] = [Tagging::List, Tagging::Tag, Tagging::Untag];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tagging::List => "ListTagsForResource",
+            Tagging::Tag => "TagResource",
+            Tagging::Untag => "UntagResource",
+        }
+    }
+}
+
+async fn issue(router: &MultiServiceRouter, operation: Tagging, resource_arn: &str) -> Answer {
+    match operation {
+        Tagging::List => list_tags(router, resource_arn).await,
+        Tagging::Tag => tag(router, resource_arn, &json!({"env": "test"})).await,
+        Tagging::Untag => untag(router, resource_arn, &["team".to_string()]).await,
+    }
+}
+
+/// What the ARN under test names. The transition is owed whether or not anybody calls, so
+/// what a tagging call materialises cannot depend on which record its ARN resolves to —
+/// or on whether it resolves at all.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    /// The job's own ARN.
+    TheJob,
+    /// Another resource kind of this service, which owes the clock nothing itself.
+    AnotherKind,
+    /// An ARN of the job's collection that names no job, so the call is refused.
+    NoJob,
+}
+
+impl Target {
+    const ALL: [Target; 3] = [Target::TheJob, Target::AnotherKind, Target::NoJob];
+
+    fn name(self) -> &'static str {
+        match self {
+            Target::TheJob => "the job's own ARN",
+            Target::AnotherKind => "a component's ARN",
+            Target::NoJob => "an ARN naming no job",
+        }
+    }
+
+    /// The status the call under test answers: a refused ARN is absent (HTTP 404), the
+    /// same class every other tagging refusal of an unknown id answers.
+    fn expected_status(self) -> u16 {
+        match self {
+            Target::TheJob | Target::AnotherKind => 200,
+            Target::NoJob => 404,
+        }
+    }
+}
+
+/// Create one component, so a row can address a kind other than the codegen job. `name`,
+/// `componentType`, `properties`, `variants`, `overrides` and `bindingProperties` are the
+/// `@required` members of `CreateComponentData`
+/// (`smithy_query(query="shape", shape="CreateComponentData")`).
+async fn create_component(router: &MultiServiceRouter, name: &str) -> Answer {
+    call(
+        router,
+        "POST",
+        &format!("/app/{APP_ID}/environment/{ENVIRONMENT}/components"),
+        Some(json!({
+            "name": name,
+            "componentType": "Text",
+            "properties": {},
+            "variants": [],
+            "overrides": {},
+            "bindingProperties": {},
+        })),
+    )
+    .await
+}
+
+/// Every tagging call materialises the status transition the clock has already made due on
+/// the jobs this store holds — the whole collection, as every other handler that reaches a
+/// job's record does, whichever record the call's own ARN names and whether or not that
+/// ARN resolves.
+#[tokio::test]
+async fn a_tagging_call_materialises_the_transition_the_clock_already_owed_a_codegen_job() {
+    for operation in Tagging::ALL {
+        for target in Target::ALL {
+            let case = format!("{} on {}", operation.name(), target.name());
+            let probed = probed_emulator();
+
+            // Two jobs, in two app environments: the call under test addresses at most one
+            // of them, and the settle it owes is the store's.
+            let started = start_job(
+                &probed.router,
+                APP_ID,
+                ENVIRONMENT,
+                Some(&json!({"team": "ui"})),
+            )
+            .await;
+            assert_eq!(
+                started.status, 200,
+                "case {case:?}: the start must succeed, got {} with {:?}",
+                started.status, started.body
+            );
+            let elsewhere = start_job(
+                &probed.router,
+                APP_ID,
+                OTHER_ENVIRONMENT,
+                Some(&json!({"team": "docs"})),
+            )
+            .await;
+            assert_eq!(
+                elsewhere.status, 200,
+                "case {case:?}: the second start must succeed, got {} with {:?}",
+                elsewhere.status, elsewhere.body
+            );
+            let id = started.id();
+            let other_id = elsewhere.id();
+
+            let component = create_component(&probed.router, "Hero").await;
+            assert_eq!(
+                component.status, 200,
+                "case {case:?}: the setup create must succeed, got {} with {:?}",
+                component.status, component.body
+            );
+
+            let resource_arn = match target {
+                Target::TheJob => arn(CODEGEN_JOBS, APP_ID, ENVIRONMENT, &id),
+                Target::AnotherKind => arn("components", APP_ID, ENVIRONMENT, &component.id()),
+                Target::NoJob => arn(
+                    CODEGEN_JOBS,
+                    APP_ID,
+                    ENVIRONMENT,
+                    "11111111-1111-4111-8111-111111111111",
+                ),
+            };
+
+            // The clock has carried both transitions past the instant they fell due, and
+            // nothing has applied them: no call has reached either job since the start.
+            let due = due_instant_passed(&probed, &case, ENVIRONMENT, &id).await;
+            let other_due = due_instant_passed(&probed, &case, OTHER_ENVIRONMENT, &other_id).await;
+            for (which, environment, job_id) in [
+                ("the addressed app environment's job", ENVIRONMENT, &id),
+                (
+                    "the other app environment's job",
+                    OTHER_ENVIRONMENT,
+                    &other_id,
+                ),
+            ] {
+                let before = stored_job(&probed, &case, environment, job_id);
+                assert_eq!(
+                    before.status, CODEGEN_JOB_IN_PROGRESS,
+                    "case {case:?}: {which} is unsettled before the call, so it must still \
+                     carry {CODEGEN_JOB_IN_PROGRESS:?}, got {:?}",
+                    before.status
+                );
+            }
+
+            // The one call under test.
+            let answer = issue(&probed.router, operation, &resource_arn).await;
+            assert_eq!(
+                answer.status,
+                target.expected_status(),
+                "case {case:?}: expected HTTP {}, got {} with {:?}",
+                target.expected_status(),
+                answer.status,
+                answer.body
+            );
+
+            for (which, environment, job_id, owed) in [
+                ("the addressed app environment's job", ENVIRONMENT, &id, due),
+                (
+                    "the other app environment's job",
+                    OTHER_ENVIRONMENT,
+                    &other_id,
+                    other_due,
+                ),
+            ] {
+                let after = stored_job(&probed, &case, environment, job_id);
+                assert!(
+                    after.is_terminal(),
+                    "case {case:?}: the call must materialise the transition {which} was \
+                     already owed, so the record must hold one of \
+                     {CODEGEN_JOB_TERMINAL_STATUSES:?}, got {after:?}"
+                );
+                assert_eq!(
+                    after.next_status_due, None,
+                    "case {case:?}: {which} owes nothing further once its transition is \
+                     materialised, got {after:?}"
+                );
+                // The transition was due at `owed`, not at the instant a tagging call
+                // happened to come in, so that is the instant the record is dated at.
+                assert_eq!(
+                    after.modified_at, owed,
+                    "case {case:?}: {which} must be dated at the instant its transition fell \
+                     due ({owed:?}), got {:?}",
+                    after.modified_at
+                );
+            }
+
+            // And the job's own reader reports that very status, as it did before: one
+            // stored job, so the tagging surface and the reader cannot disagree about it.
+            let read = get_job(&probed.router, APP_ID, ENVIRONMENT, &id).await;
+            assert_eq!(
+                read.status, 200,
+                "case {case:?}: the job must read back, got {} with {:?}",
+                read.status, read.body
+            );
+            assert_eq!(
+                read.body["status"],
+                json!(stored_job(&probed, &case, ENVIRONMENT, &id).status),
+                "case {case:?}: GetCodegenJob must report the status the store holds, got {:?}",
+                read.body["status"]
+            );
+        }
+    }
+}
+
+/// A tagging call materialises only what the clock had ALREADY made due: a job whose
+/// transition is not due yet is left exactly where the start left it, so tagging a job
+/// never moves its status.
+#[tokio::test]
+async fn a_tagging_call_moves_no_codegen_job_whose_transition_is_not_due_yet() {
+    for operation in Tagging::ALL {
+        let case = operation.name().to_string();
+        let probed = probed_emulator();
+
+        let started = start_job(
+            &probed.router,
+            APP_ID,
+            ENVIRONMENT,
+            Some(&json!({"team": "ui"})),
+        )
+        .await;
+        assert_eq!(
+            started.status, 200,
+            "case {case:?}: the start must succeed, got {} with {:?}",
+            started.status, started.body
+        );
+        let id = started.id();
+        let before = stored_job(&probed, &case, ENVIRONMENT, &id);
+        let owed = before.next_status_due.unwrap_or_else(|| {
+            panic!("case {case:?}: a started job owes a transition: {before:?}")
+        });
+
+        // The call under test runs while that transition is still ahead of the clock.
+        let answer = issue(
+            &probed.router,
+            operation,
+            &arn(CODEGEN_JOBS, APP_ID, ENVIRONMENT, &id),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+
+        let after = stored_job(&probed, &case, ENVIRONMENT, &id);
+        match after.next_status_due {
+            // The transition was still owed when the call ran, so nothing of it moved.
+            Some(still_owed) => {
+                assert_eq!(
+                    still_owed, owed,
+                    "case {case:?}: the instant the transition falls due is the start's, got \
+                     {still_owed:?} for {owed:?}"
+                );
+                assert_eq!(
+                    after.status, CODEGEN_JOB_IN_PROGRESS,
+                    "case {case:?}: a job the clock has not moved must still carry \
+                     {CODEGEN_JOB_IN_PROGRESS:?}, got {after:?}"
+                );
+                assert_eq!(
+                    after.modified_at, before.created_at,
+                    "case {case:?}: the start is the last change, so the record is dated at \
+                     its createdAt ({:?}), got {:?}",
+                    before.created_at, after.modified_at
+                );
+            }
+            // The clock reached the due instant while the call was in flight, which is the
+            // clock's change and not the call's: it is dated at the instant it fell due.
+            None => {
+                assert!(
+                    after.is_terminal(),
+                    "case {case:?}: a materialised transition leaves a terminal status, got \
+                     {after:?}"
+                );
+                assert_eq!(
+                    after.modified_at, owed,
+                    "case {case:?}: the change is the clock's, so it is dated at the instant \
+                     it fell due ({owed:?}), got {:?}",
+                    after.modified_at
+                );
+            }
+        }
+    }
 }

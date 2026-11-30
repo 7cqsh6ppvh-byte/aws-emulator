@@ -56,6 +56,12 @@
 //! reader of this store is keyed by, so a tagging miss is classified as the
 //! [`IdMiss`] every other reader of that triple classifies one into.
 //!
+//! A tagging call reaches a codegen-job record like any other handler of one, so
+//! both of those helpers materialise what the clock has already made due before
+//! they resolve an ARN — see [`settle_tagged_records`]: the rule the section above
+//! states holds for every tagging path by construction, rather than by each
+//! handler remembering it.
+//!
 //! ## The page walk
 //!
 //! Every paginated operation of this service — the component, form, theme and
@@ -2493,20 +2499,49 @@ fn classify_tagged_miss(
     }
 }
 
+/// Materialise, for a tagging call, every status transition the clock has already
+/// made due on a record kind the tagging surface reaches.
+///
+/// The tagging surface resolves an ARN to the very record the resource's own
+/// handlers read and write, so a tagging call is a handler of that record kind and
+/// owes it what every other handler of it owes: the change the clock already made
+/// due, applied before anything is reported or decided. Only a change that was owed
+/// at `now` whether or not anybody called is applied (see
+/// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::settle_codegen_jobs`]), so
+/// this moves no record because it was tagged.
+///
+/// It runs for every ARN, whatever kind that ARN names and whether or not the ARN
+/// resolves at all — exactly as a codegen reader settles the whole collection
+/// rather than only the record it answers from, because the transition was owed
+/// independently of which call came in.
+fn settle_tagged_records(
+    state: &mut ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
+    now: SystemTime,
+) {
+    // The codegen job is the only record kind of this service the clock owes a
+    // status transition — a component, a form and a theme owe none — so settling
+    // the jobs settles everything a tagging call can reach.
+    state.settle_codegen_jobs(now);
+}
+
 /// The tags the resource `arn` names carries, or — when this store holds no such
 /// resource — how that miss is classified.
 ///
 /// A resource carrying no tag answers the EMPTY map: `tags` is `@required` on
 /// `ListTagsForResourceResponse`, so "no tags" is an empty map there and only "no
-/// such resource" is an absence. A pure read — the tag set every other reader of
-/// that resource reports, cloned out of the one record holding it.
+/// such resource" is an absence. A read — the tag set every other reader of that
+/// resource reports, cloned out of the one record holding it. The only write it
+/// performs is [`settle_tagged_records`], the transition the clock already owed at
+/// `now`, which the caller reads AFTER taking the store lock.
 ///
 /// An `arn` that names no resource kind of this service at all names no record of
 /// any collection, so it is [`IdMiss::Absent`].
 pub fn resource_tags(
-    state: &ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
+    state: &mut ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
     arn: &str,
+    now: SystemTime,
 ) -> Result<HashMap<String, String>, IdMiss> {
+    settle_tagged_records(state, now);
     let Some(resource) = parse_resource_arn(arn) else {
         return Err(IdMiss::Absent);
     };
@@ -2537,12 +2572,17 @@ pub fn resource_tags(
 /// `UntagResource` change exactly the record [`resource_tags`] and the resource's
 /// own reader report, and a miss is classified exactly as that read classifies
 /// it. Only the tag set is touched: tagging a resource is not an update of it, so
-/// nothing else about the record moves — and a miss changes nothing at all.
+/// nothing else about the record moves — and a miss changes nothing at all. The one
+/// change neither `change` nor a miss accounts for is [`settle_tagged_records`], the
+/// transition the clock already owed at `now`, which the caller reads AFTER taking
+/// the store lock.
 pub fn with_resource_tags_mut<R>(
     state: &mut ComAmazonawsAmplifyuibuilderAmplifyuibuilderState,
     arn: &str,
+    now: SystemTime,
     change: impl FnOnce(&mut HashMap<String, String>) -> R,
 ) -> Result<R, IdMiss> {
+    settle_tagged_records(state, now);
     let Some(resource) = parse_resource_arn(arn) else {
         return Err(IdMiss::Absent);
     };

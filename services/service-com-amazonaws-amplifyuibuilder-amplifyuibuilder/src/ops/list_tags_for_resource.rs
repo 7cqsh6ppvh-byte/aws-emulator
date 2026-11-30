@@ -2,9 +2,11 @@
 
 //! @op ListTagsForResource
 //!
-//! Reports the tag set the resource a `resourceArn` names carries. A pure read: the
+//! Reports the tag set the resource a `resourceArn` names carries. A read: the
 //! tags come out of the one record the resource's own reader answers from
-//! ([`crate::state::resource_tags`]), and an ARN this store holds no resource for is
+//! ([`crate::state::resource_tags`]) — which, like every handler that reaches a
+//! record the clock owes a status change, first materialises the change that was
+//! already due — and an ARN this store holds no resource for is
 //! refused in the SAME class that reader refuses it in — an id another app environment
 //! owns is the wrong scope (400), an id no app environment holds in the ARN's
 //! collection is absent (404).
@@ -159,21 +161,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A REPORTING call: the tag set is read out of the resource's own record and
-        // nothing is written, so a later caller sees exactly what this one saw.
-        let store = state.lock();
-        let tags = crate::state::resource_tags(&store, &input.resource_arn).map_err(|miss| {
-            // An ARN carries the (appId, environmentName, id) triple this store keys
-            // every resource by, so the miss is classified exactly as the resource's own
-            // reader classifies it; what is this operation's own is which error enum
-            // carries the two classes and, for a read, that the absent payload is the
-            // reading one. An ARN naming no resource kind of this service at all names
-            // no record of any collection, so it is absent too.
-            miss.refusal(
-                ListTagsForResourceErrorModeled::InvalidParameterException,
-                ListTagsForResourceErrorModeled::ResourceNotFoundException,
-                crate::state::item_not_found,
-            )
-        })?;
+        // nothing of this caller's is written, so a later caller sees exactly what this
+        // one saw. The one write the read performs is the status transition the clock
+        // already owed at this instant on the record kinds it reaches, which was owed
+        // whether or not anybody called; the clock is read AFTER the store lock is
+        // taken, as every settling handler of this service reads it.
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let tags =
+            crate::state::resource_tags(&mut store, &input.resource_arn, now).map_err(|miss| {
+                // An ARN carries the (appId, environmentName, id) triple this store keys
+                // every resource by, so the miss is classified exactly as the resource's
+                // own reader classifies it; what is this operation's own is which error
+                // enum carries the two classes and, for a read, that the absent payload
+                // is the reading one. An ARN naming no resource kind of this service at
+                // all names no record of any collection, so it is absent too.
+                miss.refusal(
+                    ListTagsForResourceErrorModeled::InvalidParameterException,
+                    ListTagsForResourceErrorModeled::ResourceNotFoundException,
+                    crate::state::item_not_found,
+                )
+            })?;
 
         // `tags` is `@required` on the output: a resource carrying no tag answers the
         // empty map, which is not the same answer as a missing member.
