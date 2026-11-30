@@ -16,11 +16,17 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# Encodes the opaque `nextToken` ListCredentialProviders pages with (src/state.rs).
+hex = { workspace = true }
+# Stores a credential provider's API key and client secrets in — and resolves a
+# caller-owned secret against — the emulator's own Secrets Manager, through the
+# in-process callback (src/state/managed_secrets.rs).
+aws-sdk-secretsmanager = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -29,6 +35,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Mounted beside this service in the provider suite, so the secret a create stores an
+# API key or a client secret in is one the emulator's Secrets Manager really holds.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 
 [lints]
 workspace = true

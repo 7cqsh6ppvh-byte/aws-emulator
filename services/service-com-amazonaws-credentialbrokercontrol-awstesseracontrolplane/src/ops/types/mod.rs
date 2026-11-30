@@ -19,9 +19,17 @@ pub mod delete_credential_provider_types;
 pub mod list_credential_provider_pools_types;
 pub mod list_credential_providers_types;
 pub mod list_tags_for_resource_types;
+// The hand-authored shapes of the pool -> provider lifecycle, whose operations the
+// stub generator declined (see `../SKIPPED_STUBS.md`): one module per concern —
+// the pool's own shapes, the provider's, the OAuth configuration tree, and the
+// unions with a `Unit`-valued member that the attribute macro cannot type.
+pub mod oauth_configuration_types;
+pub mod pool_types;
+pub mod provider_types;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
+pub mod wire_unions;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_credential_provider_pool_types::*;
@@ -34,9 +42,17 @@ pub use list_credential_providers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use oauth_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use pool_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use provider_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use wire_unions::*;
 

@@ -56,6 +56,19 @@ pub struct ConflictException {
     pub reason: String,
 }
 
+/// Declared here beside the other service-common errors, rather than rendered: the
+/// operations that model it — the two creates and the two updates — are the ones
+/// the stub generator declined, so nothing had reached it yet.
+#[smithy_macros::smithy(shape = "com.amazonaws.credentialbrokercontrol#ServiceQuotaExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceQuotaExceededException {
+    pub message: String,
+    pub resource_id: Option<String>,
+    pub resource_type: Option<String>,
+    pub service_code: Option<String>,
+    pub quota_code: Option<String>,
+}
+
 /// The values `AccessDeniedReason` accepts on the wire.
 pub const ACCESS_DENIED_REASON_VALUES: &[&str] = &["EXTERNAL_IDP_INVALID_CLIENT", "EXTERNAL_IDP_INVALID_GRANT", "EXTERNAL_IDP_INVALID_REQUEST", "EXTERNAL_IDP_INVALID_SCOPE", "EXTERNAL_IDP_INVALID_TARGET", "EXTERNAL_IDP_REQUEST_DENIED", "EXTERNAL_IDP_UNAUTHORIZED_CLIENT", "EXTERNAL_IDP_UNSUPPORTED_GRANT_TYPE", "IDENTITY_CENTER_ACCESS_DENIED", "IDENTITY_CENTER_GRANT_MISSING", "IDENTITY_CENTER_SESSION_ACCESS_DENIED", "IDENTITY_CENTER_SESSION_EXPIRED", "KMS_KEY_ACCESS_DENIED", "SECRET_ACCESS_DENIED", "SESSION_BINDING_IDENTITY_MISMATCH", "SUBJECT_TOKEN_MISSING"];
 
