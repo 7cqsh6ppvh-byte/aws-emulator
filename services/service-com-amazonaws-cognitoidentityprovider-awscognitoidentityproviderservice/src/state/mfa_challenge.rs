@@ -429,7 +429,8 @@ pub enum MfaAnswer {
     /// A code IS there to present and the presented value is not it.
     CodeMismatch,
     /// The presented value is a one-time password this user's software token
-    /// already spent on an earlier sign-in, so it authenticates nothing more
+    /// already spent — on an earlier sign-in, or on the registration that proved
+    /// the key with it — so it authenticates nothing more
     /// ([`User::software_token_spent_step`]).
     CodeAlreadyUsed,
     /// The factor the challenge asked for is not one the user holds any more —
@@ -494,9 +495,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// A refused answer writes nothing and leaves the challenge outstanding, so
     /// the caller can present the right code while the session lasts. The
     /// software token is checked against the key the user's authenticator was
-    /// provisioned with ([`User::software_token_step_of`]) and the time step of
-    /// an accepted code is recorded, because one step's password is good for one
-    /// use ([`User::software_token_spent_step`]); a message factor is
+    /// provisioned with ([`User::software_token_step_of`]), a step any earlier
+    /// call already spent is refused, and the time step of an accepted code is
+    /// recorded, because one step's password is good for one use
+    /// ([`User::software_token_spent_step`]); a message factor is
     /// checked against the code its own challenge delivered, which is held on
     /// the session because the challenge is answerable exactly while that
     /// session lasts.

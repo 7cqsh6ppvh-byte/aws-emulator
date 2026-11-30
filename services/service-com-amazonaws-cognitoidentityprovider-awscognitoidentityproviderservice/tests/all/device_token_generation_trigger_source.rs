@@ -257,8 +257,15 @@ async fn the_pre_token_generation_source_names_the_generation_that_minted_the_to
         .as_str()
         .unwrap_or_else(|| panic!("the association must report a key, got {associated}"))
         .to_string();
-    present_one_time_password(&router, "VerifySoftwareToken", &secret_code, |code| {
-        json!({ "AccessToken": first_access, "UserCode": code })
+    // The registration presents the password of the step BEFORE this one, which the
+    // resynchronisation window accepts: a one-time password is spent by whichever call
+    // accepts it, the registration included, so this leaves the password the sign-in
+    // below presents unspent.
+    present_one_time_password(&router, "VerifySoftwareToken", |step| {
+        json!({
+            "AccessToken": first_access,
+            "UserCode": one_time_password(&secret_code, step.saturating_sub(1)),
+        })
     })
     .await;
     ok(
@@ -285,14 +292,13 @@ async fn the_pre_token_generation_source_names_the_generation_that_minted_the_to
     let answered = present_one_time_password(
         &router,
         Driver::Client.respond(),
-        &secret_code,
-        |code| {
+        |step| {
             Driver::Client.respond_body(
                 &user_pool_id,
                 &client_id,
                 SOFTWARE_TOKEN_MFA,
                 &session,
-                json!({ "SOFTWARE_TOKEN_MFA_CODE": code }),
+                json!({ "SOFTWARE_TOKEN_MFA_CODE": one_time_password(&secret_code, step) }),
             )
         },
     )
@@ -500,20 +506,19 @@ fn challenge_session(case: &str, challenge_name: &str, payload: &Value) -> Strin
         .to_string()
 }
 
-/// Present the one-time password the enrolled authenticator shows to `operation`, as a
-/// client of that authenticator does: the password of the time step it is read in, read
-/// and presented again while the call is not served, so the outcome depends on the
-/// service's answer rather than on how fast this runs.
+/// Present the one-time password `body` computes from the time step it is handed to
+/// `operation`, as a client of the enrolled authenticator does: the step is read and the
+/// call repeated while it is not served, so the outcome depends on the service's answer
+/// rather than on how fast this runs.
 async fn present_one_time_password(
     router: &MultiServiceRouter,
     operation: &str,
-    secret_code: &str,
-    body: impl Fn(String) -> Value,
+    body: impl Fn(u64) -> Value,
 ) -> Value {
     let deadline = SystemTime::now() + PRESENT_CODE_DEADLINE;
     loop {
-        let code = one_time_password(secret_code, current_step(SystemTime::now()));
-        let (status, payload) = cognito(router, operation, &body(code)).await;
+        let step = current_step(SystemTime::now());
+        let (status, payload) = cognito(router, operation, &body(step)).await;
         if status == 200 {
             return payload;
         }

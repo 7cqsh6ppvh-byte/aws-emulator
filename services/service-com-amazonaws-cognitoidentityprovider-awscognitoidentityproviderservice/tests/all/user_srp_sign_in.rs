@@ -860,7 +860,11 @@ async fn a_proved_password_still_owes_the_activated_second_factor() {
             Some(&session),
             json!({
                 "USERNAME": USERNAME,
-                "SOFTWARE_TOKEN_MFA_CODE": one_time_password(&secret_code, enrolment_step),
+                // The step AFTER the one the enrolment proved the key with: a
+                // one-time password is spent by whichever call accepts it, the
+                // registration included, so the step it spent authenticates no
+                // sign-in.
+                "SOFTWARE_TOKEN_MFA_CODE": one_time_password(&secret_code, enrolment_step + 1),
             }),
         ),
         false,

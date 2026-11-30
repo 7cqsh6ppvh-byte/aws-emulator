@@ -303,8 +303,16 @@ async fn fixture(
         .as_str()
         .expect("the association reports a key")
         .to_string();
-    present_one_time_password(emulator, "VerifySoftwareToken", &secret_code, |code| {
-        json!({ "AccessToken": first_token, "UserCode": code })
+    // The registration presents the one-time password of the time step BEFORE
+    // this one, which an authenticator a step behind the server shows and the
+    // resynchronisation window accepts: a one-time password is spent by whichever
+    // call accepts it, the registration included, so enrolling with the previous
+    // step's code leaves the code the sign-in below presents unspent.
+    present_one_time_password(emulator, "VerifySoftwareToken", |step| {
+        json!({
+            "AccessToken": first_token,
+            "UserCode": one_time_password(&secret_code, step.saturating_sub(1)),
+        })
     })
     .await;
     ok(
@@ -334,13 +342,12 @@ async fn fixture(
     let answered = present_one_time_password(
         emulator,
         "RespondToAuthChallenge",
-        &secret_code,
-        |code| {
+        |step| {
             Driver::Client.respond_body(
                 &bare,
                 SOFTWARE_TOKEN_MFA,
                 &session,
-                json!({ "SOFTWARE_TOKEN_MFA_CODE": code }),
+                json!({ "SOFTWARE_TOKEN_MFA_CODE": one_time_password(&secret_code, step) }),
             )
         },
     )
@@ -870,10 +877,10 @@ async fn a_device_response_that_answers_for_nothing_is_refused() {
     );
 }
 
-/// Present the one-time password the enrolled authenticator shows to
-/// `operation`, as a client of that authenticator does: the password of the time
-/// step it is read in, recomputed and presented again where the step the service
-/// checks it in is no longer the step it was computed in.
+/// Present the one-time password `body` computes from the time step it is handed
+/// to `operation`, as a client of the enrolled authenticator does: the step is
+/// read afresh and the call repeated where the step the service checks the
+/// password in is no longer the step it was computed in.
 ///
 /// That race is the one thing about this fixture that depends on WHEN it runs —
 /// one time step lasts 30 s and a busy machine can cross a boundary between the
@@ -882,13 +889,12 @@ async fn a_device_response_that_answers_for_nothing_is_refused() {
 async fn present_one_time_password(
     emulator: &Emulator,
     operation: &str,
-    secret_code: &str,
-    body: impl Fn(String) -> Value,
+    body: impl Fn(u64) -> Value,
 ) -> Value {
     let deadline = SystemTime::now() + PRESENT_CODE_DEADLINE;
     loop {
-        let code = one_time_password(secret_code, current_step(SystemTime::now()));
-        let (status, payload) = dispatch(emulator, operation, &body(code), false).await;
+        let step = current_step(SystemTime::now());
+        let (status, payload) = dispatch(emulator, operation, &body(step), false).await;
         if status == 200 {
             return payload;
         }

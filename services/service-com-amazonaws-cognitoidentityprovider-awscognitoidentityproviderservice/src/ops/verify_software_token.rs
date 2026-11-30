@@ -5,8 +5,9 @@
 //! Completes the setup `AssociateSoftwareToken` began: it checks the presented
 //! one-time password against the private key that association stored for the user
 //! and, when the authenticator emits it, marks the user's software token MFA
-//! status as verified
-//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::register_software_token`]).
+//! status as verified and records that password's time step as SPENT
+//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::register_software_token`]),
+//! so no challenge response signs the user in with it afterwards.
 //!
 //! ## Shape of an operation
 //!

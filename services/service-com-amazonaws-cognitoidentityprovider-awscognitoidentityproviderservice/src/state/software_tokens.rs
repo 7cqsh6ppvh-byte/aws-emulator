@@ -492,19 +492,19 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// the authenticator shows, and a user that has associated no key at all
     /// holds no software token to verify ([`SoftwareTokenRegistration`]).
     ///
-    /// The presented code is neither refused as SPENT nor spent itself here:
-    /// this call proves possession of the key rather than authenticating a
-    /// sign-in — it mints no token and moves no sign-in forward — so the one use
-    /// a time step's password is good for is the sign-in it completes
-    /// ([`User::software_token_spent_step`], which the challenge responses that
-    /// DO authenticate with a code write), and the authenticator a setup just
-    /// registered can complete the sign-in that asked for the setup. The error a
+    /// An ACCEPTED code is SPENT by this call: one time step's one-time password
+    /// authenticates one thing, whatever accepted it, so the step this
+    /// registration consumed is recorded as used up
+    /// ([`User::software_token_spent_step`]) and the challenge responses that
+    /// authenticate a sign-in with a code refuse it from then on. The refusal a
     /// used-up password earns, `ExpiredCodeException`, is one this operation's
     /// model does not declare
     /// (`smithy_query(query="operation",operation="VerifySoftwareToken")` lists
     /// `CodeMismatchException`, `EnableSoftwareTokenMFAException`,
     /// `SoftwareTokenMFANotFoundException` and the rest, and no expired-code
-    /// error), so that refusal belongs to those responses alone.
+    /// error), so a code presented here is checked against the key alone and the
+    /// registration it writes is the same whichever step's password proved the
+    /// key: this call refuses nothing as spent, it only records what it spends.
     pub fn register_software_token(
         &mut self,
         caller: &SoftwareTokenCaller,
@@ -520,9 +520,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         if user.software_token_key.is_none() {
             return SoftwareTokenRegistration::NotAssociated;
         }
-        if user.software_token_step_of(user_code, now).is_none() {
+        let Some(step) = user.software_token_step_of(user_code, now) else {
             return SoftwareTokenRegistration::CodeMismatch;
-        }
+        };
+        user.spend_software_token_step(step);
         user.software_token_registered = true;
         // The registration is a change to the user record itself: what the user
         // holds as an MFA delivery configuration is now one more than before.
