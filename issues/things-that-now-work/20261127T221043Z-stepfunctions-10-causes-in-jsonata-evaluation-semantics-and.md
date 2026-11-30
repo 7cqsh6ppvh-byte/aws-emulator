@@ -127,3 +127,21 @@ Cause 10: "the caught cause must name the state 'WhoAmI', got 'The JSONata expre
 2. Evaluate $type over an absent path (cause 2); $number('-0') and $number('0x12') (cause 3); $round([3.5]) (cause 4); $sort over ['A','Z','a','ab','z','é','ｚ','😀'] (cause 5); the $reduce edge set (cause 6); $uppercase(7) and $string(obj, true) (cause 7); $substring(word, 10) past the end (cause 8).
 3. Run a JSONata Map whose Items is a literal array with '{% ... %}' elements (cause 9), and a Task whose TimeoutSeconds expression fails (cause 10).
 4. Or replay the check ids in trace_ids.
+
+## What is left after the fix
+
+One difference remains, and it is not a behaviour this emulator chooses: the MEMBER ORDER
+of the document `$string(<document>, true)` writes. The prettified text itself — two
+spaces of indentation per level, one line per member — is the service's, and the members
+are written in one deterministic order, by name. The order the submitted document was
+written in is retained nowhere this value could be built from:
+
+* `services/common/src/jsonata.rs` hands the engine the document as the text of a
+  `serde_json::Value`, whose members are ordered by name rather than as submitted;
+* the pinned engine's own object (`jsonata-rs` 0.3.4) does not retain a member order
+  either, and answers two different orders for two reads of ONE document.
+
+Carrying the submitted order to that value would mean replacing both the emulator's JSON
+document type (a workspace-wide change to every service's output) and the engine's object.
+Cause 4 of the report is also not a defect as the report states it: the recorded run
+refuses `$round` a one-member array, which is what the emulator now does.

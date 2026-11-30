@@ -247,7 +247,12 @@ impl Interpreter<'_> {
         // state that declares it assigned, and what they assign does not outlive the
         // machine, which is how the language scopes an `Assign`.
         let enclosing_variables = self.variables.clone();
+        // And the entry of the ENCLOSING state: the states of the nested list are
+        // entered at events of their own, and the state around them is still the one a
+        // diagnosis of ITS expressions names ([`reported_by_state`]).
+        let enclosing_entry = self.entered_at;
         let branch = self.walk(states, start_at, input, at, scope);
+        self.entered_at = enclosing_entry;
         self.variables = enclosing_variables;
         self.retry_count = enclosing;
         if iteration {
@@ -481,6 +486,10 @@ impl Interpreter<'_> {
             }
             None => self.next_event_id(),
         };
+        // And the id that entry carries is what every diagnosis about this state's own
+        // expressions is reported under, whether the state's turn ENDS on one
+        // ([`diagnosed`]) or its own `Catch` takes one over.
+        self.entered_at = entered;
         // Where this state's own events begin, so a failure of its EXPRESSIONS is
         // recorded at the point it happened rather than after the event that records
         // the state failing ([`Interpreter::push_evaluation_failure`]).
@@ -4409,10 +4418,12 @@ impl Interpreter<'_> {
     ) -> Result<StateStep, Fault> {
         let (name, left) = caught;
         // The failure as THIS state reports it: the quota sentence raised with no
-        // producer named is the document this state produced, so the error output a
-        // catcher is handed carries the same sentence the execution's own cause would
-        // ([`produced_by_state`]).
-        let failure = produced_by_state(name, failure);
+        // producer named is the document this state produced, and a diagnosis this
+        // service worded about one of the state's own expressions names that state and
+        // the event it was entered at, so the error output a catcher is handed carries
+        // the same cause the execution's own would ([`produced_by_state`],
+        // [`names_its_state`]).
+        let failure = reported_by_state(name, self.entered_at, failure);
         let catchers = state
             .get("Catch")
             .and_then(Value::as_array)

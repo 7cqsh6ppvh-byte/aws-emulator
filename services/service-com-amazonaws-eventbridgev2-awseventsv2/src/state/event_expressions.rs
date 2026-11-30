@@ -62,7 +62,14 @@ pub const EVALUATION_TIME_LIMIT_MS: usize = 250;
 /// an expression in (`SqsParameters` admits 50 message attributes alone). None of
 /// those factors bounds the product, so the product is bounded here, for the
 /// whole call rather than per event.
-pub const MAX_EVALUATIONS_PER_CALL: usize = 2048;
+///
+/// It is the SMALLER of the two bounds this budget sells, and stays so: a count the
+/// time allowance below cannot pay for is not a count a call can spend, since the
+/// evaluations would be stopped by the clock rather than by this. Each evaluation is
+/// confined by the shared seam — a thread of its own, its own arena, and the
+/// language's library read against it — which costs about a millisecond whatever the
+/// expression is, so the count is held well inside what that allowance buys.
+pub const MAX_EVALUATIONS_PER_CALL: usize = 1024;
 
 /// How long the expressions of ONE call may run for, together, in milliseconds.
 ///

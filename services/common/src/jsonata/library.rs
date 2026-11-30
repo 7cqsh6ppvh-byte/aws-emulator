@@ -68,18 +68,22 @@ pub fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function("decodeUrl", 1, decode_url);
 }
 
-/// The name `$type` answers for a value that is not there: the language's `undefined` is
-/// no type of its own, so the call produces nothing at all.
+/// The name `$type` answers for every value, the one that is NOT THERE included: the
+/// classification is the answer, so a query probing for an optional member reads the
+/// name of the absent case rather than failing the field it is written in.
 ///
 /// `$type(value)`: "Evaluates the type of value and returns one of the following
 /// strings: 'null', 'number', 'string', 'boolean', 'array', 'object', 'function'.
 /// Returns (non-string) undefined when value is undefined."
+///
+/// The RECORDED service answer diverges from that last sentence: it names the absent case
+/// rather than producing nothing, which is what an execution whose output records the
+/// classification of an absent path shows, so that is what is answered here.
 fn type_of<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
     let value = argument(args, 0);
-    if value.is_undefined() {
-        return Ok(Value::undefined());
-    }
-    let named = if value.is_null() {
+    let named = if value.is_undefined() {
+        UNDEFINED_TYPE
+    } else if value.is_null() {
         "null"
     } else if value.is_bool() {
         "boolean"
@@ -96,6 +100,9 @@ fn type_of<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resu
     };
     Ok(Value::string(context.arena, named))
 }
+
+/// The name [`type_of`] answers for a value the data does not hold.
+const UNDEFINED_TYPE: &str = "undefined";
 
 /// `$average(array)`: "Returns the mean value of an array of numbers. It is an error if
 /// the array contains an item which is not a number."
@@ -409,7 +416,7 @@ fn text_argument<'a>(
 
 /// The argument at `index`, or the language's `undefined` where the call made none —
 /// which is the value every function of the library answers `undefined` for.
-fn argument<'a>(args: &[&'a Value<'a>], index: usize) -> &'a Value<'a> {
+pub(super) fn argument<'a>(args: &[&'a Value<'a>], index: usize) -> &'a Value<'a> {
     args.get(index).copied().unwrap_or_else(Value::undefined)
 }
 
@@ -432,7 +439,7 @@ fn sequence<'a>(value: &'a Value<'a>) -> Box<dyn Iterator<Item = &'a Value<'a>> 
 /// over an explicit queue, charging each value to `left` — rather than recursing: a
 /// caller's value may nest as deeply as the arena admits and may alias one member into
 /// many places, neither of which this thread's stack bounds.
-fn truthy<'a>(value: &'a Value<'a>, left: &mut usize) -> Result<bool> {
+pub(super) fn truthy<'a>(value: &'a Value<'a>, left: &mut usize) -> Result<bool> {
     let mut pending: ::std::collections::VecDeque<&'a Value<'a>> =
         ::std::collections::VecDeque::new();
     pending.push_back(value);
@@ -472,7 +479,7 @@ fn truthy<'a>(value: &'a Value<'a>, left: &mut usize) -> Result<bool> {
 /// The refusal is the engine's own structural-bound failure, the one it raises for an
 /// evaluation that asked for more structure than it will follow, so a caller reads one
 /// answer for a value too large to walk however the evaluation reached that size.
-fn walked(left: &mut usize) -> Result<()> {
+pub(super) fn walked(left: &mut usize) -> Result<()> {
     match left.checked_sub(1) {
         Some(remaining) => {
             *left = remaining;
@@ -495,7 +502,7 @@ fn walked(left: &mut usize) -> Result<()> {
 /// ([`super::MAX_INPUT_BYTES`]): a document of that many bytes spells fewer values than
 /// that, so every value a caller's own document holds is inside this budget, while a
 /// value whose aliasing multiplies the walk past it is refused instead of walked.
-const MAX_WALKED_VALUES: usize = super::MAX_INPUT_BYTES;
+pub(super) const MAX_WALKED_VALUES: usize = super::MAX_INPUT_BYTES;
 
 /// Which argument a refusal names, counted as the language counts them: from one.
 const FIRST_ARGUMENT: usize = 1;
@@ -614,7 +621,11 @@ mod tests {
                 "$type($uppercase)",
                 Some(json!("function")),
             ),
-            ("$type of nothing", "$type(x.y)", None),
+            (
+                "$type of nothing",
+                "$type(x.y)",
+                Some(json!("undefined")),
+            ),
             (
                 "$type beside the value, as a transformer composes it",
                 "$type(Data) & ':' & Data",

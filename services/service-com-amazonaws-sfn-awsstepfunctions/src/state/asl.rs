@@ -834,26 +834,32 @@ pub(super) const WHOLE_INPUT_PATH: &str = "$";
 /// `Map` iteration or `Parallel` branch raised was already wrapped by the state inside
 /// it that raised it.
 fn diagnosed(name: &str, entered_at: i64, fault: Fault) -> Fault {
+    Fault {
+        at: fault.at,
+        failure: reported_by_state(name, entered_at, fault.failure),
+    }
+}
+
+/// `failure` as the state `name`, entered at the history event `entered_at`, REPORTS it.
+///
+/// The ONE place that naming is applied, read wherever such a failure reaches a client —
+/// by the state whose turn ENDS on it ([`diagnosed`]) and by the catcher that takes it
+/// over ([`Interpreter::catch_or_fail`], whose error output a handler reads the cause out
+/// of) — so a client told about the same failure twice is told the same bytes. Every
+/// field of a state is covered by it, because a diagnosis of ANY of that state's own
+/// expressions says only WHAT could not be evaluated and not WHERE: the state name and
+/// the event id are what a reader follows back to the state that failed.
+fn reported_by_state(name: &str, entered_at: i64, failure: Failure) -> Failure {
     // A document past what a state may carry, measured where the state that produced it
     // was not in scope: the state being executed is the one that produced it, and the
     // sentence names it here.
-    let failure = produced_by_state(name, fault.failure);
-    let worded = match failure.cause.as_deref() {
-        Some(cause) if names_its_state(cause) => Some(executing_state(name, entered_at, cause)),
-        _ => None,
-    };
-    match worded {
-        Some(cause) => Fault {
-            at: fault.at,
-            failure: Failure {
-                cause: Some(cause),
-                ..failure
-            },
+    let failure = produced_by_state(name, failure);
+    match failure.cause.as_deref() {
+        Some(cause) if names_its_state(cause) => Failure {
+            cause: Some(executing_state(name, entered_at, cause)),
+            ..failure
         },
-        None => Fault {
-            at: fault.at,
-            failure,
-        },
+        _ => failure,
     }
 }
 
@@ -3294,6 +3300,8 @@ fn interpret(
         continued_entry,
         // Decided when that entry is taken, for the state that takes it.
         skipping_entry: false,
+        // Read off the entry of the state being run ([`Interpreter::step`]).
+        entered_at: FIRST_EVENT_ID,
         // Nothing has been started or unwound where a walk begins ([`map_items`]).
         started: None,
         probing: None,
@@ -4023,6 +4031,16 @@ struct Interpreter<'tasks> {
     /// state's turn ends, so it suppresses exactly that one event
     /// ([`Interpreter::push_entered`]).
     skipping_entry: bool,
+    /// The id of the history event the state being run was ENTERED at, which every
+    /// diagnosis raised about that state's own expressions is reported under
+    /// ([`executing_state`]).
+    ///
+    /// Read where the state's turn ENDS on such a diagnosis ([`diagnosed`]) and where its
+    /// own `Catch` takes one over ([`Interpreter::catch_or_fail`], whose error output a
+    /// handler reads the cause out of), so a client told about the same failure by the
+    /// execution and by the handler that caught it is told the same bytes. Written by
+    /// [`Interpreter::step`] before the state is run.
+    entered_at: i64,
     /// The integration call the concurrent unit being walked has already STARTED and is
     /// waiting for, for the one kind of unit that starts one: an item of a `Map` state
     /// whose items run together ([`map_items`]). Swapped in while that item's own turn

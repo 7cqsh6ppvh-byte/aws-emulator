@@ -249,6 +249,8 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         // by this walk and names the event this walk numbers for it.
         continued_entry: None,
         skipping_entry: false,
+        // Read off the entry of the state being run ([`super::Interpreter::step`]).
+        entered_at: super::FIRST_EVENT_ID,
         // The trial of a single state starts no call of its own beside another's
         // ([`super::map_items`]).
         started: None,

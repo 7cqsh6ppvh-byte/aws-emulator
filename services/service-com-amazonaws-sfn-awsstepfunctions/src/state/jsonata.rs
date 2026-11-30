@@ -566,7 +566,13 @@ pub fn typed(
 ) -> Result<Value, Refusal> {
     let text = match node {
         Value::String(text) if is_expression(text) => text,
-        other => return Ok(other.clone()),
+        // A field that is not ONE whole expression is the DOCUMENT the definition wrote
+        // there, and a document's own members are expressions of the language as much as
+        // a field's value is: each is built exactly as a template's member is
+        // ([`render`]), so a `Map`'s array of `Items` written out element by element
+        // iterates the values its elements produce. A document carrying no expression at
+        // all renders as the literal it is.
+        other => return render(other, field, bindings, budget),
     };
     match in_field(evaluate(text, bindings, budget), text, field)? {
         None => Err(misevaluated(text, field, RETURNED_NOTHING)),
@@ -721,7 +727,9 @@ pub fn field(
         Value::String(text) if is_expression(text) => {
             in_field(evaluate(text, bindings, budget), text, field)
         }
-        other => Ok(Some(other.clone())),
+        // The document the definition wrote there, with its own members built as a
+        // template's are ([`typed`]).
+        other => render(other, field, bindings, budget).map(Some),
     }
 }
 

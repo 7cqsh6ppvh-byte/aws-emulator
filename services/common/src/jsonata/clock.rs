@@ -31,7 +31,7 @@
 //! What IS left is the language's own binding form: a JSONata BLOCK binds a name in a
 //! frame of its own, and a name bound there shadows the binding around it for the rest of
 //! the block. So the expression is evaluated inside a block that binds the two names to
-//! the instant the caller supplied ([`binding_block`]) — the language's own way to name a
+//! the instant the caller supplied ([`bindings`]) — the language's own way to name a
 //! value, applied to the caller's whole expression rather than to anything read out of its
 //! text. Nothing of that text is inspected, matched or rewritten: it is the body of the
 //! block, evaluated exactly as written, and the expression a diagnosis quotes stays the
@@ -39,15 +39,17 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `text` evaluated with the language's two clock functions bound to `clock`.
+/// The language's two clock functions bound to `clock`, as the statements of a block
+/// that binds them.
 ///
-/// The body is `text` unchanged, so what the block answers is what the expression
-/// answers; the bindings before it are what the two names resolve to inside it. Each is a
-/// function of no arguments, as the language defines both, so an expression that CALLS
-/// one and an expression that merely names it both read the supplied instant.
-pub(super) fn binding_block(text: &str, clock: SystemTime) -> String {
+/// Each is a function of no arguments, as the language defines both, so an expression
+/// that CALLS one and an expression that merely names it both read the supplied instant.
+/// The statements are written for the block [`super::shadowed::binding_block`] evaluates
+/// the caller's expression as the body of, which is the one place a name is bound around
+/// that expression.
+pub(super) fn bindings(clock: SystemTime) -> String {
     format!(
-        "($now := function(){{\"{}\"}}; $millis := function(){{{}}}; {text})",
+        "$now := function(){{\"{}\"}}; $millis := function(){{{}}}; ",
         rendered(clock),
         epoch_millis(clock)
     )
