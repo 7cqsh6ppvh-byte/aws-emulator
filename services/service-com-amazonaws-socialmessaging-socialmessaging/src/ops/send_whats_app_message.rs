@@ -156,6 +156,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // What the REQUEST alone decides is decided first, so a send that cannot be made is
+        // answered before any resource is resolved and leaves the store as it found it.
+        //
+        // `metaApiVersion` is the Meta Graph API version this send is made at, documented
+        // as "formatted as v{VersionNumber}": a value shaped any other way names no version
+        // to send at, so the send cannot be made with it whatever number it was made from.
+        if !crate::state::names_a_meta_api_version(&input.meta_api_version) {
+            return Err(SendWhatsAppMessageErrorModeled::InvalidParametersException(
+                InvalidParametersException {
+                    message: Some(crate::state::INVALID_SEND_PARAMETERS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // And `originationPhoneNumberId` REFERENCES the number the message is sent from:
+        // the short form's pattern accepts any tail behind its prefix, so one carrying no
+        // identifier references no number at all — a parameter this send cannot be made
+        // with, not a number to look for.
+        if !crate::state::names_an_identifier(
+            &input.origination_phone_number_id,
+            crate::state::PHONE_NUMBER_ID_PREFIX,
+        ) {
+            return Err(SendWhatsAppMessageErrorModeled::InvalidParametersException(
+                InvalidParametersException {
+                    message: Some(
+                        crate::state::INVALID_PHONE_NUMBER_REFERENCE_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             SendWhatsAppMessageErrorModeled::InternalServiceException(InternalServiceException {
                 message: Some("the social-messaging store is unavailable".to_string()),
@@ -163,7 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // The origination number must be one this account registered.
+        // Then the resource: the origination number must be one this account registered,
+        // and by here the reference names an identifier, so this miss is on what it names.
         let Some(origination_phone_number_id) =
             store.phone_number_id(&input.origination_phone_number_id)
         else {

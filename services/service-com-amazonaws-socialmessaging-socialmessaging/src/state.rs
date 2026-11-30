@@ -149,6 +149,71 @@ pub const BUSINESS_PUBLIC_KEY_SIGNATURE_VALID: &str = "VALID";
 pub const INVALID_PARAMETERS_MESSAGE: &str =
     "One or more parameters provided to the action are not valid.";
 
+/// The message a SEND refuses a parameter it cannot accept with.
+///
+/// A send passes a payload through to Meta, so it judges the parameters of that
+/// pass-through — the Meta Graph API version it is made at ([`names_a_meta_api_version`])
+/// among them — BEFORE it resolves the resource the request references: a parameter the
+/// call cannot be made with is refused with the modelled `InvalidParametersException`,
+/// whatever the references beside it name. Constant, like every other error text this
+/// service states, so nothing of the request reaches it, and the text that refusal was
+/// recorded stating.
+pub const INVALID_SEND_PARAMETERS_MESSAGE: &str = "Provided parameters are not valid";
+
+/// The message a send refuses an `id` that carries no business-account identifier with.
+///
+/// The member's pattern `(^waba-.*$)|(^arn:.*:waba/[0-9a-zA-Z]+$)` accepts ANY tail behind
+/// the short form's prefix, the empty one included, while its ARN alternative spells what
+/// the identifier itself is made of: a short form whose tail is not such an identifier
+/// references no account at all ([`names_an_identifier`]), which is a parameter the send
+/// cannot be made with rather than an account it could look for. Constant too, and the
+/// text that refusal was recorded stating.
+pub const INVALID_WABA_ID_MESSAGE: &str = "Invalid Waba Id";
+
+/// The message a send refuses an `originationPhoneNumberId` that carries no phone-number
+/// identifier with: the same rule as [`INVALID_WABA_ID_MESSAGE`], applied to the number
+/// reference the model spells
+/// `(^phone-number-id-.*$)|(^arn:.*:phone-number-id/[0-9a-zA-Z]+$)`, and worded as that
+/// refusal was recorded wording it.
+pub const INVALID_PHONE_NUMBER_REFERENCE_MESSAGE: &str = "Invalid phone number ARN";
+
+/// Whether `reference` names a resource identifier at all.
+///
+/// Every id member of this service accepts two forms: the `<prefix><identifier>` short
+/// form and the resource ARN. The ARN alternative of those patterns states the alphabet
+/// the identifier is written in (`[0-9a-zA-Z]+`), so an ARN that got here already carries
+/// one; the short-form alternative (`^<prefix>.*$`) accepts any tail, which is where a
+/// reference can arrive carrying no identifier — an empty tail, or one written in
+/// something else — and such a value references no resource to resolve.
+pub fn names_an_identifier(reference: &str, prefix: &str) -> bool {
+    match reference.strip_prefix(prefix) {
+        None => true,
+        Some(identifier) => {
+            !identifier.is_empty()
+                && identifier
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        }
+    }
+}
+
+/// Whether `value` is the Meta Graph API version a send is made at.
+///
+/// The member documents the format: "The API version for the request formatted as
+/// v{VersionNumber}" (`smithy_query(query="doc", shape="SendWhatsAppMessageInput",
+/// member="metaApiVersion")`) — a `v` and then a dot-separated version number. A value
+/// shaped any other way, the empty string included, names no version of Meta's Graph API
+/// to send at.
+pub fn names_a_meta_api_version(value: &str) -> bool {
+    let Some(version) = value.strip_prefix('v') else {
+        return false;
+    };
+    !version.is_empty()
+        && version.split('.').all(|component| {
+            !component.is_empty() && component.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
 /// The member a request submits business public key material in, spelled as the wire
 /// spells it (`smithy_query(query="operation", operation="PutWhatsAppBusinessPublicKey")`:
 /// `businessPublicKey` -> `BusinessPublicKeyPem`). It is the only input member of this

@@ -152,6 +152,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // What the REQUEST alone decides is decided first, so a request that cannot be
+        // accepted is answered before any resource is resolved and leaves the store as it
+        // found it. The `id` REFERENCES the account the event is sent for: the short
+        // form's pattern accepts any tail behind its prefix, so one carrying no identifier
+        // references no account at all — a parameter this send cannot be made with, not an
+        // account to look for.
+        if !crate::state::names_an_identifier(&input.id, crate::state::LINKED_ACCOUNT_ID_PREFIX) {
+            return Err(
+                SendWhatsAppConversionEventErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::INVALID_WABA_ID_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             SendWhatsAppConversionEventErrorModeled::InternalServiceException(
                 InternalServiceException {
@@ -164,7 +181,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The event is sent for ONE account's ONE dataset: an account this request's `id`
         // names no record of, and a `datasetId` that is not the dataset created for that
         // account, are the same not-found to a caller — neither names a dataset this
-        // service holds. `id` accepts the `waba-...` short form and the account ARN alike.
+        // service holds. `id` accepts the `waba-...` short form and the account ARN alike,
+        // and by here it references an identifier, so this miss is on what it names.
         let account_with_dataset = store
             .linked_account_id(&input.id)
             .filter(|account_id| {
