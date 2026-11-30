@@ -694,7 +694,10 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: Some(over_the_name_maximum),
             status: 400,
             code: INVALID_REQUEST,
-            carries: &["129", "128"],
+            // The key clause states the member and what a key of it has to satisfy —
+            // the key shape's own maximum — rather than the length the name had: it is
+            // the clause about the MEMBER's value, so it names no one offending name.
+            carries: &["statusDetails", "128"],
         },
         RefusalCase {
             case: "a statusDetails name its key shape's pattern refuses",

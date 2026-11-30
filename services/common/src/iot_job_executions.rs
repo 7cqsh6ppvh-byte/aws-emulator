@@ -123,15 +123,21 @@ pub fn transition_refusal(current: &str, requested: &str) -> Option<String> {
 /// accumulate details without bound. An absent member changes nothing and is
 /// therefore always acceptable.
 ///
-/// A map carrying SEVERAL inadmissible pairs is refused for the FIRST of them in
-/// NAME order, so one request has one answer: the reason quotes the offending pair's
-/// own name, and a `HashMap`'s iteration order is a function of its hasher's seed
-/// rather than of the keys it holds, so walking the map as it arrives would let two
-/// byte-identical requests — and the same request in two processes — be refused with
-/// two different messages. Sorting the names first is the same normalisation every
-/// other place that turns one of these maps into an answer applies (the record keeps
-/// its own details in a [`BTreeMap`], and the shared constraint walk sorts a map's
-/// entries before it echoes them).
+/// A NAME outside what the key shape declares is refused with the one clause that
+/// states the whole key constraint ([`status_details_key_refusal`]): it is about the
+/// MEMBER's value — the map — so it names no single offending pair and reads the same
+/// however many names of the map are inadmissible.
+///
+/// A map carrying SEVERAL pairs whose VALUES are past the published ceiling is refused
+/// for the FIRST of them in NAME order, so one request has one answer: that reason
+/// quotes the offending pair's own name, and a `HashMap`'s iteration order is a
+/// function of its hasher's seed rather than of the keys it holds, so walking the map
+/// as it arrives would let two byte-identical requests — and the same request in two
+/// processes — be refused with two different messages. Sorting the names first is the
+/// same normalisation every other place that turns one of these maps into an answer
+/// applies (the record keeps its own details in a [`BTreeMap`], the key clause above
+/// quotes the map in key order, and the shared constraint walk sorts a map's entries
+/// before it echoes them).
 pub fn check_status_details(details: Option<&HashMap<String, String>>) -> Result<(), String> {
     let Some(details) = details else {
         return Ok(());
@@ -139,17 +145,8 @@ pub fn check_status_details(details: Option<&HashMap<String, String>>) -> Result
     let mut pairs: Vec<(&String, &String)> = details.iter().collect();
     pairs.sort_unstable_by_key(|(name, _)| *name);
     for (name, value) in pairs {
-        let name_len = name.chars().count();
-        if name_len > MAX_STATUS_DETAIL_NAME_LEN {
-            return Err(format!(
-                "a statusDetails name of {name_len} characters is over the {MAX_STATUS_DETAIL_NAME_LEN} character maximum"
-            ));
-        }
-        // Within the maximum, so the name a refusal reads back is bounded by it.
         if !is_modeled_status_detail_name(name) {
-            return Err(format!(
-                "the statusDetails name {name} is not 1..{MAX_STATUS_DETAIL_NAME_LEN} characters matching {STATUS_DETAIL_NAME_PATTERN}"
-            ));
+            return Err(status_details_key_refusal(details));
         }
         let value_len = value.chars().count();
         if value_len > MAX_STATUS_DETAIL_VALUE_LEN {
@@ -311,6 +308,14 @@ pub const MAX_STATUS_DETAIL_NAME_LEN: usize = 128;
 /// other punctuation or a non-ASCII character is not a name the map admits.
 pub const STATUS_DETAIL_NAME_PATTERN: &str = "^[a-zA-Z0-9:_-]+$";
 
+/// `DetailsKey`'s declared minimum length (`length 1..128`): a name is at least one
+/// character, which is also what its pattern's `+` requires.
+const MIN_STATUS_DETAIL_NAME_LEN: i64 = 1;
+
+/// The member a `statusDetails` refusal's clause names, as the model spells it on the
+/// wire (`StartNextPendingJobExecution$statusDetails`, `UpdateJobExecution$statusDetails`).
+const STATUS_DETAILS_MEMBER: &str = "statusDetails";
+
 /// Whether `name` satisfies `DetailsKey`, the KEY shape of the `DetailsMap` every
 /// `statusDetails` member targets: 1..[`MAX_STATUS_DETAIL_NAME_LEN`] characters
 /// matching [`STATUS_DETAIL_NAME_PATTERN`].
@@ -319,6 +324,41 @@ pub fn is_modeled_status_detail_name(name: &str) -> bool {
         name,
         MAX_STATUS_DETAIL_NAME_LEN,
         &RESTRICTED_NAME_PUNCTUATION,
+    )
+}
+
+/// How a `statusDetails` map holding a NAME the map's KEY shape does not admit is
+/// refused: the framework's counted envelope over the aggregated map-key clause
+/// ([`crate::validation_message::map_key_refusal_quoting`], the fleet's one home for
+/// both), which states the member, quotes the map the request carried and lists
+/// EVERY requirement `DetailsKey` declares — its maximum length, its minimum length
+/// and its pattern — rather than one hand-written sentence about the name that
+/// offended.
+///
+/// The clause is about the MEMBER's value, and that value is the one map, so the map is
+/// quoted whole in KEY order ([`crate::validation::rendered_map_in_key_order`], which
+/// answers `None` for a map larger than a clause quotes and then leaves the clause
+/// valueless): one request has one answer however the map was built, and however many
+/// of its names are inadmissible.
+///
+/// The `@pattern` is quoted in the form this family PUBLISHES for the shape — the
+/// expression without the whole-value pair the model wraps it in
+/// ([`crate::validation::unanchored`]), which is the `Pattern` the IoT API reference
+/// documents for a status-detail name and for every other member of this family
+/// targeting the same text. The CHECK is always the declared pattern as written
+/// ([`is_modeled_status_detail_name`]); only this rendering drops the pair.
+fn status_details_key_refusal(details: &HashMap<String, String>) -> String {
+    let entries: Vec<(&str, String)> = details
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.clone()))
+        .collect();
+    let submitted = crate::validation::rendered_map_in_key_order(&entries);
+    crate::validation_message::map_key_refusal_quoting(
+        STATUS_DETAILS_MEMBER,
+        submitted.as_deref(),
+        MIN_STATUS_DETAIL_NAME_LEN,
+        i64::try_from(MAX_STATUS_DETAIL_NAME_LEN).unwrap_or(i64::MAX),
+        Some(&crate::validation::unanchored(STATUS_DETAIL_NAME_PATTERN)),
     )
 }
 
@@ -1322,6 +1362,99 @@ mod tests {
 
     use super::*;
 
+    /// The whole message a `statusDetails` NAME the key shape does not admit is refused
+    /// with, spelled out from the key shape's own bounds over the map as the clause
+    /// quotes it, so a test pins the text rather than re-asserting whatever the builder
+    /// produced. The expression is the form this family PUBLISHES for the shape: the
+    /// declared pattern without the whole-value pair the model wraps it in.
+    fn key_refusal(quoted_map: &str) -> String {
+        format!(
+            "1 validation error detected: Value '{quoted_map}' at 'statusDetails' failed to \
+             satisfy constraint: Map keys must satisfy constraint: [Member must have length \
+             less than or equal to {MAX_STATUS_DETAIL_NAME_LEN}, Member must have length \
+             greater than or equal to {MIN_STATUS_DETAIL_NAME_LEN}, Member must satisfy \
+             regular expression pattern: [a-zA-Z0-9:_-]+]"
+        )
+    }
+
+    /// RULE: a `statusDetails` map holding a NAME outside what the key shape declares is
+    /// refused with the aggregated key clause — the counted envelope, the member, the map
+    /// the request carried quoted in key order, and the bracketed list of every
+    /// requirement `DetailsKey` declares — whichever of those requirements the name broke
+    /// and however many names broke one.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH requirement is broken
+    /// (the pattern, through each character class outside it; the minimum length; the
+    /// maximum length, at one past it and far past it), how many names offend, and how
+    /// many pairs the map carries beside them.
+    #[test]
+    fn a_status_details_key_refusal_states_every_requirement_the_key_shape_declares() {
+        let just_over_long = "n".repeat(MAX_STATUS_DETAIL_NAME_LEN + 1);
+        let far_over_long = "n".repeat(MAX_STATUS_DETAIL_NAME_LEN * 2);
+
+        // (case, the pairs the request carries, the map as the clause quotes it)
+        // One row: the case, the pairs the request carries and the map as the
+        // refusal's clause quotes it.
+        type Row<'r> = (&'r str, Vec<(&'r str, &'r str)>, String);
+
+        let rows: Vec<Row<'_>> = vec![
+            (
+                "a name carrying a space",
+                vec![("bad key", "fetching")],
+                "{bad key=fetching}".to_string(),
+            ),
+            (
+                "a name carrying punctuation outside the pattern",
+                vec![("step.name", "v")],
+                "{step.name=v}".to_string(),
+            ),
+            (
+                "a name carrying a non-ASCII letter",
+                vec![("étape", "v")],
+                "{étape=v}".to_string(),
+            ),
+            (
+                "the empty name, under the declared minimum",
+                vec![("", "v")],
+                "{=v}".to_string(),
+            ),
+            (
+                "a name one character past the declared maximum",
+                vec![(just_over_long.as_str(), "v")],
+                format!("{{{just_over_long}=v}}"),
+            ),
+            (
+                "a name far past the declared maximum",
+                vec![(far_over_long.as_str(), "v")],
+                format!("{{{far_over_long}=v}}"),
+            ),
+            (
+                "one inadmissible name among admissible pairs",
+                vec![("zzz", "done"), ("bad key", "fetching"), ("aaa", "start")],
+                "{aaa=start, bad key=fetching, zzz=done}".to_string(),
+            ),
+            (
+                "two inadmissible names of different classes",
+                vec![("bad key", "fetching"), ("step.name", "v")],
+                "{bad key=fetching, step.name=v}".to_string(),
+            ),
+        ];
+
+        for (case, pairs, quoted_map) in &rows {
+            let details: HashMap<String, String> = pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect();
+            let answered = check_status_details(Some(&details));
+            let expected = key_refusal(quoted_map);
+            assert_eq!(
+                answered,
+                Err(expected.clone()),
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
     fn enqueue(store: &mut JobExecutionStore, thing: &str, job: &str, now: i64) {
         let mut record = JobExecutionRecord::queued(
             job.to_string(),
@@ -1507,9 +1640,11 @@ mod tests {
     }
 
     /// RULE: a refusal that quotes part of a supplied map picks what it quotes from
-    /// the map's CONTENT and not from the order it is held in, so a map carrying
-    /// several inadmissible pairs is refused for the first of them in NAME order —
-    /// the same answer however the map was built.
+    /// the map's CONTENT and not from the order it is held in — a map carrying several
+    /// pairs whose VALUES are past the published ceiling is refused for the first of
+    /// them in NAME order, and one whose NAME the key shape does not admit is refused
+    /// with the key clause over the whole map in key order — the same answer however
+    /// the map was built.
     ///
     /// The rows span the offender count, the kind of bound each offender breaks (a
     /// name past the key shape's length, a name outside its pattern, a value past
@@ -1523,6 +1658,7 @@ mod tests {
         let over_value_len = MAX_STATUS_DETAIL_VALUE_LEN + 1;
         let just_over_long_name = "n".repeat(MAX_STATUS_DETAIL_NAME_LEN + 1);
         let far_over_long_name = "n".repeat(MAX_STATUS_DETAIL_NAME_LEN * 2);
+
 
         // One row: the case, the pairs the request carries and the one reason it is
         // refused for.
@@ -1578,10 +1714,7 @@ mod tests {
             (
                 "a name outside the pattern beside an over-bound value",
                 vec![("bad name", "v"), ("zz", over_long_value.as_str())],
-                format!(
-                    "the statusDetails name bad name is not 1..{MAX_STATUS_DETAIL_NAME_LEN} \
-                     characters matching {STATUS_DETAIL_NAME_PATTERN}"
-                ),
+                key_refusal(&format!("{{bad name=v, zz={over_long_value}}}")),
             ),
             (
                 "an over-bound name beside an over-bound value",
@@ -1600,19 +1733,16 @@ mod tests {
                     (far_over_long_name.as_str(), "v"),
                     (just_over_long_name.as_str(), "v"),
                 ],
-                format!(
-                    "a statusDetails name of {} characters is over the \
-                     {MAX_STATUS_DETAIL_NAME_LEN} character maximum",
-                    MAX_STATUS_DETAIL_NAME_LEN + 1
-                ),
+                // Key order: the shorter name is a prefix of the longer one, so it
+                // sorts first.
+                key_refusal(&format!(
+                    "{{{just_over_long_name}=v, {far_over_long_name}=v}}"
+                )),
             ),
             (
                 "two names outside the pattern",
                 vec![("step.name", "v"), ("étape", "v")],
-                format!(
-                    "the statusDetails name step.name is not 1..{MAX_STATUS_DETAIL_NAME_LEN} \
-                     characters matching {STATUS_DETAIL_NAME_PATTERN}"
-                ),
+                key_refusal("{step.name=v, étape=v}"),
             ),
         ];
 

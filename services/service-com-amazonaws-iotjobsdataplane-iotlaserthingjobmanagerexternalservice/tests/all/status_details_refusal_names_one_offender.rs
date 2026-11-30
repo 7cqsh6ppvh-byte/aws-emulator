@@ -5,10 +5,13 @@
 //! The rule under test: one request has one answer — a refusal that quotes part of
 //! the request picks what it quotes by a function of the request's CONTENT, so the
 //! same request is always refused with the same message. For a map carrying more
-//! than one inadmissible pair this plane answers for the first of them in NAME
-//! order, which is the same normalisation the rest of the surface applies to a map
-//! before it reaches the wire (a command execution's `parameters` are rendered in
-//! sorted name order, and a stored details map is kept ordered).
+//! than one pair whose VALUE is past the published ceiling this plane answers for the
+//! first of them in NAME order, which is the same normalisation the rest of the
+//! surface applies to a map before it reaches the wire (a command execution's
+//! `parameters` are rendered in sorted name order, and a stored details map is kept
+//! ordered). A NAME the map's KEY shape does not admit is refused with the clause
+//! about the MEMBER's value instead — the whole map, quoted in key order — so that
+//! refusal names no single pair at all and reads the same however many names offend.
 //!
 //! The table spans the dimensions the rule generalises over: how MANY pairs offend,
 //! which KIND of bound each breaks (a name past the key shape's length, a name
@@ -27,7 +30,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
     MAX_STATUS_DETAIL_NAME_LEN, MAX_STATUS_DETAIL_VALUE_LEN,
 };
-use service_common::iot_job_executions::STATUS_DETAIL_NAME_PATTERN;
 
 use crate::support::{error_code, error_message, Emulator};
 
@@ -57,19 +59,22 @@ fn over_bound_value(name: &str, length: usize) -> String {
     )
 }
 
-/// The refusal a NAME past the key shape's declared length is reported with.
-fn over_bound_name(length: usize) -> String {
+/// The refusal a NAME the map's KEY shape does not admit is reported with: the
+/// counted envelope over the clause about the MEMBER — the map the request carried,
+/// quoted in key order — listing every requirement `DetailsKey` declares, in that
+/// order. Spelled out here, from the key shape's own bounds, so the suite pins the
+/// wire text a device agent reads rather than re-asserting whatever the service
+/// built.
+///
+/// The expression is the one this family PUBLISHES for the shape — the declared
+/// pattern without the whole-value pair the model wraps it in, which is the `Pattern`
+/// the IoT API reference documents for a status-detail name.
+fn key_refusal(quoted_map: &str) -> String {
     format!(
-        "a statusDetails name of {length} characters is over the \
-         {MAX_STATUS_DETAIL_NAME_LEN} character maximum"
-    )
-}
-
-/// The refusal a NAME outside the key shape's declared pattern is reported with.
-fn inadmissible_name(name: &str) -> String {
-    format!(
-        "the statusDetails name {name} is not 1..{MAX_STATUS_DETAIL_NAME_LEN} characters \
-         matching {STATUS_DETAIL_NAME_PATTERN}"
+        "1 validation error detected: Value '{quoted_map}' at 'statusDetails' failed to satisfy \
+         constraint: Map keys must satisfy constraint: [Member must have length less than or \
+         equal to {MAX_STATUS_DETAIL_NAME_LEN}, Member must have length greater than or equal to \
+         1, Member must satisfy regular expression pattern: [a-zA-Z0-9:_-]+]"
     )
 }
 
@@ -120,7 +125,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a name outside the pattern beside an over-bound value, the name sorting first",
             details: json!({"bad name": "v", "zz": over_long_value}),
-            expected: inadmissible_name("bad name"),
+            expected: key_refusal(&format!("{{bad name=v, zz={over_long_value}}}")),
         },
         Row {
             case: "an over-bound name beside an over-bound value, the value's name sorting first",
@@ -133,12 +138,16 @@ fn rows() -> Vec<Row> {
                 far_over_long_name.clone(): "v",
                 just_over_long_name.clone(): "v",
             }),
-            expected: over_bound_name(MAX_STATUS_DETAIL_NAME_LEN + 1),
+            // Key order: the shorter name is a prefix of the longer one, so it sorts
+            // first.
+            expected: key_refusal(&format!(
+                "{{{just_over_long_name}=v, {far_over_long_name}=v}}"
+            )),
         },
         Row {
             case: "two names outside the pattern",
             details: json!({"step.name": "v", "étape": "v"}),
-            expected: inadmissible_name("step.name"),
+            expected: key_refusal("{step.name=v, étape=v}"),
         },
     ]
 }
@@ -226,6 +235,158 @@ async fn a_status_details_refusal_names_one_offender_whatever_the_map_order() {
         );
         assert_eq!(
             execution["versionNumber"], 1,
+            "case {case:?}: expected the refused sends to change nothing, got {described}"
+        );
+        assert!(
+            execution["statusDetails"].is_null(),
+            "case {case:?}: expected the refused sends to store no details, got {described}"
+        );
+    }
+}
+
+/// One row of the key-constraint table: the case, the `statusDetails` the request
+/// carries, and that map as the refusal's clause quotes it.
+struct KeyRow {
+    case: &'static str,
+    details: Value,
+    quoted_map: String,
+}
+
+/// The rows, spanning WHICH requirement of the key shape the name breaks (its pattern,
+/// through each character class outside it; its declared minimum; its declared maximum,
+/// one past it and far past it), how many names offend, and how many admissible pairs
+/// stand beside them.
+fn key_rows() -> Vec<KeyRow> {
+    let just_over_long_name = "n".repeat(MAX_STATUS_DETAIL_NAME_LEN + 1);
+    let far_over_long_name = "n".repeat(MAX_STATUS_DETAIL_NAME_LEN * 2);
+
+    vec![
+        KeyRow {
+            case: "a name carrying a space",
+            details: json!({"bad key": "fetching"}),
+            quoted_map: "{bad key=fetching}".to_string(),
+        },
+        KeyRow {
+            case: "a name carrying punctuation outside the pattern",
+            details: json!({"step.name": "v"}),
+            quoted_map: "{step.name=v}".to_string(),
+        },
+        KeyRow {
+            case: "a name carrying a slash",
+            details: json!({"step/name": "v"}),
+            quoted_map: "{step/name=v}".to_string(),
+        },
+        KeyRow {
+            case: "a name carrying a non-ASCII letter",
+            details: json!({"étape": "v"}),
+            quoted_map: "{étape=v}".to_string(),
+        },
+        KeyRow {
+            case: "the empty name, under the declared minimum",
+            details: json!({"": "v"}),
+            quoted_map: "{=v}".to_string(),
+        },
+        KeyRow {
+            case: "a name one character past the declared maximum",
+            details: json!({just_over_long_name.clone(): "v"}),
+            quoted_map: format!("{{{just_over_long_name}=v}}"),
+        },
+        KeyRow {
+            case: "a name far past the declared maximum",
+            details: json!({far_over_long_name.clone(): "v"}),
+            quoted_map: format!("{{{far_over_long_name}=v}}"),
+        },
+        KeyRow {
+            case: "one inadmissible name among admissible pairs",
+            details: json!({"zzz": "done", "bad key": "fetching", "aaa": "start"}),
+            quoted_map: "{aaa=start, bad key=fetching, zzz=done}".to_string(),
+        },
+        KeyRow {
+            case: "two inadmissible names of different classes",
+            details: json!({"bad key": "fetching", "step.name": "v"}),
+            quoted_map: "{bad key=fetching, step.name=v}".to_string(),
+        },
+    ]
+}
+
+/// RULE: a `statusDetails` map holding a NAME outside what the map's KEY shape declares
+/// is refused 400 with the aggregated key clause — the counted envelope, the member, the
+/// map the request carried quoted in key order, and the bracketed list of EVERY
+/// requirement that key shape declares (its maximum length, its minimum length, its
+/// pattern in the form this family publishes) — whichever of those requirements the name
+/// broke and however many names broke one. Nothing is written: the execution the row
+/// found is the execution it leaves.
+#[tokio::test]
+async fn a_status_details_key_refusal_states_the_whole_key_constraint() {
+    let emulator = Emulator::new();
+
+    for (index, row) in key_rows().into_iter().enumerate() {
+        let KeyRow {
+            case,
+            details,
+            quoted_map,
+        } = row;
+        let expected = key_refusal(&quoted_map);
+        // One thing per row, so a row's own queue holds exactly its own execution.
+        let thing = format!("laser-key-clause-{index}");
+        let id = emulator.start_command_on(&thing, None).await;
+
+        let (status, started) = emulator
+            .start_next(&thing, json!({"statusDetails": details}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} ($next): expected 400, got {status} {started}"
+        );
+        assert_eq!(
+            error_code(&started),
+            MODELED_REFUSAL,
+            "case {case:?} ($next): expected {MODELED_REFUSAL}, got {started}"
+        );
+        assert_eq!(
+            error_message(&started),
+            expected,
+            "case {case:?} ($next): expected {expected:?}, got {:?}",
+            error_message(&started)
+        );
+
+        let (status, updated) = emulator
+            .update(
+                &thing,
+                &id,
+                json!({
+                    "status": "IN_PROGRESS",
+                    "statusDetails": details,
+                    "includeJobExecutionState": true,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} (the update): expected 400, got {status} {updated}"
+        );
+        assert_eq!(
+            error_code(&updated),
+            MODELED_REFUSAL,
+            "case {case:?} (the update): expected {MODELED_REFUSAL}, got {updated}"
+        );
+        assert_eq!(
+            error_message(&updated),
+            expected,
+            "case {case:?} (the update): expected {expected:?}, got {:?}",
+            error_message(&updated)
+        );
+
+        let (status, described) = emulator.describe(&thing, &id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected to be able to read the execution back, got {status} \
+             {described}"
+        );
+        let execution = &described["execution"];
+        assert_eq!(
+            (&execution["status"], &execution["versionNumber"]),
+            (&json!("QUEUED"), &json!(1)),
             "case {case:?}: expected the refused sends to change nothing, got {described}"
         );
         assert!(
