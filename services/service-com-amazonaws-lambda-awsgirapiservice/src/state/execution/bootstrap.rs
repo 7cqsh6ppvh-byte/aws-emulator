@@ -510,6 +510,15 @@ _LAYER_ROOT = "/opt"
 _RUNTIME_ROOT = "/var/runtime"
 
 
+# The SOURCES of the runtime's own library, which belong to the ENVIRONMENT and not to any
+# one function: the AWS SDK a managed runtime ships and the standard library modules this
+# runtime supplies itself. They are taken in while the environment is stood up
+# ([_main_library]) — before there is a function to serve in it, because nothing of them
+# reads a function's configuration — and the INIT phase then mounts them where that
+# function's own runtime names ([_prepare]).
+_RUNTIME_LIBRARY = {"runtimeStdlib": {}, "runtimeModules": {}}
+
+
 class _PackageLoader:
     """Imports one module of ONE mount of the execution environment, held in memory.
 
@@ -1290,8 +1299,10 @@ def _prepare(request, library):
     """
     sources = request["modules"]
     layer_sources = request.get("layerModules") or {}
-    runtime_stdlib = request.get("runtimeStdlib") or {}
-    runtime_sources = request.get("runtimeModules") or {}
+    # The runtime's OWN library is the ENVIRONMENT's, taken into it while it was stood up
+    # ([_main_library]), so it is not read out of this function's request.
+    runtime_stdlib = _RUNTIME_LIBRARY["runtimeStdlib"]
+    runtime_sources = _RUNTIME_LIBRARY["runtimeModules"]
     # The FILESYSTEM of the execution environment, built before any of the function's own code
     # is read: every mount's entries at the directory that mount is mounted at, so a file the
     # deployment package or one of the function's layers ships is an ordinary readable file to
@@ -1359,7 +1370,6 @@ def _prepare(request, library):
     # library, so a package or a layer shipping its own copy of one of them wins, exactly as
     # the task root and the layer root precede the runtime's directories on a real runtime's
     # `sys.path`.
-    runtime_sources = request.get("runtimeModules") or {}
     if runtime_sources:
         sys.meta_path.append(
             _PackageFinder(
@@ -1647,6 +1657,26 @@ def _main_bind(payload):
     return ""
 
 
+def _main_library(payload):
+    """The runtime's OWN library sources, handed over while the environment is stood up.
+
+    They are the same for every function — the AWS SDK this runtime ships and the standard
+    library modules it supplies itself — so they are read ONCE, into the environment, rather
+    than being handed to each initialization with the request of the function that happens to
+    be served in it. WHERE each of them is then mounted, and in which order a name resolves
+    against them, is still the INIT phase's ([_prepare]): that reads the function's own
+    configuration and this does not.
+    """
+
+    try:
+        held = json.loads(payload)
+    except BaseException as error:
+        return json.dumps(_raised("Runtime.InternalError", str(error), []))
+    _RUNTIME_LIBRARY["runtimeStdlib"] = held.get("runtimeStdlib") or {}
+    _RUNTIME_LIBRARY["runtimeModules"] = held.get("runtimeModules") or {}
+    return ""
+
+
 def _main_invoke(deadline_epoch_ms):
     try:
         return json.dumps(_invoke(deadline_epoch_ms))
@@ -1660,10 +1690,12 @@ def _main_invoke(deadline_epoch_ms):
         )
 
 
-# The three functions this source leaves behind, all called by the HOST: the first runs the
-# init phase, the second binds one invocation's own request onto the prepared environment,
-# and the third runs the handler itself. Nothing above has run any of the caller's own code:
+# The four functions this source leaves behind, all called by the HOST: the first takes the
+# runtime's own library sources into the environment being stood up, the second runs the init
+# phase, the third binds one invocation's own request onto the prepared environment, and the
+# fourth runs the handler itself. Nothing above has run any of the caller's own code:
 # the imports and definitions above are this runtime's own setup.
+__lambda_library = _main_library
 __lambda_prepare = _main_prepare
 __lambda_bind = _main_bind
 __lambda_invoke = _main_invoke

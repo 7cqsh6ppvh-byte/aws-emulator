@@ -1156,6 +1156,13 @@ struct Entries {
 ///
 /// The TRACE HOOK is installed last, once the runtime's own source has been evaluated, so
 /// none of this emulator's own frames is traced and nothing of this work is charged to a run.
+///
+/// The runtime's own LIBRARY is taken in here too ([`library_input`]): the AWS SDK a managed
+/// `python3.x` runtime ships and the standard library modules this runtime supplies itself are
+/// the same texts for every function, so the environment holds them before there is a function
+/// to serve in it rather than being handed them again with the request of every initialization
+/// it runs. WHERE each is mounted and in which order a name resolves against them is still the
+/// INIT phase's, because that reads the function's own configuration.
 fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> PyResult<Entries> {
     let environ = prepare(vm, session)?;
     let scope = vm.new_scope_with_builtins();
@@ -1169,6 +1176,14 @@ fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> Py
             vm.new_runtime_error(format!("the Lambda runtime source does not compile: {error}"))
         })?;
     vm.run_code_obj(code, scope.clone())?;
+    let library = scope.globals.get_item("__lambda_library", vm)?;
+    let answered = library.call((vm.ctx.new_str(library_input()),), vm)?;
+    let answered: String = answered.try_into_value(vm)?;
+    if !answered.is_empty() {
+        return Err(vm.new_runtime_error(format!(
+            "the Lambda runtime's own library could not be read: {answered}"
+        )));
+    }
     let entries = Entries {
         invoke: scope.globals.get_item("__lambda_invoke", vm)?,
         bind: scope.globals.get_item("__lambda_bind", vm)?,
@@ -1177,6 +1192,21 @@ fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> Py
     };
     install_trace_hook(vm, session, held)?;
     Ok(entries)
+}
+
+/// The document the environment's own LIBRARY is handed over as: the modules this runtime
+/// supplies on a handler's import path ([`runtime_modules`]) and the standard library modules
+/// it supplies in place of the frozen ones ([`runtime_stdlib`]).
+///
+/// Nothing of a function is in it — these are the same texts whichever function the
+/// environment goes on to serve — which is why it is handed over while the environment is
+/// stood up ([`stand_up`]) and not once per initialization.
+fn library_input() -> String {
+    ::serde_json::json!({
+        "runtimeStdlib": runtime_stdlib(),
+        "runtimeModules": runtime_modules(),
+    })
+    .to_string()
 }
 
 /// Apply the FUNCTION's own configuration to a standing environment and run the INIT phase
@@ -1829,8 +1859,6 @@ fn runtime_input(
         "handler": request.handler,
         "modules": modules,
         "layerModules": layer_modules,
-        "runtimeModules": runtime_modules(),
-        "runtimeStdlib": runtime_stdlib(),
         "environment": environment,
         "event": request.event,
         "requestId": request.request_id,

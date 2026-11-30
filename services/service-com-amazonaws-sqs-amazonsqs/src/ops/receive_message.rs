@@ -192,8 +192,16 @@ use crate::state as sqs;
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-/// How long a long-polling receive waits between looks at the queue. Short enough that
-/// a message sent during the wait is handed over promptly, long enough not to spin.
+/// How long a long-polling receive waits before looking at the queue AGAIN when nothing has
+/// arrived meanwhile. Short enough that the work the CLOCK owes a queue — a visibility timeout
+/// lapsing, a delayed message becoming available, a redrive falling due — is found promptly,
+/// long enough not to spin.
+///
+/// A message a SENDER puts on a queue is not waited for on this cadence alone: the store
+/// signals every waiting consumer ([`sqs::message_arrivals`]), so a receive waiting on that
+/// signal is answered when the send raises it rather than at its next look — "if a message is
+/// available, the call returns sooner than `WaitTimeSeconds`" — and this cadence is what bounds
+/// a wait the signal did not reach.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The range `MaxNumberOfMessages` publishes: "Valid values: 1 to 10. Default: 1"
@@ -407,6 +415,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let started = SystemTime::now();
+        // What the queues tell a waiting consumer: the signal every send to this store raises
+        // ([`sqs::message_arrivals`]), read once because the handle does not change. A message
+        // that ARRIVES while this receive is waiting ends the wait on that signal rather than on
+        // the next look, which is what "if a message is available, the call returns sooner than
+        // `WaitTimeSeconds`" asks of a long poll. The look-again cadence still bounds the wait,
+        // so an arrival signalled between a look and the wait that follows it costs at most one
+        // cadence, exactly as it does for the in-process consumer of a queue
+        // (`service_com_amazonaws_lambda_awsgirapiservice::state::sqs_poller`).
+        let arrivals = sqs::message_arrivals(&*self.engine);
         // A queue url resolves in the region the request addressed: this region's queue of
         // that name, and nothing another region holds.
         let region = sqs::request_region(ctx.parts());
@@ -718,7 +735,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 return Ok(ReceiveMessageOutput { messages: None });
             }
-            tokio::time::sleep((wait - elapsed).min(POLL_INTERVAL)).await;
+            // Until an ARRIVAL is signalled, and at most until the next look is due: a send
+            // ends the wait on its own signal, and the work the clock owes is found on the
+            // cadence ([`POLL_INTERVAL`]).
+            let look_again = (wait - elapsed).min(POLL_INTERVAL);
+            match arrivals.as_ref() {
+                Some(arrivals) => {
+                    let _ = tokio::time::timeout(look_again, arrivals.notified()).await;
+                }
+                None => tokio::time::sleep(look_again).await,
+            }
         }
     }
 }
