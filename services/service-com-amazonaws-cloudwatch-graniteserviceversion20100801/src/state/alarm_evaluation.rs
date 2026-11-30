@@ -792,13 +792,19 @@ fn evaluated_periods(alarm: &MetricAlarm) -> Option<usize> {
 /// granularity its own `StorageResolution` stores it at
 /// ([`super::StoredDatum::aggregated_instant`]), so a series stored at regular resolution holds
 /// ONE datapoint per minute however often a client publishes into it, and an alarm whose periods
-/// are finer than that granularity has at most one real datapoint per storage span of range. A
-/// range reaching back LESS far than that span lets a datapoint published late in its span fall
-/// out of the range before any evaluation has graded it — nothing would ever grade a breach a
-/// client really published — so the range reaches back at least one whole storage span plus the
-/// lag the end of the range runs behind this instant ([`EvaluationGrid::lag_secs`]). That is the
-/// width at which every stored datapoint is graded by the evaluations running while it is the
-/// newest one the series holds.
+/// are finer than that granularity has at most one real datapoint per storage span of range.
+///
+/// What an evaluation needs out of the range is `EvaluationPeriods` DATAPOINTS — it "attempts to
+/// retrieve a higher number of data points than the number specified as Evaluation Periods" and
+/// grades the most recent real ones it found — so for such an alarm the range reaches back over
+/// as many storage spans as the look-back has periods, plus ONE more (the newest datapoint of a
+/// series sits anywhere inside the storage span it was aggregated into, so the span the range
+/// starts in holds a datapoint only for part of its width) and plus the lag the end of the range
+/// runs behind this instant ([`EvaluationGrid::lag_secs`]). A range reaching back less far holds
+/// fewer datapoints than the alarm's own configuration asks for, however breaching the series is:
+/// an alarm needing every one of its periods to breach could then never reach `ALARM` at all, and
+/// one whose newest datapoint was published late in its storage span would fall out of the range
+/// before any evaluation had graded it.
 ///
 /// The range also reaches back over at least one minimum SPAN of clock
 /// ([`MINIMUM_EVALUATION_RANGE_SPAN_SECS`]), in as many of this alarm's windows as that span
@@ -823,10 +829,12 @@ fn evaluation_range_periods(
         let windows = span.ceil() as usize;
         windows.min(MAX_EVALUATED_PERIODS)
     };
-    let covering_one_storage_span = period
+    let covering_the_stored_spans = period
         .filter(|period| *period >= 1.0 && stored_span > 0.0)
         .map_or(0, |period| {
-            covering((stored_span + grid.lag_secs(now_secs, period)) / period)
+            #[allow(clippy::cast_precision_loss)]
+            let wanted = evaluation_periods.min(MAX_EVALUATED_PERIODS) as f64 + 1.0;
+            covering((wanted * stored_span + grid.lag_secs(now_secs, period)) / period)
         });
     let covering_the_minimum_span = period
         .filter(|period| *period >= 1.0)
@@ -835,7 +843,7 @@ fn evaluation_range_periods(
         });
     evaluation_periods
         .saturating_mul(EVALUATION_RANGE_FACTOR)
-        .max(covering_one_storage_span)
+        .max(covering_the_stored_spans)
         .max(covering_the_minimum_span)
 }
 

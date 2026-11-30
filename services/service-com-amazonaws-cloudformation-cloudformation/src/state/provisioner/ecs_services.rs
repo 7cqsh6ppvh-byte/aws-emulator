@@ -187,6 +187,42 @@ const SERVICE_NOT_FOUND: &str = "ServiceNotFoundException";
 const SERVICE_NAME_ATTRIBUTE: &str = "Name";
 const SERVICE_NAME_MEMBER: &str = "serviceName";
 
+/// The `desiredStatus` a listing asks for the tasks a drain is taking away under, and the
+/// terminal `lastStatus` such a task reaches once Amazon ECS has finished taking it away.
+///
+/// `ListTasks$desiredStatus` is "the task desired status to use when filtering the
+/// `ListTasks` results", and a task the scheduler has stopped is wanted `STOPPED`; `STOPPED`
+/// as a task's `lastStatus` is its terminal state, which "Amazon ECS … detaches the elastic
+/// network interface" to reach for an `awsvpc` task (`Task$attachments`), so a task short of
+/// it still holds the subnet, the security groups and the address it was placed with.
+/// Source: `smithy_query(query="operation",operation="ListTasks")` and
+/// `smithy_query(query="shape",shape="Task")`.
+const STOPPED_DESIRED_STATUS: &str = "STOPPED";
+const STOPPED_LAST_STATUS: &str = "STOPPED";
+
+/// The members a task listing and a task description answer under, and the one a paged listing
+/// carries its cursor in.
+const TASK_ARNS_MEMBER: &str = "taskArns";
+const TASKS_MEMBER: &str = "tasks";
+const LAST_STATUS_MEMBER: &str = "lastStatus";
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// How many tasks ONE `DescribeTasks` call takes: "`tasks` — a list of up to 100 task IDs or
+/// full ARN entries" (`smithy_query(query="operation",operation="DescribeTasks")`).
+const MAX_DESCRIBED_TASKS: usize = 100;
+
+/// What a task whose `lastStatus` a description does not report is treated as being in: a
+/// status no task is terminal in, so a probe that cannot read a task's status does not take it
+/// for a task that is gone.
+const UNREPORTED_LAST_STATUS: &str = "UNKNOWN";
+
+/// The status Amazon ECS reports a service whose deletion has gone through in.
+///
+/// `DeleteService`: "the service status moves from `ACTIVE` to `DRAINING` … After all tasks
+/// have transitioned to either `STOPPING` or `STOPPED` status, the service status moves from
+/// `DRAINING` to `INACTIVE`."
+const SERVICE_INACTIVE: &str = "INACTIVE";
+
 /// Create the service an `AWS::ECS::Service` declares, in Amazon ECS itself — so a client
 /// that read the stack's output finds the service in `DescribeServices`, its tasks in
 /// `ListTasks`, and the task definition, the desired count and the load balancer the template
@@ -355,6 +391,148 @@ pub(super) async fn delete_ecs_service(
     }
 }
 
+/// Whether Amazon ECS has finished removing the service a stack deleted: whether every task
+/// that service was holding has reached its terminal `STOPPED`.
+///
+/// `DeleteService` only STARTS the removal — "When you delete a service, if there are still
+/// running tasks that require cleanup, the service status moves from `ACTIVE` to `DRAINING`"
+/// — and stopping a task is not instant: Amazon ECS detaches and deletes the elastic network
+/// interface an `awsvpc` task was allocated as part of stopping it, so until the task reaches
+/// `STOPPED` it still holds the SUBNET it was placed in, the security groups it ran with and
+/// the public address it was assigned. The resource is therefore still being removed while any
+/// of those tasks is left, which is what keeps a stack from deleting the network it deployed
+/// the service into while the service's tasks are still in it — a delete Amazon EC2 would
+/// refuse for a dependency this very teardown is removing.
+///
+/// A service whose drain had nothing to clean up is gone as its delete answers, and so is one
+/// Amazon ECS — or the cluster that held it — no longer holds at all.
+pub(super) async fn ecs_service_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    let Some((cluster, service)) = addressed_service(physical_resource_id) else {
+        return Ok(Removal::Gone);
+    };
+    // The tasks the drain stopped: each is wanted `STOPPED` and is still being taken away
+    // until it REPORTS that status. The listing is PAGED — `ListTasks` answers "the
+    // `nextToken` value to include in a future `ListTasks` request" — so a task on a later
+    // page is not mistaken for one that is gone.
+    let mut next_token: Option<String> = None;
+    loop {
+        let mut listing = Map::new();
+        listing.insert("cluster".to_string(), Value::String(cluster.clone()));
+        listing.insert("serviceName".to_string(), Value::String(service.clone()));
+        listing.insert(
+            "desiredStatus".to_string(),
+            Value::String(STOPPED_DESIRED_STATUS.to_string()),
+        );
+        if let Some(token) = next_token.take() {
+            listing.insert(NEXT_TOKEN_MEMBER.to_string(), Value::String(token));
+        }
+        let listed = match call_json_rpc(
+            ctx,
+            ECS_SIGNING_NAME,
+            region,
+            AWS_JSON_1_1,
+            &format!("{ECS_TARGET_PREFIX}.ListTasks"),
+            &Value::Object(listing),
+        )
+        .await
+        {
+            Ok(listed) => listed,
+            Err(refusal)
+                if refusal.code == SERVICE_NOT_FOUND || refusal.code == CLUSTER_NOT_FOUND =>
+            {
+                return Ok(Removal::Gone);
+            }
+            Err(refusal) => return Err(refusal),
+        };
+        let arns: Vec<Value> = listed
+            .get(TASK_ARNS_MEMBER)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // One describe per BATCH the call takes, so a page wider than that batch is still
+        // asked about whole.
+        for batch in arns.chunks(MAX_DESCRIBED_TASKS) {
+            if let Some(last_status) =
+                still_stopping(ctx, region, &cluster, batch.to_vec()).await?
+            {
+                return Ok(Removal::Pending(last_status));
+            }
+        }
+        next_token = listed
+            .get(NEXT_TOKEN_MEMBER)
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if next_token.is_none() {
+            return Ok(Removal::Gone);
+        }
+    }
+}
+
+/// The `lastStatus` of a task of `arns` that has NOT reached its terminal `STOPPED`, and `None`
+/// where every one of them has.
+///
+/// A described task whose `lastStatus` cannot be read is NOT taken as terminal: a removal probe
+/// that cannot see a task's status has no evidence the task is gone, so it reports the status it
+/// could not read as the one it is waiting on.
+async fn still_stopping(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    cluster: &str,
+    arns: Vec<Value>,
+) -> Result<Option<String>, Refusal> {
+    if arns.is_empty() {
+        return Ok(None);
+    }
+    let mut describe = Map::new();
+    describe.insert("cluster".to_string(), Value::String(cluster.to_string()));
+    describe.insert(TASKS_MEMBER.to_string(), Value::Array(arns));
+    let tasks = call_json_rpc(
+        ctx,
+        ECS_SIGNING_NAME,
+        region,
+        AWS_JSON_1_1,
+        &format!("{ECS_TARGET_PREFIX}.DescribeTasks"),
+        &Value::Object(describe),
+    )
+    .await?;
+    Ok(tasks
+        .get(TASKS_MEMBER)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|task| {
+            reported_text(task, LAST_STATUS_MEMBER)
+                .unwrap_or_else(|| UNREPORTED_LAST_STATUS.to_string())
+        })
+        .find(|last_status| last_status != STOPPED_LAST_STATUS))
+}
+
+/// The cluster and the service name a call about the service a stack deleted is addressed by,
+/// read out of that resource's own identity — the ARN "Ref returns" for this type, whose path
+/// is `service/<cluster>/<name>` ([`SERVICE_ARN_SEGMENT`]).
+///
+/// The older ARN form carries the name alone, and a service with no cluster of its own is in
+/// the `default` cluster ("If you do not specify a cluster, the default cluster is assumed",
+/// `CreateService$cluster`). `None` for an identifier that is no service ARN at all, about
+/// which no call could be made.
+fn addressed_service(physical_resource_id: &str) -> Option<(String, String)> {
+    /// The cluster a service ARN naming none is in.
+    const DEFAULT_CLUSTER: &str = "default";
+
+    let (_, path) = physical_resource_id.split_once(SERVICE_ARN_SEGMENT)?;
+    match path.rsplit_once('/') {
+        Some((cluster, name)) if !cluster.is_empty() && !name.is_empty() => {
+            Some((cluster.to_string(), name.to_string()))
+        }
+        _ => (!path.is_empty()).then(|| (DEFAULT_CLUSTER.to_string(), path.to_string())),
+    }
+}
+
 /// The service's configuration as Amazon ECS reports it, for drift detection: its own
 /// `DescribeServices` entry, projected onto the property names the type declares
 /// ([`ECS_SERVICE_REPORTED_MEMBERS`]).
@@ -367,9 +545,6 @@ pub(super) async fn describe_ecs_service(
     region: &str,
     resource: &StoredResource,
 ) -> Result<Option<Value>, Refusal> {
-    /// The status Amazon ECS reports for a service whose deletion has gone through.
-    const INACTIVE: &str = "INACTIVE";
-
     let mut request = Map::new();
     request.insert(
         "services".to_string(),
@@ -399,7 +574,7 @@ pub(super) async fn describe_ecs_service(
     else {
         return Ok(None);
     };
-    if reported_text(reported, "status").as_deref() == Some(INACTIVE) {
+    if reported_text(reported, "status").as_deref() == Some(SERVICE_INACTIVE) {
         return Ok(None);
     }
     Ok(Some(reported_as_properties(
@@ -562,6 +737,53 @@ mod tests {
                 name, *expected,
                 "case {case:?}: expected the service to be addressed as {expected:?}, got \
                  {name:?}"
+            );
+        }
+    }
+
+    /// One row of the table below: what it is about, the identifier the probe is given, and the
+    /// cluster and name it addresses its reads by — `None` for an identifier no call can be made
+    /// about. Named, because the lint this crate denies asks a type of this shape to be.
+    type AddressedRow = (
+        &'static str,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+
+    /// The cluster and the name a REMOVAL probe addresses its reads by, over the forms a
+    /// service's own identity takes.
+    #[test]
+    fn a_removal_probe_addresses_the_service_by_its_own_identity() {
+        let rows: &[AddressedRow] = &[
+            (
+                "the ARN a service carries, cluster and all",
+                "arn:aws:ecs:us-east-1:000000000000:service/a-cluster/orders",
+                Some(("a-cluster", "orders")),
+            ),
+            (
+                "the older ARN form, which names no cluster",
+                "arn:aws:ecs:us-east-1:000000000000:service/orders",
+                Some(("default", "orders")),
+            ),
+            (
+                "an identifier that is no service ARN at all",
+                "stack-Svc-ABC123",
+                None,
+            ),
+            (
+                "an ARN whose path is empty",
+                "arn:aws:ecs:us-east-1:000000000000:service/",
+                None,
+            ),
+        ];
+        for (case, identifier, expected) in rows {
+            let addressed = addressed_service(identifier);
+            let reported = addressed
+                .as_ref()
+                .map(|(cluster, name)| (cluster.as_str(), name.as_str()));
+            assert_eq!(
+                reported, *expected,
+                "case {case:?}: expected the probe to address {expected:?}, got {reported:?}"
             );
         }
     }

@@ -823,6 +823,16 @@ impl Provisioner {
             Self::ElasticBeanstalkApplication => {
                 eb_application_removal(ctx, region, physical_resource_id).await
             }
+            // `DeleteService` only STARTS the removal: the service drains, and the tasks it
+            // was holding keep the subnet, the security groups and the address they were
+            // placed with until Amazon ECS has detached their interfaces — so the stack's
+            // deletion is held open until that service holds neither the service nor a task
+            // of it that is still stopping ([`ecs_services::ecs_service_removal`]). Which is
+            // what keeps a stack from deleting the network it deployed the service into
+            // while the service's tasks are still in it.
+            Self::EcsService => {
+                Box::pin(ecs_service_removal(ctx, region, physical_resource_id)).await
+            }
             // `DeleteCapacityProvider` answers a provider whose capacity Amazon ECS has to
             // take down again `DEPROVISIONING`, so the stack's deletion is held open until
             // that service reports it deleted

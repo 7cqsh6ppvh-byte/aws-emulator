@@ -324,6 +324,24 @@ pub(super) async fn delete_pass(
                 // such: that holder can itself be on its way out, so it is the one refusal a
                 // deletion re-asks ([`reattempted`]).
                 if HELD_BY_ANOTHER_RESOURCE.contains(&refusal.code.as_str()) {
+                    if !outcome.removing.is_empty() {
+                        // ...and this pass has ACCEPTED the removal of a resource of its own,
+                        // which can be exactly the holder the refusal names: the tasks of a
+                        // service a teardown has just deleted keep the subnet, the security
+                        // groups and the address they were placed with until Amazon ECS has
+                        // taken them away. A teardown with a removal in flight owes a pass of
+                        // its own once that removal answers
+                        // ([`super::outstanding_teardown`]), so the resource is left as one
+                        // nothing has asked about yet and that pass asks again — rather than
+                        // the deletion failing on an answer that was about a resource it was
+                        // in the middle of releasing. Whatever this resource depends on is
+                        // left alone meanwhile, because the resource is still there.
+                        still_needed.extend(needed_by(
+                            needs,
+                            &outcome.resources[index].logical_id.clone(),
+                        ));
+                        continue;
+                    }
                     outcome
                         .held_by_another
                         .push(outcome.resources[index].logical_id.clone());
