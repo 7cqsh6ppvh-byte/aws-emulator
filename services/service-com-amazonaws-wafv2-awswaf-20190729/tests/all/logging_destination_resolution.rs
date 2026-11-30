@@ -446,7 +446,101 @@ const ROWS: &[Row] = &[
         addressed: "",
         accepted: false,
     },
+    // The Region a CLOUDFRONT-scoped web ACL's destinations are resolved in is a property
+    // of the web ACL, not of the destination's kind, so the same rows hold for a delivery
+    // stream and for a bucket as for a log group.
+    Row {
+        case: "a log group a CLOUDFRONT web ACL addresses in the scope's Region, \
+               that nothing created",
+        scope: "CLOUDFRONT",
+        kind: Kind::LogGroup,
+        created: Created::Nowhere,
+        addressed: CLOUDFRONT_REGION,
+        accepted: false,
+    },
+    Row {
+        case: "a delivery stream the account holds in the Region the CLOUDFRONT scope is \
+               served at",
+        scope: "CLOUDFRONT",
+        kind: Kind::DeliveryStream,
+        created: Created::In(CLOUDFRONT_REGION),
+        addressed: CLOUDFRONT_REGION,
+        accepted: true,
+    },
+    Row {
+        case: "a CLOUDFRONT web ACL's delivery stream living in another Region",
+        scope: "CLOUDFRONT",
+        kind: Kind::DeliveryStream,
+        created: Created::In(REGIONAL_REGION),
+        addressed: REGIONAL_REGION,
+        accepted: false,
+    },
+    Row {
+        case: "a delivery stream a CLOUDFRONT web ACL addresses in the scope's Region, \
+               that nothing created",
+        scope: "CLOUDFRONT",
+        kind: Kind::DeliveryStream,
+        created: Created::Nowhere,
+        addressed: CLOUDFRONT_REGION,
+        accepted: false,
+    },
+    Row {
+        case: "a bucket the account holds, in front of a CLOUDFRONT web ACL",
+        scope: "CLOUDFRONT",
+        kind: Kind::Bucket,
+        created: Created::In(CLOUDFRONT_REGION),
+        addressed: "",
+        accepted: true,
+    },
+    Row {
+        case: "a bucket nothing created, in front of a CLOUDFRONT web ACL",
+        scope: "CLOUDFRONT",
+        kind: Kind::Bucket,
+        created: Created::Nowhere,
+        addressed: "",
+        accepted: false,
+    },
 ];
+
+/// Regions other than the one the CLOUDFRONT scope is served at. Any Region but
+/// [`CLOUDFRONT_REGION`] would serve: what the rows below vary is only WHICH other Region
+/// holds the destination, so a refusal cannot be keyed to one particular Region.
+const OTHER_REGIONS: &[&str] = &["us-west-2", "eu-west-1", "ap-southeast-1"];
+
+/// The destination kinds whose ARN form carries a Region, and which therefore address one
+/// Region rather than a global namespace (a bucket's does not — it is resolved in the web
+/// ACL's Region whatever the request wrote).
+const REGIONAL_KINDS: &[Kind] = &[Kind::LogGroup, Kind::DeliveryStream];
+
+/// A name segment for `kind`, so one row's resources do not collide with another's.
+fn kind_slug(kind: Kind) -> &'static str {
+    match kind {
+        Kind::LogGroup => "log-group",
+        Kind::DeliveryStream => "delivery-stream",
+        Kind::Bucket => "bucket",
+    }
+}
+
+/// The ARN that addresses a destination of `kind` named `name` in `region`.
+fn destination_arn(kind: Kind, region: &str, name: &str) -> String {
+    match kind {
+        Kind::LogGroup => log_group_arn(region, name),
+        Kind::DeliveryStream => delivery_stream_arn(region, name),
+        // An Amazon S3 bucket ARN's own form carries neither Region nor account.
+        Kind::Bucket => format!("arn:aws:s3:::{name}"),
+    }
+}
+
+/// Create a destination of `kind` named `name` in `region`, through the wire of the service
+/// that OWNS it, and answer the ARN that addresses it there.
+async fn given_destination(emulator: &Emulator, kind: Kind, region: &str, name: &str) -> String {
+    match kind {
+        Kind::LogGroup => emulator.given_log_group(region, name).await,
+        Kind::DeliveryStream => emulator.given_delivery_stream(region, name).await,
+        Kind::Bucket => emulator.given_bucket(region, name).await,
+    }
+    destination_arn(kind, region, name)
+}
 
 /// The `PutLoggingConfiguration` request naming `destination` in front of `resource_arn`.
 fn put_request(resource_arn: &str, destination: &str) -> Value {
@@ -560,25 +654,12 @@ async fn a_logging_destination_is_resolved_before_the_configuration_is_stored() 
         let case = row.case;
         let emulator = Emulator::new();
         let name = format!("{WAF_LOGS_PREFIX}destination-{index}");
-        let destination = match row.kind {
-            Kind::LogGroup => {
-                if let Created::In(region) = row.created {
-                    emulator.given_log_group(region, &name).await;
-                }
-                log_group_arn(row.addressed, &name)
+        let destination = match row.created {
+            Created::In(region) => {
+                given_destination(&emulator, row.kind, region, &name).await;
+                destination_arn(row.kind, row.addressed, &name)
             }
-            Kind::DeliveryStream => {
-                if let Created::In(region) = row.created {
-                    emulator.given_delivery_stream(region, &name).await;
-                }
-                delivery_stream_arn(row.addressed, &name)
-            }
-            Kind::Bucket => {
-                if let Created::In(region) = row.created {
-                    emulator.given_bucket(region, &name).await;
-                }
-                format!("arn:aws:s3:::{name}")
-            }
+            Created::Nowhere => destination_arn(row.kind, row.addressed, &name),
         };
         let web_acl = emulator
             .given_web_acl(row.scope, &format!("acl-destination-{index}"))
@@ -656,6 +737,100 @@ async fn a_logging_destination_is_resolved_before_the_configuration_is_stored() 
                 json!(NONEXISTENT_ITEM_MESSAGE),
                 "case {case:?}: the read must carry the nonexistent-item sentence, got \
                  {read_body}"
+            );
+        }
+    }
+}
+
+/// A CLOUDFRONT-scoped web ACL's destinations are resolved in the ONE Region that scope is
+/// served at, whichever other Region the destination is really held in: the put naming it
+/// there is refused `WAFNonexistentItemException` and stores nothing, while the SAME
+/// destination name held in the scope's Region is accepted and reads back.
+///
+/// The rows vary over which other Region holds the destination and over the destination
+/// kinds whose ARN addresses a Region at all, so neither the refusal nor the acceptance can
+/// be keyed to one Region or one kind. Each pair runs on its own emulator, so the two halves
+/// differ in exactly one fact: where the destination lives.
+#[tokio::test]
+async fn a_cloudfront_web_acls_destination_is_resolved_only_in_the_scopes_region() {
+    for (index, other) in OTHER_REGIONS.iter().enumerate() {
+        for kind in REGIONAL_KINDS.iter().copied() {
+            let case = format!(
+                "a CLOUDFRONT web ACL's {} held in {other} instead of {CLOUDFRONT_REGION}",
+                kind_slug(kind)
+            );
+            let name = format!("{WAF_LOGS_PREFIX}scoped-{}-{index}", kind_slug(kind));
+            let acl = format!("acl-scoped-{}-{index}", kind_slug(kind));
+
+            // Held in another Region, and addressed there: WAF never looks there for this
+            // web ACL, so the destination does not exist as far as it is concerned.
+            let elsewhere = Emulator::new();
+            let absent = given_destination(&elsewhere, kind, other, &name).await;
+            let web_acl = elsewhere.given_web_acl("CLOUDFRONT", &acl).await;
+            let (status, body) = elsewhere
+                .waf(
+                    CLOUDFRONT_REGION,
+                    "PutLoggingConfiguration",
+                    put_request(&web_acl, &absent),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the put to be refused with HTTP 400, got status \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                body["__type"],
+                json!("WAFNonexistentItemException"),
+                "case {case:?}: expected WAFNonexistentItemException, got {body}"
+            );
+            assert_eq!(
+                body["Message"],
+                json!(NONEXISTENT_ITEM_MESSAGE),
+                "case {case:?}: expected the nonexistent-item sentence, got {body}"
+            );
+            let (read_status, read_body) = elsewhere
+                .waf(
+                    CLOUDFRONT_REGION,
+                    "GetLoggingConfiguration",
+                    json!({ "ResourceArn": web_acl }),
+                )
+                .await;
+            assert_eq!(
+                read_status, 400,
+                "case {case:?}: a refused put must store nothing, got status {read_status} \
+                 with {read_body}"
+            );
+
+            // The same destination name, held in and addressed at the Region the scope is
+            // served at: resolved, stored, and read back.
+            let here = Emulator::new();
+            let present = given_destination(&here, kind, CLOUDFRONT_REGION, &name).await;
+            let web_acl = here.given_web_acl("CLOUDFRONT", &acl).await;
+            let put = here
+                .waf_ok(
+                    CLOUDFRONT_REGION,
+                    "PutLoggingConfiguration",
+                    put_request(&web_acl, &present),
+                )
+                .await;
+            assert_eq!(
+                put["LoggingConfiguration"]["LogDestinationConfigs"],
+                json!([present]),
+                "case {case:?}: the destination held in the scope's Region must be accepted \
+                 as given, got {put}"
+            );
+            let read = here
+                .waf_ok(
+                    CLOUDFRONT_REGION,
+                    "GetLoggingConfiguration",
+                    json!({ "ResourceArn": web_acl }),
+                )
+                .await;
+            assert_eq!(
+                read["LoggingConfiguration"]["LogDestinationConfigs"],
+                json!([present]),
+                "case {case:?}: the read must answer the stored destination, got {read}"
             );
         }
     }
