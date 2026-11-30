@@ -528,6 +528,20 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ssm:DescribeAssociation","ssm:GetDeployablePatchSnapshotForInstance","ssm:GetDocument","ssm:DescribeDocument","ssm:GetManifest","ssm:ListAssociations","ssm:ListInstanceAssociations","ssm:PutInventory","ssm:PutComplianceItems","ssm:PutConfigurePackageResult","ssm:UpdateAssociationStatus","ssm:UpdateInstanceAssociationStatus","ssm:UpdateInstanceInformation"],"Resource":"*"},{"Effect":"Allow","Action":["ssmmessages:CreateControlChannel","ssmmessages:CreateDataChannel","ssmmessages:OpenControlChannel","ssmmessages:OpenDataChannel"],"Resource":"*"},{"Effect":"Allow","Action":["ec2messages:AcknowledgeMessage","ec2messages:DeleteMessage","ec2messages:FailMessage","ec2messages:GetEndpoint","ec2messages:GetMessages","ec2messages:SendReply"],"Resource":"*"}]}"#),
     },
+    // The full-access policy AWS publishes for Amazon SageMaker, which a client building a
+    // SageMaker execution role attaches to it before it trains, deploys or benchmarks a
+    // model. Its DOCUMENT is one this project has not read, so the entry carries none: what
+    // the catalog answers for is which ARNs AWS publishes.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerFullAccess",
+        policy_id: "ANPA6TQZJWMKV3PNHLRYD",
+        default_version_id: "v8",
+        published: "2017-11-29T21:48:36Z",
+        revised: "2024-02-06T18:01:12Z",
+        is_attachable: true,
+        document: None,
+    },
     // Recommended by the EKS add-on catalog for the
     // `amazon-cloudwatch-observability` add-on's `cloudwatch-agent` service account.
     AwsManagedPolicy {
