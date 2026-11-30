@@ -129,6 +129,8 @@
 //! * `HsmConfigurationIdentifier` (String, len 0..2147483647) — Specifies the name of the HSM
 //!   configuration that contains the information the Amazon Redshift cluster can use to
 //!   retrieve and store keys in an HSM.
+//! * `IdentityConfiguration` (IdentityConfiguration) — The identity configuration for the
+//!   cluster.
 //! * `IpAddressType` (String, len 0..2147483647) — The IP address types that the cluster
 //!   supports. Possible values are ipv4 and dualstack.
 //! * `KmsKeyId` (String, len 0..2147483647) — The Key Management Service (KMS) key ID of the
@@ -600,6 +602,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             }
         }
 
+        // The account's identity federation settings, read before the cluster
+        // record is borrowed: a cluster that does not override a setting reports
+        // the account's, so a modify that speaks about one of them — or hands one
+        // back to the account — is decided against this.
+        let account_identity = store.account_identity_configuration.clone();
+
         let stored = &mut store.clusters[position];
         // Whether this call changes the cluster's admin credentials — either by
         // handing them to Secrets Manager to manage, or by setting a new password
@@ -712,6 +720,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
                 st::availability_zone_relocation_status(input.availability_zone_relocation),
             );
         }
+        // The identity federation settings, through the one rule every path that
+        // writes a cluster's configuration runs: a half this call names is this
+        // cluster's own from now on, one it hands back to the account is the
+        // account's again, and one it says nothing about is left as it stands.
+        stored.cluster.identity_configuration = Some(st::cluster_identity_configuration(
+            &account_identity,
+            stored.cluster.identity_configuration.as_ref(),
+            input.identity_configuration.as_ref(),
+        ));
         if let Some(groups) = input.cluster_security_groups.clone() {
             stored.cluster.cluster_security_groups = Some(
                 groups

@@ -377,11 +377,35 @@ pub struct InvalidAuthenticationProfileRequestFault {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.redshift#IdentityConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct IdentityConfiguration {
+    pub identity_federation: Option<IdentityFederationSetting>,
+    pub system_roles_federation: Option<SystemRolesFederationSetting>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshift#IdentityFederationSetting")]
+#[derive(Debug, Clone, Default)]
+pub struct IdentityFederationSetting {
+    pub mode: Option<String>,
+    pub inherited: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshift#SystemRolesFederationSetting")]
+#[derive(Debug, Clone, Default)]
+pub struct SystemRolesFederationSetting {
+    pub roles: Option<Vec<String>>,
+    pub inherited: Option<bool>,
+}
+
 // `Cluster` is NOT declared here: Amazon Redshift answers with three members the
-// model snapshot does not declare, so the shape is generated from the overlay
-// model beside the snapshot instead — see `super::cluster_types` and
-// `smithy-model/LOCAL-ADDITIONS.md`. It is re-exported through `super`, so every
-// reader of `super::types::*` still names one `Cluster` type.
+// model snapshot does not declare, and the derive admits only members the model
+// it is given declares. The type is declared instead in
+// `crate::service::types_local::cluster_types`, from the overlay model beside the
+// snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported here so every
+// module rendered against the snapshot resolves it through `types/mod.rs` exactly
+// as it resolves a shape declared here.
+pub use crate::service::types_local::cluster_types::Cluster;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#Endpoint")]
 #[derive(Debug, Clone, Default)]
@@ -1187,6 +1211,25 @@ pub struct ProvisionedIdentifier {
     pub cluster_identifier: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.redshift#AccountIdentityConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AccountIdentityConfiguration {
+    pub identity_federation: Option<AccountIdentityFederation>,
+    pub system_roles_federation: Option<AccountSystemRolesFederation>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshift#AccountIdentityFederation")]
+#[derive(Debug, Clone, Default)]
+pub struct AccountIdentityFederation {
+    pub mode: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshift#AccountSystemRolesFederation")]
+#[derive(Debug, Clone, Default)]
+pub struct AccountSystemRolesFederation {
+    pub roles: Option<Vec<String>>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#Parameter")]
 #[derive(Debug, Clone, Default)]
 pub struct Parameter {
@@ -1324,6 +1367,10 @@ pub const DATA_SHARE_TYPE_VALUES: &[&str] = &["INTERNAL"];
 
 /// The values `DescribeIntegrationsFilterName` accepts on the wire.
 pub const DESCRIBE_INTEGRATIONS_FILTER_NAME_VALUES: &[&str] = &["integration-arn", "source-arn", "source-types", "status"];
+
+
+/// The values `IdentityFederationValue` accepts on the wire.
+pub const IDENTITY_FEDERATION_VALUE_VALUES: &[&str] = &["DEFAULT", "FEDERATED", "FEDERATED_WITH_GROUPS"];
 
 
 /// The values `ImpactRankingType` accepts on the wire.

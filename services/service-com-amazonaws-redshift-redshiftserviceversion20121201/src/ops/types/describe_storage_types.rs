@@ -6,10 +6,15 @@
 //! which the op-stub generator declines to type (see `src/ops/SKIPPED_STUBS.md`),
 //! so its shapes are declared here beside the generated ones. Each
 //! structure/union is declared exactly once across this service's `types/`
-//! modules, and `types/mod.rs` re-exports them all.
+//! modules.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`] — `types/mod.rs` carries `@generated` and a
+//! model update rewrites it with only the modules the generator rendered, which
+//! drops a hand-authored module's `mod` line.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshift-redshiftserviceversion20121201.json");
 

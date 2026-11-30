@@ -47,7 +47,8 @@
 //! the process clock.
 
 use crate::ops::types::{
-    AccountAttribute, AccountWithRestoreAccess, AquaConfiguration, Association,
+    AccountAttribute, AccountIdentityConfiguration, AccountIdentityFederation,
+    AccountSystemRolesFederation, AccountWithRestoreAccess, AquaConfiguration, Association,
     AttributeValueTarget,
     AuthenticationProfile, AuthorizeEndpointAccessOutput, AvailabilityZone, CertificateAssociation,
     Cluster, ClusterAssociatedToSchedule, ClusterDbRevision, ClusterIamRole,
@@ -55,7 +56,8 @@ use crate::ops::types::{
     ClusterSubnetGroup, ClusterVersion, CreateEndpointAccessOutput, CreateIntegrationOutput,
     CreateSnapshotScheduleOutput, CreateUsageLimitOutput, Endpoint,
     Event, EventCategoriesMap, EventInfoMap,
-    EventSubscription, HsmClientCertificate, HsmConfiguration, InboundIntegration,
+    EventSubscription, HsmClientCertificate, HsmConfiguration, IdentityConfiguration,
+    IdentityFederationSetting, InboundIntegration,
     MaintenanceTrack,
     NamespaceIdentifierUnion,
     NetworkInterface, Parameter, PartnerIntegrationInfo, PendingModifiedValues, Qev2IdcApplication,
@@ -64,7 +66,7 @@ use crate::ops::types::{
     RedshiftIdcApplication, ReservedNode, ReservedNodeConfigurationOption,
     ReservedNodeExchangeStatus, ReservedNodeOffering, SecondaryClusterInfo, Snapshot,
     SnapshotCopyGrant, Subnet,
-    SupportedOperation,
+    SupportedOperation, SystemRolesFederationSetting,
     SupportedPlatform, UpdateTarget,
     VpcEndpoint, VpcSecurityGroupMembership,
 };
@@ -116,6 +118,9 @@ mod parameters;
 mod tags;
 /// The members a cluster record reports that are COMPUTED rather than stored.
 mod derived;
+/// The identity federation settings the account is configured with, and the
+/// settings each cluster inherits from them or overrides.
+mod identity_federation;
 /// The syntax every name this service admits has to satisfy.
 mod naming;
 /// The IAM identity a request speaks for, resolved the way
@@ -174,6 +179,7 @@ pub use table_restores::*;
 pub use ec2_subnets::*;
 pub use derived::*;
 pub use events::*;
+pub use identity_federation::*;
 pub use logging::*;
 pub use naming::*;
 pub use node_configurations::*;
@@ -3274,6 +3280,18 @@ pub struct ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     /// an attribute is an allowance the account already has before it creates
     /// anything, and no operation adds to or removes from the list.
     pub account_attributes: Vec<AccountAttribute>,
+    /// The identity federation settings this ACCOUNT is configured with, which
+    /// `DescribeAccountAttributes` reports and `ModifyAccountAttributes` writes.
+    ///
+    /// One record, not a collection: the settings are "the account-level identity
+    /// configuration for Amazon Redshift in the current Amazon Web Services
+    /// Region", so an account has exactly one of them in the Region this store
+    /// serves. A store nobody has written holds the DEFAULT configuration (see
+    /// [`default_account_identity_configuration`]), because an account has a
+    /// federation mode before anybody sets one — and every cluster that does not
+    /// override a setting reports the value held here (see
+    /// [`cluster_identity_configuration`]).
+    pub account_identity_configuration: AccountIdentityConfiguration,
     /// The reserved node offerings this service publishes, in catalog order.
     /// SEEDED when the store is created, exactly like
     /// [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::account_attributes`]:
@@ -3451,6 +3469,7 @@ impl Default for ComAmazonawsRedshiftRedshiftserviceversion20121201State {
             cluster_versions: published_cluster_versions(),
             maintenance_tracks: published_maintenance_tracks(),
             account_attributes: published_account_attributes(),
+            account_identity_configuration: default_account_identity_configuration(),
             reserved_node_offerings: published_reserved_node_offerings(),
             exchange_reserved_node_offerings: published_exchange_reserved_node_offerings(),
             reserved_nodes: Vec::new(),

@@ -41,13 +41,18 @@ hand-written schema or serializer. The same mechanism is used by
     maintenance window"), and the one thing that suspends it is a deferral, which
     `ModifyClusterMaintenance` sets and clears.
 - **What the snapshot declares**: `com.amazonaws.redshift#Cluster` with
-  sixty-four members, none of them these three. It declares nothing of any of
+  sixty-five members, none of them these three. It declares nothing of any of
   those names anywhere.
 - **Where they are declared**: `src/ops/types/cluster_types.rs`, whose `Cluster`
   is the single type every cluster write and read reports. It is generated from
-  `local-additions.json`, which restates the sixty-four modelled members — with
+  `local-additions.json`, which restates the sixty-five modelled members — with
   their own targets, so every scalar's type and every list's item element name are
-  captured exactly as the snapshot spells them — and adds the three.
+  captured exactly as the snapshot spells them — and adds the three. The module is
+  DECLARED from `src/ops/types_local/mod.rs` (reached as
+  `crate::service::types_local`), not from the `@generated` `types/mod.rs`, which
+  a model update rewrites with only the modules the generator rendered; the
+  generated `shared_types.rs` re-exports the type, so every module rendered
+  against the snapshot resolves `Cluster` through `types/mod.rs` as before.
 - **What else is in the overlay**: only the shapes those members target, and only
   as much of each as codegen reads. The structures (`Endpoint`,
   `PendingModifiedValues`, `AquaConfiguration` and the rest) are resolved through

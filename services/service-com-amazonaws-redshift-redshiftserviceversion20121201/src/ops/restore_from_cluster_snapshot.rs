@@ -146,6 +146,8 @@
 //!   the IAM roles in their Amazon Resource Name (ARN) format. The maximum number of IAM
 //!   roles that you can associate is subject to a quota. For more information, go to Quotas
 //!   and limits in the Amazon Redshift Cluster Management Guide.
+//! * `IdentityConfiguration` (IdentityConfiguration) — The identity configuration for the
+//!   restored cluster.
 //! * `IpAddressType` (String, len 0..2147483647) — The IP address type for the cluster.
 //!   Possible values are ipv4 and dualstack.
 //! * `KmsKeyId` (String, len 0..2147483647) — The Key Management Service (KMS) key ID of the
@@ -981,9 +983,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
                 .or(snapshot.port)
                 .unwrap_or(st::DEFAULT_PORT),
         );
+        let identity_configuration = st::cluster_identity_configuration(
+            &store.account_identity_configuration,
+            None,
+            input.identity_configuration.as_ref(),
+        );
 
         let mut cluster = Cluster {
             cluster_identifier: Some(identifier.clone()),
+            // The restored cluster is a cluster of this account like any other:
+            // its identity federation settings are the ACCOUNT's, except for the
+            // half this request overrides — decided by the same rule the create
+            // and the modify paths use. Nothing is taken from the source cluster,
+            // because the snapshot records none of it.
+            identity_configuration: Some(identity_configuration),
             node_type: input
                 .node_type
                 .clone()

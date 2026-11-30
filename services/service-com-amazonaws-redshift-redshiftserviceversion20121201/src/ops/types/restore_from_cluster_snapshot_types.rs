@@ -53,6 +53,7 @@ pub struct RestoreFromClusterSnapshotInput {
     pub multi_az: Option<bool>,
     pub catalog_name: Option<String>,
     pub redshift_idc_application_arn: Option<String>,
+    pub identity_configuration: Option<IdentityConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#RestoreFromClusterSnapshotResult")]

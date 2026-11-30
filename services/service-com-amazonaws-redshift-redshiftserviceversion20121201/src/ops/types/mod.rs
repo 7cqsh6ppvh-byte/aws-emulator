@@ -23,10 +23,6 @@ pub mod authorize_snapshot_access_types;
 pub mod batch_delete_cluster_snapshots_types;
 pub mod batch_modify_cluster_snapshots_types;
 pub mod cancel_resize_types;
-/// The `Cluster` shape, generated from the overlay model beside the snapshot
-/// because Amazon Redshift answers with three members the snapshot does not
-/// declare (see `smithy-model/LOCAL-ADDITIONS.md`).
-pub mod cluster_types;
 pub mod copy_cluster_snapshot_types;
 pub mod create_authentication_profile_types;
 pub mod create_cluster_parameter_group_types;
@@ -108,9 +104,6 @@ pub mod describe_resize_types;
 pub mod describe_scheduled_actions_types;
 pub mod describe_snapshot_copy_grants_types;
 pub mod describe_snapshot_schedules_types;
-// HAND-AUTHORED, not emitted by the generator: `DescribeStorage` binds Smithy's
-// `Unit` input, which the op-stub generator declines to type.
-pub mod describe_storage_types;
 pub mod describe_table_restore_status_types;
 pub mod describe_tags_types;
 pub mod describe_usage_limits_types;
@@ -127,6 +120,7 @@ pub mod get_reserved_node_exchange_configuration_options_types;
 pub mod get_reserved_node_exchange_offerings_types;
 pub mod get_resource_policy_types;
 pub mod list_recommendations_types;
+pub mod modify_account_attributes_types;
 pub mod modify_aqua_configuration_types;
 pub mod modify_authentication_profile_types;
 pub mod modify_cluster_db_revision_types;
@@ -184,8 +178,6 @@ pub use batch_delete_cluster_snapshots_types::*;
 pub use batch_modify_cluster_snapshots_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_resize_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use cluster_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use copy_cluster_snapshot_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -349,8 +341,6 @@ pub use describe_snapshot_copy_grants_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_snapshot_schedules_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use describe_storage_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_table_restore_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_tags_types::*;
@@ -382,6 +372,8 @@ pub use get_reserved_node_exchange_offerings_types::*;
 pub use get_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_recommendations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_account_attributes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_aqua_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

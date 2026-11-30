@@ -60,6 +60,12 @@ pub mod decimal_floats;
 pub mod query_error_envelope;
 pub mod stated_enum_value_sets;
 
+/// This service's HAND-AUTHORED type modules, declared from here because the
+/// generated `ops/types/mod.rs` is rewritten by every model update and would drop
+/// their `mod` lines. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use query_error_envelope::{RedshiftDefinition, RequestIdEnvelopeOperation};
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,

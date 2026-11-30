@@ -5,6 +5,7 @@
       "type": "structure",
       "members": {
         "ClusterIdentifier": { "target": "com.amazonaws.redshift#String" },
+        "IdentityConfiguration": { "target": "com.amazonaws.redshift#IdentityConfiguration" },
         "NodeType": { "target": "com.amazonaws.redshift#String" },
         "ClusterStatus": { "target": "com.amazonaws.redshift#String" },
         "ClusterAvailabilityStatus": { "target": "com.amazonaws.redshift#String" },
@@ -161,6 +162,7 @@
       }
     },
     "com.amazonaws.redshift#Endpoint": { "type": "structure", "members": {} },
+    "com.amazonaws.redshift#IdentityConfiguration": { "type": "structure", "members": {} },
     "com.amazonaws.redshift#PendingModifiedValues": { "type": "structure", "members": {} },
     "com.amazonaws.redshift#RestoreStatus": { "type": "structure", "members": {} },
     "com.amazonaws.redshift#DataTransferProgress": { "type": "structure", "members": {} },

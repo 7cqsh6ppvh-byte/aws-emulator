@@ -44,6 +44,7 @@ pub struct ModifyClusterInput {
     pub ip_address_type: Option<String>,
     pub multi_az: Option<bool>,
     pub extra_compute_for_automatic_optimization: Option<bool>,
+    pub identity_configuration: Option<IdentityConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#ModifyClusterResult")]

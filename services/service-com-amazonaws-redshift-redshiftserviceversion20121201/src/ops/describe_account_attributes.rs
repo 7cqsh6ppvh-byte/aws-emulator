@@ -4,7 +4,8 @@
 //!
 //! Reports the account attributes this service publishes — each a name paired
 //! with the values it carries — selected by the `AttributeNames` the request
-//! asks for, or the whole catalog when it asks for none. A PURE read: the
+//! asks for, or the whole catalog when it asks for none, and beside them the
+//! identity configuration the account is set up with. A PURE read: the
 //! catalog is seeded into the store when the store is created, so this
 //! operation answers before anything else exists and writes nothing.
 //!
@@ -55,6 +56,8 @@
 //! ## Output
 //!
 //! * `AccountAttributes` (AttributeList) — A list of attributes assigned to an account.
+//! * `IdentityConfiguration` (AccountIdentityConfiguration) — The account's identity
+//!   configuration.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -156,6 +159,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DescribeAccountAttributesOutput {
             account_attributes: Some(store.account_attributes_named(&requested)),
+            // The account's identity configuration is not an attribute the names
+            // above select: it is reported beside the selected attributes on
+            // every answer, as the account is configured right now — the default
+            // one until a `ModifyAccountAttributes` sets another (see
+            // [`st::default_account_identity_configuration`]).
+            identity_configuration: Some(store.account_identity_configuration.clone()),
         })
     }
 }

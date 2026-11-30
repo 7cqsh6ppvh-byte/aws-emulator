@@ -21,6 +21,7 @@ pub struct DescribeAccountAttributesInput {
 #[derive(Debug, Clone, Default)]
 pub struct DescribeAccountAttributesOutput {
     pub account_attributes: Option<Vec<AccountAttribute>>,
+    pub identity_configuration: Option<AccountIdentityConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#AccountAttribute")]

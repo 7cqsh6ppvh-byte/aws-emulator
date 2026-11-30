@@ -182,6 +182,8 @@
 //!   the IAM roles in their Amazon Resource Name (ARN) format. The maximum number of IAM
 //!   roles that you can associate is subject to a quota. For more information, go to Quotas
 //!   and limits in the Amazon Redshift Cluster Management Guide.
+//! * `IdentityConfiguration` (IdentityConfiguration) — The identity configuration for the
+//!   cluster.
 //! * `IpAddressType` (String, len 0..2147483647) — The IP address types that the cluster
 //!   supports. Possible values are ipv4 and dualstack.
 //! * `KmsKeyId` (String, len 0..2147483647) — The Key Management Service (KMS) key ID of the
@@ -750,6 +752,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCluster<Eng
 
         let hsm_requested = input.hsm_client_certificate_identifier.is_some()
             || input.hsm_configuration_identifier.is_some();
+        // The identity federation settings this cluster is created with: the
+        // ACCOUNT's, except for the half the request overrides — one rule for
+        // the create, the modify, the restore and the account write, so no two
+        // of them can report one cluster's federation differently
+        // (`st::cluster_identity_configuration`).
+        let identity_configuration = st::cluster_identity_configuration(
+            &store.account_identity_configuration,
+            None,
+            input.identity_configuration.as_ref(),
+        );
         // Where the cluster is, decided before the record is built: the
         // Availability Zone the request asked for or the account's default one,
         // and the VPC its subnet group's subnets are in. The connection endpoint
@@ -784,6 +796,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCluster<Eng
         );
         let mut cluster = Cluster {
             cluster_identifier: Some(identifier.clone()),
+            identity_configuration: Some(identity_configuration),
             node_type: Some(input.node_type.clone()),
             cluster_status: Some(st::STATUS_CREATING.to_string()),
             cluster_availability_status: Some(

@@ -55,6 +55,7 @@ pub struct CreateClusterInput {
     pub redshift_idc_application_arn: Option<String>,
     pub catalog_name: Option<String>,
     pub extra_compute_for_automatic_optimization: Option<bool>,
+    pub identity_configuration: Option<IdentityConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#CreateClusterResult")]

@@ -55,6 +55,12 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// This operation's own two shapes are HAND-AUTHORED — the generator declined an
+// operation with a `Unit` input — so they are declared in the module a model
+// update does not rewrite (`crate::service::types_local`) rather than in the
+// generated `types/` tree.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -117,9 +123,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "DescribeStorage";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        super::types::DESCRIBE_STORAGE_INPUT_SCHEMA;
+        crate::service::types_local::DESCRIBE_STORAGE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        super::types::DESCRIBE_STORAGE_OUTPUT_SCHEMA;
+        crate::service::types_local::DESCRIBE_STORAGE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
