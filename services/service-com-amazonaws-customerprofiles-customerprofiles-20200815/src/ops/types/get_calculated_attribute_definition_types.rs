@@ -9,6 +9,12 @@
 
 use super::*;
 
+// The two response field types the calculated-attribute projections report their
+// configuration structures through are HAND-WRITTEN (`types/reported_configuration.rs`), so
+// they are named through the module that declares them rather than through the glob above,
+// which carries only what the model renders.
+use crate::service::types_local::{ReportedConditions, ReportedFilter};
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-customerprofiles-customerprofiles-20200815.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#GetCalculatedAttributeDefinitionRequest")]

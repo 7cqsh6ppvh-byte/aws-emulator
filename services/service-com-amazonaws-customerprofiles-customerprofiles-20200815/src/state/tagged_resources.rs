@@ -141,6 +141,8 @@ enum Addressed<'a> {
     CalculatedAttribute(&'a str, &'a str),
     /// `domains/<DomainName>/recommender-schemas/<RecommenderSchemaName>`.
     RecommenderSchema(&'a str, &'a str),
+    /// `domains/<DomainName>/intents/<IntentDomain>`.
+    IntentDefinition(&'a str, &'a str),
 }
 
 /// The resource an ARN's resource part names, or `None` for a path naming no kind of
@@ -161,6 +163,7 @@ fn addressed(resource_part: &str) -> Option<Addressed<'_>> {
         "object-types" => Some(Addressed::ObjectType(domain_name, name)),
         "calculated-attributes" => Some(Addressed::CalculatedAttribute(domain_name, name)),
         "recommender-schemas" => Some(Addressed::RecommenderSchema(domain_name, name)),
+        "intents" => Some(Addressed::IntentDefinition(domain_name, name)),
         _ => None,
     }
 }
@@ -200,6 +203,13 @@ pub fn resource_tags_mut<'s>(
                 .get_mut(recommender_schema_name)?
                 .tags,
         ),
+        Addressed::IntentDefinition(domain_name, intent_domain) => Some(
+            &mut store
+                .domain_mut(&region, domain_name)?
+                .intent_definitions
+                .get_mut(intent_domain)?
+                .tags,
+        ),
     }
 }
 
@@ -233,6 +243,13 @@ pub fn reported_resource_tags(
                 .domain(region, domain_name)?
                 .recommender_schemas
                 .get(recommender_schema_name)?
+                .tags
+        }
+        Addressed::IntentDefinition(domain_name, intent_domain) => {
+            &store
+                .domain(region, domain_name)?
+                .intent_definitions
+                .get(intent_domain)?
                 .tags
         }
     };
@@ -276,6 +293,11 @@ mod tests {
                 "a recommender schema",
                 "arn:aws:profile:us-east-1:000000000000:domains/D/recommender-schemas/S",
                 Addressed::RecommenderSchema("D", "S"),
+            ),
+            (
+                "an intent definition",
+                "arn:aws:profile:us-east-1:000000000000:domains/D/intents/DEFAULT",
+                Addressed::IntentDefinition("D", "DEFAULT"),
             ),
         ];
         for (case, resource_arn, expected) in resolved {

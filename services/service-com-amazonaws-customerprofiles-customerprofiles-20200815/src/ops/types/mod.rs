@@ -17,6 +17,7 @@
 pub mod add_profile_key_types;
 pub mod associate_stream_for_segments_types;
 pub mod batch_get_calculated_attribute_for_profile_types;
+pub mod batch_get_intent_for_profile_types;
 pub mod batch_get_profile_types;
 pub mod batch_put_profile_object_types;
 pub mod create_calculated_attribute_definition_types;
@@ -40,6 +41,7 @@ pub mod delete_domain_types;
 pub mod delete_event_stream_types;
 pub mod delete_event_trigger_types;
 pub mod delete_integration_types;
+pub mod delete_intent_definition_types;
 pub mod delete_profile_key_types;
 pub mod delete_profile_object_type_types;
 pub mod delete_profile_object_types;
@@ -62,6 +64,7 @@ pub mod get_event_stream_types;
 pub mod get_event_trigger_types;
 pub mod get_identity_resolution_job_types;
 pub mod get_integration_types;
+pub mod get_intent_definition_types;
 pub mod get_matches_types;
 pub mod get_object_type_attribute_statistics_types;
 pub mod get_profile_history_record_types;
@@ -92,6 +95,7 @@ pub mod list_event_streams_types;
 pub mod list_event_triggers_types;
 pub mod list_identity_resolution_jobs_types;
 pub mod list_integrations_types;
+pub mod list_intent_types_types;
 pub mod list_object_type_attribute_values_types;
 pub mod list_object_type_attributes_types;
 pub mod list_profile_attribute_values_types;
@@ -112,12 +116,10 @@ pub mod list_workflows_types;
 pub mod merge_profiles_types;
 pub mod put_domain_object_type_types;
 pub mod put_integration_types;
+pub mod put_intent_definition_types;
 pub mod put_profile_object_type_types;
 pub mod put_profile_object_types;
 pub mod put_segment_subscription_types;
-/// The configuration structures a calculated-attribute definition response carries even
-/// when the definition configured none of them (not a generated module).
-pub mod reported_configuration;
 pub mod search_profiles_types;
 pub mod search_recommendations_types;
 pub mod shared_types;
@@ -140,6 +142,8 @@ pub use add_profile_key_types::*;
 pub use associate_stream_for_segments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_calculated_attribute_for_profile_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_intent_for_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -187,6 +191,8 @@ pub use delete_event_trigger_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_intent_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_profile_key_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_profile_object_type_types::*;
@@ -230,6 +236,8 @@ pub use get_event_trigger_types::*;
 pub use get_identity_resolution_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_integration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_intent_definition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_matches_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -291,6 +299,8 @@ pub use list_identity_resolution_jobs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_integrations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_intent_types_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_object_type_attribute_values_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_object_type_attributes_types::*;
@@ -331,13 +341,13 @@ pub use put_domain_object_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_intent_definition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_profile_object_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_profile_object_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_segment_subscription_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use reported_configuration::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_profiles_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

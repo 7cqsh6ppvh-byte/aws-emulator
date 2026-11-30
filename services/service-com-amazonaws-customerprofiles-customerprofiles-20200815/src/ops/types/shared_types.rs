@@ -339,6 +339,35 @@ pub struct ObjectAttribute {
     pub values: Vec<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#IntentFilterDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct IntentFilterDefinition {
+    pub groups: Vec<IntentFilterGroup>,
+    pub logical_operator: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#IntentFilterGroup")]
+#[derive(Debug, Clone, Default)]
+pub struct IntentFilterGroup {
+    pub conditions: Vec<IntentFilterCondition>,
+    pub logical_operator: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#IntentFilterCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct IntentFilterCondition {
+    pub intent: Intent,
+    pub comparison_operator: String,
+    pub values: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#Intent")]
+#[derive(Debug, Clone, Default)]
+pub struct Intent {
+    pub intent_domain: String,
+    pub r#type: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#EventTriggerLimits")]
 #[derive(Debug, Clone, Default)]
 pub struct EventTriggerLimits {
@@ -693,6 +722,40 @@ pub struct JobStats {
     pub number_of_merges_done: i64,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.customerprofiles#IntentConfig")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum IntentConfig {
+    PriceSensitivityConfig(PriceSensitivityConfig),
+    WebSessionSummaryConfig(WebSessionSummaryConfig),
+    UpgradeUpsellPropensityConfig(UpgradeUpsellPropensityConfig),
+    LastSearchIntentConfig(LastSearchIntentConfig),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#PriceSensitivityConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct PriceSensitivityConfig {
+    pub enabled: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#WebSessionSummaryConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct WebSessionSummaryConfig {
+    pub enabled: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#UpgradeUpsellPropensityConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct UpgradeUpsellPropensityConfig {
+    pub enabled: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#LastSearchIntentConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct LastSearchIntentConfig {
+    pub enabled: bool,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#RecommenderFilter")]
 #[derive(Debug, Clone, Default)]
 pub struct RecommenderFilter {
@@ -870,6 +933,22 @@ pub const INCLUDE_VALUES: &[&str] = &["ALL", "ANY", "NONE"];
 
 /// The values `IncludeOptions` accepts on the wire.
 pub const INCLUDE_OPTIONS_VALUES: &[&str] = &["ALL", "ANY", "NONE"];
+
+
+/// The values `IntentDomain` accepts on the wire.
+pub const INTENT_DOMAIN_VALUES: &[&str] = &["DEFAULT"];
+
+
+/// The values `IntentErrorCode` accepts on the wire.
+pub const INTENT_ERROR_CODE_VALUES: &[&str] = &["INSUFFICIENT_DATA", "INTENT_NOT_ENABLED", "INTERNAL_SERVER_ERROR"];
+
+
+/// The values `IntentFilterComparisonOperator` accepts on the wire.
+pub const INTENT_FILTER_COMPARISON_OPERATOR_VALUES: &[&str] = &["CONTAINS", "EQUAL", "EXCLUSIVE", "GREATER_THAN", "GREATER_THAN_OR_EQUAL", "INCLUSIVE", "LESS_THAN", "LESS_THAN_OR_EQUAL"];
+
+
+/// The values `IntentType` accepts on the wire.
+pub const INTENT_TYPE_VALUES: &[&str] = &["LAST_SEARCH_INTENT", "PRICE_SENSITIVITY", "UPGRADE_UPSELL_PROPENSITY", "WEB_SESSION_SUMMARY"];
 
 
 /// The values `JobScheduleDayOfTheWeek` accepts on the wire.

@@ -59,6 +59,12 @@ pub mod modelled_refusal;
 pub mod unreadable_values;
 pub mod wire;
 
+/// This service's HAND-AUTHORED type modules. Their `mod` lines live here rather than in
+/// the `@generated` `src/ops/types/mod.rs`, which every model update rewrites from the
+/// model and so drops a hand-written module from. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{

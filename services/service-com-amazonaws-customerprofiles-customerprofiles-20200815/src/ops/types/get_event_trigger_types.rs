@@ -26,6 +26,7 @@ pub struct GetEventTriggerOutput {
     pub description: Option<String>,
     pub event_trigger_conditions: Option<Vec<EventTriggerCondition>>,
     pub segment_filter: Option<String>,
+    pub intent_filter_definition: Option<IntentFilterDefinition>,
     pub event_trigger_limits: Option<EventTriggerLimits>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub last_updated_at: Option<::aws_smithy_types::DateTime>,

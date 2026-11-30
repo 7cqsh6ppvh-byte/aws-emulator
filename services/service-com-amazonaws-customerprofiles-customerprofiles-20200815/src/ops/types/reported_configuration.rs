@@ -17,6 +17,9 @@
 //! them: nothing here redeclares a shape, and a definition that DID configure a filter or
 //! conditions is reported through the generated serializer unchanged.
 //!
+//! This module is HAND-WRITTEN, so it is declared from `src/ops/types_local/mod.rs`
+//! rather than from the `@generated` `types/mod.rs` a model update rewrites.
+//!
 //! Writing `null` is the only way to report `Filter` as present-but-unconfigured at all:
 //! `Filter$Include` and `Filter$Groups` are both `@required`, so the derived
 //! [`Filter`] field types are non-`Option` and the derived serializer writes both members
@@ -29,7 +32,7 @@ use ::aws_smithy_schema::serde::{
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::DeserializableStruct;
 
-use super::{Conditions, Filter, CONDITIONS_SCHEMA, FILTER_SCHEMA};
+use crate::ops::types::{Conditions, Filter, CONDITIONS_SCHEMA, FILTER_SCHEMA};
 
 /// The member of `schema` the model names `name`, or `None` when the shape declares no
 /// such member — in which case there is no member schema to write a value under and

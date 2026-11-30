@@ -20,9 +20,14 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     Address, AttributeDetails, Conditions, CreateCalculatedAttributeDefinitionInput,
     DataStoreResponse, DomainStats, Filter, MatchingRequest, MatchingResponse, ObjectTypeField,
-    ObjectTypeKey, Profile, Readiness, RecommenderSchemaField, ReportedConditions, ReportedFilter,
-    RuleBasedMatchingRequest, RuleBasedMatchingResponse,
+    ObjectTypeKey, Profile, Readiness, RecommenderSchemaField, RuleBasedMatchingRequest,
+    RuleBasedMatchingResponse,
 };
+// The two response field types that report a calculated attribute definition's
+// configuration structures as present-but-unconfigured are HAND-WRITTEN, so they are named
+// through the module that declares them (`crate::service::types_local`) rather than through
+// the `@generated` `types/mod.rs`, which a model update rewrites from the model.
+use crate::service::types_local::{ReportedConditions, ReportedFilter};
 
 /// The resources the tagging operations address by ARN, and the `resourceArn` check the
 /// published `@pattern` for that member cannot make.
@@ -66,6 +71,20 @@ pub use dead_letter_queue::{
 /// The segment definitions a domain holds, and the sentences the operations addressing
 /// one word their refusals with.
 pub mod segment_definitions;
+
+/// The intent definition a domain holds for one intent domain: the Predictive Intent
+/// configurations it enables, the catalog of types one can configure, and the sentences
+/// the operations addressing one word their refusals with.
+pub mod intent_definitions;
+
+pub use intent_definitions::{
+    duplicate_intent_type, intent_config_enabled, intent_definition_arn,
+    intent_definition_not_found, intent_type_catalog, intent_type_configured_twice, intent_type_of,
+    StoredIntentDefinition, INTENT_DEFINITION_NEEDS_AN_ENABLED_TYPE,
+    INTENT_DEFINITION_TAGS_ON_UPDATE, INTENT_DOMAIN_DEFAULT, INTENT_TYPE_LAST_SEARCH_INTENT,
+    INTENT_TYPE_PRICE_SENSITIVITY, INTENT_TYPE_UPGRADE_UPSELL_PROPENSITY,
+    INTENT_TYPE_WEB_SESSION_SUMMARY,
+};
 
 /// The event streams a domain holds: the destination each one delivers profile events to,
 /// and the sentences the operations addressing one word their refusals with.
@@ -579,6 +598,12 @@ pub struct Domain {
     /// segment-definition operation), so the (domain, name) pair identifies exactly one
     /// definition. A `BTreeMap`, so a listing walks them in one stable order.
     pub segment_definitions: BTreeMap<String, StoredSegmentDefinition>,
+    /// The domain's intent definitions, keyed by `IntentDomain` — the intent domain is the
+    /// definition's identity within the Customer Profiles domain (`@httpLabel` on every
+    /// intent-definition operation), so the (domain, intent domain) pair identifies exactly
+    /// one definition. A `BTreeMap`, so a walk of them takes one stable order, and bounded
+    /// by the `IntentDomain` enum: a domain holds at most one definition per declared value.
+    pub intent_definitions: BTreeMap<String, StoredIntentDefinition>,
 
     /// The event streams defined in this domain, by `EventStreamName` — the name every
     /// event-stream operation addresses one by. Ordered, so one page of a listing resumes
@@ -1077,6 +1102,7 @@ impl Domain {
             upload_jobs: BTreeMap::new(),
             calculated_attributes: BTreeMap::new(),
             segment_definitions: BTreeMap::new(),
+            intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
             segment_stream: None,
             recommender_schemas: BTreeMap::new(),
