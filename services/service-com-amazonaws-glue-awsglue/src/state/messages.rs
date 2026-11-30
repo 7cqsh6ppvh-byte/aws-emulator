@@ -1657,12 +1657,18 @@ pub fn connection_type_prefix_required(prefix: &str) -> String {
 /// `RegisterConnectionType` for a `ConnectionType` this account has already registered a
 /// custom connection type under.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `InvalidInputException`, the closest client error it models (it models no
-/// `AlreadyExistsException`), and the registration already stored left exactly as it was.
-/// The sentence states the resource kind and withholds the name asked for, as the recorded
-/// duplicate of a connection ([`CONNECTION_ALREADY_EXISTS`]) does for its own resource.
-pub const CONNECTION_TYPE_ALREADY_EXISTS: &str = "Connection type already exists.";
+/// RECORDED template: the refusal is 400 `AlreadyExistsException` — the class of "a resource
+/// to be created or added already exists", which the SERVICE models and this operation's own
+/// error list omits, so the handler widens that shape in — with the registration already
+/// stored left exactly as it was. Its fixed text is "Connection type already exists: " and
+/// its one variable part is the `ConnectionType` the request asked for, echoed exactly as
+/// sent, so a caller holding several registrations can tell which name collided. That makes
+/// it a TEMPLATE where the recorded duplicate of a connection
+/// ([`CONNECTION_ALREADY_EXISTS`]) is a name-free constant, which is why the two are not one
+/// string.
+pub fn connection_type_already_exists(connection_type: &str) -> String {
+    format!("Connection type already exists: {connection_type}")
+}
 
 /// The DELETE of a connection TYPE (`DeleteConnectionType`) for a name this account
 /// registered no custom connection type under — the name of a connector the service itself

@@ -12,8 +12,11 @@
 //!
 //! The name is the whole address of such a type — every operation over one names it by
 //! `ConnectionType` alone — so it must be the name of no type already registered, and must
-//! carry the prefix the member itself requires ("must be prefixed with "REST-""). Each
-//! refusal is the operation's modelled `InvalidInputException`, decided before anything is
+//! carry the prefix the member itself requires ("must be prefixed with "REST-""). A name
+//! that does not carry the prefix is the operation's modelled `InvalidInputException`; a
+//! name this account already registered is the already-exists conflict
+//! (`AlreadyExistsException`, widened in through `extra_errors` below), naming the
+//! colliding type. Both are decided before anything is
 //! written. The store is resident memory and this call is reachable by any caller, so the
 //! number of registrations one process holds is bounded
 //! ([`crate::state::MAX_REGISTERED_CONNECTION_TYPES`]), past which a registration earns the
@@ -100,6 +103,8 @@
 //! ## Errors
 //!
 //! * `AccessDeniedException` (HTTP 400) — Access to a resource was denied.
+//! * `AlreadyExistsException` (HTTP 400) — widened in through `extra_errors` (see below): a
+//!   resource to be created or added already exists.
 //! * `InternalServiceException` (HTTP 500) — An internal service error occurred.
 //! * `InvalidInputException` (HTTP 400) — The input provided was not valid.
 //! * `OperationTimeoutException` (HTTP 400) — The operation timed out.
@@ -121,10 +126,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // here — hence the `RegisterConnectionTypeError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#RegisterConnectionType")]
+//
+// `AlreadyExistsException` is widened in through `extra_errors`: the SERVICE models that
+// shape (HTTP 400, "a resource to be created or added already exists", and every other Glue
+// create that refuses a name it already holds declares it), so a registration under a name
+// this account already registered is answered with the conflict class the service really
+// uses for that condition rather than squeezed into `InvalidInputException` because this one
+// operation's error list omits it.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#RegisterConnectionType",
+    extra_errors = ["AlreadyExistsException"]
+)]
 #[derive(Debug)]
 pub enum RegisterConnectionTypeErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    AlreadyExistsException(AlreadyExistsException),
     InternalServiceException(InternalServiceException),
     InvalidInputException(InvalidInputException),
     OperationTimeoutException(OperationTimeoutException),
@@ -220,17 +236,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // A connection type is addressed by its name alone, so a registration under a name
-        // already registered is refused rather than replacing the stored configuration.
+        // already registered is refused rather than replacing the stored configuration. It is
+        // a conflict over a resource that already exists, not a malformed request, so it is
+        // the already-exists class, and it names the type that collided.
         if store
             .registered_connection_type(&input.connection_type)
             .is_some()
         {
-            return Err(RegisterConnectionTypeErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(
-                        crate::state::messages::CONNECTION_TYPE_ALREADY_EXISTS.to_string(),
-                    ),
-                    from_federation_source: None,
+            return Err(RegisterConnectionTypeErrorModeled::AlreadyExistsException(
+                AlreadyExistsException {
+                    message: Some(crate::state::messages::connection_type_already_exists(
+                        &input.connection_type,
+                    )),
                 },
             )
             .into());

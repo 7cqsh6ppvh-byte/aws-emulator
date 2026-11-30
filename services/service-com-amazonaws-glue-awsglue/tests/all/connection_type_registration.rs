@@ -8,8 +8,8 @@
 //! types it accepts with the properties each calls for, and the REST configuration its
 //! requests and responses are interpreted by — answers that type's ARN, and is what
 //! `DescribeConnectionType` of the type then reports; a name that does not carry the prefix
-//! the member requires, or a name already registered, is refused with 400
-//! `InvalidInputException` and nothing is stored.
+//! the member requires is refused with 400 `InvalidInputException`, a name already registered
+//! with 400 `AlreadyExistsException` naming that name, and nothing is stored either way.
 //!
 //! The rows of each suite differ along what the rule generalises over: which authentication
 //! types the connector accepts and which OAuth2 grant it is configured with, how many
@@ -38,8 +38,11 @@ const PREFIX: &str = "REST-";
 /// of a name nothing registered answers.
 const NOT_AVAILABLE: &str = "The connection type is not available.";
 
-/// The wording a registration under a name already registered is refused with.
-const ALREADY_EXISTS: &str = "Connection type already exists.";
+/// The wording a registration under a name already registered is refused with: the fixed
+/// sentence, then the name that collided.
+fn already_exists(connection_type: &str) -> String {
+    format!("Connection type already exists: {connection_type}")
+}
 
 /// The key a create of a connection of a custom type states its base URL under: the member
 /// of `ConnectionPropertiesConfiguration` that declares it (`Url`, "the base instance URL
@@ -605,8 +608,9 @@ async fn a_name_without_the_required_prefix_registers_nothing() {
     );
 }
 
-/// A second registration under a name already registered is refused, and the configuration
-/// already stored is left exactly as it was — the refused call replaces nothing.
+/// A second registration under a name already registered is refused as the already-exists
+/// conflict naming that name, and the configuration already stored is left exactly as it was
+/// — the refused call replaces nothing.
 #[tokio::test]
 async fn a_name_already_registered_is_refused_and_changes_nothing() {
     let router = emulator();
@@ -631,14 +635,15 @@ async fn a_name_already_registered_is_refused_and_changes_nothing() {
         "a name already registered must be refused, got {status} with {body}"
     );
     assert!(
-        error_code(&body).ends_with("InvalidInputException"),
-        "expected InvalidInputException, got {}",
+        error_code(&body).ends_with("AlreadyExistsException"),
+        "expected AlreadyExistsException, got {}",
         error_code(&body)
     );
+    let expected = already_exists(name);
     assert_eq!(
         error_message(&body),
-        ALREADY_EXISTS,
-        "expected Message {ALREADY_EXISTS:?}, got {:?}",
+        expected,
+        "expected Message {expected:?}, got {:?}",
         error_message(&body)
     );
 
