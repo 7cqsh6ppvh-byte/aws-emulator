@@ -4689,6 +4689,7 @@ mod fargate_networking;
 pub mod kubernetes_api;
 pub mod kubernetes_audit;
 pub mod kubernetes_authentication;
+pub mod kubernetes_autoscaling;
 pub mod kubernetes_aws_auth;
 pub mod kubernetes_config_maps;
 pub mod kubernetes_container_run;
@@ -4758,6 +4759,9 @@ pub use kubernetes_api::KubernetesApiPlane;
 // `stored_pod_spec` or a `MAX_CONFIG_MAP_BYTES` says what it is only under the
 // module that owns it.
 pub use kubernetes_aws_auth::*;
+pub use kubernetes_autoscaling::{
+    AutoscalerObject, AutoscalerScope, AUTOSCALING_API_VERSION, MAX_AUTOSCALERS_PER_NAMESPACE,
+};
 pub use kubernetes_config_maps::{ConfigMapObject, MAX_CONFIG_MAPS_PER_NAMESPACE};
 pub use kubernetes_fargate::{ClusterCapacity, FargateNode};
 pub use kubernetes_metadata::ObjectMetadata;

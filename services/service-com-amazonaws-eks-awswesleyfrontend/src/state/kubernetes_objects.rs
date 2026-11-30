@@ -41,6 +41,7 @@ use super::kubernetes_resource_versions::ResourceVersions;
 use super::kubernetes_services::ServiceObject;
 use super::*;
 
+use super::kubernetes_autoscaling::AutoscalerScope;
 use super::kubernetes_rbac::RbacScope;
 use super::kubernetes_resource_quotas::ResourceQuotaObject;
 use super::kubernetes_workloads::WorkloadScope;
@@ -228,6 +229,11 @@ pub struct NamespaceObject {
     /// held to ([`super::kubernetes_resource_quotas`]). Bounded by
     /// [`super::kubernetes_resource_quotas::MAX_RESOURCE_QUOTAS_PER_NAMESPACE`].
     pub resource_quotas: BTreeMap<String, ResourceQuotaObject>,
+    /// The `autoscaling/v2` autoscalers of this namespace, by name — the objects
+    /// that hand a workload's replica count to the cluster
+    /// ([`super::kubernetes_autoscaling`]). Bounded by
+    /// [`super::kubernetes_autoscaling::MAX_AUTOSCALERS_PER_NAMESPACE`].
+    pub autoscalers: AutoscalerScope,
 }
 
 impl NamespaceObject {
@@ -276,6 +282,7 @@ impl NamespaceObject {
             rbac: RbacScope::new(),
             workloads: WorkloadScope::new(),
             resource_quotas: BTreeMap::new(),
+            autoscalers: AutoscalerScope::new(),
         }
     }
 }

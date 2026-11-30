@@ -93,6 +93,7 @@ use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
 use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
+use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
 use super::kubernetes_container_run;
 use super::kubernetes_events::EVENT_FIELD_SELECTORS;
 use super::kubernetes_image_pull;
@@ -1201,6 +1202,7 @@ fn route(
                     "apiVersion": super::kubernetes_objects::CORE_API_VERSION,
                     "groups": [
                         workloads::api_group_entry(),
+                        autoscaling::api_group_entry(),
                         rbac::api_group_entry(),
                         self_review::api_group_entry(),
                         access_review::api_group_entry(),
@@ -1264,6 +1266,23 @@ fn route(
                 && *version == workloads::APPS_GROUP_VERSION =>
         {
             return route_apps(state, key, request, rest, now);
+        }
+        // The autoscalers a client hands a workload's replica count to
+        // ([`super::kubernetes_autoscaling`]).
+        ["apis", group] if *group == autoscaling::AUTOSCALING_API_GROUP => {
+            return Ok((200, autoscaling::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == autoscaling::AUTOSCALING_API_GROUP
+                && *version == autoscaling::AUTOSCALING_GROUP_VERSION =>
+        {
+            return Ok((200, autoscaling::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == autoscaling::AUTOSCALING_API_GROUP
+                && *version == autoscaling::AUTOSCALING_GROUP_VERSION =>
+        {
+            return route_autoscaling(state, key, request, rest, now);
         }
         ["apis", group] if *group == rbac::RBAC_API_GROUP => {
             return Ok((200, rbac::api_group_document()));
@@ -1726,6 +1745,10 @@ fn settled(
     let objects = &mut plane_mut(store, key)?.objects;
     objects.materialize_due_transitions(now, &capacity);
     objects.materialize_managed_workloads(&managed, now);
+    // The autoscalers DECIDE before the workloads are converged, because what each
+    // of them decides is a workload's replica count and the convergence is what
+    // creates the pods that count needs ([`super::kubernetes_autoscaling`]).
+    objects.reconcile_autoscalers(now, &capacity);
     objects.reconcile_workloads(now, &capacity);
     // The Service the cluster's own API server is reached by inside the cluster,
     // which every Kubernetes cluster holds from the instant it was created
@@ -1804,6 +1827,69 @@ fn route_apps(
             200,
             objects.delete_workload(resource, namespace, name, &capacity)?,
         )),
+        (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
+    }
+}
+
+/// Route one request to `autoscaling/v2`: the autoscalers the group serves, each of
+/// them in a namespace.
+///
+/// `rest` is the path under the group version, so an autoscaler is addressed as
+/// `["namespaces", ns, "horizontalpodautoscalers"]` or with its name after that. The
+/// resource is namespaced, so one addressed outside a namespace is a path the group
+/// does not serve.
+fn route_autoscaling(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path, body) = (request.method, request.path, request.body);
+    let (namespace, name) = match rest {
+        ["namespaces", namespace, resource]
+            if *resource == HORIZONTAL_POD_AUTOSCALERS_RESOURCE =>
+        {
+            (*namespace, None)
+        }
+        ["namespaces", namespace, resource, name]
+            if *resource == HORIZONTAL_POD_AUTOSCALERS_RESOURCE =>
+        {
+            (*namespace, Some(*name))
+        }
+        _ => return Err(ApiRefusal::no_such_path(path)),
+    };
+    let mut store = state.lock();
+    // Everything this cluster is owed first, the autoscalers' own decisions among
+    // them: what a read reports is the decision the controller last took.
+    settled(&mut store, key, now)?;
+    let list_request = ListRequest::from_query(request.query);
+    let objects = &mut plane_mut(&mut store, key)?.objects;
+    match (method, name) {
+        (method, None) if method == ::http::Method::POST.as_str() => {
+            let manifest = read_manifest(request.content_type, body)?;
+            Ok((201, objects.create_autoscaler(namespace, &manifest, now)?))
+        }
+        (method, None) if method == ::http::Method::GET.as_str() => Ok((
+            200,
+            objects.autoscaler_list_json(
+                namespace,
+                &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+            )?,
+        )),
+        (method, Some(name)) if method == ::http::Method::GET.as_str() => {
+            Ok((200, objects.autoscaler_json(namespace, name)?))
+        }
+        (method, Some(name)) if method == ::http::Method::PUT.as_str() => {
+            let manifest = read_manifest(request.content_type, body)?;
+            Ok((
+                200,
+                objects.replace_autoscaler(namespace, name, &manifest, now)?,
+            ))
+        }
+        (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
+            Ok((200, objects.delete_autoscaler(namespace, name)?))
+        }
         (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
     }
 }

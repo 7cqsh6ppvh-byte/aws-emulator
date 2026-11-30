@@ -351,6 +351,10 @@ impl ClusterObjects {
                     _ => 0,
                 }
             }
+            (
+                super::kubernetes_autoscaling::AUTOSCALING_API_GROUP,
+                super::kubernetes_autoscaling::HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
+            ) => held.autoscalers.len(),
             _ => 0,
         }
     }
@@ -580,6 +584,14 @@ fn object_limit(resource: &str, api_group: &str) -> Option<QuotaLimit> {
                 return None;
             }
             (rbac.resource(), super::kubernetes_rbac::RBAC_API_GROUP)
+        }
+        super::kubernetes_autoscaling::AUTOSCALING_API_GROUP
+            if resource == super::kubernetes_autoscaling::HORIZONTAL_POD_AUTOSCALERS_RESOURCE =>
+        {
+            (
+                super::kubernetes_autoscaling::HORIZONTAL_POD_AUTOSCALERS_RESOURCE,
+                super::kubernetes_autoscaling::AUTOSCALING_API_GROUP,
+            )
         }
         _ => return None,
     };
@@ -814,6 +826,51 @@ impl Quantity {
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.milli == 0
+    }
+
+    /// This quantity in thousandths of its unit, which is what a RATIO of two
+    /// quantities is taken over ([`super::kubernetes_autoscaling`] divides a
+    /// measured usage by the one an autoscaler is targeting).
+    #[must_use]
+    pub fn milli_units(&self) -> i128 {
+        self.milli
+    }
+
+    /// This quantity shared equally over `over` things, which is what the AVERAGE of
+    /// a collection of quantities is — the form it was written in travels with it,
+    /// like a sum's.
+    ///
+    /// An average over nothing is no quantity at all, since there is nothing to
+    /// share it over — which is also what keeps the division total.
+    #[must_use]
+    pub fn averaged(&self, over: usize) -> Self {
+        let shared = i128::try_from(over)
+            .ok()
+            .filter(|over| *over > 0)
+            .and_then(|over| self.milli.checked_div(over));
+        match shared {
+            Some(milli) => Self {
+                milli,
+                binary: self.binary,
+            },
+            None => Self::ZERO,
+        }
+    }
+
+    /// This quantity as a WHOLE PERCENTAGE of `whole`, and `None` when `whole` is no
+    /// quantity a share can be taken of — nothing is a share of nothing, and a
+    /// quantity below none is no whole either.
+    ///
+    /// Truncated rather than rounded, the way a utilisation is computed from a usage
+    /// and a request. Total: the division cannot be reached with a divisor of none,
+    /// and a numerator below none is no share.
+    #[must_use]
+    pub fn percentage_of(&self, whole: &Self) -> Option<i64> {
+        if whole.milli <= 0 {
+            return None;
+        }
+        let share = self.milli.max(0).saturating_mul(100).checked_div(whole.milli)?;
+        i64::try_from(share).ok()
     }
 
     /// This quantity as a client reads it: the canonical form Kubernetes writes a

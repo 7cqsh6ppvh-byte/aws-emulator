@@ -57,6 +57,10 @@
 //! manifest rather than what another server would.
 
 use super::kubernetes_objects::CORE_API_VERSION;
+use super::kubernetes_autoscaling::{
+    AUTOSCALING_API_GROUP, AUTOSCALING_GROUP_VERSION, DEFAULT_MIN_REPLICAS,
+    HORIZONTAL_POD_AUTOSCALER_KIND,
+};
 use super::kubernetes_openapi_protobuf::PROTOBUF_MEDIA_TYPE;
 use super::kubernetes_rbac::{RBAC_API_GROUP, RBAC_GROUP_VERSION};
 use super::kubernetes_self_subject_review::{
@@ -111,6 +115,11 @@ fn published_group_versions() -> Vec<(String, &'static str, &'static str)> {
             format!("apis/{APPS_API_GROUP}/{APPS_GROUP_VERSION}"),
             APPS_API_GROUP,
             APPS_GROUP_VERSION,
+        ),
+        (
+            format!("apis/{AUTOSCALING_API_GROUP}/{AUTOSCALING_GROUP_VERSION}"),
+            AUTOSCALING_API_GROUP,
+            AUTOSCALING_GROUP_VERSION,
         ),
         (
             format!("apis/{RBAC_API_GROUP}/{RBAC_GROUP_VERSION}"),
@@ -928,6 +937,106 @@ fn schemas_of(group: &str, version: &str) -> Vec<(String, ::serde_json::Value)> 
                     &["spec"],
                 ));
             }
+        }
+        (AUTOSCALING_API_GROUP, _) => {
+            // The object a client creates to hand a workload's replica count to the
+            // cluster ([`super::kubernetes_autoscaling`]). SOURCE: the members the
+            // `HorizontalPodAutoscaler` types of this group version declare; the
+            // ones this server reads carry their type, and the bounds it holds the
+            // replica counts to are declared where it enforces them.
+            let target_reference = schema_name(group, version, "CrossVersionObjectReference");
+            schemas.push((
+                target_reference.clone(),
+                object(
+                    ::serde_json::json!({
+                        "apiVersion": text_value(),
+                        "kind": text_value(),
+                        "name": text_value(),
+                    }),
+                    // The two members a reference names nothing without.
+                    &["kind", "name"],
+                ),
+            ));
+            // A metric target states its value as a QUANTITY, which travels as the
+            // string its suffixed form is written in
+            // ([`super::kubernetes_resource_quotas::Quantity`]).
+            let metric_target = schema_name(group, version, "MetricTarget");
+            schemas.push((
+                metric_target.clone(),
+                object(
+                    ::serde_json::json!({
+                        "type": text_value(),
+                        "value": text_value(),
+                        "averageValue": text_value(),
+                        "averageUtilization": number_value(),
+                    }),
+                    &["type"],
+                ),
+            ));
+            let resource_source = schema_name(group, version, "ResourceMetricSource");
+            schemas.push((
+                resource_source.clone(),
+                object(
+                    ::serde_json::json!({
+                        "name": text_value(),
+                        "target": reference(&metric_target),
+                    }),
+                    &["name", "target"],
+                ),
+            ));
+            let metric = schema_name(group, version, "MetricSpec");
+            schemas.push((
+                metric.clone(),
+                object(
+                    ::serde_json::json!({
+                        "type": text_value(),
+                        "resource": reference(&resource_source),
+                        // The metric sources this cluster takes no measurement for,
+                        // declared because a manifest carrying one is a manifest
+                        // this server accepts and keeps as it was sent.
+                        "containerResource": any_value(),
+                        "pods": any_value(),
+                        "object": any_value(),
+                        "external": any_value(),
+                    }),
+                    &["type"],
+                ),
+            ));
+            let spec = schema_name(group, version, "HorizontalPodAutoscalerSpec");
+            schemas.push((
+                spec.clone(),
+                object(
+                    ::serde_json::json!({
+                        "scaleTargetRef": reference(&target_reference),
+                        // The bounds this server holds a count between: the lower one
+                        // it fills in for an object that names none, and the upper one
+                        // bounded by the replicas one workload of this store runs —
+                        // the bound a create past it is refused with.
+                        "minReplicas": {
+                            "type": "integer",
+                            "default": DEFAULT_MIN_REPLICAS,
+                            "minimum": DEFAULT_MIN_REPLICAS,
+                        },
+                        "maxReplicas": {
+                            "type": "integer",
+                            "minimum": DEFAULT_MIN_REPLICAS,
+                            "maximum": MAX_REPLICAS_PER_WORKLOAD,
+                        },
+                        "metrics": list_of(&metric),
+                        "behavior": any_value(),
+                    }),
+                    // The two members an autoscaler is refused without: the workload
+                    // it scales, and the count it never goes above.
+                    &["scaleTargetRef", "maxReplicas"],
+                ),
+            ));
+            schemas.push(entry(
+                group,
+                version,
+                HORIZONTAL_POD_AUTOSCALER_KIND,
+                &[("spec", reference(&spec)), ("status", open_object())],
+                &["spec"],
+            ));
         }
         _ => {}
     }
