@@ -9,9 +9,9 @@
 //! * a `LINE`/`WORD` block's `BoundingBox` is where that text sits in the document and as
 //!   big as it is there (for a raster: the extent of the ink it was recognised from, which
 //!   this suite knows because it DREW the page), its `Polygon` is inscribed in that box and
-//!   touches each of its edges, and a `PAGE` block's box is the content detected on the
-//!   page, which encloses every block read off it (the rule a `PAGE` reports the content
-//!   measured on the page rather than the submitted canvas has its own suite,
+//!   touches each of its edges, and a `PAGE` block's box is the page those blocks were
+//!   detected on, which therefore encloses every one of them (the rule a `PAGE` reports the
+//!   page rather than the extent of its own children has its own suite,
 //!   `crate::page_block_extent`);
 //! * so the geometry varies with the document: between the lines of one page, between the
 //!   words of one line, and not at all between two renderings of the same page at two
@@ -522,12 +522,12 @@ async fn a_recognised_pages_geometry_is_measured_where_the_ink_was_drawn() {
             );
         }
 
-        // The PAGE is the content DETECTED on the page: `BoundingBox` is "the bounding box
-        // around the detected page, text, …", so the PAGE block reports where the page was
-        // found on what was submitted — the extent of its own ink, which the rule's own suite
-        // `crate::page_block_extent` asserts against the ink this test drew. Here it is held
-        // to what every page of ink implies: it lies inside the submitted page, and every
-        // block read off the page sits inside it.
+        // The PAGE is the page the blocks were DETECTED ON: `BoundingBox` is "the bounding
+        // box around the detected page, text, …" and a `PAGE` "contains a list of child
+        // Block objects that are detected on a document page", so the PAGE block reports
+        // the extent those children were detected in — which `crate::page_block_extent`
+        // asserts is the page itself. Here it is held to what every page of ink implies: it
+        // lies inside the submitted page, and every block read off the page sits inside it.
         assert!(
             page_box.within(&WHOLE_SUBMITTED_PAGE, 1e-6),
             "case {:?}: the PAGE box must lie inside the submitted page, got {page_box:?}",
@@ -831,9 +831,9 @@ async fn a_documents_blocks_are_laid_out_from_the_text_it_holds() {
             }
         }
 
-        // The PAGE is the content detected on the page, whichever way the document's text
-        // was laid out: it lies inside the submitted page, and the blocks read off it sit
-        // inside it.
+        // The PAGE is the page its blocks were detected on, whichever way the document's
+        // text was laid out: it lies inside the submitted page, and the blocks read off it
+        // sit inside it.
         let page_box = bbox_of(case, of_type(&blocks, "PAGE")[0]);
         let enclosing = union(&line_boxes);
         assert!(

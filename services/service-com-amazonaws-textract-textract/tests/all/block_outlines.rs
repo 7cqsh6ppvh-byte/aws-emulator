@@ -265,13 +265,12 @@ async fn a_blocks_polygon_outlines_the_marks_its_bounding_box_bounds() {
             assert_inscribed(case.name, block);
         }
 
-        // The PAGE block outlines the content DETECTED on the page: its polygon is the
-        // outline of the page's own ink, so it lies inside the box around that ink and
-        // reaches each of its edges (the inscription rule above), it runs from the corner
-        // the characters were read from — which is what the WORD blocks report as their
-        // RotationAngle — and the box it bounds encloses every block read off the page.
-        // What that box must measure is asserted against the drawn ink in
-        // `crate::page_block_extent`.
+        // The PAGE block outlines the PAGE its blocks were detected on: its polygon is that
+        // page's own outline, so it lies inside the box around it and reaches each of its
+        // edges (the inscription rule above), it runs from the corner the characters were
+        // read from — which is what the WORD blocks report as their RotationAngle — and the
+        // box it bounds encloses every block read off the page. What that box must measure
+        // is asserted in `crate::page_block_extent`.
         let rotation = of_type(&blocks, "WORD")
             .first()
             .and_then(|word| rotation_of(word))

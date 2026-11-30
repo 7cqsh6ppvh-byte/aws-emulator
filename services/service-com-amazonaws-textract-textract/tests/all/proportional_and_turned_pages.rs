@@ -729,11 +729,10 @@ async fn a_pages_blocks_describe_the_words_that_were_drawn_on_it() {
             }
         }
 
-        // The PAGE is the content DETECTED on the page: a `PAGE` block's box is the bounding
-        // box around the DETECTED PAGE, which is where the page was found on what was
-        // submitted — so it lies inside the submitted raster, and every mark drawn on the
-        // page — the letters, and the rules and panels around them — sits inside it, as does
-        // every word read off it. What that box measures is asserted against the drawn ink
+        // The PAGE is the page its blocks were detected ON: a `PAGE` block's box is the
+        // bounding box around the detected page, so it lies inside the submitted raster, and
+        // every mark drawn on the page — the letters, and the rules and panels around them —
+        // sits inside it, as does every word read off it. What that box measures is asserted
         // in `crate::page_block_extent`.
         let page_box = bbox_of(case.name, of_type(&blocks, "PAGE")[0]);
         assert!(
