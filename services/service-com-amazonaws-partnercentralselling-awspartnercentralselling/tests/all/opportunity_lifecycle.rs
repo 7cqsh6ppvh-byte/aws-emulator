@@ -37,6 +37,13 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "opportunity_lifecycle/modelled_validation_refusals.rs"]
 mod modelled_validation_refusals;
 
+/// How a string outside the `@pattern` its member declares is refused, over the
+/// operations that declare one: the same modelled `ValidationException`, with the clause
+/// naming the pattern. A child module of this suite for the same reason as
+/// [`modelled_validation_refusals`] — it drives this suite's wire harness.
+#[path = "opportunity_lifecycle/pattern_constraint_refusals.rs"]
+mod pattern_constraint_refusals;
+
 /// The region every test signs for; it is also the region the ARNs must carry.
 const REGION: &str = "us-east-1";
 
