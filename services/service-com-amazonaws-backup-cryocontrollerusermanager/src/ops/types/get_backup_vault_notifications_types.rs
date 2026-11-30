@@ -24,5 +24,6 @@ pub struct GetBackupVaultNotificationsOutput {
     pub backup_vault_arn: Option<String>,
     pub sns_topic_arn: Option<String>,
     pub backup_vault_events: Option<Vec<String>>,
+    pub reports_in_s3: Option<ReportsInS3Configuration>,
 }
 

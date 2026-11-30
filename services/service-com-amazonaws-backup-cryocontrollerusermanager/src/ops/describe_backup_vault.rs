@@ -121,8 +121,12 @@
 //!   restore access backup vault was created.
 //! * `VaultState` (VaultState, one of: AVAILABLE | CREATING | FAILED) — The current state of
 //!   the vault.->
-//! * `VaultType` (VaultType, one of: BACKUP_VAULT | LOGICALLY_AIR_GAPPED_BACKUP_VAULT |
-//!   RESTORE_ACCESS_BACKUP_VAULT) — The type of vault described.
+//! * `VaultType` (VaultType, one of: BACKUP_VAULT | LOCAL_BACKUP_VAULT |
+//!   LOGICALLY_AIR_GAPPED_BACKUP_VAULT | RESTORE_ACCESS_BACKUP_VAULT) — The type of vault
+//!   described.
+//! * `ApplianceArn` (ARN) — The Amazon Resource Name (ARN) of the backup appliance that the
+//!   local backup vault is associated with. This value is returned only for local backup
+//!   vaults.
 //!
 //! ## Errors
 //!
@@ -272,6 +276,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             mpa_approval_team_arn: view.mpa_approval_team_arn,
             mpa_session_arn: None,
             latest_mpa_approval_team_update: None,
+            // The appliance a LOCAL_BACKUP_VAULT represents the backup storage
+            // of, as `CreateLocalBackupVault` stored it; absent for every vault
+            // type that is backed by no appliance.
+            appliance_arn: view.appliance_arn,
         })
     }
 }

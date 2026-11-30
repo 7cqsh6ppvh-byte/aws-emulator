@@ -304,6 +304,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nor any notification configuration, for the same reason: a vault
             // publishes events only once a call turns them on.
             notifications: None,
+            // An ordinary vault is backed by no backup appliance, so it names
+            // none: the appliance is a member only a local backup vault has.
+            appliance_arn: None,
         };
         let output = CreateBackupVaultOutput {
             backup_vault_name: Some(vault.name.clone()),

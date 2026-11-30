@@ -22,6 +22,7 @@ pub mod create_backup_selection_types;
 pub mod create_backup_vault_types;
 pub mod create_framework_types;
 pub mod create_legal_hold_types;
+pub mod create_local_backup_vault_types;
 pub mod create_logically_air_gapped_backup_vault_types;
 pub mod create_report_plan_types;
 pub mod create_restore_access_backup_vault_types;
@@ -72,6 +73,9 @@ pub mod get_restore_job_metadata_types;
 pub mod get_restore_testing_inferred_metadata_types;
 pub mod get_restore_testing_plan_types;
 pub mod get_restore_testing_selection_types;
+/// `GetSupportedResourceTypes`'s input and output. HAND-AUTHORED, because the
+/// operation's input is the Smithy `Unit` shape, which the op-stub generator
+/// does not type (see `src/ops/SKIPPED_STUBS.md`).
 pub mod get_supported_resource_types_types;
 pub mod get_tiering_configuration_types;
 pub mod list_backup_access_points_by_recovery_point_types;
@@ -110,6 +114,9 @@ pub mod put_backup_vault_access_policy_types;
 pub mod put_backup_vault_lock_configuration_types;
 pub mod put_backup_vault_notifications_types;
 pub mod put_restore_validation_result_types;
+/// `ReportPlan` and the schedule block it carries, declared from the local
+/// overlay model rather than from the published snapshot: AWS carries a member
+/// the snapshot does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
 pub mod report_plan_wire;
 pub mod revoke_restore_access_backup_vault_types;
 pub mod shared_types;
@@ -148,6 +155,8 @@ pub use create_backup_vault_types::*;
 pub use create_framework_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_legal_hold_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_local_backup_vault_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_logically_air_gapped_backup_vault_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

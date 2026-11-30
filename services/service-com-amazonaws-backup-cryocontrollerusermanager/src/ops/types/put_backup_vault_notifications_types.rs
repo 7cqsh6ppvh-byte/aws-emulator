@@ -17,5 +17,6 @@ pub struct PutBackupVaultNotificationsInput {
     pub backup_vault_name: String,
     pub sns_topic_arn: String,
     pub backup_vault_events: Vec<String>,
+    pub reports_in_s3: Option<ReportsInS3Configuration>,
 }
 

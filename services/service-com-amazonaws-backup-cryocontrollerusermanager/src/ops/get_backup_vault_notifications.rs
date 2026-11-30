@@ -53,6 +53,9 @@
 //!   are unique to the account used to create them and the Region where they are created.
 //! * `SNSTopicArn` (ARN) — An ARN that uniquely identifies an Amazon Simple Notification
 //!   Service (Amazon SNS) topic; for example, arn:aws:sns:us-west-2:111122223333:MyTopic.
+//! * `ReportsInS3` (ReportsInS3Configuration) — The configuration that Backup uses to deliver
+//!   file-level error reports for jobs in this local backup vault to an Amazon S3 bucket. This
+//!   value is returned only for local backup vaults that have reports configured.
 //!
 //! ## Errors
 //!
@@ -165,6 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             backup_vault_arn: Some(vault.arn.clone()),
             sns_topic_arn: Some(notifications.sns_topic_arn),
             backup_vault_events: Some(notifications.events),
+            // Where this vault's file-level error reports are delivered, as the
+            // write that configured them stated it. Only a local backup vault
+            // carries the block at all, so only a local backup vault reports
+            // it, and a configuration that stated none reports none.
+            reports_in_s3: notifications.reports_in_s3,
         })
     }
 }

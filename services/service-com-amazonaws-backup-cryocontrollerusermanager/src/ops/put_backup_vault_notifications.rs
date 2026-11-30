@@ -23,6 +23,13 @@
 //!   a later accepted call REPLACES the topic and the event list before it
 //!   rather than adding to them.
 //!
+//! `ReportsInS3` is accepted for ONE vault type: the file-level error reports it
+//! configures are "supported only for local backup vaults" (the member's model
+//! doc), so a call that states them for a vault of any other type is refused as
+//! a member value this service cannot accept
+//! ([`crate::state::rejected_parameter`]) and that vault is left configured
+//! exactly as it was.
+//!
 //! The event list is stored exactly as stated: every entry is a token of the
 //! model's `BackupVaultEvent` enum by the time this handler runs, since the
 //! framework's boundary validator holds each one to that set, and the list has
@@ -56,6 +63,10 @@
 //! * `SNSTopicArn` (ARN) **required** — The Amazon Resource Name (ARN) that specifies the
 //!   topic for a backup vault’s events; for example,
 //!   arn:aws:sns:us-west-2:111122223333:MyVaultTopic.
+//! * `ReportsInS3` (ReportsInS3Configuration) — The configuration for delivering file-level
+//!   error reports to an Amazon S3 bucket. A file-level error report lists the individual
+//!   files that Backup could not back up or restore during a job. This parameter is supported
+//!   only for local backup vaults.
 //!
 //! ## Errors
 //!
@@ -196,11 +207,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `BackupVaultAccountId`.
         store.settle_vault(&region, &input.backup_vault_name, now);
         let vault = store.visible_vault_mut(&region, &input.backup_vault_name, None)?;
+        // The file-level error reports belong to a LOCAL backup vault: the
+        // member is "supported only for local backup vaults" (its model doc),
+        // so stating it for a vault of any other type is a member value this
+        // service cannot accept, and the refusal names the member it rejected
+        // rather than storing a configuration that vault's type cannot deliver.
+        if input.reports_in_s3.is_some()
+            && vault.vault_type != crate::state::VAULT_TYPE_LOCAL_BACKUP_VAULT
+        {
+            return Err(
+                PutBackupVaultNotificationsErrorModeled::InvalidParameterValueException(
+                    crate::state::rejected_parameter("ReportsInS3"),
+                )
+                .into(),
+            );
+        }
         // A vault carries at most one notification configuration, so an
         // accepted call REPLACES whatever it carried.
         vault.notifications = Some(crate::state::VaultNotifications {
             sns_topic_arn: input.sns_topic_arn,
             events: input.backup_vault_events,
+            reports_in_s3: input.reports_in_s3,
         });
         Ok(PutBackupVaultNotificationsOutput)
     }

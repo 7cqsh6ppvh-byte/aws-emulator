@@ -61,6 +61,8 @@
 //!
 //! ## Errors
 //!
+//! * `ConflictException` (HTTP 409) — Backup can't perform the action that you requested
+//!   until it finishes performing a previous action.
 //! * `InvalidParameterValueException` (HTTP 400) — Indicates that something is wrong with a
 //!   parameter's value. For example, the value is out of range.
 //! * `InvalidRequestException` (HTTP 400) — Indicates that something is wrong with the input
@@ -113,6 +115,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteBackupVaultOutput 
 #[smithy_macros::operation_error("com.amazonaws.backup#DeleteBackupVault")]
 #[derive(Debug)]
 pub enum DeleteBackupVaultErrorModeled {
+    ConflictException(ConflictException),
     InvalidParameterValueException(InvalidParameterValueException),
     InvalidRequestException(InvalidRequestException),
     MissingParameterValueException(MissingParameterValueException),

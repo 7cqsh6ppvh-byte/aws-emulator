@@ -107,6 +107,9 @@
 //!   indicates the encryption status for transparency.
 //! * `IsParent` (Boolean2, default false) **required** — This returns the boolean value that
 //!   a backup job is a parent (composite) job.
+//! * `JobStatusCode` (string) — A code that gives more detail about the progress of a running
+//!   backup job. For example, for log backups of resources that you register with a backup
+//!   appliance, this code shows the log capture status of the job.
 //! * `MessageCategory` (string) — The job count for the specified message category. Example
 //!   strings may include AccessDenied, SUCCESS, AGGREGATE_ALL, and INVALIDPARAMETERS. View
 //!   Monitoring for a list of accepted MessageCategory strings.
@@ -326,6 +329,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DescribeBackupJob
             parent_job_id: None,
             number_of_child_jobs: None,
             child_jobs_in_state: None,
+            // `JobStatusCode` reports further detail about the progress of a
+            // RUNNING job — "for log backups of resources that you register
+            // with a backup appliance, this code shows the log capture status
+            // of the job" (the member's model doc). No job this service runs is
+            // a backup appliance's log capture, so there is no such code to
+            // report and the member stays unset.
+            job_status_code: None,
         };
         // A transition the clock owed is a transition the account's event bus is
         // owed too: this read materialised it, so this read is what queues it

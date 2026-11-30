@@ -119,6 +119,7 @@ pub struct BackupRuleInput {
     pub schedule_expression_timezone: Option<String>,
     pub index_actions: Option<Vec<IndexAction>>,
     pub scan_actions: Option<Vec<ScanAction>>,
+    pub local_backup_configuration: Option<LocalBackupConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.backup#Lifecycle")]
@@ -150,6 +151,14 @@ pub struct ScanAction {
     pub scan_mode: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.backup#LocalBackupConfiguration")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LocalBackupConfiguration {
+    pub backup_to_local_vault_only: Option<bool>,
+    pub delete_after_days: i64,
+    pub delete_after_next_backup: Option<bool>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.backup#AdvancedBackupSetting")]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AdvancedBackupSetting {
@@ -176,14 +185,12 @@ pub struct BackupSelection {
     pub conditions: Option<Conditions>,
 }
 
-// `skip_validation = ["ConditionType"]`: AWS Backup reads a tag condition's operator BY
-// NAME, without regard to ASCII case — the operator the model lists as `STRINGEQUALS` is
-// the one its own documentation spells `StringEquals` — while the boundary can only match
-// a modelled value set as case-sensitive equality. The set is therefore enforced by the
-// handler instead (`crate::state::rejected_condition_type`), in the boundary's own words
-// and over the path the boundary spells, so a value that is no casing of an admitted
-// operator is still refused. `skip_validation` drops only this member's constraint
-// traits; it is still `@required`, so an absent operator is refused as before.
+// `ConditionType`'s value set is matched by the HANDLER, not by the framework's
+// boundary validator: the boundary can only match a modelled value set as
+// case-sensitive equality, while AWS Backup reads a tag condition's operator
+// name without regard to letter case. See
+// `crate::state::rejected_condition_type`, which refuses a value that is no
+// casing of an admitted operator in the boundary's own words.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.backup#Condition",
     skip_validation = ["ConditionType"]
@@ -381,12 +388,10 @@ pub struct ReportDestination {
     pub s3_keys: Option<Vec<String>>,
 }
 
-// `ReportPlan` is NOT declared here, although `DescribeReportPlan` and
-// `ListReportPlans` both reach it: AWS answers with a member the published
-// snapshot does not declare, so the shape is declared in `report_plan_wire` from
-// the local overlay model instead (see `smithy-model/LOCAL-ADDITIONS.md`).
-// `types/mod.rs` re-exports it, so `use super::types::*` resolves it from here as
-// it does any other shape.
+// `ReportPlan` is declared in `report_plan_wire`, against the local overlay
+// model, together with the `ReportTiming` structure it nests: AWS carries one
+// member of a report plan that the published snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.backup#RestoreJobCreator")]
 #[derive(Debug, Clone, Default)]
@@ -435,6 +440,16 @@ pub struct BackupRule {
     pub schedule_expression_timezone: Option<String>,
     pub index_actions: Option<Vec<IndexAction>>,
     pub scan_actions: Option<Vec<ScanAction>>,
+    pub local_backup_configuration: Option<LocalBackupConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.backup#ReportsInS3Configuration")]
+#[derive(Debug, Clone, Default)]
+pub struct ReportsInS3Configuration {
+    pub bucket_name: String,
+    pub key_prefix: Option<String>,
+    pub expected_bucket_owner: String,
+    pub resource_types: Vec<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.backup#ListAccessPointsMember")]
@@ -531,7 +546,7 @@ pub const BACKUP_JOB_STATUS_VALUES: &[&str] = &["ABORTED", "ABORTING", "AGGREGAT
 
 
 /// The values `BackupVaultEvent` accepts on the wire.
-pub const BACKUP_VAULT_EVENT_VALUES: &[&str] = &["ACCESS_POINT_AVAILABLE", "ACCESS_POINT_CREATION_FAILED", "ACCESS_POINT_DELETED", "ACCESS_POINT_DELETION_FAILED", "ACCESS_POINT_DISASSOCIATED", "ACCESS_POINT_EXPIRED", "BACKUP_JOB_COMPLETED", "BACKUP_JOB_EXPIRED", "BACKUP_JOB_FAILED", "BACKUP_JOB_STARTED", "BACKUP_JOB_SUCCESSFUL", "BACKUP_PLAN_CREATED", "BACKUP_PLAN_MODIFIED", "CONTINUOUS_BACKUP_INTERRUPTED", "COPY_JOB_FAILED", "COPY_JOB_STARTED", "COPY_JOB_SUCCESSFUL", "EKS_BACKUP_OBJECT_FAILED", "EKS_RESTORE_MODIFICATION_FAILED", "EKS_RESTORE_MODIFICATION_SUCCESS", "EKS_RESTORE_OBJECT_FAILED", "EKS_RESTORE_OBJECT_SKIPPED", "RECOVERY_POINT_INDEXING_FAILED", "RECOVERY_POINT_INDEX_COMPLETED", "RECOVERY_POINT_INDEX_DELETED", "RECOVERY_POINT_MODIFIED", "RESTORE_JOB_COMPLETED", "RESTORE_JOB_FAILED", "RESTORE_JOB_STARTED", "RESTORE_JOB_SUCCESSFUL", "S3_BACKUP_OBJECT_FAILED", "S3_RESTORE_OBJECT_FAILED"];
+pub const BACKUP_VAULT_EVENT_VALUES: &[&str] = &["ACCESS_POINT_AVAILABLE", "ACCESS_POINT_CREATION_FAILED", "ACCESS_POINT_DELETED", "ACCESS_POINT_DELETION_FAILED", "ACCESS_POINT_DISASSOCIATED", "ACCESS_POINT_EXPIRED", "BACKUP_JOB_COMPLETED", "BACKUP_JOB_EXPIRED", "BACKUP_JOB_FAILED", "BACKUP_JOB_STARTED", "BACKUP_JOB_SUCCESSFUL", "BACKUP_PLAN_CREATED", "BACKUP_PLAN_MODIFIED", "CONTINUOUS_BACKUP_INTERRUPTED", "COPY_JOB_FAILED", "COPY_JOB_STARTED", "COPY_JOB_SUCCESSFUL", "EKS_BACKUP_OBJECT_FAILED", "EKS_RESTORE_MODIFICATION_FAILED", "EKS_RESTORE_MODIFICATION_SUCCESS", "EKS_RESTORE_OBJECT_FAILED", "EKS_RESTORE_OBJECT_SKIPPED", "LOG_BACKUP_CAPTURING", "LOG_BACKUP_NOT_CAPTURING", "LOG_BACKUP_PENDING", "LOG_BACKUP_RANGE_BREAK", "LOG_BACKUP_UNKNOWN", "RECOVERY_POINT_INDEXING_FAILED", "RECOVERY_POINT_INDEX_COMPLETED", "RECOVERY_POINT_INDEX_DELETED", "RECOVERY_POINT_MODIFIED", "RESTORE_JOB_COMPLETED", "RESTORE_JOB_FAILED", "RESTORE_JOB_STARTED", "RESTORE_JOB_SUCCESSFUL", "S3_BACKUP_OBJECT_FAILED", "S3_RESTORE_OBJECT_FAILED"];
 
 
 /// The values `ConditionType` accepts on the wire.
@@ -563,7 +578,7 @@ pub const LEGAL_HOLD_STATUS_VALUES: &[&str] = &["ACTIVE", "CANCELED", "CANCELING
 
 
 /// The values `LifecycleDeleteAfterEvent` accepts on the wire.
-pub const LIFECYCLE_DELETE_AFTER_EVENT_VALUES: &[&str] = &["DELETE_AFTER_COPY"];
+pub const LIFECYCLE_DELETE_AFTER_EVENT_VALUES: &[&str] = &["DELETE_AFTER_COPY", "DELETE_AFTER_NEXT_BACKUP"];
 
 
 /// The values `MalwareScanner` accepts on the wire.
@@ -647,6 +662,6 @@ pub const VAULT_STATE_VALUES: &[&str] = &["AVAILABLE", "CREATING", "FAILED"];
 
 
 /// The values `VaultType` accepts on the wire.
-pub const VAULT_TYPE_VALUES: &[&str] = &["BACKUP_VAULT", "LOGICALLY_AIR_GAPPED_BACKUP_VAULT", "RESTORE_ACCESS_BACKUP_VAULT"];
+pub const VAULT_TYPE_VALUES: &[&str] = &["BACKUP_VAULT", "LOCAL_BACKUP_VAULT", "LOGICALLY_AIR_GAPPED_BACKUP_VAULT", "RESTORE_ACCESS_BACKUP_VAULT"];
 
 

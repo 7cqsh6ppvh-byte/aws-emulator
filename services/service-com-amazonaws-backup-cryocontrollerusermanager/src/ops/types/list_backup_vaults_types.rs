@@ -11,8 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-backup-cryocontrollerusermanager.json");
 
-// `MaxResults`'s `@range` is checked by the HANDLER — see the note on
-// `ListProtectedResourcesInput` and `crate::state::rejected_max_results`.
+// `MaxResults`'s `@range` is checked by the HANDLER, not by the framework's
+// boundary validator: AWS refuses an out-of-range page size with this
+// operation's own modelled `InvalidParameterValueException`, and only an
+// exception the handler returns is serialized as the shape the model declares
+// (the body carrying `Code` and `Message`). See
+// `crate::state::rejected_max_results`.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.backup#ListBackupVaultsInput",
     skip_validation = ["MaxResults"]
@@ -48,5 +52,6 @@ pub struct BackupVaultListMember {
     pub max_retention_days: Option<i64>,
     pub lock_date: Option<::aws_smithy_types::DateTime>,
     pub encryption_key_type: Option<String>,
+    pub appliance_arn: Option<String>,
 }
 

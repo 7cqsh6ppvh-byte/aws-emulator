@@ -38,6 +38,7 @@ pub struct DescribeBackupVaultOutput {
     pub mpa_session_arn: Option<String>,
     pub latest_mpa_approval_team_update: Option<LatestMpaApprovalTeamUpdate>,
     pub encryption_key_type: Option<String>,
+    pub appliance_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.backup#LatestMpaApprovalTeamUpdate")]

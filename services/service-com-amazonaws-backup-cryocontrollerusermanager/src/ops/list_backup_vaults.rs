@@ -252,6 +252,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 min_retention_days: view.min_retention_days,
                 max_retention_days: view.max_retention_days,
                 lock_date: view.lock_date.map(crate::state::modelled_timestamp),
+                // The appliance behind a local backup vault, from the same
+                // projection the described vault reports it from.
+                appliance_arn: view.appliance_arn,
             })
             .collect();
 

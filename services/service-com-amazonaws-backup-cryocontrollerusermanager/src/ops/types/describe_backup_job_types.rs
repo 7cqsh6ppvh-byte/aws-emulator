@@ -52,5 +52,6 @@ pub struct DescribeBackupJobOutput {
     pub resource_name: Option<String>,
     pub initiation_date: Option<::aws_smithy_types::DateTime>,
     pub message_category: Option<String>,
+    pub job_status_code: Option<String>,
 }
 

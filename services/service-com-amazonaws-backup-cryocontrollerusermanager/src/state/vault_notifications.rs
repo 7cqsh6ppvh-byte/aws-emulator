@@ -15,7 +15,16 @@
 //! the one before it rather than adding to it, and a vault carrying none has
 //! none to report: the read refuses that vault, because there is no
 //! configuration for it to answer with.
+//!
+//! One part of a configuration belongs to ONE vault type: the file-level error
+//! reports delivered to an S3 bucket are "supported only for local backup
+//! vaults" (model doc for `PutBackupVaultNotificationsInput$ReportsInS3`), so a
+//! write that states them for a vault of any other type is refused as a member
+//! value this service cannot accept, and no vault but a local one ever carries
+//! them — which is why the read reports the block "only for local backup vaults
+//! that have reports configured".
 
+use super::ReportsInS3Configuration;
 use super::ResourceNotFoundException;
 
 /// The notification configuration a vault carries: the topic a vault's events
@@ -35,6 +44,11 @@ pub struct VaultNotifications {
     /// the model's `BackupVaultEvent` enum — which the framework's boundary
     /// validator has already held every entry to by the time one is stored.
     pub events: Vec<String>,
+    /// Where the file-level error reports for this vault's jobs are delivered,
+    /// when the write that stored this configuration stated it. `None` for a
+    /// configuration that stated none, and for every vault that is not a local
+    /// backup vault, the only type the member is accepted for.
+    pub reports_in_s3: Option<ReportsInS3Configuration>,
 }
 
 /// `Code` for "the vault named carries no notification configuration to
