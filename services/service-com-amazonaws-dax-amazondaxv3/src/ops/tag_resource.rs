@@ -196,7 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(cluster) = store.clusters.get_mut(&cluster_name) else {
             return Err(TagResourceErrorModeled::ClusterNotFoundFault(
-                crate::state::cluster_not_found(),
+                crate::state::cluster_not_found_by_resource_name(
+                    crate::state::addressed_cluster_id(&input.resource_name),
+                ),
             )
             .into());
         };

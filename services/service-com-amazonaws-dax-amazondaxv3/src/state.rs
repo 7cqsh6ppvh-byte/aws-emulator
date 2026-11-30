@@ -963,7 +963,9 @@ impl ComAmazonawsDaxAmazondaxv3State {
         };
         let name = id.to_lowercase();
         if !self.clusters.contains_key(&name) {
-            return Err(ResourceNameRefusal::ClusterNotFound(cluster_not_found()));
+            return Err(ResourceNameRefusal::ClusterNotFound(
+                cluster_not_found_by_resource_name(id),
+            ));
         }
         Ok(name)
     }
@@ -1405,8 +1407,10 @@ pub fn from_date_time(at: ::aws_smithy_types::DateTime) -> Option<SystemTime> {
 // happened to be raised.
 // ---------------------------------------------------------------------------
 
-/// `ClusterNotFoundFault` for a request addressed to ONE cluster: the template names no
-/// identifier, because the request already carries the only name it could mean.
+/// `ClusterNotFoundFault` for a request addressed to ONE cluster by its `ClusterName`:
+/// the template names no identifier, because the request already carries the only name it
+/// could mean. A request that addresses the cluster by ARN instead words the same fault
+/// from [`cluster_not_found_by_resource_name`].
 pub fn cluster_not_found() -> ClusterNotFoundFault {
     ClusterNotFoundFault {
         message: Some("Cluster not found.".to_string()),
@@ -1422,6 +1426,27 @@ pub fn cluster_not_found_named(name: &str) -> ClusterNotFoundFault {
     ClusterNotFoundFault {
         message: Some(format!("Cluster {name} not found.")),
     }
+}
+
+/// `ClusterNotFoundFault` for a request that addresses a cluster through a tagging
+/// operation's `ResourceName` ARN: the template NAMES the identifier that ARN carried and
+/// then says the cluster is neither there nor usable, so a caller holding several ARNs can
+/// tell which one resolved to nothing. `name` is the id as the REQUEST spelled it, because
+/// the account holds no cluster of that name and so there is no stored identity to report
+/// in its place.
+pub fn cluster_not_found_by_resource_name(name: &str) -> ClusterNotFoundFault {
+    ClusterNotFoundFault {
+        message: Some(format!("{name} is either not present or not available")),
+    }
+}
+
+/// The cluster identifier a tagging operation's `ResourceName` addresses, as the REQUEST
+/// spelled it: the id of an ARN of this service naming a cluster, or the whole value when
+/// it carries no such id, so a refusal worded from it reports what the caller asked for
+/// rather than a rewritten form of it.
+pub fn addressed_cluster_id(resource_name: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(resource_name, CLUSTER_RESOURCE_TYPE)
+        .unwrap_or(resource_name)
 }
 
 /// `SubnetGroupNotFoundFault` for a request that REFERENCES one subnet group — a cluster
