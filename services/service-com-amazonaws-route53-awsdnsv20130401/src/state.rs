@@ -105,6 +105,15 @@ pub mod change_ledger;
 /// applied to that set.
 pub mod change_guardrails;
 
+/// The tree of names INSIDE one hosted zone: the wildcard record set that answers for a name
+/// the zone holds no record of its own at, and the delegation where the zone's own authority
+/// ends.
+pub mod zone_tree;
+
+/// The record data the record sets a traffic policy instance materialises answer with: the
+/// endpoints the policy document's own graph routes a query to.
+pub mod traffic_policy_endpoints;
+
 pub use alias_target_planes::alias_target_served_by;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 
@@ -3336,8 +3345,19 @@ fn is_plain_dns_octet(octet: u8) -> bool {
 /// escaped and the literal spelling of an octet, and either case of a letter,
 /// all name one resource.
 pub fn canonical_dns_name(name: &str) -> String {
+    canonical_from_labels(&dns_labels(name))
+}
+
+/// The canonical spelling of a name whose labels are already resolved to their
+/// octets ([`dns_labels`]).
+///
+/// The spelling half of [`canonical_dns_name`], on its own so a name BUILT from
+/// labels — the parents of a name ([`dns_parent_names`]) above all — is spelled
+/// the one way this service spells every name, with no second escaping rule to
+/// keep in step with it.
+fn canonical_from_labels(labels: &[Vec<u8>]) -> String {
     let mut canonical = String::new();
-    for label in dns_labels(name) {
+    for label in labels {
         for octet in label {
             let octet = octet.to_ascii_lowercase();
             if is_plain_dns_octet(octet) {
@@ -3349,6 +3369,23 @@ pub fn canonical_dns_name(name: &str) -> String {
         canonical.push('.');
     }
     canonical
+}
+
+/// Every name `name` stands BELOW, closest first: its immediate parent, that
+/// name's parent, and so on up to the root — each in the canonical form
+/// [`canonical_dns_name`] gives.
+///
+/// A DNS name is a path through the name tree, and which record set answers for
+/// it depends on the names ABOVE it: the wildcard that covers it and the
+/// delegation that ends a zone's authority over it both stand at one of them
+/// ([`zone_tree`]). Read off the LABELS rather than off the text, so a label that
+/// carries a dot of its own (`a\.b.example.com` is two labels) is one step of the
+/// walk and not two.
+pub fn dns_parent_names(name: &str) -> Vec<String> {
+    let labels = dns_labels(name);
+    (1..labels.len())
+        .map(|dropped| canonical_from_labels(&labels[dropped..]))
+        .collect()
 }
 
 /// A DNS name that names ANOTHER RESOURCE's own domain name, in the form this

@@ -62,7 +62,12 @@ async fn ask(router: &MultiServiceRouter, query: &str) -> Reply {
 }
 
 /// Ask for one name and type in the zone `zone_id`.
-async fn ask_for(
+///
+/// `pub(crate)` so the sibling suite over the zone's own answer-synthesis rules
+/// (wildcard coverage, the delegation cut, the record sets a traffic policy
+/// instance materialises) asks through the SAME request rather than growing a
+/// second copy of it.
+pub(crate) async fn ask_for(
     router: &MultiServiceRouter,
     zone_id: &str,
     name: &str,
@@ -76,17 +81,17 @@ async fn ask_for(
 }
 
 /// The record data of an answer, in the order the response lists it.
-fn record_data(reply: &Reply) -> Vec<&str> {
+pub(crate) fn record_data(reply: &Reply) -> Vec<&str> {
     reply.all("RecordData/RecordDataEntry")
 }
 
 /// The response code of an answer.
-fn response_code(reply: &Reply) -> &str {
+pub(crate) fn response_code(reply: &Reply) -> &str {
     reply.first("ResponseCode").unwrap_or("")
 }
 
 /// Assert the query was answered at all.
-fn assert_served(case: &str, reply: &Reply) {
+pub(crate) fn assert_served(case: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 200,
         "case {case:?}: expected 200, got {} with body {}",
@@ -95,7 +100,7 @@ fn assert_served(case: &str, reply: &Reply) {
 }
 
 /// Seed one record set into a zone and assert the batch was accepted.
-async fn seed(router: &MultiServiceRouter, zone_id: &str, record: &Rrset) {
+pub(crate) async fn seed(router: &MultiServiceRouter, zone_id: &str, record: &Rrset) {
     let reply = submit(router, zone_id, &change("CREATE", record)).await;
     assert_eq!(
         reply.status, 200,

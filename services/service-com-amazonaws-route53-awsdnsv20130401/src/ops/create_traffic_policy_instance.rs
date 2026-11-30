@@ -98,9 +98,9 @@ use std::time::Instant;
 use crate::state::{
     canonical_dns_name, name_is_in_zone, name_not_permitted_in_zone_message, no_such_hosted_zone,
     no_such_traffic_policy, no_such_traffic_policy_version, normalize_zone_id,
-    record_set_already_exists_message, resource_location, zone_record_set_limit_message, RecordKey,
-    StoredTrafficPolicyInstance, MAX_RECORD_SETS_PER_ZONE, MAX_TRAFFIC_POLICY_INSTANCES,
-    TRAFFIC_POLICY_INSTANCE_PROPAGATION,
+    record_set_already_exists_message, resource_location, traffic_policy_endpoints,
+    zone_record_set_limit_message, RecordKey, StoredTrafficPolicyInstance, MAX_RECORD_SETS_PER_ZONE,
+    MAX_TRAFFIC_POLICY_INSTANCES, TRAFFIC_POLICY_INSTANCE_PROPAGATION,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -227,6 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     no_such_traffic_policy_version(),
                 )
             })?;
+        // That same version's DOCUMENT is what the generated record sets answer
+        // with: it declares the endpoints the policy routes to
+        // ([`traffic_policy_endpoints`]).
+        let document = policy
+            .live_version(input.traffic_policy_version)
+            .map(|version| version.document.clone())
+            .unwrap_or_default();
 
         // The record sets are created IN that hosted zone, so the name they
         // answer for has to be one the zone owns — the same rule, and the same
@@ -326,19 +333,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // DOES: "Creates resource record sets in a specified hosted zone based
         // on the settings in a specified traffic policy version." One record
         // set at the name and type the instance answers for, cached for the
-        // instance's own TTL — `TrafficPolicyInstance$TTL` is "the TTL that
-        // Amazon Route 53 assigned to all of the resource record sets that it
-        // created in the specified hosted zone" — and carrying the id of the
-        // instance it belongs to: `ResourceRecordSet$TrafficPolicyInstanceId`
-        // is exactly that, "When you create a traffic policy instance, Amazon
-        // Route 53 automatically creates a resource record set.
-        // TrafficPolicyInstanceId is the ID of the traffic policy instance that
-        // Route 53 created this resource record set for." It is therefore
-        // reported by the same `ListResourceRecordSets` the zone's other record
-        // sets are, and is the record set a later delete of the instance takes
-        // away. The record DATA stays absent rather than being invented: the
-        // endpoints the policy document routes to are chosen by its rule graph,
-        // which this emulator does not evaluate.
+        // instance's own TTL and carrying the id of the instance it belongs to,
+        // answering with the record data the policy document's own graph routes
+        // to — all three built by the one reading of that document
+        // ([`traffic_policy_endpoints::instance_record_set`]), so the record set
+        // a later update regenerates is the record set this create wrote.
         //
         // Written BEFORE the instance record, so an instance is never persisted
         // without the record set it owns: the zone was read under this same
@@ -351,13 +350,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         zone.records.insert(
             record_key,
-            ResourceRecordSet {
-                name: name.clone(),
-                r#type: traffic_policy_type.clone(),
-                ttl: Some(input.ttl),
-                traffic_policy_instance_id: Some(id.clone()),
-                ..ResourceRecordSet::default()
-            },
+            traffic_policy_endpoints::instance_record_set(
+                &name,
+                &traffic_policy_type,
+                input.ttl,
+                &id,
+                &document,
+            ),
         );
 
         store.traffic_policy_instances.insert(

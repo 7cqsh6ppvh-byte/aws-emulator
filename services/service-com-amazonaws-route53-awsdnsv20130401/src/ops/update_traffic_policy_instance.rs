@@ -98,7 +98,8 @@ use std::time::Instant;
 
 use crate::state::{
     conflicting_types, no_such_traffic_policy, no_such_traffic_policy_instance,
-    no_such_traffic_policy_version, RecordKey, TRAFFIC_POLICY_INSTANCE_PROPAGATION,
+    no_such_traffic_policy_version, traffic_policy_endpoints, RecordKey,
+    TRAFFIC_POLICY_INSTANCE_PROPAGATION,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -228,6 +229,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     no_such_traffic_policy_version(),
                 )
             })?;
+        // That same version's DOCUMENT is what the regenerated record sets
+        // answer with: it declares the endpoints the policy routes to
+        // ([`traffic_policy_endpoints`]).
+        let document = policy
+            .live_version(input.traffic_policy_version)
+            .map(|version| version.document.clone())
+            .unwrap_or_default();
 
         // An instance's record sets are identified by the name AND the type they
         // answer for, so a policy version of another type does not describe the
@@ -249,26 +257,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // touched; the new group is the single record set at the instance's name
         // and type, cached for the TTL THIS request carries —
         // `UpdateTrafficPolicyInstance$TTL` is "the TTL that you want Amazon Route
-        // 53 to assign to all of the updated resource record sets" — and carrying
-        // the id of the instance it still belongs to. The record DATA stays absent
-        // rather than being invented: the endpoints the policy document routes to
-        // are chosen by its rule graph, which this emulator does not evaluate. The
-        // zone always resolves while the instance exists: a zone holding a record
-        // set the instance generated is not one `DeleteHostedZone` will delete, so
-        // the zone outlives every instance created in it.
+        // 53 to assign to all of the updated resource record sets" — answering
+        // with the record data the policy version named HERE routes to, built by
+        // the one reading of a policy document this service makes
+        // ([`traffic_policy_endpoints::instance_record_set`]). The zone always
+        // resolves while the instance exists: a zone holding a record set the
+        // instance generated is not one `DeleteHostedZone` will delete, so the
+        // zone outlives every instance created in it.
         if let Some(zone) = store.zones.get_mut(&instance.hosted_zone_id) {
             zone.records.retain(|_, record| {
                 record.traffic_policy_instance_id.as_deref() != Some(instance.id.as_str())
             });
             zone.records.insert(
                 RecordKey::of(&instance.name, &traffic_policy_type, None),
-                ResourceRecordSet {
-                    name: instance.name.clone(),
-                    r#type: traffic_policy_type.clone(),
-                    ttl: Some(input.ttl),
-                    traffic_policy_instance_id: Some(instance.id.clone()),
-                    ..ResourceRecordSet::default()
-                },
+                traffic_policy_endpoints::instance_record_set(
+                    &instance.name,
+                    &traffic_policy_type,
+                    input.ttl,
+                    &instance.id,
+                    &document,
+                ),
             );
         }
 
