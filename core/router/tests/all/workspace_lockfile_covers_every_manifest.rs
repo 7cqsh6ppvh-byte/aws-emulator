@@ -36,7 +36,10 @@
 //! SQL engine the data planes link, `python_guest_arithmetic_single_locked_copy` for the
 //! Python guest's arithmetic — brings its crates, its `ReleaseBound` and the release it
 //! refuses, and reads them through `locked_copy_reports` and `pinned_requirement_reports`
-//! here, so a third such suite copies no checker and the existing two cannot drift apart.
+//! here, so a third such suite copies no checker and the existing two cannot drift apart. The
+//! two committed files themselves are taken through `lock_and_resolved_manifests` for the same
+//! reason: the set of manifests the workspace resolves from is read here once rather than
+//! assembled again by each suite.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -680,6 +683,39 @@ pub(crate) fn root_and_member_manifests() -> (String, Vec<(String, String)>) {
         })
         .collect();
     (root_manifest, manifests)
+}
+
+/// Where this emulator's crates live. Read from disk as well as from the root manifest's
+/// `members`, because a crate in here that is only a PATH DEPENDENCY of a member — the Python
+/// execution substrate is one — is resolved with the workspace all the same while being listed
+/// nowhere, so a reader of the listed members alone would not see its requirements.
+const SERVICE_DIRECTORY: &str = "services";
+
+/// The committed lock's packages, the root manifest's text, and every manifest the workspace
+/// RESOLVES from, by the path to read it at: the members the root manifest lists, and every
+/// crate directory under `services/`, listed or not.
+///
+/// The ONE way the single-locked-copy suites take the two committed files together: each of them
+/// pairs the same lock with the same set of manifests, so the set is assembled here rather than
+/// by a copy per suite that could come to answer a different set of directories.
+pub(crate) fn lock_and_resolved_manifests() -> (Locked, String, Vec<(String, String)>) {
+    let (root_manifest, members) = root_and_member_manifests();
+    let mut manifests: BTreeMap<String, String> = members.into_iter().collect();
+    manifests.extend(crate_manifests_under(SERVICE_DIRECTORY));
+    (
+        locked_packages(&committed_lock()),
+        root_manifest,
+        manifests.into_iter().collect(),
+    )
+}
+
+/// The release the committed lock carries `name` at — the first of them, which
+/// [`locked_copy_reports`] pins to be the only one.
+pub(crate) fn locked_release(locked: &Locked, name: &str) -> Option<String> {
+    locked
+        .get(name)
+        .and_then(|versions| versions.first())
+        .cloned()
 }
 
 /// The root manifest, the lock's packages, and every member's manifest text.

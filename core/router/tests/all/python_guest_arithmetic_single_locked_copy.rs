@@ -39,9 +39,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::workspace_lockfile_covers_every_manifest::{
-    committed_lock, crate_manifests_under, locked_copy_reports, locked_packages,
-    pinned_requirement_reports, root_and_member_manifests, workspace_dependency_table, Declared,
-    Locked, ReleaseBound,
+    lock_and_resolved_manifests, locked_copy_reports, locked_packages, locked_release,
+    pinned_requirement_reports, workspace_dependency_table, Declared, ReleaseBound,
 };
 
 /// The first release of the arithmetic this project's toolchain cannot compile: from here on
@@ -71,40 +70,6 @@ const DECLARED_CRATE: &str = "malachite-bigint";
 /// the execution substrate is contained in, which the services that embed it inherit from.
 const PINNING_MANIFEST: &str = "services/python-guest-substrate/Cargo.toml";
 
-/// Where this emulator's crates live. Read from disk as well as from the root manifest's
-/// `members`, because a crate in here that is only a PATH DEPENDENCY of a member — the
-/// execution substrate is one — is resolved with the workspace all the same while being
-/// listed nowhere, so a reader of the listed members alone would not see its requirements.
-const SERVICE_DIRECTORY: &str = "services";
-
-/// Every manifest this workspace resolves from, by the path to read it at: the members the
-/// root manifest lists, and every crate directory under `services/`, listed or not.
-fn workspace_manifests(members: Vec<(String, String)>) -> Vec<(String, String)> {
-    let mut manifests: BTreeMap<String, String> = members.into_iter().collect();
-    manifests.extend(crate_manifests_under(SERVICE_DIRECTORY));
-    manifests.into_iter().collect()
-}
-
-/// The committed lock's packages, the root manifest's text, and every manifest the workspace
-/// resolves from with its path.
-fn lock_and_manifests() -> (Locked, String, Vec<(String, String)>) {
-    let (root_manifest, members) = root_and_member_manifests();
-    (
-        locked_packages(&committed_lock()),
-        root_manifest,
-        workspace_manifests(members),
-    )
-}
-
-/// The release the committed lock carries `name` at — the first of them, which the copy
-/// check above pins to be the only one.
-fn locked_release(locked: &Locked, name: &str) -> Option<String> {
-    locked
-        .get(name)
-        .and_then(|versions| versions.first())
-        .cloned()
-}
-
 /// RULE: the committed lock carries exactly ONE copy of each crate of the Python guest's
 /// arithmetic, each below the first release this toolchain cannot compile — so no resolve
 /// here puts a crate in the build that stops cargo before any crate compiles.
@@ -112,7 +77,7 @@ fn locked_release(locked: &Locked, name: &str) -> Option<String> {
 /// The rows are the four crates that arithmetic is made of.
 #[test]
 fn the_lock_carries_one_copy_of_the_guest_arithmetic_below_the_unsupported_release() {
-    let (locked, _, _) = lock_and_manifests();
+    let (locked, _, _) = lock_and_resolved_manifests();
     for name in ARITHMETIC_CRATES {
         let reports = locked_copy_reports(&locked, name, name, BOUND);
         assert!(
@@ -230,7 +195,7 @@ fn the_release_comparison_spans_the_unsupported_bound() {
 /// `workspace = true` read through the root table it defers to.
 #[test]
 fn every_manifest_requiring_the_guest_arithmetic_refuses_the_unsupported_release() {
-    let (locked, root_manifest, manifests) = lock_and_manifests();
+    let (locked, root_manifest, manifests) = lock_and_resolved_manifests();
     let workspace_deps = workspace_dependency_table(&root_manifest);
 
     let mut declaring: BTreeSet<&str> = BTreeSet::new();
