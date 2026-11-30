@@ -35,9 +35,13 @@ const RUN_SHELL_SCRIPT: &str = "AWS-RunShellScript";
 
 /// What a principal a case signs as is: the access key id it presents, and the ARN a refusal
 /// must blame it by — what `sts:GetCallerIdentity` reports for that key.
-struct Principal {
-    access_key_id: String,
-    arn: String,
+///
+/// `pub(crate)`: the sibling suite about a node an SDK client launched
+/// (`tests/all/sdk_launched_node_run_command.rs`) signs its sends as principals of the same
+/// kinds, and a second way of minting one would be a second answer to who a caller is.
+pub(crate) struct Principal {
+    pub(crate) access_key_id: String,
+    pub(crate) arn: String,
 }
 
 /// Launch an instance that becomes a managed node and answer its id.
@@ -59,7 +63,9 @@ async fn node(emulator: &Emulator, case: &str) -> String {
 
 /// Create a role carrying `policy` as its inline policy (when a case gives one), assume it
 /// through STS, and answer the session's access key id with the session ARN.
-async fn assumed_role(
+///
+/// `pub(crate)` for the same reason [`Principal`] is.
+pub(crate) async fn assumed_role(
     emulator: &Emulator,
     case: &str,
     role_name: &str,
@@ -114,7 +120,9 @@ async fn assumed_role(
 
 /// The ARN of the EC2 instance `instance_id` names — the resource an authorization decision
 /// about a send to that node is made about.
-fn instance_arn(instance_id: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`Principal`] is.
+pub(crate) fn instance_arn(instance_id: &str) -> String {
     format!(
         "arn:aws:ec2:{REGION}:{}:instance/{instance_id}",
         engine::emulator_account_id()
