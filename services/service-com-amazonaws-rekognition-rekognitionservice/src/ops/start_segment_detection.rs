@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartSegmentDetection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartSegmentDetection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartSegmentDetection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starting a segment detection on a stored video RECORDS A JOB: the video the request names
+//! is confirmed against this emulator's own Amazon S3, the request is written to this
+//! service's video-job store ([`crate::state::video_jobs`]) and the `JobId` that store keyed
+//! it by is what the caller gets back, so the same token sent again answers with that same job
+//! rather than starting a second one. That sequence is the one every `Start…` operation of
+//! this API runs, so it lives once in [`crate::state::video_analysis`]; what this file owns is
+//! the input members that configure a SEGMENT DETECTION — which kinds of segment are to be
+//! detected, and the filters the detections of each kind are to be narrowed by — and which
+//! modelled error each refusal is answered with. The segments the analysis reports are the
+//! business of `GetSegmentDetection`.
+//!
+//! `SegmentTypes` is the SET of segment kinds the analysis is to detect
+//! (`smithy_query(query="shape",shape="SegmentTypes")` targets the two-valued `SegmentType`
+//! enum), so naming one of them twice asks for nothing a single mention does not already ask
+//! for and is refused as the invalid parameter it is — before anything is read or written, so
+//! such a start records no job and commits no `ClientRequestToken`.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +126,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeSet;
+
+// Every modelled error this handler answers with is built through this trait, so each
+// one carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -194,18 +208,163 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartSegmentDetection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartSegmentDetectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartSegmentDetection"))
+        // The kinds of segment to detect are a SET, so a request that names one of them more
+        // than once is refused — before the store is reached, so such a start records nothing
+        // and commits no token. The modelled constraints on the member (its element type and
+        // its minimum length) were already enforced before this handler ran.
+        if repeats_a_segment_type(&input.segment_types) {
+            return Err(StartSegmentDetectionErrorModeled::InvalidParameterException(
+                crate::state::modeled_error::invalid_parameters(),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartSegmentDetectionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Starting a stored-video analysis is one sequence for the whole `Start…` family —
+        // the token it may already have committed, the object store's answer about the video,
+        // the ceiling on running jobs, then the job record — so it is run from
+        // [`crate::state::video_analysis`] rather than written out here. What is this
+        // operation's own are the input members that configure ITS analysis.
+        let job_id = crate::state::video_analysis::start(
+            &state,
+            ctx,
+            crate::state::video_analysis::StartRequest {
+                analysis: Self::NAME,
+                video: &input.video,
+                client_request_token: input.client_request_token.as_deref(),
+                job_tag: input.job_tag.as_deref(),
+                notification_channel: input.notification_channel.as_ref(),
+                // Where one shot of a video ends and the next begins, and whether a stretch of
+                // it is a technical cue of the production, are the judgements of the
+                // segment-detection MODEL — which is why a reported segment type carries the
+                // version of the model that detected it — and no such model runs in this
+                // process, so what the start measures off the media is its own properties.
+                measurement: crate::state::video_media::Measurement::Properties,
+                parameters: analysis_parameters(&input),
+            },
+        )
+        .await
+        .map_err(not_started)?;
+
+        // "StartSegmentDetection returns a job identifier (JobId) which you use to get the
+        // results of the operation", and that is the response's only member.
+        Ok(StartSegmentDetectionOutput {
+            job_id: Some(job_id),
+        })
     }
+}
+
+/// `SegmentTypes`, as the job records it and as `GetSegmentDetection` reads it back to report
+/// the kinds of segment this start was asked for.
+pub const SEGMENT_TYPES_MEMBER: &str = "SegmentTypes";
+
+/// Whether `segment_types` names one kind of segment more than once.
+///
+/// `SegmentTypes` is "an array of segment types to detect in the video", each element one value
+/// of the `SegmentType` enum, so the member states WHICH kinds the analysis is to detect: a
+/// kind named twice is the same kind, so a request repeating one asks for nothing the request
+/// without the repeat asks for and is not one this API carries out.
+fn repeats_a_segment_type(segment_types: &[String]) -> bool {
+    let mut named: BTreeSet<&str> = BTreeSet::new();
+    segment_types
+        .iter()
+        .any(|segment_type| !named.insert(segment_type.as_str()))
+}
+
+/// The input members that configure THIS analysis, by their modelled member names and as the
+/// request stated them: the kinds of segment to detect (`SegmentTypes`) and the filters the
+/// detections of each kind are to be narrowed by (`Filters`), which
+/// `smithy_query(query="shape",shape="StartSegmentDetectionFilters")` models as one filter per
+/// kind — a confidence floor for each, and for a technical cue the black levels its detection
+/// reads.
+///
+/// They are what the job records beyond the video, the channel and the tag, and together with
+/// those they are also "the other input parameters" a reused `ClientRequestToken` is compared
+/// against. A member the request left out is stated as absent rather than as the value the
+/// analysis would apply for it: the documented floor of 50 percent the detections are left at
+/// when a filter states none is a property of the ANALYSIS, which nothing in this process runs,
+/// so recording it would report a request the caller did not make.
+fn analysis_parameters(
+    input: &StartSegmentDetectionInput,
+) -> Vec<crate::state::video_analysis::StatedMember> {
+    let shot_filter = input
+        .filters
+        .as_ref()
+        .and_then(|filters| filters.shot_filter.as_ref());
+    let technical_cue_filter = input
+        .filters
+        .as_ref()
+        .and_then(|filters| filters.technical_cue_filter.as_ref());
+    let black_frame = technical_cue_filter.and_then(|filter| filter.black_frame.as_ref());
+    let mut parameters = vec![
+        (
+            "Filters.ShotFilter.MinSegmentConfidence".to_string(),
+            shot_filter
+                .and_then(|filter| filter.min_segment_confidence)
+                .map(|confidence| confidence.to_string()),
+        ),
+        (
+            "Filters.TechnicalCueFilter.MinSegmentConfidence".to_string(),
+            technical_cue_filter
+                .and_then(|filter| filter.min_segment_confidence)
+                .map(|confidence| confidence.to_string()),
+        ),
+        (
+            "Filters.TechnicalCueFilter.BlackFrame.MaxPixelThreshold".to_string(),
+            black_frame
+                .and_then(|frame| frame.max_pixel_threshold)
+                .map(|threshold| threshold.to_string()),
+        ),
+        (
+            "Filters.TechnicalCueFilter.BlackFrame.MinCoveragePercentage".to_string(),
+            black_frame
+                .and_then(|frame| frame.min_coverage_percentage)
+                .map(|percentage| percentage.to_string()),
+        ),
+    ];
+    // The one LIST member, flattened element by element, so two requests differing in which
+    // kinds they name or in the order they name them are two different requests — and so the
+    // operation that reports the job reads back the kinds this start was asked for.
+    parameters.extend(crate::state::video_jobs::list_members(
+        SEGMENT_TYPES_MEMBER,
+        Some(&input.segment_types),
+    ));
+    parameters
+}
+
+/// The modelled answer for a start this operation did not carry out: one modelled error per
+/// reason, each carrying the reason's own message.
+fn not_started(reason: crate::state::video_analysis::NotStarted) -> StartSegmentDetectionError {
+    use crate::state::video_analysis::NotStarted;
+    use crate::state::video_source::UnreachableVideo;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotStarted::IdempotentParameterMismatch(_) => {
+            StartSegmentDetectionErrorModeled::IdempotentParameterMismatchException(
+                IdempotentParameterMismatchException::with_message(message),
+            )
+        }
+        NotStarted::ConcurrencyLimitReached(_) => {
+            StartSegmentDetectionErrorModeled::LimitExceededException(
+                LimitExceededException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Incomplete(_)) => {
+            StartSegmentDetectionErrorModeled::InvalidParameterException(
+                InvalidParameterException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Unreadable(_)) => {
+            StartSegmentDetectionErrorModeled::InvalidS3ObjectException(
+                InvalidS3ObjectException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

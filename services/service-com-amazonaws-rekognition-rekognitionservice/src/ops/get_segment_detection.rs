@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSegmentDetection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSegmentDetection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSegmentDetection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting a segment detection REPORTS THE JOB its own `StartSegmentDetection` call recorded
+//! under the `JobId` it is given: the status the clock owes that job, the job's recorded
+//! identity — the identifier, the video it runs on and the tag it carries — the kinds of
+//! segment that start was asked for, and the analysis's results one page at a time. That
+//! sequence is the one every `Get…` operation of this API runs, so it lives once in
+//! [`crate::state::video_report`]; this operation WRITES NOTHING.
+//!
+//! WHAT A FINISHED JOB REPORTS: where one shot of a video ends and the next begins, and whether
+//! a stretch of it is a technical cue of the production, are the judgements of the
+//! segment-detection MODEL — which is why each reported segment type carries the version of the
+//! model that detected it — and no such model runs in this process, so a finished job reports
+//! its segment array EMPTY rather than a segment nothing detected, and no model version for a
+//! type. What IS real is the job: that it exists, which analysis started it, on which video,
+//! under which tag, which kinds of segment it was asked for, where the clock has taken its
+//! status, and the properties of the media its own start MEASURED
+//! ([`crate::state::video_media`]).
 //!
 //! ## Shape of an operation
 //!
@@ -138,6 +146,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+// Every modelled error this handler answers with is built through this trait, so each one
+// carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+use crate::state::video_jobs::JobStatus;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -210,20 +225,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        // Reporting a job reads this service's own store and nothing of the request beyond
+        // its modelled members, so no request metadata is needed here.
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSegmentDetection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSegmentDetectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSegmentDetection"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetSegmentDetectionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Reporting a stored-video analysis job is one sequence for the whole `Get…` family —
+        // the identifier resolved to a job of THIS analysis, the status the clock owes it, then
+        // the page of results asked for — so it is run from [`crate::state::video_report`]
+        // rather than written out here. Nothing is written: this operation reports a job, and a
+        // job's status is the same for the caller that polls it and the caller that does not.
+        let reported =
+            crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
+                .map_err(not_reported)?;
+
+        // "An array of segments detected in a video" — which is the segment-detection model's
+        // judgement, and no such model runs in this process, so this analysis detected no
+        // segment and the array it reports is EMPTY rather than carrying one nothing detected.
+        // The page is still computed, because WHICH results a caller is served is the request's
+        // to say: a `NextToken` no page of this analysis minted is refused whatever the results
+        // hold.
+        let detected: Vec<SegmentDetection> = Vec::new();
+        let page = crate::state::video_report::results_page(
+            ANALYSIS,
+            &detected,
+            input.max_results,
+            input.next_token.as_deref(),
+        )
+        .map_err(not_reported)?;
+
+        // "To get the results of the segment detection operation, first check that the status
+        // value published to the Amazon SNS topic is SUCCEEDED": the results of an analysis
+        // that is still running are not reported, and neither is a cursor into them or what was
+        // measured of the media.
+        let measured = match reported.status {
+            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::InProgress => None,
+        };
+        let (segments, next_token) = match reported.status {
+            JobStatus::Succeeded => (Some(page.results), page.next_token),
+            JobStatus::InProgress => (None, None),
+        };
+
+        Ok(GetSegmentDetectionOutput {
+            // "Current status of the segment detection job", which is the clock's answer.
+            job_status: Some(reported.status.modeled().to_string()),
+            // "If the job fails, StatusMessage provides a descriptive error message": no job of
+            // this service fails, so nothing describes one.
+            status_message: None,
+            // "Currently, Amazon Rekognition Video returns a single object in the VideoMetadata
+            // array": the properties of the video stream the analysis read, as the job's own
+            // start measured them. Media this process could not read measured none of them, so
+            // for such a job the member stays absent rather than carrying an array of
+            // properties nothing read.
+            video_metadata: measured.map(|media| vec![media.metadata.clone()]),
+            // "Each AudioMetadata object contains metadata for a single audio stream": a
+            // stored-video analysis of this service measures the video stream it analyses and no
+            // audio stream, so there is no audio metadata it could report.
+            audio_metadata: None,
+            next_token,
+            segments,
+            // "An array containing the segment types requested in the call to
+            // StartSegmentDetection" — the kinds of segment the job's own start recorded, in
+            // the order that request named them. The version of the model that detected a kind
+            // is left absent: no such model ran, so there is no version of one to report.
+            selected_segment_types: Some(
+                reported
+                    .job
+                    .stated_list(crate::ops::start_segment_detection::SEGMENT_TYPES_MEMBER)
+                    .into_iter()
+                    .map(|segment_type| SegmentTypeInfo {
+                        r#type: Some(segment_type.to_string()),
+                        model_version: None,
+                    })
+                    .collect(),
+            ),
+            // The job's own identity, as the start that minted it recorded it.
+            job_id: Some(reported.job.job_id.clone()),
+            video: Some(reported.job.video.modeled()),
+            job_tag: reported.job.job_tag.clone(),
+        })
     }
+}
+
+/// The analysis whose jobs this operation reports: the `Start…` operation that minted them.
+///
+/// "You start segment detection by calling StartSegmentDetection which returns a job identifier
+/// (JobId)", so the jobs this operation can report are that operation's, and an identifier
+/// minted by another analysis of the family names none of them.
+const ANALYSIS: &str = "StartSegmentDetection";
+
+/// The modelled answer for a job this operation did not report: one modelled error per reason,
+/// each carrying the reason's own message.
+fn not_reported(reason: crate::state::video_report::NotReported) -> GetSegmentDetectionError {
+    use crate::state::video_report::NotReported;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotReported::UnknownJob(_) => GetSegmentDetectionErrorModeled::ResourceNotFoundException(
+            ResourceNotFoundException::with_message(message),
+        ),
+        NotReported::InvalidPaginationToken(_) => {
+            GetSegmentDetectionErrorModeled::InvalidPaginationTokenException(
+                InvalidPaginationTokenException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

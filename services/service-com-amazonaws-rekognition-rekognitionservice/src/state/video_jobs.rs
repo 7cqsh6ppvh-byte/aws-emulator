@@ -145,6 +145,21 @@ impl VideoJob {
             JobStatus::Succeeded
         }
     }
+
+    /// The elements the start stated for the LIST member `member`, in the order it stated them.
+    ///
+    /// The inverse of [`list_members`], which is how a start records a list member: one
+    /// recorded parameter per element, named after the member and the element's position. A
+    /// `Get…` operation that reports which values its own `Start…` was asked for reads them
+    /// back through this rather than keeping a second copy of them beside the record.
+    pub fn stated_list(&self, member: &str) -> Vec<&str> {
+        let prefix = format!("{member}.");
+        self.parameters
+            .iter()
+            .filter(|(name, _)| name.starts_with(&prefix))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
 }
 
 /// Every video analysis job this service remembers, keyed by its `JobId`.
