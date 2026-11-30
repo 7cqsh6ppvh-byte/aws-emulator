@@ -998,7 +998,7 @@ fn every_refusal_payload_this_service_words_names_its_call() {
         ),
         (
             "attendee_limit_reached",
-            state::attendee_limit_reached(absent_meeting, 1).request_id,
+            state::attendee_limit_reached(1).request_id,
         ),
         (
             "tagged_resource_not_found",

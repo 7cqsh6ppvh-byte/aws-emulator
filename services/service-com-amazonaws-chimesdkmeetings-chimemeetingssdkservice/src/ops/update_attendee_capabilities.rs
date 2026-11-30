@@ -230,6 +230,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A replica meeting's attendees take their media from the primary the replica was
+        // created against, so their capability set is not this meeting's to write: the
+        // call is refused with the modelled `BadRequestException` before the attendee is
+        // touched, the same verdict the batch update reads.
+        if let Some(refusal) = meeting.capability_write_refusal() {
+            return Err(
+                UpdateAttendeeCapabilitiesErrorModeled::BadRequestException(refusal).into(),
+            );
+        }
+
         // Which sets are admissible is decided by the STORED meeting's features, never by
         // this request.
         if let Some(problem) =

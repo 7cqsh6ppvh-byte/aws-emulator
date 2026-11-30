@@ -5,9 +5,11 @@
 //! One call adds every attendee the request lists to a meeting this service already
 //! holds, so the records it answers with are the records `GetAttendee`/`ListAttendees`
 //! read back. The id and the join token of each attendee are minted here, exactly as
-//! `CreateAttendee` mints them for a single item; an item the meeting cannot admit is
-//! reported in the modelled `Errors` list instead of failing the call, since the other
-//! items of the same request are created regardless.
+//! `CreateAttendee` mints them for a single item; an item whose own members break a
+//! documented rule is reported in the modelled `Errors` list instead of failing the call,
+//! since the other items of the same request are created regardless. The meeting's
+//! attendee ceiling is NOT such a rule: it limits the meeting rather than an item, so a
+//! request that would take the meeting past it is refused as a whole and adds nobody.
 //!
 //! ## Shape of an operation
 //!
@@ -187,6 +189,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let features = meeting.meeting.meeting_features.clone();
         let ceiling = crate::state::attendee_ceiling(features.as_ref());
 
+        // The attendee ceiling is a limit on the MEETING, so the whole request is judged
+        // against it BEFORE anything is minted: a batch that would carry the meeting past
+        // the ceiling is refused with the modelled `LimitExceededException` and adds
+        // nobody, rather than admitting the items that still fit and reporting the rest.
+        // The attendees the meeting already holds count against it, and an item naming an
+        // identity it already holds takes no further place.
+        let incoming = crate::state::attendees_to_admit(
+            input
+                .attendees
+                .iter()
+                .map(|item| item.external_user_id.as_str()),
+            |external_user_id| {
+                meeting
+                    .attendee_with_external_user_id(external_user_id)
+                    .is_some()
+            },
+        );
+        if let Some(refusal) =
+            crate::state::attendee_capacity_refusal(meeting.attendees.len(), incoming, ceiling)
+        {
+            return Err(
+                BatchCreateAttendeeErrorModeled::LimitExceededException(refusal).into(),
+            );
+        }
+
         // One request item at a time. `created` collects each attendee AS STORED, in
         // REQUEST order — the store keys attendees by `AttendeeId`, so `ListAttendees`
         // pages them in id order, while the answer to THIS call reports the items in the
@@ -254,22 +281,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cloned();
             if let Some(existing) = existing {
                 created.push(existing);
-                continue;
-            }
-
-            // The ceiling counts the attendees the meeting ALREADY holds, so the items of
-            // this request fill the places that are left and the ones past it are refused.
-            let admitted = store
-                .meetings
-                .get(&input.meeting_id)
-                .map_or(0, |stored| stored.attendees.len());
-            if admitted >= ceiling {
-                let refusal = crate::state::attendee_limit_reached(&input.meeting_id, ceiling);
-                errors.push(CreateAttendeeError2 {
-                    external_user_id: Some(item.external_user_id),
-                    error_code: refusal.code,
-                    error_message: refusal.message,
-                });
                 continue;
             }
 

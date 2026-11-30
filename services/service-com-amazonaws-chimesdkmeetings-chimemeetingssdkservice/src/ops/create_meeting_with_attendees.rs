@@ -279,6 +279,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let features = input.meeting_features.clone();
         let ceiling = crate::state::attendee_ceiling(features.as_ref());
 
+        // The attendee ceiling is a limit on the MEETING, so the whole request is judged
+        // against it BEFORE the meeting or any attendee is minted: a call asking for more
+        // attendees than the meeting it creates would admit is refused with the modelled
+        // `LimitExceededException` and stores nothing — the same verdict `CreateAttendee`
+        // and `BatchCreateAttendee` read, so no creation path admits what another refuses.
+        // The meeting is new, so every distinct `ExternalUserId` the request names would
+        // take a place in it.
+        let incoming = crate::state::attendees_to_admit(
+            input
+                .attendees
+                .iter()
+                .map(|item| item.external_user_id.as_str()),
+            |_| false,
+        );
+        if let Some(refusal) = crate::state::attendee_capacity_refusal(0, incoming, ceiling) {
+            return Err(
+                CreateMeetingWithAttendeesErrorModeled::LimitExceededException(refusal).into(),
+            );
+        }
+
         let meeting_id = store.mint_meeting_id();
         // Bound once and used both for the record and for the tag directory's key, so a
         // create-time tag can never be written under a different ARN than the one the
@@ -324,10 +344,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
-        // One request item at a time, into the meeting just stored. An item the meeting
-        // cannot admit does NOT fail the call: the modelled `Errors` list is what reports
-        // it, naming the `ExternalUserId` the caller sent, the error code of the modelled
-        // exception that refusal corresponds to, and why.
+        // One request item at a time, into the meeting just stored. An item whose own
+        // members break a documented rule does NOT fail the call: the modelled `Errors`
+        // list is what reports it, naming the `ExternalUserId` the caller sent, the error
+        // code of the modelled exception that refusal corresponds to, and why. The
+        // meeting's attendee ceiling is not such a rule — it was judged over the whole
+        // request above, before this meeting was minted.
         //
         // `created` collects each attendee AS STORED, in request order: the store keys
         // attendees by `AttendeeId` (so a later `ListAttendees` pages them in id order),
@@ -391,20 +413,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cloned();
             if let Some(existing) = existing {
                 created.push(existing);
-                continue;
-            }
-
-            let admitted = store
-                .meetings
-                .get(&meeting_id)
-                .map_or(0, |stored| stored.attendees.len());
-            if admitted >= ceiling {
-                let refusal = crate::state::attendee_limit_reached(&meeting_id, ceiling);
-                errors.push(CreateAttendeeError2 {
-                    external_user_id: Some(item.external_user_id),
-                    error_code: refusal.code,
-                    error_message: refusal.message,
-                });
                 continue;
             }
 

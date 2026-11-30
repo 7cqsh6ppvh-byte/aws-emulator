@@ -310,6 +310,32 @@ pub fn invalid_meeting_id() -> BadRequestException {
     bad_request(INVALID_MEETING_ID_MESSAGE)
 }
 
+/// How a listing refuses a continuation token it never handed out.
+///
+/// A `NextToken` names a position inside ONE listing of this store, so a value the listing
+/// did not issue names no position in it and the request cannot be served. Entirely fixed
+/// text: it reports that the token cannot be read as a boundary, and nothing of the token
+/// or of this store is interpolated into it — a `NextToken` is `@sensitive`-adjacent
+/// opaque state a client is not owed an echo of, and the fact being reported is the same
+/// whatever the value was.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token";
+
+/// `BadRequestException`'s payload for a continuation token this store's listing did not
+/// issue. One function so every paginated listing of this service words the refusal
+/// identically.
+pub fn invalid_pagination_token() -> BadRequestException {
+    bad_request(INVALID_PAGINATION_TOKEN_MESSAGE)
+}
+
+/// How a call that would SET the capabilities of a replica meeting's attendees is refused.
+///
+/// A meeting created with `PrimaryMeetingId` is a replica of that primary:
+/// `CreateMeetingRequest$PrimaryMeetingId` documents "When specified, replicates the media
+/// from the primary meeting to the new meeting", so what a replica's attendees may send and
+/// receive follows the primary's media and is not the replica's to set. Entirely fixed
+/// text: nothing of the request or of this store is interpolated into it.
+pub const REPLICA_CAPABILITIES_MESSAGE: &str = "Cannot set capabilities for replica meeting attendees";
+
 /// How this service words every `NotFoundException`: the kind of resource the request
 /// named, then the id it supplied for that resource in angle brackets, then `not found`.
 ///
@@ -403,15 +429,57 @@ pub fn meeting_limit_reached() -> LimitExceededException {
     }
 }
 
-/// `LimitExceededException`'s payload for a meeting already at its attendee ceiling.
-pub fn attendee_limit_reached(meeting_id: &str, ceiling: usize) -> LimitExceededException {
+/// `LimitExceededException`'s payload for a call that would take a meeting past its
+/// attendee ceiling; `ceiling` is how many attendees that meeting admits
+/// ([`attendee_ceiling`]).
+///
+/// The sentence is FIXED text for this error class apart from the ceiling it names, which
+/// is the limit the call would have exceeded and the only number a client can act on.
+/// Nothing of the request is in it: the refusal is a fact about the meeting's quota, not
+/// about which attendees were asked for.
+pub fn attendee_limit_reached(ceiling: usize) -> LimitExceededException {
     LimitExceededException {
         code: Some("LimitExceeded".to_string()),
         message: Some(format!(
-            "meeting {meeting_id} already holds its maximum of {ceiling} attendees"
+            "Exceeded maximum number of attendees ({ceiling}) in a meeting"
         )),
         request_id: refusal_request_id(),
     }
+}
+
+/// How many attendees a call naming `external_user_ids` would ADD to a meeting for which
+/// `already_held` answers whether an identity already has an attendee.
+///
+/// `ExternalUserId` is an idempotency token (`CreateAttendeeRequest$ExternalUserId`, "An
+/// idempotency token. Links the attendee to an identity managed by a builder
+/// application"), so an identity the meeting already holds an attendee for takes no
+/// further place, and one identity named twice in the same call takes one place — which is
+/// why the identities are counted as a SET.
+pub fn attendees_to_admit<'a>(
+    external_user_ids: impl IntoIterator<Item = &'a str>,
+    already_held: impl Fn(&str) -> bool,
+) -> usize {
+    external_user_ids
+        .into_iter()
+        .filter(|external_user_id| !already_held(external_user_id))
+        .collect::<std::collections::BTreeSet<&str>>()
+        .len()
+}
+
+/// `None` when a meeting holding `held` attendees may admit `incoming` more under
+/// `ceiling`, or the refusal when the call would take it past that ceiling.
+///
+/// The ceiling is a limit on the MEETING, so a call is judged as a whole and BEFORE
+/// anything is minted: one that would carry the meeting past it adds nobody and is refused
+/// with the modelled `LimitExceededException`, rather than admitting the attendees that
+/// still fit. Every operation that adds attendees to a meeting — one at a time or in a
+/// batch — reads this one verdict, so none of them can admit what another would refuse.
+pub fn attendee_capacity_refusal(
+    held: usize,
+    incoming: usize,
+    ceiling: usize,
+) -> Option<LimitExceededException> {
+    (held.saturating_add(incoming) > ceiling).then(|| attendee_limit_reached(ceiling))
 }
 
 /// `ResourceNotFoundException`'s payload for a tagging call whose `ResourceARN` names no
@@ -525,6 +593,29 @@ impl StoredMeeting {
         self.attendees.values().find(|attendee| {
             attendee.external_user_id.as_deref() == Some(external_user_id)
         })
+    }
+
+    /// Whether this meeting is a REPLICA of another: one created with a `PrimaryMeetingId`,
+    /// whose media is replicated from that primary.
+    pub fn is_replica(&self) -> bool {
+        self.meeting
+            .primary_meeting_id
+            .as_deref()
+            .is_some_and(|primary| !primary.is_empty())
+    }
+
+    /// The refusal a call that would set this meeting's attendees' capabilities earns, or
+    /// `None` when the meeting is one whose capabilities may be set.
+    ///
+    /// A replica's attendees take their media from the primary ([`is_replica`]), so the
+    /// capability set is not the replica's to write; every operation that writes an
+    /// attendee's capability set reads this one verdict, so a batch cannot set what a
+    /// single-attendee update may not.
+    ///
+    /// [`is_replica`]: Self::is_replica
+    pub fn capability_write_refusal(&self) -> Option<BadRequestException> {
+        self.is_replica()
+            .then(|| bad_request(REPLICA_CAPABILITIES_MESSAGE))
     }
 }
 

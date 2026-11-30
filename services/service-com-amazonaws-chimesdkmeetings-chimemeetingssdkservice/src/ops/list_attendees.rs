@@ -191,9 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // attendees skipped and nothing saying any were.
                     None => {
                         return Err(ListAttendeesErrorModeled::BadRequestException(
-                            crate::state::bad_request(
-                                "NextToken is not a token this service issued",
-                            ),
+                            crate::state::invalid_pagination_token(),
                         )
                         .into());
                     }

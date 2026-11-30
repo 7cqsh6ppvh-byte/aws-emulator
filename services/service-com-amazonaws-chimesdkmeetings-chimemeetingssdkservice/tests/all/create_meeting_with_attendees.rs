@@ -8,10 +8,12 @@
 //!
 //! The rule under test: ONE call mints a meeting and the attendees the request lists, and
 //! PERSISTS both, so every member of the answer is readable back through `GetMeeting`,
-//! `ListAttendees` and `GetAttendee`. A request item the meeting cannot admit is reported
-//! in the modelled `Errors` list — naming the `ExternalUserId` the caller sent — instead
-//! of failing the call, and a replayed `ClientRequestToken` returns the first call's
-//! meeting rather than minting a second one.
+//! `ListAttendees` and `GetAttendee`. A request item whose own members break a documented
+//! rule is reported in the modelled `Errors` list — naming the `ExternalUserId` the caller
+//! sent — instead of failing the call; a request asking for more attendees than the
+//! meeting's attendees-per-meeting ceiling admits is refused AS A WHOLE and stores nothing,
+//! because that ceiling limits the meeting and not an item; and a replayed
+//! `ClientRequestToken` returns the first call's meeting rather than minting a second one.
 //!
 //! A replay is scoped to the operation that recorded the token: `ClientRequestToken` is
 //! `@idempotencyToken` on this operation's request shape and, separately, on
@@ -354,20 +356,6 @@ async fn create_meeting_with_attendees_persists_the_meeting_and_its_attendees() 
             created: vec!["user-forbidden-1".to_string()],
             refused: vec!["user-forbidden-0".to_string()],
         },
-        Case {
-            // `AttendeeFeatures$MaxCount` is the meeting's attendee ceiling, so the items
-            // past it are refused while the ones inside it are created.
-            name: "more items than the meeting's Attendee.MaxCount admits",
-            request: json!({
-                "ClientRequestToken": "tok-ceiling",
-                "MediaRegion": "ca-central-1",
-                "ExternalMeetingId": "ext-ceiling",
-                "MeetingFeatures": { "Attendee": { "MaxCount": 2 } },
-                "Attendees": attendees("user-ceiling", 4),
-            }),
-            created: vec!["user-ceiling-0".to_string(), "user-ceiling-1".to_string()],
-            refused: vec!["user-ceiling-2".to_string(), "user-ceiling-3".to_string()],
-        },
     ];
 
     let emulator = Emulator::new();
@@ -504,6 +492,125 @@ async fn create_meeting_with_attendees_persists_the_meeting_and_its_attendees() 
             "case {name:?}: ListAttendees must hold exactly the attendees that were created"
         );
     }
+}
+
+/// RULE: the attendees-per-meeting ceiling limits the MEETING, so a create asking for more
+/// attendees than the meeting it would create admits is refused AS A WHOLE — HTTP 400, the
+/// modelled `LimitExceededException`, and the message AWS words for that class naming the
+/// ceiling — and neither the meeting nor any attendee is stored; a request that fits is
+/// served in full.
+///
+/// The rows span what the rule generalises over: where the ceiling comes from (the
+/// meeting's own `Attendee.MaxCount`, at the lowest value `AttendeeMax` admits and above
+/// it) and how many attendees the request asks for relative to it (fewer, exactly as many,
+/// one more, and the modelled maximum of 20 items).
+#[tokio::test]
+async fn a_create_past_the_attendee_ceiling_is_refused_as_a_whole() {
+    // (case, the Attendee.MaxCount the meeting asks for, how many attendees the request
+    // lists). `AttendeeMax` is `@range(min: 1, max: 250)`
+    // (`smithy_query(query="shape",shape="AttendeeMax")`), so 1 is its lowest value.
+    let rows: &[(&str, usize, usize)] = &[
+        ("the lowest ceiling AttendeeMax admits, one attendee", 1, 1),
+        ("the lowest ceiling AttendeeMax admits, two attendees", 1, 2),
+        ("a ceiling of three, exactly three attendees", 3, 3),
+        ("a ceiling of three, one attendee past it", 3, 4),
+        ("a ceiling of two, the modelled maximum of twenty items", 2, MAX_ATTENDEES_PER_REQUEST),
+        (
+            "a ceiling above the modelled maximum of items",
+            MAX_ATTENDEES_PER_REQUEST + 5,
+            MAX_ATTENDEES_PER_REQUEST,
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    let mut refused_rows = 0usize;
+    let mut served_rows = 0usize;
+
+    for (index, (case, ceiling, asked)) in rows.iter().enumerate() {
+        let token = format!("tok-ceiling-{index}");
+        let request = json!({
+            "ClientRequestToken": token,
+            "MediaRegion": "ca-central-1",
+            "ExternalMeetingId": format!("ext-ceiling-{index}"),
+            "MeetingFeatures": { "Attendee": { "MaxCount": ceiling } },
+            "Attendees": attendees(&format!("user-ceiling-{index}"), *asked),
+        });
+        let reply = emulator.create_meeting_with_attendees(&request).await;
+
+        if asked <= ceiling {
+            served_rows += 1;
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (200, None),
+                "case {case:?}: a create inside the ceiling must be served, got {} {:?} \
+                 with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                reply.list("Attendees").len(),
+                *asked,
+                "case {case:?}: expected {asked} attendees created, got {:?}",
+                reply.member("Attendees")
+            );
+            assert_eq!(
+                reply.list("Errors"),
+                Vec::<Value>::new(),
+                "case {case:?}: a create inside the ceiling refuses nothing, got {:?}",
+                reply.member("Errors")
+            );
+            continue;
+        }
+
+        refused_rows += 1;
+        assert_eq!(
+            (reply.status, reply.error_code.as_deref()),
+            (400, Some("LimitExceededException")),
+            "case {case:?}: expected the modelled 400 LimitExceededException, got {} {:?} \
+             with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        assert_eq!(
+            reply.body.get("Message").and_then(Value::as_str),
+            Some(format!("Exceeded maximum number of attendees ({ceiling}) in a meeting").as_str()),
+            "case {case:?}: unexpected refusal message, got {:?}",
+            reply.body.get("Message")
+        );
+        // Nothing was stored: the token the refused call carried records no meeting, so a
+        // create that fits may use it afterwards and is a FRESH create.
+        let retried = json!({
+            "ClientRequestToken": token,
+            "MediaRegion": "ca-central-1",
+            "ExternalMeetingId": format!("ext-ceiling-{index}"),
+            "MeetingFeatures": { "Attendee": { "MaxCount": ceiling } },
+            "Attendees": attendees(&format!("user-ceiling-{index}"), *ceiling),
+        });
+        let served = emulator.create_meeting_with_attendees(&retried).await;
+        assert_eq!(
+            (served.status, served.error_code.as_deref()),
+            (200, None),
+            "case {case:?}: the refused create must have stored nothing, so a create that \
+             fits is served, got {} {:?} with {:?}",
+            served.status,
+            served.error_code,
+            served.body
+        );
+        assert_eq!(
+            served.list("Attendees").len(),
+            *ceiling,
+            "case {case:?}: expected {ceiling} attendees created, got {:?}",
+            served.member("Attendees")
+        );
+    }
+
+    assert!(
+        refused_rows > 0 && served_rows > 0,
+        "the table must both refuse and serve creates, got {refused_rows} refused and \
+         {served_rows} served"
+    );
 }
 
 /// A replayed `ClientRequestToken` answers with the meeting the first call created and its

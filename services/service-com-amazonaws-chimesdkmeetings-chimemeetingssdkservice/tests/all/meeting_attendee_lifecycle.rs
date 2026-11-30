@@ -78,7 +78,19 @@ impl Reply {
             .cloned()
             .unwrap_or_else(|| panic!("response has no `{name}` member: {self:?}"))
     }
+
+    /// The `Message` of an error body.
+    fn message(&self) -> Option<String> {
+        self.body
+            .get("Message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
 }
+
+/// The refusal AWS words for a continuation token a listing never issued: the whole
+/// sentence is fixed text, with no part taken from the request or from state.
+const UNISSUED_TOKEN_REFUSAL: &str = "Invalid pagination token";
 
 /// The emulator under test: ONE shared engine with this service mounted on it, reached
 /// the way the production router reaches it.
@@ -891,7 +903,8 @@ async fn list_attendees_pages_over_every_attendee_exactly_once() {
 }
 
 /// A `next-token` this service did not issue is refused rather than silently read as the
-/// start of the listing.
+/// start of the listing, with the status, the error code and the Message AWS words for
+/// that refusal.
 #[tokio::test]
 async fn list_attendees_refuses_a_next_token_it_did_not_issue() {
     // Rows differ along the shape of the bad token: not hex, hex of the wrong payload,
@@ -924,6 +937,12 @@ async fn list_attendees_refuses_a_next_token_it_did_not_issue() {
             Some("BadRequestException"),
             "case {case:?}: expected the modelled BadRequestException, got {:?}",
             reply.error_code
+        );
+        assert_eq!(
+            reply.message().as_deref(),
+            Some(UNISSUED_TOKEN_REFUSAL),
+            "case {case:?}: expected Message {UNISSUED_TOKEN_REFUSAL:?}, got {:?}",
+            reply.message()
         );
     }
 
@@ -1035,9 +1054,9 @@ fn with_byte_changed(token: &str, index: usize) -> String {
 }
 
 /// Only a `next-token` THIS listing issued names a page boundary in it: every other value
-/// is refused with the modelled `BadRequestException` (HTTP 400) instead of being read as
-/// a position, whether a caller assembled it, altered one the listing issued, or was
-/// handed it by a different listing.
+/// is refused with the modelled `BadRequestException` (HTTP 400), worded as AWS words that
+/// refusal, instead of being read as a position — whether a caller assembled it, altered
+/// one the listing issued, or was handed it by a different listing.
 #[tokio::test]
 async fn list_attendees_refuses_every_boundary_it_did_not_issue() {
     // How many attendees each of the three meetings below gets, and the page size that
@@ -1155,6 +1174,12 @@ async fn list_attendees_refuses_every_boundary_it_did_not_issue() {
             Some("BadRequestException"),
             "case {case:?}: expected the modelled BadRequestException, got {:?}",
             reply.error_code
+        );
+        assert_eq!(
+            reply.message().as_deref(),
+            Some(UNISSUED_TOKEN_REFUSAL),
+            "case {case:?}: expected Message {UNISSUED_TOKEN_REFUSAL:?}, got {:?}",
+            reply.message()
         );
     }
 

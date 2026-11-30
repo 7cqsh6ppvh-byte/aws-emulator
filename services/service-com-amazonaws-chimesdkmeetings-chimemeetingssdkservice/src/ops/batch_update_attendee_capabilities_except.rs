@@ -217,6 +217,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // A replica meeting's attendees take their media from the primary the replica was
+        // created against, so their capability set is not this meeting's to write: the
+        // call is refused with the modelled `BadRequestException` before any attendee is
+        // touched. The verdict is the stored meeting's ([`StoredMeeting`]), so a batch
+        // cannot set what a single-attendee update may not.
+        if let Some(refusal) = meeting.capability_write_refusal() {
+            return Err(
+                BatchUpdateAttendeeCapabilitiesExceptErrorModeled::BadRequestException(refusal)
+                    .into(),
+            );
+        }
+
         // Which sets are admissible is decided by the STORED meeting's features, never by
         // this request — the same judgement a single-attendee update makes, so a batch
         // cannot install a set a one-attendee call would have been refused.

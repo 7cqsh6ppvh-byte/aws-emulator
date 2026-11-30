@@ -14,7 +14,9 @@
 //! judged against the stored meeting's `MeetingFeatures` exactly as a single-attendee
 //! update judges it, so a set the meeting does not admit is refused with the modelled 400
 //! and leaves every attendee's set untouched; a `MeetingId` that names no live meeting is
-//! refused with the modelled 404 and writes nothing.
+//! refused with the modelled 404 and writes nothing; and a meeting that REPLICATES another
+//! (one created with `PrimaryMeetingId`) refuses the call with the modelled 400, because a
+//! replica's attendees take their media from the primary.
 //!
 //! The tables span the class the rule generalises over: the NUMBER of attendees in the
 //! meeting, WHICH of them (and how many) the exclusion list names, exclusion lists holding
@@ -624,5 +626,214 @@ async fn a_meeting_id_that_names_nothing_is_refused_and_writes_nothing() {
     assert_eq!(
         after, before,
         "a refused batch must write nothing, expected {before:?}, got {after:?}"
+    );
+}
+
+/// The refusal AWS words for a call that would set a replica meeting's attendee
+/// capabilities: the whole sentence is fixed text, with no request-derived part.
+const REPLICA_REFUSAL: &str = "Cannot set capabilities for replica meeting attendees";
+
+/// Create a meeting replicating `primary` and answer its minted `MeetingId`.
+///
+/// `CreateMeetingRequest$PrimaryMeetingId` is what makes a meeting a replica of another
+/// ("When specified, replicates the media from the primary meeting to the new meeting",
+/// `smithy_query(query="doc",shape="CreateMeetingRequest",member="PrimaryMeetingId")`).
+async fn new_replica(router: &MultiServiceRouter, token: &str, primary: &str) -> String {
+    let reply = call(
+        router,
+        "POST",
+        "/meetings",
+        Some(&json!({
+            "ClientRequestToken": token,
+            "MediaRegion": "us-east-1",
+            "ExternalMeetingId": format!("ext-{token}"),
+            "PrimaryMeetingId": primary,
+        })),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "CreateMeeting {token:?} as a replica of {primary:?}: expected 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+    let replica = reply
+        .body
+        .get("Meeting")
+        .and_then(|meeting| meeting.get("MeetingId"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("CreateMeeting {token:?} returned no MeetingId"))
+        .to_string();
+    // The meeting really is the replica the rows are about: its own projection reports the
+    // primary it replicates.
+    let read_back = call(router, "GET", &format!("/meetings/{replica}"), None).await;
+    assert_eq!(
+        read_back
+            .body
+            .get("Meeting")
+            .and_then(|meeting| meeting.get("PrimaryMeetingId"))
+            .and_then(Value::as_str),
+        Some(primary),
+        "GetMeeting must report the PrimaryMeetingId the replica was created with, got {:?}",
+        read_back.body
+    );
+    replica
+}
+
+/// `UpdateAttendeeCapabilities` over the wire: `PUT` on the modelled URI
+/// (`/meetings/{MeetingId}/attendees/{AttendeeId}/capabilities`).
+async fn update_one(
+    router: &MultiServiceRouter,
+    meeting_id: &str,
+    attendee_id: &str,
+    capabilities: &Value,
+) -> Reply {
+    call(
+        router,
+        "PUT",
+        &format!("/meetings/{meeting_id}/attendees/{attendee_id}/capabilities"),
+        Some(&json!({ "Capabilities": capabilities })),
+    )
+    .await
+}
+
+/// RULE: a replica meeting's attendees take their media from the primary it replicates, so
+/// a call that would SET their capabilities is refused with the modelled
+/// `BadRequestException` (HTTP 400) and the sentence AWS words for that class, leaving every
+/// capability set as it was; the same call against a meeting that is nobody's replica is
+/// served.
+///
+/// The rows span what the rule generalises over: WHICH capability write is attempted (the
+/// batch over the whole meeting and the single-attendee update), how many attendees the
+/// meeting holds and how many of them the exclusion list names, the capability set asked
+/// for, and whether the meeting addressed is the replica or the primary.
+#[tokio::test]
+async fn a_replica_meeting_refuses_every_capability_write() {
+    let router = router();
+    let primary = new_meeting(&router, "tok-primary", None).await;
+    let replica = new_replica(&router, "tok-replica", &primary).await;
+    let primary_attendees = new_attendees(&router, &primary, "user-primary", 3).await;
+    let replica_attendees = new_attendees(&router, &replica, "user-replica", 3).await;
+
+    let before_replica = stored_sets(&router, &replica, &replica_attendees).await;
+    let before_primary = stored_sets(&router, &primary, &primary_attendees).await;
+
+    // Sets the meetings' features all admit, so what a row is about is the meeting being a
+    // replica and nothing else: the documented defaults cap neither axis at `None` here.
+    let sets: Vec<(&str, Value)> = vec![
+        ("receive-only", capability_set("Receive", "Receive", "Receive")),
+        ("send and receive", capability_set("SendReceive", "SendReceive", "SendReceive")),
+        ("no media at all", capability_set("None", "None", "None")),
+    ];
+
+    for (set_case, capabilities) in &sets {
+        // The batch, with every shape of exclusion list: one attendee of the replica, two
+        // of them, and an id of no attendee at all.
+        let exclusions: Vec<(&str, Vec<&str>)> = vec![
+            ("one attendee excluded", vec![replica_attendees[0].as_str()]),
+            (
+                "two attendees excluded",
+                vec![replica_attendees[0].as_str(), replica_attendees[1].as_str()],
+            ),
+            ("no attendee of the meeting excluded", vec![ABSENT_GUID]),
+        ];
+        for (exclusion_case, excluded) in exclusions {
+            let case = format!("the batch on the replica, {set_case}, {exclusion_case}");
+            let reply = batch_update_except(&router, &replica, &excluded, capabilities).await;
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (400, Some("BadRequestException")),
+                "case {case:?}: expected the modelled 400 BadRequestException, got {} {:?} \
+                 with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                reply.text("Message").as_deref(),
+                Some(REPLICA_REFUSAL),
+                "case {case:?}: expected Message {REPLICA_REFUSAL:?}, got {:?}",
+                reply.text("Message")
+            );
+        }
+
+        // The single-attendee update, on each attendee of the replica.
+        for (position, attendee) in replica_attendees.iter().enumerate() {
+            let case = format!("the single update on replica attendee {position}, {set_case}");
+            let reply = update_one(&router, &replica, attendee, capabilities).await;
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (400, Some("BadRequestException")),
+                "case {case:?}: expected the modelled 400 BadRequestException, got {} {:?} \
+                 with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                reply.text("Message").as_deref(),
+                Some(REPLICA_REFUSAL),
+                "case {case:?}: expected Message {REPLICA_REFUSAL:?}, got {:?}",
+                reply.text("Message")
+            );
+        }
+
+        // Every refusal wrote nothing: the replica's attendees still hold what they held.
+        let after = stored_sets(&router, &replica, &replica_attendees).await;
+        assert_eq!(
+            after, before_replica,
+            "case {set_case:?}: a refused capability write must leave the replica's sets at \
+             {before_replica:?}, got {after:?}"
+        );
+    }
+
+    // The same calls against the PRIMARY — a meeting that replicates none — are served and
+    // applied to every attendee outside the exclusion list.
+    let requested = capability_set("Receive", "Receive", "Receive");
+    assert_ne!(
+        requested, before_primary[0],
+        "the set applied to the primary must differ from the set a creation mints, got \
+         {requested:?}"
+    );
+    let served = batch_update_except(
+        &router,
+        &primary,
+        &[primary_attendees[0].as_str()],
+        &requested,
+    )
+    .await;
+    assert_empty_success("the batch on the primary meeting", &served);
+    let after_primary = stored_sets(&router, &primary, &primary_attendees).await;
+    assert_eq!(
+        after_primary[0], before_primary[0],
+        "the excluded attendee of the primary must keep {:?}, got {:?}",
+        before_primary[0], after_primary[0]
+    );
+    for (position, set) in after_primary.iter().enumerate().skip(1) {
+        assert_eq!(
+            set, &requested,
+            "attendee {position} of the primary is outside the exclusion list, so it must \
+             hold {requested:?}, got {set:?}"
+        );
+    }
+    let updated_one = update_one(
+        &router,
+        &primary,
+        &primary_attendees[0],
+        &capability_set("Send", "Send", "None"),
+    )
+    .await;
+    assert_eq!(
+        (updated_one.status, updated_one.error_code.as_deref()),
+        (200, None),
+        "the single update on the primary meeting must be served, got {} {:?} with {:?}",
+        updated_one.status,
+        updated_one.error_code,
+        updated_one.body
+    );
+    assert_eq!(
+        updated_one.capabilities(),
+        capability_set("Send", "Send", "None"),
+        "the single update on the primary must report the set it applied, got {:?}",
+        updated_one.capabilities()
     );
 }

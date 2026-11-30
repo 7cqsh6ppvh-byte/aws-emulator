@@ -242,12 +242,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // This call would add ONE attendee, and the ceiling counts the attendees the
+        // meeting already holds: the same verdict every creation path reads, so a single
+        // create and a batch cannot disagree about which call a meeting's quota admits.
         let ceiling = crate::state::attendee_ceiling(features.as_ref());
-        if attendee_count >= ceiling {
-            return Err(CreateAttendeeErrorModeled::LimitExceededException(
-                crate::state::attendee_limit_reached(&input.meeting_id, ceiling),
-            )
-            .into());
+        if let Some(refusal) = crate::state::attendee_capacity_refusal(attendee_count, 1, ceiling) {
+            return Err(CreateAttendeeErrorModeled::LimitExceededException(refusal).into());
         }
 
         let attendee_id = store.mint_attendee_id(&input.meeting_id);

@@ -10,16 +10,19 @@
 //! The rule under test: ONE call adds every attendee the request lists to the meeting it
 //! names and PERSISTS each of them, minting that attendee's own `AttendeeId` and
 //! `JoinToken`, so each record the call returns reads back through `GetAttendee` and
-//! `ListAttendees`; an item the meeting cannot admit is reported in the modelled `Errors`
-//! list naming the `ExternalUserId` the caller sent, instead of failing the call or the
-//! other items; and a `MeetingId` naming no meeting fails the whole call with
+//! `ListAttendees`; an item whose own members break a documented rule is reported in the
+//! modelled `Errors` list naming the `ExternalUserId` the caller sent, instead of failing
+//! the call or the other items; a request that would take the meeting past its
+//! attendees-per-meeting ceiling is refused AS A WHOLE with the modelled
+//! `LimitExceededException` and creates nobody, because that ceiling limits the meeting and
+//! not an item; and a `MeetingId` naming no meeting fails the whole call with
 //! `NotFoundException`, creating nothing.
 //!
 //! The table spans the class the rule generalises over: how many items the request carries
 //! (1, 3, and the modelled maximum of 100), whether each item names its own capabilities
 //! or takes the meeting's documented defaults, how many attendees the meeting already
 //! holds when the batch arrives, and which items the meeting's own `MeetingFeatures`
-//! admit (all of them, none of them, or only the ones inside its attendee ceiling).
+//! admit.
 //!
 //! The last suite below pins the per-item half of that rule: EVERY item carrying a
 //! capability set is judged against the meeting's features, so one call's items get their
@@ -53,6 +56,11 @@ const MAX_ITEMS_PER_REQUEST: usize = 100;
 /// The modelled bounds of `JoinTokenString` (`smithy_query(query="shape",
 /// shape="JoinTokenString")` -> `@length(min: 2, max: 2048)`).
 const JOIN_TOKEN_LENGTH: (usize, usize) = (2, 2048);
+
+/// How many `ListAttendees` pages a read-back walks before the walk is called broken: a
+/// generous bound on a listing of at most the attendee ceiling, so the loop ends even if a
+/// token stops advancing.
+const MAX_PAGES_WALKED: usize = 16;
 
 /// One response, reduced to what a client branches on.
 #[derive(Debug)]
@@ -189,6 +197,37 @@ impl Emulator {
             None,
         )
         .await
+    }
+
+    /// Every `ExternalUserId` `meeting_id` holds, read back through `ListAttendees` over
+    /// as many pages as the listing takes, so a count is right whatever the page size
+    /// bounds one answer to.
+    async fn every_attendee(&self, meeting_id: &str, case: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            assert!(
+                pages <= MAX_PAGES_WALKED,
+                "case {case:?}: ListAttendees did not finish paging after {pages} pages"
+            );
+            let mut path = format!("/meetings/{meeting_id}/attendees?max-results=100");
+            if let Some(next) = &token {
+                path.push_str(&format!("&next-token={next}"));
+            }
+            let reply = self.call("GET", &path, None).await;
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: ListAttendees expected 200, got {} with {:?}",
+                reply.status, reply.body
+            );
+            found.extend(external_user_ids(&reply.list("Attendees")));
+            match reply.body.get("NextToken").and_then(Value::as_str) {
+                Some(next) => token = Some(next.to_string()),
+                None => return found,
+            }
+        }
     }
 
     /// A meeting to batch into, with the `MeetingFeatures` the case asks for, answering
@@ -403,25 +442,6 @@ async fn batch_create_attendee_persists_every_admitted_attendee() {
             ]),
             created: Vec::new(),
             refused: vec!["user-none-0".to_string(), "user-none-1".to_string()],
-        },
-        Case {
-            // `AttendeeFeatures$MaxCount` is the meeting's attendee ceiling and the
-            // attendees it ALREADY holds count against it, so only the items that fit in
-            // the places left are created.
-            name: "more items than the places left under Attendee.MaxCount",
-            token: "tok-ceiling",
-            region: "ap-northeast-1",
-            features: Some(json!({ "Attendee": { "MaxCount": 3 } })),
-            existing: vec!["user-seat-a"],
-            items: items("user-ceiling", 4),
-            created: vec![
-                "user-ceiling-0".to_string(),
-                "user-ceiling-1".to_string(),
-            ],
-            refused: vec![
-                "user-ceiling-2".to_string(),
-                "user-ceiling-3".to_string(),
-            ],
         },
     ];
 
@@ -956,4 +976,455 @@ async fn every_item_of_a_batch_is_judged_against_the_meetings_features() {
         "the table must both refuse and admit sets, got {refused_rows} refused and \
          {admitted_rows} admitted"
     );
+}
+
+/// The attendees-per-meeting ceiling of a meeting that asks for no `MeetingFeatures`.
+///
+/// From the model: `AttendeeFeatures` documents "If you specify `FHD` for
+/// `MeetingFeatures:Video:MaxResolution`, or if you specify `UHD` for
+/// `MeetingFeatures:Content:MaxResolution`, the maximum number of attendees changes from
+/// the default of `250` to `25`"
+/// (`smithy_query(query="shape",shape="AttendeeFeatures")`).
+const DEFAULT_ATTENDEE_CEILING: usize = 250;
+
+/// The ceiling the same documentation gives a meeting that asked for `FHD` video or `UHD`
+/// content.
+const REDUCED_ATTENDEE_CEILING: usize = 25;
+
+/// The published bounds of `MeetingFeatures.Attendee.MaxCount`, which is what a meeting
+/// names its own ceiling with (`smithy_query(query="shape",shape="AttendeeMax")` ->
+/// `@range(min: 1, max: 250)`).
+const ATTENDEE_MAX_COUNT_BOUNDS: (usize, usize) = (1, 250);
+
+/// The refusal AWS words for a call that would take a meeting past its attendee ceiling:
+/// fixed text apart from the ceiling it names.
+fn capacity_refusal_message(ceiling: usize) -> String {
+    format!("Exceeded maximum number of attendees ({ceiling}) in a meeting")
+}
+
+/// One row of the capacity table: the features that give the meeting its ceiling, that
+/// ceiling, how many attendees the meeting already holds when the batch arrives, and how
+/// many items the batch carries.
+struct CapacityCase {
+    name: &'static str,
+    token: &'static str,
+    features: Option<Value>,
+    ceiling: usize,
+    held: usize,
+    items: usize,
+}
+
+/// RULE: the attendees-per-meeting ceiling limits the MEETING, so a `BatchCreateAttendee`
+/// whose items would take the meeting past it is refused AS A WHOLE — HTTP 400, the
+/// modelled `LimitExceededException`, and the message AWS words for that class naming the
+/// ceiling — and creates none of its attendees; a batch that still fits is served in full.
+///
+/// The rows span what the rule generalises over: where the ceiling comes from (the
+/// meeting's own `Attendee.MaxCount`, including both published bounds of `AttendeeMax`, and
+/// the reduced ceiling the documentation gives an `FHD` video meeting), how many places are
+/// left (all of them, some, none), how many items the batch carries (one, several, the
+/// modelled maximum of 100), and whether the batch fits exactly, overshoots by one or
+/// overshoots by many.
+#[tokio::test]
+async fn a_batch_past_the_attendee_ceiling_is_refused_as_a_whole() {
+    let rows: Vec<CapacityCase> = vec![
+        CapacityCase {
+            name: "the lowest ceiling AttendeeMax admits, exactly filled by the batch",
+            token: "tok-cap-one-fits",
+            features: Some(json!({ "Attendee": { "MaxCount": ATTENDEE_MAX_COUNT_BOUNDS.0 } })),
+            ceiling: ATTENDEE_MAX_COUNT_BOUNDS.0,
+            held: 0,
+            items: 1,
+        },
+        CapacityCase {
+            name: "the lowest ceiling AttendeeMax admits, one item past it",
+            token: "tok-cap-one-over",
+            features: Some(json!({ "Attendee": { "MaxCount": ATTENDEE_MAX_COUNT_BOUNDS.0 } })),
+            ceiling: ATTENDEE_MAX_COUNT_BOUNDS.0,
+            held: 0,
+            items: 2,
+        },
+        CapacityCase {
+            name: "a ceiling of three, the batch filling the places that are left",
+            token: "tok-cap-three-fits",
+            features: Some(json!({ "Attendee": { "MaxCount": 3 } })),
+            ceiling: 3,
+            held: 1,
+            items: 2,
+        },
+        CapacityCase {
+            name: "a ceiling of three, one item more than the places that are left",
+            token: "tok-cap-three-over",
+            features: Some(json!({ "Attendee": { "MaxCount": 3 } })),
+            ceiling: 3,
+            held: 1,
+            items: 3,
+        },
+        CapacityCase {
+            name: "a meeting already at its ceiling, a single-item batch",
+            token: "tok-cap-full",
+            features: Some(json!({ "Attendee": { "MaxCount": 5 } })),
+            ceiling: 5,
+            held: 5,
+            items: 1,
+        },
+        CapacityCase {
+            name: "a ceiling of two, the modelled maximum of one hundred items",
+            token: "tok-cap-hundred",
+            features: Some(json!({ "Attendee": { "MaxCount": 2 } })),
+            ceiling: 2,
+            held: 0,
+            items: MAX_ITEMS_PER_REQUEST,
+        },
+        CapacityCase {
+            name: "the reduced ceiling an FHD video meeting carries, a hundred items",
+            token: "tok-cap-reduced",
+            features: Some(json!({ "Video": { "MaxResolution": "FHD" } })),
+            ceiling: REDUCED_ATTENDEE_CEILING,
+            held: 0,
+            items: MAX_ITEMS_PER_REQUEST,
+        },
+        CapacityCase {
+            name: "the highest ceiling AttendeeMax admits, a hundred items into it",
+            token: "tok-cap-highest",
+            features: Some(json!({ "Attendee": { "MaxCount": ATTENDEE_MAX_COUNT_BOUNDS.1 } })),
+            ceiling: ATTENDEE_MAX_COUNT_BOUNDS.1,
+            held: 0,
+            items: MAX_ITEMS_PER_REQUEST,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    let mut refused_rows = 0usize;
+    let mut served_rows = 0usize;
+
+    for case in rows {
+        let CapacityCase {
+            name,
+            token,
+            features,
+            ceiling,
+            held,
+            items: item_count,
+        } = case;
+        let fits = held + item_count <= ceiling;
+        if fits {
+            served_rows += 1;
+        } else {
+            refused_rows += 1;
+        }
+
+        let meeting_id = emulator.meeting(token, "us-east-1", features).await;
+        let mut already: Vec<String> = Vec::new();
+        for index in 0..held {
+            let external_user_id = format!("{token}-held-{index}");
+            let seeded = emulator.create_attendee(&meeting_id, &external_user_id).await;
+            assert_eq!(
+                seeded.status, 200,
+                "case {name:?}: CreateAttendee for {external_user_id:?} expected 200, got {} \
+                 with {:?}",
+                seeded.status, seeded.body
+            );
+            already.push(external_user_id);
+        }
+
+        let batch = items(&format!("{token}-new"), item_count);
+        let reply = emulator.batch_create_attendee(&meeting_id, &batch).await;
+        let asked: Vec<String> = (0..item_count)
+            .map(|index| format!("{token}-new-{index}"))
+            .collect();
+
+        if fits {
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (200, None),
+                "case {name:?}: a batch inside the ceiling must be served, got {} {:?} \
+                 with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                external_user_ids(&reply.list("Attendees")),
+                asked,
+                "case {name:?}: expected every item created, got {:?}",
+                reply.member("Attendees")
+            );
+            assert_eq!(
+                reply.list("Errors"),
+                Vec::<Value>::new(),
+                "case {name:?}: a batch inside the ceiling refuses nothing, got {:?}",
+                reply.member("Errors")
+            );
+        } else {
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (400, Some("LimitExceededException")),
+                "case {name:?}: expected the modelled 400 LimitExceededException, got {} \
+                 {:?} with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                reply.message(),
+                capacity_refusal_message(ceiling),
+                "case {name:?}: unexpected refusal message"
+            );
+        }
+
+        // What the meeting holds afterwards: the attendees it already held plus, only when
+        // the batch was served, the ones it asked for. A refused batch adds nobody — not
+        // even the items that would have fitted.
+        let listed: BTreeSet<String> = emulator
+            .every_attendee(&meeting_id, name)
+            .await
+            .into_iter()
+            .collect();
+        let expected: BTreeSet<String> = if fits {
+            already.iter().chain(asked.iter()).cloned().collect()
+        } else {
+            already.iter().cloned().collect()
+        };
+        assert_eq!(
+            listed, expected,
+            "case {name:?}: expected the meeting to hold {expected:?}, got {listed:?}"
+        );
+    }
+
+    assert!(
+        refused_rows > 0 && served_rows > 0,
+        "the table must both refuse and serve batches, got {refused_rows} refused and \
+         {served_rows} served"
+    );
+}
+
+/// The same rule at the ceiling a meeting that configures no `MeetingFeatures` carries: the
+/// documented default of 250.
+///
+/// The three steps differ along how much of the batch would fit: all of it (the batch that
+/// fills the meeting to two places short of the ceiling), part of it (three items for two
+/// places), and none of it (one item into a full meeting).
+#[tokio::test]
+async fn the_default_attendee_ceiling_refuses_a_batch_as_a_whole() {
+    let emulator = Emulator::new();
+    let meeting_id = emulator.meeting("tok-cap-default", "us-east-1", None).await;
+
+    // Fill the meeting to two places short of the ceiling, in batches of the modelled
+    // maximum: every one of these is inside the ceiling, so every one is served in full.
+    let short_of_ceiling = DEFAULT_ATTENDEE_CEILING - 2;
+    let mut filled = 0usize;
+    while filled < short_of_ceiling {
+        let chunk = MAX_ITEMS_PER_REQUEST.min(short_of_ceiling - filled);
+        let reply = emulator
+            .batch_create_attendee(&meeting_id, &items(&format!("user-fill-{filled}"), chunk))
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code.as_deref()),
+            (200, None),
+            "filling to {short_of_ceiling}: a batch of {chunk} inside the ceiling must be \
+             served, got {} {:?} with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        assert_eq!(
+            reply.list("Attendees").len(),
+            chunk,
+            "filling to {short_of_ceiling}: expected {chunk} attendees created, got {:?}",
+            reply.member("Attendees")
+        );
+        filled += chunk;
+    }
+    let held = emulator
+        .every_attendee(&meeting_id, "filled to two short of the ceiling")
+        .await;
+    assert_eq!(
+        held.len(),
+        short_of_ceiling,
+        "the meeting must hold {short_of_ceiling} attendees before the refusals, got {}",
+        held.len()
+    );
+
+    // Three items for the two places that are left: AWS refuses the whole call, so neither
+    // the two that would have fitted nor the third is created.
+    let overshooting = items("user-late", 3);
+    let refused = emulator
+        .batch_create_attendee(&meeting_id, &overshooting)
+        .await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_deref()),
+        (400, Some("LimitExceededException")),
+        "a batch of three for two places must be the modelled 400 LimitExceededException, \
+         got {} {:?} with {:?}",
+        refused.status,
+        refused.error_code,
+        refused.body
+    );
+    assert_eq!(
+        refused.message(),
+        capacity_refusal_message(DEFAULT_ATTENDEE_CEILING),
+        "unexpected refusal message for a batch of three for two places"
+    );
+    let after_refusal = emulator
+        .every_attendee(&meeting_id, "after the overshooting batch")
+        .await;
+    assert_eq!(
+        after_refusal, held,
+        "a refused batch must create nobody, expected the meeting to still hold {} \
+         attendees, got {}",
+        held.len(),
+        after_refusal.len()
+    );
+
+    // The two places that are left, asked for exactly: served in full.
+    let exact = emulator
+        .batch_create_attendee(&meeting_id, &items("user-last", 2))
+        .await;
+    assert_eq!(
+        (exact.status, exact.error_code.as_deref()),
+        (200, None),
+        "a batch filling the last two places must be served, got {} {:?} with {:?}",
+        exact.status,
+        exact.error_code,
+        exact.body
+    );
+    let full = emulator.every_attendee(&meeting_id, "the full meeting").await;
+    assert_eq!(
+        full.len(),
+        DEFAULT_ATTENDEE_CEILING,
+        "the meeting must now hold the ceiling of {DEFAULT_ATTENDEE_CEILING} attendees, \
+         got {}",
+        full.len()
+    );
+
+    // A full meeting: no part of the next batch fits, and it is refused the same way.
+    let none_fits = emulator
+        .batch_create_attendee(&meeting_id, &items("user-too-late", 1))
+        .await;
+    assert_eq!(
+        (none_fits.status, none_fits.error_code.as_deref()),
+        (400, Some("LimitExceededException")),
+        "a batch into a full meeting must be the modelled 400 LimitExceededException, got \
+         {} {:?} with {:?}",
+        none_fits.status,
+        none_fits.error_code,
+        none_fits.body
+    );
+    assert_eq!(
+        none_fits.message(),
+        capacity_refusal_message(DEFAULT_ATTENDEE_CEILING),
+        "unexpected refusal message for a batch into a full meeting"
+    );
+    let unchanged = emulator
+        .every_attendee(&meeting_id, "after the batch into a full meeting")
+        .await;
+    assert_eq!(
+        unchanged, full,
+        "a refused batch must leave the meeting's attendee set untouched"
+    );
+}
+
+/// An identity the meeting ALREADY holds an attendee for takes no further place, so a batch
+/// of repeats is served against a meeting that is already full.
+///
+/// `ExternalUserId` is an idempotency token
+/// (`smithy_query(query="doc",shape="CreateAttendeeRequest",member="ExternalUserId")`), so
+/// such an item adds nobody and cannot take the meeting past its ceiling. The rows differ
+/// along how many repeats the batch carries and whether one fresh identity rides along.
+#[tokio::test]
+async fn repeats_of_attendees_a_full_meeting_holds_take_no_place() {
+    let emulator = Emulator::new();
+    const CEILING: usize = 3;
+    let meeting_id = emulator
+        .meeting(
+            "tok-cap-repeat",
+            "us-east-1",
+            Some(json!({ "Attendee": { "MaxCount": CEILING } })),
+        )
+        .await;
+    let held: Vec<String> = (0..CEILING).map(|n| format!("user-held-{n}")).collect();
+    let filled = emulator
+        .batch_create_attendee(
+            &meeting_id,
+            &Value::Array(
+                held.iter()
+                    .map(|user| json!({ "ExternalUserId": user }))
+                    .collect(),
+            ),
+        )
+        .await;
+    assert_eq!(
+        (filled.status, filled.error_code.as_deref()),
+        (200, None),
+        "filling the meeting to its ceiling must be served, got {} {:?} with {:?}",
+        filled.status,
+        filled.error_code,
+        filled.body
+    );
+    let stored = emulator.every_attendee(&meeting_id, "the full meeting").await;
+
+    // (case, the items the batch carries, whether it fits)
+    let rows: Vec<(&str, Vec<String>, bool)> = vec![
+        ("one identity the meeting holds", vec![held[0].clone()], true),
+        ("every identity the meeting holds", held.clone(), true),
+        (
+            "an identity the meeting holds, named twice in one call",
+            vec![held[1].clone(), held[1].clone()],
+            true,
+        ),
+        (
+            "the identities it holds plus one fresh identity",
+            held.iter().cloned().chain(["user-fresh".to_string()]).collect(),
+            false,
+        ),
+    ];
+
+    for (case, users, fits) in rows {
+        let batch = Value::Array(
+            users
+                .iter()
+                .map(|user| json!({ "ExternalUserId": user }))
+                .collect(),
+        );
+        let reply = emulator.batch_create_attendee(&meeting_id, &batch).await;
+        if fits {
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (200, None),
+                "case {case:?}: a batch that adds nobody must be served, got {} {:?} \
+                 with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                external_user_ids(&reply.list("Attendees")),
+                users,
+                "case {case:?}: every item must answer with the attendee the meeting holds, \
+                 got {:?}",
+                reply.member("Attendees")
+            );
+        } else {
+            assert_eq!(
+                (reply.status, reply.error_code.as_deref()),
+                (400, Some("LimitExceededException")),
+                "case {case:?}: one fresh identity past the ceiling must refuse the whole \
+                 call, got {} {:?} with {:?}",
+                reply.status,
+                reply.error_code,
+                reply.body
+            );
+            assert_eq!(
+                reply.message(),
+                capacity_refusal_message(CEILING),
+                "case {case:?}: unexpected refusal message"
+            );
+        }
+        let after = emulator.every_attendee(&meeting_id, case).await;
+        assert_eq!(
+            after, stored,
+            "case {case:?}: the meeting must still hold exactly {stored:?}, got {after:?}"
+        );
+    }
 }
