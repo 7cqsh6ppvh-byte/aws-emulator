@@ -3,25 +3,29 @@
 //! When a capacity movement's scaling activity reaches its TERMINAL status, end to end over
 //! the wire.
 //!
-//! The rule under test: setting a capacity and that capacity being applied are two different
+//! The rule under test: setting a capacity and that capacity being REALISED are two different
 //! things. This service decides a capacity and sets it on the resource — which is what the
 //! activity's `Description` states ("Setting desired count to 3.") — and the service that owns
-//! that resource then has to take it on, which is what the same activity's `StatusMessage`
+//! that resource then has to realise it, which is what the same activity's `StatusMessage`
 //! says it is still waiting for ("Successfully set desired count to 3. Waiting for change to be
 //! fulfilled by ecs."). So a movement reports `InProgress` when it is made, and `Successful` —
 //! with an `EndTime` and the settled message ("Change successfully fulfilled by ecs.") — once
-//! the owning service has that capacity in effect on the scaled property.
+//! the owning service has that capacity in effect on the scaled property; a movement that
+//! service never realises stays `InProgress` with no `EndTime`, however long the ledger is
+//! polled, because `Successful` means the capacity was realised.
 //!
-//! What is fulfilled is the CHANGE, not the work the changed capacity implies. The capacity a
-//! movement sets is a property OF the resource — `ecs:service:DesiredCount` is "The task count
-//! of an ECS service", which is `Service$desiredCount` — so the owning service has fulfilled
-//! the change once it HOLDS that count. What its scheduler then does to honour the count is its
-//! own work: `Service$runningCount`, "the number of tasks in the cluster that are in the
-//! RUNNING state", catches the desired count up on that service's clock, and on a cluster with
-//! nowhere to place a task it never does. So the rows run on BOTH estates — a cluster with a
-//! container instance and a cluster with none — and the movement settles on both, while only
-//! the first ever runs the tasks the new count asks for. Those are the two facts the
-//! `runs_tasks` rows are asserted on.
+//! Realising a capacity is holding it AND having the work it asks for. The capacity a movement
+//! sets is a property OF the resource — `ecs:service:DesiredCount` is "The task count of an ECS
+//! service", which is `Service$desiredCount` — and the tasks the service holds for that count
+//! are what `Service$runningCount`/`$pendingCount` count. So a cluster with a container
+//! instance realises the count and the movement settles, while a cluster with NONE is short of
+//! the tasks its count asks for for ever — the EC2 launch type has nowhere to run them — and
+//! its movement never leaves `InProgress`. Those are the two facts the `runs_tasks` rows are
+//! asserted on, on both estates and in both directions.
+//!
+//! What the scheduler then does with the tasks it holds — bringing each of them up to `RUNNING`
+//! — is its own work and not what the change waits on, which is why a settling row asserts the
+//! `runningCount` separately from the activity's status.
 //!
 //! The docs the rows are read off:
 //!
@@ -29,10 +33,12 @@
 //!   an ECS service", and `Service$desiredCount`: "The desired number of instantiations of the
 //!   task definition to keep running on the service" — the capacity an
 //!   `ecs:service:DesiredCount` movement asks the owning service for.
-//! * `Service$runningCount`: "The number of tasks in the cluster that are in the RUNNING
-//!   state" — the count the scheduler drives towards once it holds the new desired count, which
-//!   a cluster with nowhere to place a task never reaches, and which the change being fulfilled
-//!   does not wait on.
+//! * `Service$runningCount` / `$pendingCount`: "The number of tasks in the cluster that are in
+//!   the RUNNING state" and the same for `PENDING` — the tasks the service holds for the count
+//!   it was given, which a cluster with nowhere to place a task holds none of.
+//! * `CreateService`: "runs and maintains your desired number of tasks", and the scheduler's own
+//!   account of the placement it cannot make ("unable to place a task because no container
+//!   instance met all of its requirements") — the estate the stalled rows are built on.
 //! * `ScalingActivity$StatusCode` / `$StatusMessage` / `$EndTime`: "Indicates the status of the
 //!   scaling activity", "A simple message about the current status of the scaling activity" and
 //!   "The Unix timestamp for when the scaling activity ended"
@@ -75,6 +81,14 @@ fn settling_wait() -> Duration {
 /// clock of the service that owns the scaled resource has had every chance to place a task.
 fn settled_watch() -> Duration {
     ACTIVITY_FULFILMENT * 2
+}
+
+/// How long a case watches a movement the owning service CANNOT realise, which must stay
+/// in flight: many times the span this service gives a movement, so an activity that settles
+/// on the strength of the span alone — or once the owning service has taken the count on
+/// without being able to place the work — is caught doing it.
+fn stalled_watch() -> Duration {
+    ACTIVITY_FULFILMENT * 4
 }
 
 /// How long a bounded poll sleeps between looks.
@@ -245,8 +259,9 @@ struct MovementRow {
     /// The `ScalableDimension` the row scales, which names the namespace too.
     dimension: &'static str,
     /// Whether the estate the resource lives on can RUN what the capacity asks for — for
-    /// `ecs`, whether its cluster has a container instance to place tasks on. It is NOT what
-    /// the movement waits on: a row whose cluster has none settles like any other, and its
+    /// `ecs`, whether its cluster has a container instance to place tasks on. It is what the
+    /// movement waits on: a row whose cluster has none is short of the tasks its count asks
+    /// for for ever, so its movement never leaves the status it was recorded in, and its
     /// `runningCount` is asserted to stay at nothing while it does.
     runs_tasks: bool,
     /// The capacity the resource is created at, inside the first registered window.
@@ -260,8 +275,8 @@ struct MovementRow {
 }
 
 /// The rows differ in the direction the capacity moves, in its magnitude, in whether the estate
-/// can run the tasks the capacity asks for at all, and in whether the owning service's stored
-/// capacity can be read back in the first place.
+/// can realise the capacity at all, and in whether the owning service's stored capacity can be
+/// read back in the first place.
 const MOVEMENT_CATALOG: &[MovementRow] = &[
     // A scale in on a cluster that can place tasks: the scheduler brings the task set down to
     // the new count, and the movement settles.
@@ -285,10 +300,11 @@ const MOVEMENT_CATALOG: &[MovementRow] = &[
         noun: ECS_NOUN,
     },
     // The estate of the recorded scenario: a cluster with no container instance, where the
-    // EC2 launch type has nowhere to run a task. Amazon ECS holds the count all the same, so
-    // the change is fulfilled while none of the tasks it asks for ever runs.
+    // EC2 launch type has nowhere to run a task. Amazon ECS takes the count on and is short of
+    // the tasks it asks for for ever, so the change is never realised and the movement never
+    // ends.
     MovementRow {
-        case: "a scale in an ECS cluster with no container instance settles",
+        case: "a scale in an ECS cluster with no container instance stalls",
         dimension: ECS_DIMENSION,
         runs_tasks: false,
         starting: 6,
@@ -298,7 +314,7 @@ const MOVEMENT_CATALOG: &[MovementRow] = &[
     },
     // The same estate scaling out, by a larger magnitude.
     MovementRow {
-        case: "a scale out an ECS cluster with no container instance settles",
+        case: "a scale out an ECS cluster with no container instance stalls",
         dimension: ECS_DIMENSION,
         runs_tasks: false,
         starting: 2,
@@ -308,7 +324,7 @@ const MOVEMENT_CATALOG: &[MovementRow] = &[
     },
     // And by a single task, which is the smallest change there is.
     MovementRow {
-        case: "a single-task scale in an ECS cluster with no container instance settles",
+        case: "a single-task scale in an ECS cluster with no container instance stalls",
         dimension: ECS_DIMENSION,
         runs_tasks: false,
         starting: 4,
@@ -386,7 +402,7 @@ async fn given_resource(emulator: &Emulator, row: &MovementRow) -> String {
 }
 
 #[tokio::test]
-async fn a_movement_settles_once_the_owning_service_holds_the_capacity_it_set() {
+async fn a_movement_settles_once_the_owning_service_has_realised_the_capacity_it_set() {
     for row in MOVEMENT_CATALOG {
         let case = row.case;
         let namespace = namespace_of(row.dimension);
@@ -432,9 +448,40 @@ async fn a_movement_settles_once_the_owning_service_holds_the_capacity_it_set() 
             );
         }
 
-        // The owning service HOLDS the capacity this movement set, so the change took effect
-        // and the activity settles — the same activity, not a second one — whether or not the
-        // estate can run what the count asks for.
+        if !row.runs_tasks {
+            // The estate has nowhere to run what the count asks for, so the owning service is
+            // short of the tasks it took the count on for and the change is never realised:
+            // the same activity keeps the status it was recorded in, with the message naming
+            // what it waits on and no `EndTime`, for the whole of a watch many times the span
+            // this service gives a movement.
+            let stalled =
+                watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
+            assert_awaiting(&stalled, row.noun, row.capacity, namespace, case);
+            assert_eq!(
+                stalled["ActivityId"], started["ActivityId"],
+                "case {case:?}: expected the same activity to be the one still in flight, \
+                 got {stalled:?}"
+            );
+            // And the tasks the count asks for: none of them, which is why nothing was
+            // realised.
+            let running = emulator.ecs_running_count(CLUSTER, SERVICE).await;
+            assert_eq!(
+                running, 0,
+                "case {case:?}: expected the ECS runningCount to stay at 0 on a cluster with \
+                 no container instance, got {running}"
+            );
+            // And a read does not change what the next reader sees.
+            let again = activities(&emulator, &target, case).await;
+            let once_more = activities(&emulator, &target, case).await;
+            assert_eq!(
+                again, once_more,
+                "case {case:?}: expected a second read to answer identically, got {once_more:?}"
+            );
+            continue;
+        }
+
+        // The owning service has REALISED the capacity this movement set, so the change took
+        // effect and the activity settles — the same activity, not a second one.
         let settled = awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
         assert_fulfilled(&settled, row.noun, row.capacity, namespace, case);
         assert_eq!(
@@ -447,19 +494,14 @@ async fn a_movement_settles_once_the_owning_service_holds_the_capacity_it_set() 
         assert_fulfilled(&held, row.noun, row.capacity, namespace, case);
 
         if namespace == "ecs" {
-            // What the scheduler then does with that count is a different fact from the change
-            // having been fulfilled, and is read back where it lives: a cluster with somewhere
-            // to run the tasks runs them, and one with nowhere to run them has run none of them
-            // by the end of the watch above.
-            let expected = if row.runs_tasks { row.capacity } else { 0 };
-            let running = if row.runs_tasks {
-                awaited_running_count(&emulator, expected, settling_wait()).await
-            } else {
-                emulator.ecs_running_count(CLUSTER, SERVICE).await
-            };
+            // What the scheduler then does with the tasks it holds is a different fact from the
+            // change having been realised, and is read back where it lives: a cluster with
+            // somewhere to run the tasks runs them.
+            let running = awaited_running_count(&emulator, row.capacity, settling_wait()).await;
             assert_eq!(
-                running, expected,
-                "case {case:?}: expected the ECS runningCount to be {expected}, got {running}"
+                running, row.capacity,
+                "case {case:?}: expected the ECS runningCount to be {}, got {running}",
+                row.capacity
             );
         }
 
@@ -501,9 +543,9 @@ struct BreachRow {
     capacity: i64,
 }
 
-/// The rows differ in whether the estate can run the tasks the new count asks for and in the
-/// magnitude of the step; every row carries the topology of the recorded scenario — a
-/// `LessThanThreshold` alarm whose `AlarmActions` name the policy, fed by a published datapoint.
+/// The rows differ in whether the estate can realise the new count and in the magnitude of the
+/// step; every row carries the topology of the recorded scenario — a `LessThanThreshold` alarm
+/// whose `AlarmActions` name the policy, fed by a published datapoint.
 const BREACH_CATALOG: &[BreachRow] = &[
     BreachRow {
         case: "a breach on a cluster with no container instance",
@@ -543,7 +585,7 @@ async fn await_desired_count(emulator: &Emulator, expected: i64, within: Duratio
 }
 
 #[tokio::test]
-async fn an_alarm_driven_step_scaling_movement_settles_on_the_count_the_ecs_service_holds() {
+async fn an_alarm_driven_step_scaling_movement_settles_on_the_count_the_ecs_service_realises() {
     for row in BREACH_CATALOG {
         let case = row.case;
         let emulator = Emulator::empty();
@@ -656,8 +698,29 @@ async fn an_alarm_driven_step_scaling_movement_settles_on_the_count_the_ecs_serv
              {POLICY_NAME:?}, got {cause:?}"
         );
 
-        // The owning service HOLDS the count the breach set, so the change took effect and the
-        // activity settles — the same activity, not a second one — on either estate.
+        if !row.runs_tasks {
+            // The breach's movement landed on an estate with nowhere to run what the count
+            // asks for, so Amazon ECS is short of the tasks it took the count on for and the
+            // change is never realised: the activity stays in flight with no `EndTime`.
+            let stalled =
+                watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
+            assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
+            assert_eq!(
+                stalled["ActivityId"], activity["ActivityId"],
+                "case {case:?}: expected the same activity to be the one still in flight, \
+                 got {stalled:?}"
+            );
+            let running = emulator.ecs_running_count(CLUSTER, SERVICE).await;
+            assert_eq!(
+                running, 0,
+                "case {case:?}: expected the ECS runningCount to stay at 0 on a cluster with \
+                 no container instance, got {running}"
+            );
+            continue;
+        }
+
+        // The owning service REALISED the count the breach set, so the change took effect and
+        // the activity settles — the same activity, not a second one.
         let settled = awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
         assert_fulfilled(&settled, ECS_NOUN, row.capacity, "ecs", case);
         assert_eq!(
@@ -668,33 +731,28 @@ async fn an_alarm_driven_step_scaling_movement_settles_on_the_count_the_ecs_serv
         let held = watched_status(&emulator, &target, SUCCESSFUL, settled_watch(), case).await;
         assert_fulfilled(&held, ECS_NOUN, row.capacity, "ecs", case);
 
-        // And what the scheduler did with that count, read back where it lives: a cluster with
-        // no container instance has run none of the tasks the new count asks for by the end of
-        // the watch above, and the breach's movement settled all the same.
-        let expected = if row.runs_tasks { row.capacity } else { 0 };
-        let running = if row.runs_tasks {
-            awaited_running_count(&emulator, expected, settling_wait()).await
-        } else {
-            emulator.ecs_running_count(CLUSTER, SERVICE).await
-        };
+        // And what the scheduler did with the tasks it holds, read back where it lives.
+        let running = awaited_running_count(&emulator, row.capacity, settling_wait()).await;
         assert_eq!(
-            running, expected,
-            "case {case:?}: expected the ECS runningCount to be {expected}, got {running}"
+            running, row.capacity,
+            "case {case:?}: expected the ECS runningCount to be {}, got {running}",
+            row.capacity
         );
     }
 }
 
 // ---------------------------------------------------------------------------
-// A target-tracking movement settles on the count the ECS service holds
+// A target-tracking movement settles on the count the ECS service realises
 // ---------------------------------------------------------------------------
 //
 // The same ledger rule over the OTHER policy type: a target-tracking policy's control loop
 // decides the capacity itself — "Application Auto Scaling […] scales the capacity to keep the
 // metric at, or close to, the specified target value" — so the activity it records is a
-// movement like any other and reaches `Successful`, with an `EndTime` and the settled message,
-// once Amazon ECS holds the task count it set. It is the path a client that drives scaling from
-// Application Auto Scaling and verifies it through `DescribeScalingActivities` takes, and
-// nothing about the deciding policy changes what the ledger owes.
+// movement like any other: it reaches `Successful`, with an `EndTime` and the settled message,
+// once Amazon ECS has realised the task count it set, and stays in flight on an estate that
+// cannot. It is the path a client that drives scaling from Application Auto Scaling and
+// verifies it through `DescribeScalingActivities` takes, and nothing about the deciding policy
+// changes what the ledger owes.
 
 /// The target value every row of the third suite holds its metric at.
 ///
@@ -737,7 +795,7 @@ struct TrackingRow {
 }
 
 /// The rows differ in the direction the control loop moves the count, in the magnitude it moves
-/// it by, and in whether the estate can run the tasks the new count asks for.
+/// it by, and in whether the estate can realise the new count at all.
 const TRACKING_CATALOG: &[TrackingRow] = &[
     // A scale out of three tasks: a reading of 90 at 3 tasks against a target of 50 asks for
     // 3 * 90 / 50 = 5.4, taken up to 6.
@@ -811,7 +869,7 @@ async fn publish_tracked_load(emulator: &Emulator, measured: f64, case: &str) {
 }
 
 #[tokio::test]
-async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_holds() {
+async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realises() {
     for row in TRACKING_CATALOG {
         let case = row.case;
         let emulator = Emulator::empty();
@@ -875,8 +933,28 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_holds()
              tracker, got {cause:?}"
         );
 
-        // Amazon ECS HOLDS the count the loop set, so the change took effect and this same
-        // activity reaches its terminal status with the instant it ended.
+        if !row.runs_tasks {
+            // The loop's movement landed on an estate with nowhere to run what the count asks
+            // for, so Amazon ECS never realises it: the ledger holds no successful activity for
+            // this target at all, and the newest one is still in flight with no `EndTime`.
+            let stalled =
+                watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
+            assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
+            let listed = activities(&emulator, &target, case).await;
+            let successful: Vec<&Value> = listed
+                .iter()
+                .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
+                .collect();
+            assert!(
+                successful.is_empty(),
+                "case {case:?}: expected no {SUCCESSFUL} activity for a count Amazon ECS \
+                 cannot realise, got {listed:?}"
+            );
+            continue;
+        }
+
+        // Amazon ECS has REALISED the count the loop set, so the change took effect and this
+        // same activity reaches its terminal status with the instant it ended.
         let settled = awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
         assert_fulfilled(&settled, ECS_NOUN, row.capacity, "ecs", case);
         assert_eq!(
@@ -901,6 +979,110 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_holds()
             1,
             "case {case:?}: expected exactly one {SUCCESSFUL} activity in the ledger, \
              got {listed:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A stalled movement settles once the capacity to realise it arrives
+// ---------------------------------------------------------------------------
+//
+// The other half of the rule, and what makes the status a reading of the owning service rather
+// than a verdict of this one: a movement is in flight because the service that owns the resource
+// has not realised its capacity, so the moment that service CAN — a container instance registers
+// into the cluster, which is the capacity "the EC2 launch type runs your tasks on" — the same
+// activity settles. Nothing of this service is called in between: the only thing that changed is
+// what Amazon ECS can answer about the count it was given.
+
+/// One stalled movement whose estate is then given capacity: where the count starts, the window
+/// registered next, and where the movement lands.
+struct ArrivalRow {
+    case: &'static str,
+    /// The count the service is created at, inside the first registered window.
+    starting: i64,
+    /// The window registered next, which is what moves the count.
+    window: (i64, i64),
+    /// Where the count lands under that window.
+    capacity: i64,
+}
+
+/// The rows differ in the direction the count moves and in the magnitude it moves by; every row
+/// starts on a cluster with no container instance, so every movement is stalled before the
+/// capacity arrives.
+const ARRIVAL_CATALOG: &[ArrivalRow] = &[
+    // A scale in: the count comes down, and the tasks it still asks for are the ones the
+    // cluster cannot place until it has somewhere to put them.
+    ArrivalRow {
+        case: "a stalled scale in settles once the cluster has capacity",
+        starting: 6,
+        window: (1, 3),
+        capacity: 3,
+    },
+    // A scale out, by a larger magnitude.
+    ArrivalRow {
+        case: "a stalled scale out settles once the cluster has capacity",
+        starting: 2,
+        window: (7, 12),
+        capacity: 7,
+    },
+    // And by a single task, which is the smallest change there is.
+    ArrivalRow {
+        case: "a stalled single-task scale in settles once the cluster has capacity",
+        starting: 4,
+        window: (1, 3),
+        capacity: 3,
+    },
+];
+
+#[tokio::test]
+async fn a_stalled_movement_settles_once_the_capacity_to_realise_it_arrives() {
+    for row in ARRIVAL_CATALOG {
+        let case = row.case;
+        let emulator = Emulator::empty();
+        let resource_id = emulator
+            .given_ecs_service_without_capacity(CLUSTER, SERVICE, row.starting)
+            .await;
+        let target = target_of(ECS_DIMENSION, &resource_id);
+        // The first registration declares a window the count already sits inside, so it moves
+        // nothing; the second is what moves it.
+        register(
+            &emulator,
+            ECS_DIMENSION,
+            &resource_id,
+            (1.min(row.starting), row.starting.max(row.window.1)),
+            case,
+        )
+        .await;
+        register(&emulator, ECS_DIMENSION, &resource_id, row.window, case).await;
+
+        // The movement was made and cannot be realised: the cluster has nowhere to run the
+        // tasks the new count asks for, so the activity is in flight and stays there for the
+        // whole of a watch many times the span this service gives a movement.
+        let started = newest(&emulator, &target, case).await;
+        assert_awaiting(&started, ECS_NOUN, row.capacity, "ecs", case);
+        let stalled = watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
+        assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
+
+        // The capacity ARRIVES: one container instance registers into the cluster, which is
+        // what lets the scheduler place the tasks the count asks for. No call is made to this
+        // service at all.
+        emulator.given_container_instance(CLUSTER).await;
+
+        // So the SAME activity reaches its terminal status, with the settled message and the
+        // instant it ended: the ledger's answer changed because the owning service's did.
+        let settled = awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
+        assert_fulfilled(&settled, ECS_NOUN, row.capacity, "ecs", case);
+        assert_eq!(
+            settled["ActivityId"], started["ActivityId"],
+            "case {case:?}: expected the stalled activity itself to settle, not a second one, \
+             got {settled:?}"
+        );
+        let running = awaited_running_count(&emulator, row.capacity, settling_wait()).await;
+        assert_eq!(
+            running, row.capacity,
+            "case {case:?}: expected the ECS runningCount to reach {} once the cluster has \
+             capacity, got {running}",
+            row.capacity
         );
     }
 }

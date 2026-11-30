@@ -2835,7 +2835,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// taken on is work it still owes even after the caller has asked for fewer — so the
     /// service is short until both are met, which is what keeps the stall reported across
     /// the step a change takes to reach the scheduler.
-    pub(super) fn service_short_of_its_desired_count(&self, service: &ServiceRecord) -> bool {
+    ///
+    /// Public because it is also what another service asks this one about a capacity change it
+    /// made here: a service short of the tasks its count asks for is one that has not realised
+    /// that count yet, whichever caller is waiting on it.
+    pub fn service_short_of_its_desired_count(&self, service: &ServiceRecord) -> bool {
         if !service.is_active() || !service.places_tasks() {
             return false;
         }

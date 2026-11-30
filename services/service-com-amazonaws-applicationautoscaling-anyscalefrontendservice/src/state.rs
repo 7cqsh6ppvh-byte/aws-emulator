@@ -309,10 +309,10 @@ pub struct ScalingActivityRecord {
     /// reads it for: an activity that moved no capacity has none a later movement could
     /// displace, so it keeps the status it was recorded with.
     pub movement: bool,
-    /// Whether the service that OWNS the scaled resource has still to take on the capacity
+    /// Whether the service that OWNS the scaled resource has still to REALISE the capacity
     /// this movement set before the activity may reach its terminal status.
     ///
-    /// Setting a capacity and that capacity being applied are two things: this service does
+    /// Setting a capacity and that capacity being in effect are two things: this service does
     /// the first and the owning service the second, which is what the activity's own message
     /// says it is waiting for ([`awaiting_fulfilment_status_message`]). So while this is set
     /// the activity is non-terminal however far past [`ACTIVITY_FULFILMENT`] the clock is,
@@ -472,10 +472,10 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
     /// `target`, and answer its `ActivityId`.
     ///
     /// The activity is non-terminal for at least [`ACTIVITY_FULFILMENT`], and reaches
-    /// `Successful` once the capacity it set has been applied by the service that owns the
+    /// `Successful` once the capacity it set has been REALISED by the service that owns the
     /// scaled resource: for a namespace whose stored capacity this emulator can read back,
-    /// when that service holds it ([`capacity_fulfilment::settle_activity_fulfilments`]), and
-    /// otherwise as soon as the span has elapsed. Unless a LATER movement of the same scalable
+    /// when that service reports it in effect ([`capacity_fulfilment::settle_activity_fulfilments`]),
+    /// and otherwise as soon as the span has elapsed. Unless a LATER movement of the same scalable
     /// target takes its capacity over first, which is what
     /// [`Self::override_unfulfilled_activities`] resolves.
     ///

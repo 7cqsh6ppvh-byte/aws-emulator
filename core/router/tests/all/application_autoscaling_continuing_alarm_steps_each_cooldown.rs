@@ -216,11 +216,48 @@ fn target() -> Value {
     })
 }
 
+/// The account id an instance identity document names, and the instance the capacity of each
+/// case's cluster is registered for.
+const ACCOUNT: &str = "000000000000";
+const CAPACITY_INSTANCE_ID: &str = "i-0c0ffee0c0ffee0c0";
+
+/// An EC2 instance identity document, as the container agent reads it from the instance
+/// metadata service: it carries the `accountId` and the `instanceId` a registration supplies.
+fn identity_document() -> String {
+    json!({
+        "accountId": ACCOUNT,
+        "instanceId": CAPACITY_INSTANCE_ID,
+        "region": REGION,
+        "instanceType": "m5.large",
+        "availabilityZone": format!("{REGION}a"),
+    })
+    .to_string()
+}
+
 /// Create the cluster, the task definition and the service whose `desiredCount` the policy
-/// moves.
+/// moves — and the capacity that cluster places its tasks on.
+///
+/// The container instance is part of the estate because a movement's activity ENDS when Amazon
+/// ECS has realised the count it set, and a cluster with nothing to place a task on never does:
+/// "the EC2 launch type runs your tasks on Amazon EC2 instances registered to your cluster". The
+/// rule under test here is the alarm's, so the estate is one where the counts the policy sets
+/// are realised.
 async fn given_ecs_service(router: &MultiServiceRouter, case: &Case) {
     let name = case.case;
     ecs(router, "CreateCluster", json!({"clusterName": CLUSTER}), name).await;
+    ecs(
+        router,
+        "RegisterContainerInstance",
+        json!({
+            "cluster": CLUSTER,
+            "instanceIdentityDocument": identity_document(),
+            // What a signature IS of cannot be checked without the key that produced it; this is
+            // base64 text of the length a 2048-bit signature has.
+            "instanceIdentityDocumentSignature": "ZXhhbXBsZQ".repeat(35),
+        }),
+        name,
+    )
+    .await;
     ecs(
         router,
         "RegisterTaskDefinition",
