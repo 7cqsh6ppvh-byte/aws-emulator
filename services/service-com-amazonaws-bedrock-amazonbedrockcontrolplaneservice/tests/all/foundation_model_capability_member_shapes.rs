@@ -21,7 +21,8 @@
 //! 3. **A member's PRESENCE follows from the question it answers.** A member that answers
 //!    what a turn may CARRY to the model, or what a request may ASK of it, is reported for
 //!    every model the Converse API reaches, with the EMPTY answer of its own type where the
-//!    model's line publishes nothing: the document formats are published per provider line
+//!    model's line publishes nothing: the document formats are published per model, its own
+//!    entry first and its provider line second
 //!    (`DocumentFormat` of the Amazon Bedrock Runtime model names the vocabulary), so a
 //!    model no document block reaches reports an empty `converse.userDocumentTypesSupported`
 //!    rather than the whole vocabulary or no member at all, and a line that accepts no
@@ -55,7 +56,7 @@ use bedrock::state::{FoundationModel, FOUNDATION_MODELS};
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::support::{
-    emulator, expected_max_output_tokens, expected_reasoning_supported,
+    emulator, expected_max_output_tokens, expected_reasoning_embedded,
     expected_user_document_formats, expected_user_image_formats, label, Emulator, Reply, REGION,
 };
 
@@ -75,6 +76,15 @@ const PUBLISHED_IMAGE_FORMATS: &[&str] = &["jpeg", "png", "gif", "webp"];
 /// ORDER is published with the provider's own integration, so it is read per line.
 const PUBLISHED_IMAGE_FORMATS_PNG_FIRST: &[&str] = &["png", "jpeg", "gif", "webp"];
 
+/// Every document format a turn may carry to a model published with FULL document
+/// understanding: the `DocumentFormat` values of the Amazon Bedrock Runtime model
+/// (`smithy_query(query="shape",shape="DocumentFormat",
+/// model_path="services/service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice/\
+/// smithy-model/com-amazonaws-bedrockruntime-amazonbedrockfrontendservice.json")`), in the
+/// order that shape declares them.
+const PUBLISHED_EVERY_DOCUMENT_FORMAT: &[&str] =
+    &["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"];
+
 /// One row of the catalogue and what the rules above say its capability members are.
 struct Case {
     /// The `modelId` the listing carries the summary under.
@@ -88,8 +98,10 @@ struct Case {
     cross_region_batch_inference: bool,
     /// Whether reserved capacity may be bought for the model.
     provisioned_throughput: bool,
-    /// Whether extended reasoning may be asked of the model.
-    reasoning: bool,
+    /// Where the reasoning of the model arrives when its line publishes extended reasoning
+    /// — `Some(true)` inside the answer text, `Some(false)` in a block of its own — and
+    /// `None` for a model whose line publishes none.
+    reasoning: Option<bool>,
     /// The document formats a turn may carry; empty for a model no document reaches.
     documents: &'static [&'static str],
     /// The image formats a turn may carry; empty for a model that takes no image.
@@ -99,39 +111,75 @@ struct Case {
 /// The table: the rows differ along every attribute the rules generalise over — which
 /// features the row publishes (none, batch in one region scope, batch in both, batch and
 /// routing), whether it is offered
-/// with Provisioned Throughput, whether its provider publishes reasoning for it, which
-/// modalities it takes, and who publishes it (a provider line published with document input,
-/// one that publishes its image formats in another order, and three that are neither).
+/// with Provisioned Throughput, whether its line publishes reasoning for it and where that
+/// reasoning arrives, which
+/// modalities it takes, and who publishes it (a model published with full document
+/// understanding, a provider line published with PDF, one that publishes its image formats in
+/// another order, and lines that are none of those).
 const CASES: &[Case] = &[
     Case {
         model_id: "openai.gpt-6-astra",
         note: "no feature's table lists it, offered through an inference profile alone, takes \
-               text and images",
+               text and images, and its line publishes reasoning answered in its own block",
         batch_inference: false,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
-        reasoning: false,
+        reasoning: Some(false),
         documents: &[],
         images: PUBLISHED_IMAGE_FORMATS,
     },
     Case {
         model_id: "nvidia.nemotron-nano-12b-v2",
-        note: "batch inference published for the region it is offered in alone, and a provider \
-               line that publishes its image formats PNG first",
+        note: "batch inference published for the region it is offered in alone, a provider \
+               line that publishes its image formats PNG first, and no published reasoning",
         batch_inference: true,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
-        reasoning: false,
+        reasoning: None,
         documents: &[],
         images: PUBLISHED_IMAGE_FORMATS_PNG_FIRST,
     },
     Case {
-        model_id: "anthropic.claude-opus-4-6-v1",
-        note: "a reasoning model of the provider line published with document input",
+        model_id: "amazon.nova-2-lite-v1:0",
+        note: "a model published with FULL document understanding, where its provider line \
+               publishes none",
+        batch_inference: true,
+        cross_region_batch_inference: true,
+        provisioned_throughput: false,
+        reasoning: Some(false),
+        documents: PUBLISHED_EVERY_DOCUMENT_FORMAT,
+        images: PUBLISHED_IMAGE_FORMATS,
+    },
+    Case {
+        model_id: "amazon.nova-pro-v1:0",
+        note: "another model of that provider published with full document understanding, \
+               reserved capacity sold over it and no published reasoning",
+        batch_inference: true,
+        cross_region_batch_inference: true,
+        provisioned_throughput: true,
+        reasoning: None,
+        documents: PUBLISHED_EVERY_DOCUMENT_FORMAT,
+        images: PUBLISHED_IMAGE_FORMATS,
+    },
+    Case {
+        model_id: "mistral.magistral-small-2509",
+        note: "a thinking line, which publishes its reasoning INSIDE the answer text; its \
+               image format list is the empty one its row's modalities carry today, which \
+               the report reports diverging and no disclosed value replaces",
         batch_inference: false,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
-        reasoning: true,
+        reasoning: Some(true),
+        documents: &[],
+        images: &[],
+    },
+    Case {
+        model_id: "anthropic.claude-opus-4-6-v1",
+        note: "a reasoning model of the provider line published with PDF document input",
+        batch_inference: false,
+        cross_region_batch_inference: false,
+        provisioned_throughput: false,
+        reasoning: Some(false),
         documents: &["pdf"],
         images: PUBLISHED_IMAGE_FORMATS,
     },
@@ -142,9 +190,29 @@ const CASES: &[Case] = &[
         batch_inference: true,
         cross_region_batch_inference: true,
         provisioned_throughput: false,
-        reasoning: true,
+        reasoning: Some(false),
         documents: &["pdf"],
         images: PUBLISHED_IMAGE_FORMATS,
+    },
+    Case {
+        model_id: "google.gemma-3-12b-it",
+        note: "another provider line that publishes its image formats PNG first",
+        batch_inference: false,
+        cross_region_batch_inference: false,
+        provisioned_throughput: false,
+        reasoning: None,
+        documents: &[],
+        images: PUBLISHED_IMAGE_FORMATS_PNG_FIRST,
+    },
+    Case {
+        model_id: "qwen.qwen3-vl-235b-a22b",
+        note: "a vision line that publishes PNG first and publishes reasoning",
+        batch_inference: false,
+        cross_region_batch_inference: false,
+        provisioned_throughput: false,
+        reasoning: Some(false),
+        documents: &[],
+        images: PUBLISHED_IMAGE_FORMATS_PNG_FIRST,
     },
     Case {
         model_id: "meta.llama3-1-70b-instruct-v1:0",
@@ -152,7 +220,7 @@ const CASES: &[Case] = &[
         batch_inference: true,
         cross_region_batch_inference: true,
         provisioned_throughput: true,
-        reasoning: false,
+        reasoning: None,
         documents: &[],
         images: &[],
     },
@@ -162,7 +230,7 @@ const CASES: &[Case] = &[
         batch_inference: true,
         cross_region_batch_inference: true,
         provisioned_throughput: false,
-        reasoning: false,
+        reasoning: None,
         documents: &[],
         images: &[],
     },
@@ -172,7 +240,7 @@ const CASES: &[Case] = &[
         batch_inference: false,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
-        reasoning: true,
+        reasoning: Some(false),
         documents: &[],
         images: &[],
     },
@@ -538,16 +606,16 @@ async fn reasoning_names_whether_it_is_asked_for_and_where_it_arrives() {
             )
         });
         // The record answers where a model's reasoning arrives, so it is reported for a
-        // model whose provider publishes reasoning and for no other.
+        // model whose line publishes reasoning and for no other.
         let reasoning = converse.get("reasoningSupported");
         assert_eq!(
             reasoning.is_some(),
-            case.reasoning,
+            case.reasoning.is_some(),
             "case {name:?} ({note}): expected converse.reasoningSupported to be reported {:?}, \
              got {converse:?}",
-            case.reasoning
+            case.reasoning.is_some()
         );
-        let Some(reasoning) = reasoning else {
+        let (Some(reasoning), Some(embedded)) = (reasoning, case.reasoning) else {
             continue;
         };
         assert!(
@@ -558,13 +626,14 @@ async fn reasoning_names_whether_it_is_asked_for_and_where_it_arrives() {
         assert_eq!(
             (
                 reasoning.get("isSupported").and_then(Value::as_bool),
-                // Reasoning arrives in a block of its own for every model this catalogue
-                // publishes, so a client never has to parse it out of the answer text.
+                // Where the reasoning arrives is published with the model's line: a
+                // thinking line writes it into the answer text, every other line answers
+                // it in a block of its own.
                 reasoning.get("embedded").and_then(Value::as_bool),
             ),
-            (Some(true), Some(false)),
+            (Some(true), Some(embedded)),
             "case {name:?} ({note}): expected converse.reasoningSupported to report a \
-             supported, non-embedded reasoning, got {reasoning:?}"
+             supported reasoning arriving embedded {embedded:?}, got {reasoning:?}"
         );
     }
 }
@@ -586,7 +655,8 @@ async fn a_format_list_is_published_per_model_and_keeps_its_order() {
             panic!("case {name:?} ({note}): a conversational model carries a Converse record, got {summary:?}")
         });
 
-        // The document formats are published per provider line, so a model no document
+        // The document formats are published per model — a model's own entry first, its
+        // provider line second — so a model no document
         // block reaches reports an EMPTY list rather than the whole vocabulary: what a turn
         // may attach has the empty answer for it.
         let documents = string_list(converse, "userDocumentTypesSupported");
@@ -678,29 +748,28 @@ async fn every_summary_answers_every_capability_in_the_published_shape() {
             // all; the suite that owns that rule asserts it.
             continue;
         };
-        // The reasoning record names where that reasoning arrives: in a block of its own
-        // for every model this catalogue publishes it for, and it is reported for those
-        // models alone.
+        // The reasoning record names where that reasoning arrives, and it is reported for
+        // the models whose line publishes reasoning alone.
         let reasoning = converse.get("reasoningSupported");
-        let publishes_reasoning = expected_reasoning_supported(model);
+        let published_reasoning = expected_reasoning_embedded(model);
         assert_eq!(
             reasoning.is_some(),
-            publishes_reasoning,
-            "case {name:?}: converse.reasoningSupported is reported for a model whose provider \
-             publishes extended reasoning ({publishes_reasoning:?}) and for no other, got \
-             {converse:?}"
+            published_reasoning.is_some(),
+            "case {name:?}: converse.reasoningSupported is reported for a model whose line \
+             publishes extended reasoning ({:?}) and for no other, got {converse:?}",
+            published_reasoning.is_some()
         );
-        if let Some(reasoning) = reasoning {
+        if let (Some(reasoning), Some(embedded)) = (reasoning, published_reasoning) {
             assert_eq!(
                 reasoning.get("embedded").and_then(Value::as_bool),
-                Some(false),
+                Some(embedded),
                 "case {name:?}: converse.reasoningSupported names where the reasoning arrives, \
-                 and every model of this catalogue answers in a block of its own, got \
-                 {converse:?}"
+                 which its line publishes as embedded {embedded:?}, got {converse:?}"
             );
         }
-        // The member carries the formats the row's provider line publishes, and the empty
-        // list for a line no document block reaches.
+        // The member carries the formats the row's own published entry, or failing that its
+        // provider line, publishes, and the empty list for a model no document block
+        // reaches.
         let documents = string_list(converse, "userDocumentTypesSupported");
         let expected: Vec<String> = expected_user_document_formats(model)
             .iter()
@@ -782,10 +851,11 @@ const REQUEST_METADATA_CASES: &[RequestMetadataCase] = &[
     },
     RequestMetadataCase {
         model_id: "amazon.nova-pro-v1:0",
-        note: "a model with a ceiling published for it rather than for its line",
+        note: "a model with a ceiling published for it rather than for its line, and with \
+               document understanding published for the model itself",
         schema: NO_REQUEST_FIELDS_SCHEMA,
         max_tokens_maximum: Some(5120),
-        documents: &[],
+        documents: PUBLISHED_EVERY_DOCUMENT_FORMAT,
     },
     RequestMetadataCase {
         model_id: "anthropic.claude-opus-4-6-v1",

@@ -202,11 +202,11 @@ pub fn profile_model_id(profile_arn: &str) -> String {
 ///   customization at all), and its `featuresSupported.batchInference` record answers per
 ///   region scope.
 /// * `converse` reports what a conversation may carry to the model and ask of it: a format
-///   set per modality the model takes, the document formats its provider line publishes
-///   (empty for a line no document reaches), the schema of the provider-specific fields its
-///   line accepts (the empty JSON object for a line that publishes none), and — for a model
-///   whose provider publishes extended reasoning, and for no other — whether reasoning may
-///   be asked for and where it arrives.
+///   set per modality the model takes, the document formats its own published entry or its
+///   provider line publishes (empty for a model no document reaches), the schema of the
+///   provider-specific fields its line accepts (the empty JSON object for a line that
+///   publishes none), and — for a model whose line publishes extended reasoning, and for no
+///   other — whether reasoning may be asked for and where it arrives.
 ///
 /// Here rather than in one suite because the listing suite, the read suite and the
 /// capability suite all compare a response against it, and the projection they compare
@@ -338,12 +338,10 @@ pub fn expected_foundation_model_projection(
         // and a line that publishes none accepts none: the empty JSON object.
         "additionalRequestFieldsSchema": expected_additional_request_fields_schema(model),
     });
-    // Reasoning names whether it may be asked for and WHERE it arrives — a reasoning block
-    // of its own is how every model of this catalogue answers, so none embeds it in the
-    // answer text — and it is reported for a model whose provider publishes extended
-    // reasoning and for no other.
-    if expected_reasoning_supported(model) {
-        converse["reasoningSupported"] = json!({ "isSupported": true, "embedded": false });
+    // Reasoning names whether it may be asked for and WHERE it arrives, and it is reported
+    // for a model whose line publishes extended reasoning and for no other.
+    if let Some(embedded) = expected_reasoning_embedded(model) {
+        converse["reasoningSupported"] = json!({ "isSupported": true, "embedded": embedded });
     }
     if let Some(ceiling) = expected_max_output_tokens(model) {
         converse["maxTokensMaximum"] = json!(ceiling);
@@ -353,20 +351,29 @@ pub fn expected_foundation_model_projection(
     projection
 }
 
-/// The document formats the catalogue publishes for the row's provider line, EMPTY for a
-/// line no document block reaches — stated HERE rather than read off the service, for the
-/// same reason as the reasoning set below.
+/// The document formats the catalogue publishes for the row, EMPTY for a model no document
+/// block reaches — stated HERE rather than read off the service, for the same reason as the
+/// reasoning set below.
 ///
-/// Amazon Bedrock publishes document chat per model ("Supported models and model features"
-/// in the Amazon Bedrock User Guide) rather than for every model a prompt is given to, and
-/// of the providers this catalogue carries it is the Anthropic Claude line that is
-/// published with document input, as PDF. What a turn may attach is a question every
-/// Converse client settles, so the member is a list that is empty for a line no document
+/// Amazon Bedrock publishes document chat per MODEL ("Supported models and model features"
+/// in the Amazon Bedrock User Guide) rather than for every model a prompt is given to: the
+/// Amazon Nova rows published with document understanding parse every format a Converse
+/// document block may name, the Anthropic Claude line is published with PDF for the whole
+/// line, and every other row parses none. What a turn may attach is a question every
+/// Converse client settles, so the member is a list that is empty for a model no document
 /// reaches rather than a member left out.
 pub fn expected_user_document_formats(
     model: &bedrock::state::FoundationModel,
 ) -> &'static [&'static str] {
-    if model.provider_name == "Anthropic" {
+    /// Every value of `DocumentFormat`, the Amazon Bedrock Runtime shape a Converse document
+    /// block names its format with, in the order that shape declares them.
+    const EVERY_DOCUMENT_FORMAT: &[&str] =
+        &["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"];
+    /// The rows published with full document understanding, by `modelId`.
+    const DOCUMENT_UNDERSTANDING_MODELS: &[&str] = &["amazon.nova-2-lite-v1:0", "amazon.nova-pro-v1:0"];
+    if DOCUMENT_UNDERSTANDING_MODELS.contains(&model.model_id) {
+        EVERY_DOCUMENT_FORMAT
+    } else if model.provider_name == "Anthropic" {
         &["pdf"]
     } else {
         &[]
@@ -408,12 +415,14 @@ const IMAGE_FORMATS_PNG_FIRST: &[&str] = &["png", "jpeg", "gif", "webp"];
 /// The format SET is what the Converse API accepts for an image block, but the ORDER is
 /// published with the provider's own integration, and a client that takes the first
 /// supported format as its default reads a different default from a different order; of the
-/// provider lines this catalogue carries it is the NVIDIA Nemotron line that publishes PNG
-/// first.
+/// provider lines this catalogue carries it is the NVIDIA Nemotron, Google Gemma and Qwen
+/// lines that publish PNG first.
 pub fn expected_user_image_formats(
     model: &bedrock::state::FoundationModel,
 ) -> &'static [&'static str] {
-    if model.provider_name == "NVIDIA" {
+    /// The providers whose lines publish their image formats PNG first.
+    const PNG_FIRST_PROVIDERS: &[&str] = &["Google", "NVIDIA", "Qwen"];
+    if PNG_FIRST_PROVIDERS.contains(&model.provider_name) {
         IMAGE_FORMATS_PNG_FIRST
     } else {
         IMAGE_FORMATS
@@ -442,40 +451,79 @@ pub fn expected_open_ai_responses(model: &bedrock::state::FoundationModel) -> bo
     bedrock::state::OPENAI_RESPONSES_MODELS.contains(&model.model_id)
 }
 
-/// Whether the provider publishes extended reasoning for the row, stated HERE rather than
-/// read off the service: the suites assert that the summary reports what the catalogue
-/// publishes, so the published set has to be stated independently of the one the handler
-/// reads, or a wrong row in it is never caught.
+/// Where the reasoning of the row arrives when its line publishes extended reasoning —
+/// `Some(true)` for a line that writes its reasoning into the answer TEXT, `Some(false)` for
+/// one that answers it in a block of its own — and `None` for a model whose line publishes
+/// none. Stated HERE rather than read off the service: the suites assert that the summary
+/// reports what the catalogue publishes, so the published set has to be stated independently
+/// of the one the handler reads, or a wrong row in it is never caught.
 ///
-/// The reasoning lines of each provider the catalogue carries: the Anthropic Claude lines
-/// from Claude 4 on, which publish extended thinking, and the line each other provider
-/// publishes as its reasoning model.
-pub fn expected_reasoning_supported(model: &bedrock::state::FoundationModel) -> bool {
-    const PUBLISHED_REASONING_MODELS: &[&str] = &[
-        "anthropic.claude-fable-5",
-        "anthropic.claude-fable-5-1",
-        "anthropic.claude-haiku-4-5-20251001-v1:0",
-        "anthropic.claude-opus-4-1-20250805-v1:0",
-        "anthropic.claude-opus-4-5-20251101-v1:0",
-        "anthropic.claude-opus-4-6-v1",
-        "anthropic.claude-opus-4-7",
-        "anthropic.claude-opus-4-8",
-        "anthropic.claude-opus-5",
-        "anthropic.claude-opus-5-5",
-        "anthropic.claude-sonnet-4-20250514-v1:0",
-        "anthropic.claude-sonnet-4-5-20250929-v1:0",
-        "anthropic.claude-sonnet-4-6",
-        "anthropic.claude-sonnet-5",
-        "anthropic.claude-sonnet-5-5",
-        "deepseek.r1-v1:0",
-        "mistral.magistral-small-2509",
-        "moonshot.kimi-k2-thinking",
-        "nvidia.nemotron-super-3-120b",
-        "qwen.qwen3-235b-a22b-2507-v1:0",
-        "qwen.qwen3-32b-v1:0",
-        "qwen.qwen3-next-80b-a3b",
+/// The reasoning lines of each provider the catalogue carries, in `modelId` order: a
+/// provider publishes reasoning for the lines it serves as reasoning models and for no
+/// other, so two models of one provider differ here.
+pub fn expected_reasoning_embedded(model: &bedrock::state::FoundationModel) -> Option<bool> {
+    const PUBLISHED_REASONING_MODELS: &[(&str, bool)] = &[
+        ("amazon.nova-2-lite-v1:0", false),
+        ("anthropic.claude-fable-5", false),
+        ("anthropic.claude-fable-5-1", false),
+        ("anthropic.claude-haiku-4-5-20251001-v1:0", false),
+        ("anthropic.claude-opus-4-1-20250805-v1:0", false),
+        ("anthropic.claude-opus-4-5-20251101-v1:0", false),
+        ("anthropic.claude-opus-4-6-v1", false),
+        ("anthropic.claude-opus-4-7", false),
+        ("anthropic.claude-opus-4-8", false),
+        ("anthropic.claude-opus-5", false),
+        ("anthropic.claude-opus-5-5", false),
+        ("anthropic.claude-sonnet-4-20250514-v1:0", false),
+        ("anthropic.claude-sonnet-4-5-20250929-v1:0", false),
+        ("anthropic.claude-sonnet-4-6", false),
+        ("anthropic.claude-sonnet-5", false),
+        ("anthropic.claude-sonnet-5-5", false),
+        ("deepseek.r1-v1:0", false),
+        ("deepseek.v3-v1:0", false),
+        ("deepseek.v3.2", false),
+        ("minimax.minimax-m2", false),
+        ("minimax.minimax-m2.1", false),
+        ("minimax.minimax-m2.5", false),
+        ("mistral.magistral-small-2509", true),
+        ("moonshot.kimi-k2-thinking", true),
+        ("moonshotai.kimi-k2.5", false),
+        ("moonshotai.kimi-k3", false),
+        ("nvidia.nemotron-nano-3-30b", false),
+        ("openai.gpt-5.4", false),
+        ("openai.gpt-5.5", false),
+        ("openai.gpt-5.6-luna", false),
+        ("openai.gpt-5.6-sol", false),
+        ("openai.gpt-5.6-terra", false),
+        ("openai.gpt-6-astra", false),
+        ("openai.gpt-6-luna", false),
+        ("openai.gpt-6-sol", false),
+        ("openai.gpt-6.1-sol", false),
+        ("openai.gpt-oss-120b-1:0", false),
+        ("openai.gpt-oss-20b-1:0", false),
+        ("openai.gpt-oss-safeguard-120b", false),
+        ("openai.gpt-oss-safeguard-20b", false),
+        ("qwen.qwen3-235b-a22b-2507-v1:0", false),
+        ("qwen.qwen3-32b-v1:0", false),
+        ("qwen.qwen3-next-80b-a3b", false),
+        ("qwen.qwen3-vl-235b-a22b", false),
+        ("xai.grok-4.6", false),
+        ("xai.grok-4.7", false),
+        ("zai.glm-4.7", false),
+        ("zai.glm-4.7-flash", false),
+        ("zai.glm-5", false),
+        ("zai.glm-5.3", false),
     ];
-    PUBLISHED_REASONING_MODELS.contains(&model.model_id)
+    PUBLISHED_REASONING_MODELS
+        .iter()
+        .find(|(model_id, _)| *model_id == model.model_id)
+        .map(|(_, embedded)| *embedded)
+}
+
+/// Whether the catalogue publishes extended reasoning for the row at all
+/// ([`expected_reasoning_embedded`] carries where it then arrives).
+pub fn expected_reasoning_supported(model: &bedrock::state::FoundationModel) -> bool {
+    expected_reasoning_embedded(model).is_some()
 }
 
 /// The ceiling on generated tokens the catalogue publishes for the row, if it publishes one

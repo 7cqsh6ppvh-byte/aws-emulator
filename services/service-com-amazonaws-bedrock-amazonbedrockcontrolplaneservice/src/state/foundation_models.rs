@@ -2536,9 +2536,8 @@ pub(super) const COUNT_TOKENS_MODEL_PROVIDER: &str = "Anthropic";
 ///   conversation the API carries rather than of any one model's integration.
 /// * `reasoningSupported` is published per model ([`REASONING_MODELS`]) and names where the
 ///   reasoning arrives as well as whether it is asked for ([`model_reasoning_support`]), so
-///   it is reported for a model whose provider publishes extended reasoning and for no
-///   other: a model that reasons nowhere raises no question about where its reasoning would
-///   arrive.
+///   it is reported for a model whose line publishes extended reasoning and for no other: a
+///   model that reasons nowhere raises no question about where its reasoning would arrive.
 /// * `stopSequencesDefault` is empty: a conversation halts at the stop sequences the
 ///   REQUEST carries, and no model publishes one of its own.
 /// * `userImageTypesSupported` and `userVideoTypesSupported` are the formats a turn may
@@ -2546,7 +2545,8 @@ pub(super) const COUNT_TOKENS_MODEL_PROVIDER: &str = "Anthropic";
 ///   ([`FoundationModel::input_modalities`]) — the image formats in the order the model's
 ///   provider line publishes them ([`model_user_image_formats`]) — and
 ///   `userDocumentTypesSupported` the formats
-///   its provider line parses ([`model_user_document_formats`]) — each a list that is EMPTY
+///   its own published entry, or failing that its provider line, parses
+///   ([`model_user_document_formats`]) — each a list that is EMPTY
 ///   for a model no attachment of that kind reaches, because a document is a FILE a turn
 ///   carries rather than a modality the model declares.
 /// * `additionalRequestFieldsSchema` is the schema of the provider-specific request fields
@@ -2571,7 +2571,7 @@ pub fn model_converse_support(model: &FoundationModel) -> Option<ConverseSupport
         additional_request_fields_schema: Some(model_additional_request_fields_schema(model)),
         max_tokens_default: None,
         max_tokens_maximum: model_max_output_tokens(model),
-        reasoning_supported: model_reasoning_supported(model).then(|| model_reasoning_support(model)),
+        reasoning_supported: model_reasoning_support(model),
         stop_sequences_default: Some(Vec::new()),
         system_role_supported: Some(true),
         user_document_types_supported: Some(model_user_document_formats(model)),
@@ -2586,25 +2586,37 @@ pub fn model_converse_support(model: &FoundationModel) -> Option<ConverseSupport
 /// The document formats a turn of a conversation may carry to `model`, EMPTY for a model no
 /// document block reaches at all.
 ///
-/// PUBLISHED per provider line rather than implied by a modality the model takes:
-/// `ModelModality` declares no value for a document
-/// (`crate::ops::types::MODEL_MODALITY_VALUES` is EMBEDDING/IMAGE/TEXT), and a document
-/// block carries a FILE for the model's integration to parse rather than text the model is
-/// prompted with — so a model that takes text is not thereby a model a document may be sent
-/// to, and the formats it parses are published for the provider line it belongs to
-/// ([`CONVERSE_PROVIDER_DOCUMENT_FORMATS`]).
+/// PUBLISHED per model rather than implied by a modality the model takes: `ModelModality`
+/// declares no value for a document (`crate::ops::types::MODEL_MODALITY_VALUES` is
+/// EMBEDDING/IMAGE/TEXT), and a document block carries a FILE for the model's integration
+/// to parse rather than text the model is prompted with — so a model that takes text is not
+/// thereby a model a document may be sent to.
 ///
-/// A model whose line publishes no document input carries an EMPTY list rather than the
-/// whole `DocumentFormat` vocabulary — reporting a format set for it would tell a client a
-/// turn may carry a document the model cannot read — and rather than no member at all: what
-/// a turn may attach to this model is a question every Converse client settles before it
-/// sends one, and for such a model the answer is "no document".
+/// Read per MODEL first and per PROVIDER LINE second, the way a generation ceiling is
+/// ([`model_max_output_tokens`]): Amazon Bedrock publishes document chat model by model
+/// ("Supported models and model features" in the Amazon Bedrock User Guide), so a provider
+/// whose line parses one format set still publishes a model of its own that parses another
+/// ([`CONVERSE_MODEL_DOCUMENT_FORMATS`]), and a model its own table does not name reads what
+/// its provider line publishes ([`CONVERSE_PROVIDER_DOCUMENT_FORMATS`]).
+///
+/// A model neither table names publishes no document input, and carries an EMPTY list
+/// rather than the whole `DocumentFormat` vocabulary — reporting a format set for it would
+/// tell a client a turn may carry a document the model cannot read — and rather than no
+/// member at all: what a turn may attach to this model is a question every Converse client
+/// settles before it sends one, and for such a model the answer is "no document".
 #[must_use]
 pub fn model_user_document_formats(model: &FoundationModel) -> Vec<String> {
-    CONVERSE_PROVIDER_DOCUMENT_FORMATS
+    CONVERSE_MODEL_DOCUMENT_FORMATS
         .iter()
-        .find(|(provider, _)| *provider == model.provider_name)
-        .map(|(_, formats)| formats.iter().map(|format| (*format).to_string()).collect())
+        .find(|(model_id, _)| *model_id == model.model_id)
+        .map(|(_, formats)| *formats)
+        .or_else(|| {
+            CONVERSE_PROVIDER_DOCUMENT_FORMATS
+                .iter()
+                .find(|(provider, _)| *provider == model.provider_name)
+                .map(|(_, formats)| *formats)
+        })
+        .map(|formats| formats.iter().map(|format| (*format).to_string()).collect())
         .unwrap_or_default()
 }
 
@@ -2658,21 +2670,33 @@ pub(super) const REASONING_EFFORT_REQUEST_FIELDS_SCHEMA: &str = concat!(
 );
 
 /// Whether EXTENDED REASONING may be asked of `model`, as the record the Converse record
-/// reports it in: whether the provider publishes reasoning for the model
-/// ([`model_reasoning_supported`]), and whether the reasoning arrives EMBEDDED in the
-/// answer text.
+/// reports it in, or `None` for a model whose line publishes none — which the Converse
+/// record reports as the member's own absence, because a model that reasons nowhere raises
+/// no question about where its reasoning would arrive.
 ///
-/// Embedded reasoning is the exception a catalog publishes: the Converse API carries a
-/// model's reasoning in a block of its own (`ReasoningContentBlock` of the Amazon Bedrock
-/// Runtime model, which is what a `Converse` answer carries reasoning in), and this
-/// emulator's inference plane answers every model it serves that way, so no model of this
-/// catalog embeds its reasoning in the text a client would then have to parse.
+/// WHERE the reasoning arrives is published with the line rather than decided here: the
+/// Converse API carries a model's reasoning in a block of its own (`ReasoningContentBlock`
+/// of the Amazon Bedrock Runtime model, which is what a `Converse` answer carries reasoning
+/// in), and a line whose model writes its reasoning INTO the answer text — the thinking
+/// lines that stream one text and leave a client to split it — publishes that instead, so
+/// the member is read off that line's published entry ([`REASONING_MODELS`]) in ONE lookup.
 #[must_use]
-pub fn model_reasoning_support(model: &FoundationModel) -> ReasoningSupport {
-    ReasoningSupport {
-        is_supported: Some(model_reasoning_supported(model)),
-        embedded: Some(false),
-    }
+pub fn model_reasoning_support(model: &FoundationModel) -> Option<ReasoningSupport> {
+    published_reasoning(model).map(|embedded| ReasoningSupport {
+        is_supported: Some(true),
+        embedded: Some(embedded),
+    })
+}
+
+/// Whether the reasoning of `model` arrives EMBEDDED in the answer text, or `None` for a
+/// model whose line publishes no extended reasoning: the ONE published entry the Converse
+/// record answers out of ([`model_reasoning_support`]), so a summary cannot report that a
+/// model reasons while leaving where its reasoning arrives unpublished.
+fn published_reasoning(model: &FoundationModel) -> Option<bool> {
+    REASONING_MODELS
+        .iter()
+        .find(|(model_id, _)| *model_id == model.model_id)
+        .map(|(_, embedded)| *embedded)
 }
 
 /// The ceiling on generated tokens published for `model` ("Inference parameters for
@@ -2701,13 +2725,6 @@ fn provider_max_output_tokens(provider_name: &str) -> Option<i32> {
         .iter()
         .find(|(provider, _)| *provider == provider_name)
         .map(|(_, ceiling)| *ceiling)
-}
-
-/// Whether the provider publishes EXTENDED REASONING for `model`: the model answers with a
-/// reasoning block beside its text, which a client has to ask for and account tokens for.
-#[must_use]
-pub fn model_reasoning_supported(model: &FoundationModel) -> bool {
-    REASONING_MODELS.contains(&model.model_id)
 }
 
 /// The ceiling on generated tokens each model's provider publishes for it, by `modelId`:
@@ -2761,33 +2778,70 @@ pub(super) const CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS: &[(&str, i32)] =
 /// The `providerName` of the Nemotron lines this catalog carries.
 pub(super) const NEMOTRON_MODEL_PROVIDER: &str = "NVIDIA";
 
-/// The models whose provider publishes EXTENDED REASONING for them, by `modelId`: the
-/// reasoning lines of each provider — the Anthropic Claude lines from Claude 4 on, which
-/// publish extended thinking, and the lines each other provider publishes as its reasoning
-/// model.
-pub(super) const REASONING_MODELS: &[&str] = &[
-    "anthropic.claude-fable-5",
-    "anthropic.claude-fable-5-1",
-    "anthropic.claude-haiku-4-5-20251001-v1:0",
-    "anthropic.claude-opus-4-1-20250805-v1:0",
-    "anthropic.claude-opus-4-5-20251101-v1:0",
-    "anthropic.claude-opus-4-6-v1",
-    "anthropic.claude-opus-4-7",
-    "anthropic.claude-opus-4-8",
-    "anthropic.claude-opus-5",
-    "anthropic.claude-opus-5-5",
-    "anthropic.claude-sonnet-4-20250514-v1:0",
-    "anthropic.claude-sonnet-4-5-20250929-v1:0",
-    "anthropic.claude-sonnet-4-6",
-    "anthropic.claude-sonnet-5",
-    "anthropic.claude-sonnet-5-5",
-    "deepseek.r1-v1:0",
-    "mistral.magistral-small-2509",
-    "moonshot.kimi-k2-thinking",
-    "nvidia.nemotron-super-3-120b",
-    "qwen.qwen3-235b-a22b-2507-v1:0",
-    "qwen.qwen3-32b-v1:0",
-    "qwen.qwen3-next-80b-a3b",
+/// The models whose provider publishes EXTENDED REASONING for them, by `modelId`, each with
+/// WHERE that reasoning arrives: `true` for a line that writes its reasoning into the answer
+/// TEXT, `false` for one that answers it in a block of its own.
+///
+/// Published per model and not per provider or per generation: a provider publishes
+/// reasoning for the lines it serves as reasoning models and for no other, so two models of
+/// one provider — two sizes of one line, or two lines of one generation — differ here, and a
+/// model in no row publishes none however conversational it is. The two answers of the
+/// second column are two published integrations rather than two implementations of one: a
+/// thinking line streams one text with its reasoning inside it and leaves the client to
+/// split that text, while every other line answers reasoning beside the text.
+///
+/// In `modelId` order, so a row is looked up where a reader expects it.
+pub(super) const REASONING_MODELS: &[(&str, bool)] = &[
+    ("amazon.nova-2-lite-v1:0", false),
+    ("anthropic.claude-fable-5", false),
+    ("anthropic.claude-fable-5-1", false),
+    ("anthropic.claude-haiku-4-5-20251001-v1:0", false),
+    ("anthropic.claude-opus-4-1-20250805-v1:0", false),
+    ("anthropic.claude-opus-4-5-20251101-v1:0", false),
+    ("anthropic.claude-opus-4-6-v1", false),
+    ("anthropic.claude-opus-4-7", false),
+    ("anthropic.claude-opus-4-8", false),
+    ("anthropic.claude-opus-5", false),
+    ("anthropic.claude-opus-5-5", false),
+    ("anthropic.claude-sonnet-4-20250514-v1:0", false),
+    ("anthropic.claude-sonnet-4-5-20250929-v1:0", false),
+    ("anthropic.claude-sonnet-4-6", false),
+    ("anthropic.claude-sonnet-5", false),
+    ("anthropic.claude-sonnet-5-5", false),
+    ("deepseek.r1-v1:0", false),
+    ("deepseek.v3-v1:0", false),
+    ("deepseek.v3.2", false),
+    ("minimax.minimax-m2", false),
+    ("minimax.minimax-m2.1", false),
+    ("minimax.minimax-m2.5", false),
+    ("mistral.magistral-small-2509", true),
+    ("moonshot.kimi-k2-thinking", true),
+    ("moonshotai.kimi-k2.5", false),
+    ("moonshotai.kimi-k3", false),
+    ("nvidia.nemotron-nano-3-30b", false),
+    ("openai.gpt-5.4", false),
+    ("openai.gpt-5.5", false),
+    ("openai.gpt-5.6-luna", false),
+    ("openai.gpt-5.6-sol", false),
+    ("openai.gpt-5.6-terra", false),
+    ("openai.gpt-6-astra", false),
+    ("openai.gpt-6-luna", false),
+    ("openai.gpt-6-sol", false),
+    ("openai.gpt-6.1-sol", false),
+    ("openai.gpt-oss-120b-1:0", false),
+    ("openai.gpt-oss-20b-1:0", false),
+    ("openai.gpt-oss-safeguard-120b", false),
+    ("openai.gpt-oss-safeguard-20b", false),
+    ("qwen.qwen3-235b-a22b-2507-v1:0", false),
+    ("qwen.qwen3-32b-v1:0", false),
+    ("qwen.qwen3-next-80b-a3b", false),
+    ("qwen.qwen3-vl-235b-a22b", false),
+    ("xai.grok-4.6", false),
+    ("xai.grok-4.7", false),
+    ("zai.glm-4.7", false),
+    ("zai.glm-4.7-flash", false),
+    ("zai.glm-5", false),
+    ("zai.glm-5.3", false),
 ];
 
 /// The document formats each provider's Converse integration accepts, by `providerName`:
@@ -2795,14 +2849,37 @@ pub(super) const REASONING_MODELS: &[&str] = &[
 /// block names its format with, `pdf`/`csv`/`doc`/`docx`/`xls`/`xlsx`/`html`/`txt`/`md`)
 /// that the provider's models parse, in the order the provider publishes them.
 ///
-/// Amazon Bedrock publishes document chat per model ("Supported models and model features"
-/// in the Amazon Bedrock User Guide) rather than for every conversational model, and of the
-/// providers this catalog carries it is the Anthropic Claude line that is published with
-/// document input, as PDF. A provider in no row publishes none, so a turn to its models
-/// carries no document at all — which is what [`model_user_document_formats`] reports by
-/// leaving the member out.
+/// What a model with no entry of its own in [`CONVERSE_MODEL_DOCUMENT_FORMATS`] parses: of
+/// the providers this catalog carries it is the Anthropic Claude line that is published with
+/// document input for its whole line, as PDF. A provider in no row publishes none, so a turn
+/// to its models carries no document at all — which is what
+/// [`model_user_document_formats`] reports as the empty list.
 pub(super) const CONVERSE_PROVIDER_DOCUMENT_FORMATS: &[(&str, &[&str])] =
     &[(DOCUMENT_MODEL_PROVIDER, DOCUMENTS_PDF)];
+
+/// The document formats each published MODEL parses, by `modelId`, for the models whose own
+/// published document input is not what their provider line publishes.
+///
+/// Document chat is published model by model ("Supported models and model features" in the
+/// Amazon Bedrock User Guide), so this table is what a model's own entry says and the
+/// provider line is only the fallback for a model with no entry: the Amazon Nova lines
+/// published with document understanding parse every format a Converse document block may
+/// name, while the rest of that provider's models — an embedding model, a model that answers
+/// by speaking, the earlier Nova rows — parse none, which is what a provider-keyed table
+/// could not state.
+///
+/// In `modelId` order.
+pub(super) const CONVERSE_MODEL_DOCUMENT_FORMATS: &[(&str, &[&str])] = &[
+    ("amazon.nova-2-lite-v1:0", DOCUMENTS_EVERY_FORMAT),
+    ("amazon.nova-pro-v1:0", DOCUMENTS_EVERY_FORMAT),
+];
+
+/// `DocumentFormat` — every format a Converse document block may name (the values of that
+/// Amazon Bedrock Runtime shape: pdf, csv, doc, docx, xls, xlsx, html, txt, md), in the
+/// order the shape declares them: what a line published with full document understanding
+/// parses.
+pub(super) const DOCUMENTS_EVERY_FORMAT: &[&str] =
+    &["pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md"];
 
 /// The `providerName` whose Converse integration parses a document a turn carries.
 pub(super) const DOCUMENT_MODEL_PROVIDER: &str = "Anthropic";
@@ -2818,7 +2895,10 @@ pub(super) const DOCUMENTS_PDF: &[&str] = &["pdf"];
 pub(super) const CONVERSE_IMAGE_FORMATS: &[&str] = &["jpeg", "png", "gif", "webp"];
 
 /// The same four formats in the order the provider lines of
-/// [`CONVERSE_PROVIDER_IMAGE_FORMATS`] publish them in, PNG first.
+/// [`CONVERSE_PROVIDER_IMAGE_FORMATS`] publish them in, PNG first — the order `ImageFormat`
+/// itself declares them in (`smithy_query(query="shape",shape="ImageFormat",
+/// model_path="services/service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice/\
+/// smithy-model/com-amazonaws-bedrockruntime-amazonbedrockfrontendservice.json")`).
 pub(super) const CONVERSE_IMAGE_FORMATS_PNG_FIRST: &[&str] = &["png", "jpeg", "gif", "webp"];
 
 /// The order each provider line publishes its user image formats in, by `providerName`, for
@@ -2829,8 +2909,17 @@ pub(super) const CONVERSE_IMAGE_FORMATS_PNG_FIRST: &[&str] = &["png", "jpeg", "g
 /// because a client that takes the first supported format as its default picks whatever the
 /// catalog puts first. So it is read per provider line rather than stated once for every
 /// model.
-pub(super) const CONVERSE_PROVIDER_IMAGE_FORMATS: &[(&str, &[&str])] =
-    &[(NEMOTRON_MODEL_PROVIDER, CONVERSE_IMAGE_FORMATS_PNG_FIRST)];
+pub(super) const CONVERSE_PROVIDER_IMAGE_FORMATS: &[(&str, &[&str])] = &[
+    (GEMMA_MODEL_PROVIDER, CONVERSE_IMAGE_FORMATS_PNG_FIRST),
+    (NEMOTRON_MODEL_PROVIDER, CONVERSE_IMAGE_FORMATS_PNG_FIRST),
+    (QWEN_MODEL_PROVIDER, CONVERSE_IMAGE_FORMATS_PNG_FIRST),
+];
+
+/// The `providerName` of the Gemma line this catalog carries.
+pub(super) const GEMMA_MODEL_PROVIDER: &str = "Google";
+
+/// The `providerName` of the Qwen lines this catalog carries.
+pub(super) const QWEN_MODEL_PROVIDER: &str = "Qwen";
 
 /// The image formats a turn may carry to `model`, in the order its provider line publishes
 /// them ([`CONVERSE_PROVIDER_IMAGE_FORMATS`]); the formats are reported for a model that

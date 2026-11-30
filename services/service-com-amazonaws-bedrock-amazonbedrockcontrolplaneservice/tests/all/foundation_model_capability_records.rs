@@ -46,7 +46,7 @@ use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 use crate::support::{
     emulator, expected_count_tokens_supported, expected_foundation_model_projection,
     expected_max_output_tokens, expected_open_ai_chat_completions, expected_open_ai_responses,
-    expected_reasoning_supported, label, Emulator, Reply, REGION,
+    expected_reasoning_embedded, label, Emulator, Reply, REGION,
 };
 
 /// The path `ListFoundationModels` is bound to, and the prefix `GetFoundationModel` reads
@@ -351,29 +351,30 @@ async fn a_capability_is_reported_as_the_record_that_names_what_is_supported() {
             "case {case:?}: a conversation carries a system role, got {converse:?}"
         );
         // Reasoning names whether it may be asked for and WHERE it arrives, so the record
-        // is reported for a model whose provider publishes extended reasoning and for no
+        // is reported for a model whose line publishes extended reasoning and for no
         // other: a model that reasons nowhere raises no question about where its reasoning
         // would arrive.
-        let publishes_reasoning = expected_reasoning_supported(model);
+        let published_reasoning = expected_reasoning_embedded(model);
         let reasoning = converse.get("reasoningSupported");
         assert_eq!(
             reasoning.is_some(),
-            publishes_reasoning,
+            published_reasoning.is_some(),
             "case {case:?}: expected converse.reasoningSupported to be reported \
-             {publishes_reasoning:?}, got {converse:?}"
+             {:?}, got {converse:?}",
+            published_reasoning.is_some()
         );
-        if publishes_reasoning {
+        if let Some(embedded) = published_reasoning {
             assert_eq!(
                 (
                     converse["reasoningSupported"]["isSupported"].as_bool(),
-                    // Reasoning arrives in a block of its own for every model this
-                    // catalogue publishes, so nothing a client reads has to be parsed out
-                    // of the answer text.
+                    // Where the reasoning arrives is published with the model's line: a
+                    // thinking line writes it into the answer text, every other line
+                    // answers it in a block of its own.
                     converse["reasoningSupported"]["embedded"].as_bool(),
                 ),
-                (Some(true), Some(false)),
-                "case {case:?}: expected converse.reasoningSupported to report a supported, \
-                 non-embedded reasoning, got {converse:?}"
+                (Some(true), Some(embedded)),
+                "case {case:?}: expected converse.reasoningSupported to report a supported \
+                 reasoning arriving embedded {embedded:?}, got {converse:?}"
             );
         }
         // The formats a turn may carry TO the model follow the modalities it takes.
