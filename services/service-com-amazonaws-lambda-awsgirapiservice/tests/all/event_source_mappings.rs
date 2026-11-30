@@ -49,14 +49,14 @@ pub(crate) const MAPPINGS_URI: &str = "/2015-03-31/event-source-mappings";
 /// mapping's tags are read back.
 const TAGS_URI: &str = "/2017-03-31/tags";
 
-/// A SigV4 credential scope naming this service's signing name (`lambda`) in
-/// `us-east-1`, which is what routes a request here and what region the ARNs carry.
-/// Nothing in it is verified: the harness turns request authentication off.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
-     Credential=emulator-test-key/20260101/us-east-1/lambda/aws4_request, \
-     SignedHeaders=host, Signature=not-verified";
+/// The access key id a request this harness signs presents when a suite names none: a key no
+/// store holds, which is the account's own published credential. Nothing of the signature is
+/// verified — the harness turns request authentication off — so what the scope decides is the
+/// Region the request is addressed in and the Region the ARNs carry.
+const PUBLISHED_KEY: &str = "emulator-test-key";
 
-/// The region the scope above names.
+/// The Region every call of this harness is addressed at unless a suite names another
+/// ([`call_sqs_in`], [`call_signed_by_in`]), and the Region the ARNs carry.
 const REGION: &str = "us-east-1";
 
 /// The account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
@@ -384,22 +384,36 @@ pub(crate) async fn call_signed_by(
     body: &Value,
     headers: &[(&str, &str)],
 ) -> Answer {
+    call_signed_by_in(router, REGION, access_key_id, method, uri, body, headers).await
+}
+
+/// The same dispatch addressed at — and signed for — `region`, for the same reason
+/// [`call_sqs_in`] takes one: a client configured for another Region reaches this service
+/// there, and the Region travels in the credential scope and in the endpoint host.
+pub(crate) async fn call_signed_by_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    access_key_id: Option<&str>,
+    method: &str,
+    uri: &str,
+    body: &Value,
+    headers: &[(&str, &str)],
+) -> Answer {
     let payload = if body.is_null() {
         Vec::new()
     } else {
         serde_json::to_vec(body).expect("the test request body must serialize")
     };
-    let authorization = match access_key_id {
-        None => AUTHORIZATION.to_string(),
-        Some(key) => format!(
-            "AWS4-HMAC-SHA256 Credential={key}/20260101/{REGION}/lambda/aws4_request, \
-             SignedHeaders=host, Signature=not-verified"
-        ),
-    };
+    let key = access_key_id.unwrap_or(PUBLISHED_KEY);
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={key}/20260101/{region}/lambda/aws4_request, \
+         SignedHeaders=host, Signature=not-verified"
+    );
+    let host = format!("lambda.{region}.amazonaws.com");
     let mut builder = http::Request::builder()
         .method(method)
-        .uri(format!("http://lambda.us-east-1.amazonaws.com{uri}"))
-        .header("host", "lambda.us-east-1.amazonaws.com")
+        .uri(format!("http://{host}{uri}"))
+        .header("host", &host)
         .header("authorization", authorization)
         .header("content-type", "application/json");
     for (name, value) in headers {
@@ -848,6 +862,33 @@ pub(crate) fn router_with_queues() -> MultiServiceRouter {
     router
 }
 
+/// The same, with IAM mounted beside them: a mapping reads its event source acting as the
+/// invoked function's execution role, so a suite whose role is WRITTEN through IAM's own calls
+/// needs the service that owns roles on the same engine.
+///
+/// THE ONE assembly of that trio in these suites — three of them need exactly it — with the
+/// engine handed back for a suite that reads a store directly ([`router_with_queues_and_iam`]
+/// for one that does not).
+pub(crate) fn router_with_queues_and_iam_on() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
+{
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = router_on(&engine);
+    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    (router, engine)
+}
+
+/// [`router_with_queues_and_iam_on`] for a suite that needs the router alone.
+pub(crate) fn router_with_queues_and_iam() -> MultiServiceRouter {
+    router_with_queues_and_iam_on().0
+}
+
 /// A suite that makes the poll passes of its queue mappings ITSELF.
 ///
 /// A mapping's poller is background work: the production loop polls, hands the runtime back
@@ -969,16 +1010,32 @@ pub(crate) async fn call_sqs(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
+    call_sqs_in(router, REGION, operation, body).await
+}
+
+/// The same call addressed at — and signed for — `region`, which is what a client configured
+/// for another Region makes: the Region travels in the credential scope and in the endpoint
+/// host, and it is what names the Region the queue is created in and resolved from.
+///
+/// The one place a Region other than [`REGION`] is spelled, so a suite whose rule is about the
+/// Region drives these same requests rather than writing a second dispatcher.
+pub(crate) async fn call_sqs_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let host = format!("sqs.{region}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", "sqs.us-east-1.amazonaws.com")
+        .header("host", &host)
         .header("content-type", "application/x-amz-json-1.0")
         .header("x-amz-target", format!("AmazonSQS.{operation}"))
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/sqs/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/sqs/aws4_request, \
                  SignedHeaders=host;x-amz-target, Signature=0000"
             ),
         )

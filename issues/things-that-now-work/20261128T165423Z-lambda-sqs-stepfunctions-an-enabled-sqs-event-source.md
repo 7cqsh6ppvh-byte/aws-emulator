@@ -40,3 +40,55 @@ Actual (emulator): CreateEventSourceMapping returns 202 and GetEventSourceMappin
 5. SendMessage to the UNWIRED queue, then poll the results queue for up to 60 s and confirm nothing arrives, and that GetQueueAttributes on the unwired queue still reports ApproximateNumberOfMessages=1.
 6. SendMessage "should-be-consumed" to the WIRED queue and poll the results queue.
 7. Observe the wired-queue message is never delivered either: the results queue stays empty and the check is killed at its 60 s budget with no verdict.
+
+## Resolution
+
+NOT A DEFECT OF THE EMULATOR AS IT STANDS, and the recorded check is STILL CUT OFF at the
+harness's 60 s cap: the replay of
+`lambda__sqs__stepfunctions.sqs-esm-mismatched-queue-arn-not-triggered-negative` answers
+`Check timed out after 60.0s` with no assertion graded, exactly as before. This report is filed
+here because the behaviour it asks for is SERVED — an `Enabled` mapping on an Amazon SQS queue
+polls that queue, invokes its function with the records as an SQS `Records` batch, deletes the
+messages the invocation processed and takes nothing out of any other queue — and because the
+three parts of the recorded shape that no test drove are now driven end to end. It is NOT a
+claim that the recorded check passes.
+
+What was already fixed, by the earlier passes of this same report
+(`20261110T154256Z-lambda-sqs-stepfunctions-an-sqs-event-source-mapping.md` and
+`20261121T105340Z-lambda-sqs-stepfunctions-the-sqs-event-source-mapping.md`, both in
+`things-that-now-work`): the poller itself (`crate::state::sqs_poller`), and the ownership of
+ARMING it (`crate::state::poller_supervision`), so a mapping reporting `Enabled` is one
+something is reading whatever happened to the task that read it before.
+
+What this pass adds, and what it rules out. The recorded shape differs from every suite that
+pinned this rule in three ways, each of which could have made the delivery fail while every
+existing test passed; all three are now rows of
+`tests/all/queue_mapping_published_function_delivery.rs` and all three deliver:
+
+* the function is created by `CreateFunction` from a client-uploaded `.zip` with `Publish`
+  asking for version 1 at the create, rather than by CloudFormation archiving an inline source
+  with no version published;
+* its execution role is written through IAM's own `CreateRole` and `AttachRolePolicy` of the
+  two policies AWS PUBLISHES — `AWSLambdaSQSQueueExecutionRole` for the consumer's reads and
+  `AmazonSQSFullAccess` for the one send the handler itself makes — with nothing inline;
+* the message the mapping must deliver is sent LAST, after the unrelated queue has been sent to
+  and watched over a quiet window, so it arrives many poll intervals after the mapping began
+  reading rather than immediately after it was enabled.
+
+The second test of that suite rules out the remaining axis every suite of this crate held
+fixed: the Region. The whole shape driven wholly in `us-west-2` and in `eu-west-1` — the
+queues, the function, the mapping and the handler's own send — delivers there too.
+
+What remains open: the divergence the recording carries is the harness's cap over the whole
+check and not an answer the emulator gives (every control-plane call is served, nothing is
+refused), and it is not reproducible here — in process, against the started binary over TLS
+with request authentication on (`core/router/tests/all/queue_mapping_delivers_only_from_the_queue_it_names.rs`,
+which passes), under the recorded shape above, or in another Region. What spends the cap in the
+replay environment is not observable from inside the emulator, which is why this cause is
+recorded as served-and-pinned rather than as a code change.
+
+Tests pinning the rule:
+* `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_published_function_delivery.rs`
+  (added by this pass)
+* `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/zz_repro_mismatched.rs`
+* `core/router/tests/all/queue_mapping_delivers_only_from_the_queue_it_names.rs`

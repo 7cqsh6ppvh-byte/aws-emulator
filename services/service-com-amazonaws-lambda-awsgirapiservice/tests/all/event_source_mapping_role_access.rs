@@ -225,6 +225,55 @@ pub(crate) async fn given_role(
     element(&created, "Arn")
 }
 
+/// The policy AWS PUBLISHES for the execution role of a queue-triggered function: the three
+/// calls Lambda makes to consume a queue on the function's behalf. Attached by ARN, so the
+/// document in force is the one IAM resolves for it.
+///
+/// `pub(crate)` with the two beside it because the suites over what a queue mapping DELIVERS
+/// grant their consumer exactly these, and a second spelling of an ARN AWS publishes could
+/// drift from this one.
+pub(crate) const QUEUE_EXECUTION_POLICY: &str =
+    "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole";
+
+/// The policy AWS publishes for the log writes EVERY execution role carries.
+pub(crate) const BASIC_EXECUTION_POLICY: &str =
+    "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole";
+
+/// The published policy covering the queue calls the HANDLER itself makes, which no event
+/// source's execution-role policy grants. AWS files it at the account root rather than under
+/// the service-role path.
+pub(crate) const QUEUE_FULL_ACCESS_POLICY: &str = "arn:aws:iam::aws:policy/AmazonSQSFullAccess";
+
+/// Create the role `name` as [`given_role`] does, and ATTACH every managed policy `attached`
+/// names by ARN; answers the ARN IAM persisted.
+///
+/// THE ONE creator of a consumer's role in the suites over what a mapping delivers: a role is
+/// granted in practice by attaching what AWS publishes, so the create, the attach and the 200
+/// each must answer live here rather than in a copy per suite.
+pub(crate) async fn given_role_with(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    statements: Option<Value>,
+    attached: &[&str],
+) -> String {
+    let role_arn = given_role(router, case, name, statements).await;
+    for policy in attached {
+        let (status, answered) = iam(
+            router,
+            "AttachRolePolicy",
+            &[("RoleName", name), ("PolicyArn", policy)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: AWS publishes {policy}, so attaching it must be served, got \
+             {status}: {answered}"
+        );
+    }
+    role_arn
+}
+
 /// Create a function of `name` running as `role_arn`.
 pub(crate) async fn create_function_as(
     router: &MultiServiceRouter,

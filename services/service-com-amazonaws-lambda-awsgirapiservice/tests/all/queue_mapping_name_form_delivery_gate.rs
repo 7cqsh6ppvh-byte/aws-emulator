@@ -33,7 +33,6 @@
 //! over a window of many poll intervals rather than trusting one look, so a loaded host
 //! delays a row instead of weakening it.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -44,11 +43,13 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
 use service_com_amazonaws_lambda_awsgirapiservice::state::sqs_poller::POLL_INTERVAL;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::event_source_mapping_role_access::{given_role, iam};
+use crate::event_source_mapping_role_access::{
+    given_role_with, BASIC_EXECUTION_POLICY, QUEUE_EXECUTION_POLICY,
+};
 use crate::event_source_mappings::{
     await_function_active, await_mapping_state, call, call_sqs, create_mapping, create_queue,
-    get_mapping, queue_message_counts, router_on, send_message, taken_bodies, LOOK_AGAIN,
-    MAPPINGS_URI, RUNNING_HANDLER, RUNNING_RUNTIME, STATE_DISABLED, STATE_ENABLED,
+    get_mapping, queue_message_counts, router_with_queues_and_iam, send_message, taken_bodies,
+    LOOK_AGAIN, MAPPINGS_URI, RUNNING_HANDLER, RUNNING_RUNTIME, STATE_DISABLED, STATE_ENABLED,
 };
 
 /// Where `CreateFunction` is bound (`POST /2015-03-31/functions`).
@@ -56,12 +57,9 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// The policies AWS publishes for a queue-triggered function's execution role: the log writes
 /// every execution role carries, and the three queue calls Lambda makes to consume a queue on
-/// the function's behalf. Attached here by ARN, so the documents in force are the ones IAM
-/// resolves for them.
-const PUBLISHED_POLICIES: [&str; 2] = [
-    "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
-    "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole",
-];
+/// the function's behalf. Attached by ARN, so the documents in force are the ones IAM resolves
+/// for them.
+const PUBLISHED_POLICIES: [&str; 2] = [BASIC_EXECUTION_POLICY, QUEUE_EXECUTION_POLICY];
 
 /// The source queue's `VisibilityTimeout` in seconds, and the `Timeout` of the function it
 /// maps onto: a queue maps onto a function only while it outlasts that function's timeout.
@@ -111,23 +109,6 @@ def lambda_handler(event, context):
     )
     return {"batchItemFailures": []}
 "#;
-
-/// Lambda over the SAME engine as Amazon SQS and IAM: the mapping resolves its role in the
-/// service that owns roles and its queue in the service that owns queues, exactly what
-/// `core/router` assembles.
-fn router_with_queues_and_iam() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = router_on(&engine);
-    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(
-        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router
-}
 
 /// How one row's `CreateEventSourceMapping` names the function it maps.
 #[derive(Clone, Copy, Debug)]
@@ -182,7 +163,7 @@ async fn given_consumer_role(
     role: &str,
     results_arn: &str,
 ) -> String {
-    let role_arn = given_role(
+    given_role_with(
         router,
         case,
         role,
@@ -191,22 +172,9 @@ async fn given_consumer_role(
             "Action": ["sqs:SendMessage"],
             "Resource": results_arn,
         }])),
+        &PUBLISHED_POLICIES,
     )
-    .await;
-    for policy in PUBLISHED_POLICIES {
-        let (status, attached) = iam(
-            router,
-            "AttachRolePolicy",
-            &[("RoleName", role), ("PolicyArn", policy)],
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: AWS publishes {policy}, so attaching it must be served, got \
-             {status} {attached}"
-        );
-    }
-    role_arn
+    .await
 }
 
 /// A function whose package RUNS [`FORWARDING_HANDLER`] as `role_arn`, waited out to

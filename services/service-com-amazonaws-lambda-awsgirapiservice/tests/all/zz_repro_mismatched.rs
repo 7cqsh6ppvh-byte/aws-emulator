@@ -42,22 +42,21 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::event_source_mapping_role_access::{given_role, iam};
+use crate::event_source_mapping_role_access::{
+    given_role_with, QUEUE_EXECUTION_POLICY, QUEUE_FULL_ACCESS_POLICY,
+};
 use crate::event_source_mappings::{
     await_mapping_state, create_mapping, create_queue, create_running_function_as, get_mapping,
-    list_mappings, queue_attribute, router_on, send_message, taken_bodies, FORWARDING_HANDLER,
-    LOOK_AGAIN, RESULTS_QUEUE_URL, STATE_DISABLED, STATE_ENABLED, VISIBLE_MESSAGES,
+    list_mappings, queue_attribute, router_with_queues_and_iam_on, send_message, taken_bodies,
+    FORWARDING_HANDLER, LOOK_AGAIN, RESULTS_QUEUE_URL, STATE_DISABLED, STATE_ENABLED,
+    VISIBLE_MESSAGES,
 };
 
-/// The policy AWS publishes for the execution role of a queue-triggered function: the three
-/// calls Lambda makes to consume a queue on the function's behalf, beside the log writes.
-const QUEUE_EXECUTION_POLICY: &str =
-    "arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole";
-
-/// The published policy covering the ONE send the handler itself makes, which no event
-/// source's execution-role policy grants. AWS files it at the account root rather than under
-/// the service-role path.
-const HANDLER_SEND_POLICY: &str = "arn:aws:iam::aws:policy/AmazonSQSFullAccess";
+/// The policies AWS publishes that this suite's consumer is granted: the three calls Lambda
+/// makes to consume a queue on the function's behalf, and the one send the handler itself
+/// makes, which no event source's execution-role policy grants. Both attached by ARN through
+/// the one creator of such a role ([`given_role_with`]).
+const PUBLISHED_POLICIES: [&str; 2] = [QUEUE_EXECUTION_POLICY, QUEUE_FULL_ACCESS_POLICY];
 
 /// The function's `Timeout` in seconds, below the default `VisibilityTimeout` of every queue
 /// below, which is the pairing `CreateEventSourceMapping` accepts.
@@ -132,17 +131,7 @@ const ROWS: [Row; 2] = [
 /// service that owns roles and its queue in the service that owns queues, exactly what
 /// `core/router` assembles.
 fn router_with_queues_and_iam() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = router_on(&engine);
-    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(
-        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    (router, engine)
+    router_with_queues_and_iam_on()
 }
 
 /// The consumer of a row: a role carrying the two PUBLISHED policies — the source's own reads
@@ -154,20 +143,7 @@ async fn given_consumer(
     results_url: &str,
 ) -> String {
     let role_name = format!("live-poller-role-{label}");
-    let role_arn = given_role(router, case, &role_name, None).await;
-    for policy in [QUEUE_EXECUTION_POLICY, HANDLER_SEND_POLICY] {
-        let (status, attached) = iam(
-            router,
-            "AttachRolePolicy",
-            &[("RoleName", &role_name), ("PolicyArn", policy)],
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: AWS publishes {policy}, so attaching it must be served, got \
-             {status}: {attached}"
-        );
-    }
+    let role_arn = given_role_with(router, case, &role_name, None, &PUBLISHED_POLICIES).await;
     let function = format!("live-poller-fn-{label}");
     create_running_function_as(
         router,
