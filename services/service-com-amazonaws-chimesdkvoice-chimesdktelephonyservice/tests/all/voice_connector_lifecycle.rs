@@ -29,12 +29,24 @@ use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 /// name (`chime`, per `OPERATIONS.md`'s `## Wire protocol`), which is what the router's
 /// `can_handle` routes on. Request authentication is switched off below, so only the
 /// scope's shape matters.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
+pub(crate) const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20240101/us-east-1/chime/aws4_request, \
      SignedHeaders=host, Signature=0000";
 
-/// The outbound host suffix a Voice Connector's `OutboundHostName` is built from.
-const OUTBOUND_SUFFIX: &str = "voiceconnector.chime.aws";
+/// The host a Voice Connector's `OutboundHostName` announces for an emulator served on no
+/// endpoint of its own (the base `OperationContext::endpoint` reports in process), reached
+/// by a request that addressed one of Amazon Web Services' own hosts: the loopback zone RFC
+/// 6761 reserves for the interface the core binds its listeners on, which is the only name
+/// left that leads back to this process.
+///
+/// `voice_connector_projection.rs` is the suite that pins that reading across every endpoint
+/// this emulator can be reached at.
+const OUTBOUND_HOST: &str = "localhost";
+
+/// The `NetworkType` a connector created without one carries.
+/// Source: `smithy_query(query="shape", shape="NetworkType")` for the value set; the
+/// default is the one the service's own recordings show for a create that names none.
+const DEFAULT_NETWORK_TYPE: &str = "IPV4_ONLY";
 
 /// The error class that states a refusal of a rule the MODEL declares.
 ///
@@ -324,8 +336,9 @@ async fn create_persists_every_member_and_get_reports_it_back() {
         );
         assert_eq!(
             connector["OutboundHostName"],
-            json!(format!("{id}.{OUTBOUND_SUFFIX}")),
-            "case {label:?}: expected the outbound host name derived from the id, got {}",
+            json!(OUTBOUND_HOST),
+            "case {label:?}: expected the outbound host name to be the address this \
+             emulator is reached at, got {}",
             connector["OutboundHostName"]
         );
         assert_eq!(
@@ -345,11 +358,13 @@ async fn create_persists_every_member_and_get_reports_it_back() {
             case.integration_type,
             connector["IntegrationType"]
         );
+        // A connector always has a network type: the one the create named, or the default
+        // for a create that named none.
+        let expected_network = case.network_type.unwrap_or(DEFAULT_NETWORK_TYPE);
         assert_eq!(
             connector["NetworkType"],
-            case.network_type.map_or(Value::Null, |v| json!(v)),
-            "case {label:?}: expected NetworkType {:?}, got {}",
-            case.network_type,
+            json!(expected_network),
+            "case {label:?}: expected NetworkType {expected_network:?}, got {}",
             connector["NetworkType"]
         );
 
@@ -457,7 +472,7 @@ async fn a_paged_listing_yields_every_connector_exactly_once() {
                     // A listing reports the stored record, not a stub of it.
                     assert_eq!(
                         connector["OutboundHostName"],
-                        json!(format!("{id}.{OUTBOUND_SUFFIX}")),
+                        json!(OUTBOUND_HOST),
                         "case {label:?}: listed {id} carries the wrong OutboundHostName"
                     );
                     seen.push(id);
@@ -546,6 +561,8 @@ async fn an_update_is_written_through_and_read_back() {
             "OutboundHostName",
             "VoiceConnectorArn",
             "CreatedTimestamp",
+            // The update's input declares no network type, so the stored one survives it.
+            "NetworkType",
         ] {
             assert_eq!(
                 after[untouched], before[untouched],

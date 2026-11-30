@@ -170,10 +170,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only. The emulator verifies the request
-        // signature centrally before dispatch, and this operation models no principal
-        // to authorize against, so nothing here reads it.
-        let _ = ctx;
+        // `ctx` carries request metadata only, and this operation models no principal to
+        // authorize against; what it is read for is WHERE this emulator is reached, which
+        // is the address the outbound host name a client then directs SIP traffic at has to
+        // name.
+        let outbound_host_name =
+            crate::state::announced_outbound_host(ctx.parts(), ctx.endpoint().as_str());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateVoiceConnectorErrorModeled::ServiceFailureException(
                 crate::state::store_unavailable(),
@@ -212,15 +214,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Mint and insert under ONE lock: an id handed back without its record would
         // name a connector no later call can read.
         let voice_connector_id = store.mint_voice_connector_id();
+        // The record carries a network type either way: the one the request named, or the
+        // service's default for a request that named none, so every later read of this
+        // connector reports one.
         let mut record = crate::state::VoiceConnectorRecord::new(
             voice_connector_id.clone(),
             input.name,
             aws_region,
             input.require_encryption,
+            input.network_type,
+            outbound_host_name,
             created,
         );
         record.integration_type = input.integration_type;
-        record.network_type = input.network_type;
         let voice_connector_arn = record.voice_connector_arn.clone();
         let voice_connector = record.to_shape();
         store.voice_connectors.insert(voice_connector_id, record);

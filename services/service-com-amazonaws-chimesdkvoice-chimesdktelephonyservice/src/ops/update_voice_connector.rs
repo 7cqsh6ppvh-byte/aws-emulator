@@ -171,6 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The update's input declares only `Name` and `RequireEncryption`
+        // (`smithy_query(query="operation", operation="UpdateVoiceConnector")`), so every
+        // other member of the stored connector — its Region, its outbound host name, its
+        // network type and its ARN — survives the write and is reported as it stands.
         record.name = input.name;
         record.require_encryption = input.require_encryption;
         record.updated_timestamp = updated;

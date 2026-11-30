@@ -6,10 +6,10 @@
 //! `GetVoiceConnector`, `ListVoiceConnectors`, `UpdateVoiceConnector` and
 //! `DeleteVoiceConnector` all read and write the one [`VoiceConnectorRecord`] map held
 //! here, so every one of them answers from persisted state rather than from its own
-//! request. The helpers beside the map (id minting, the derived outbound host name and
-//! ARN, the record -> wire-shape projection and the opaque pagination token) live here
-//! for the same reason: five operation files share them, and a second copy of any of
-//! them would let two operations disagree about one resource.
+//! request. The helpers beside the map (id minting, the announced outbound host name and
+//! the derived ARN, the record -> wire-shape projection and the opaque pagination token)
+//! live here for the same reason: five operation files share them, and a second copy of any
+//! of them would let two operations disagree about one resource.
 //!
 //! The Voice Connector GROUP is the second resource, and it REFERENCES the first: a group
 //! routes inbound calls to the Voice Connectors its items name. Its records live in a map
@@ -31,15 +31,28 @@ use crate::ops::types::{
     ServiceFailureException, VoiceConnector, VoiceConnectorGroup, VoiceConnectorItem,
 };
 
+/// WHERE a Voice Connector's SIP traffic is announced — the host
+/// `VoiceConnector$OutboundHostName` carries, which is an address THIS emulator is reached
+/// at rather than a name of the real service's.
+mod outbound_host;
+
+pub use outbound_host::{announced_outbound_host, is_outbound_host};
+
 /// The Region a Voice Connector is created in when the request names none.
 ///
 /// From the model: `VoiceConnector$AwsRegion` documents "Default: us-east-1", and
 /// `VoiceConnectorAwsRegion` enumerates the ten Regions the member accepts.
 pub const DEFAULT_AWS_REGION: &str = "us-east-1";
 
-/// Suffix of the outbound host name derived for a Voice Connector:
-/// `<VoiceConnectorId>.voiceconnector.chime.aws`.
-pub const OUTBOUND_HOST_SUFFIX: &str = "voiceconnector.chime.aws";
+/// The network type a Voice Connector carries when its create named none.
+///
+/// From the model: `VoiceConnector$NetworkType` is "The type of network for the Voice
+/// Connector" and targets the enum `NetworkType`, whose values are `IPV4_ONLY | DUAL_STACK`
+/// (`smithy_query(query="shape", shape="VoiceConnector,NetworkType")`). The input member is
+/// optional and the model states no default for it, so the value a connector created without
+/// one reports is the one the service's own recordings show — the IPv4-only network every
+/// such connector is given.
+pub const DEFAULT_NETWORK_TYPE: &str = "IPV4_ONLY";
 
 /// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
 pub const ARN_NAMESPACE: &str = "chime";
@@ -253,10 +266,13 @@ pub fn tag_limit_reached(resource_arn: &str, requested: usize) -> ResourceLimitE
 ///
 /// Mirrors the model's `VoiceConnector` structure, but with the members the service
 /// always knows held as non-optional: a stored connector always has an id, a name, a
-/// Region, an outbound host name, an encryption flag, an ARN and both timestamps.
-/// `IntegrationType`/`NetworkType` stay optional because the create request may omit
-/// them. The connector's TAGS are not here: they live in the family's shared ARN-keyed
-/// directory ([`chime_tags`]), which is what the generic tagging routes read and write.
+/// Region, an outbound host name, an encryption flag, an ARN, a NETWORK TYPE and both
+/// timestamps. The network type is non-optional because every connector has one — the
+/// create's value, or [`DEFAULT_NETWORK_TYPE`] when the request named none — so no
+/// projection of a stored connector can leave the member out. `IntegrationType` stays
+/// optional because a connector only has one when the create asked for one. The
+/// connector's TAGS are not here: they live in the family's shared ARN-keyed directory
+/// ([`chime_tags`]), which is what the generic tagging routes read and write.
 #[derive(Debug, Clone)]
 pub struct VoiceConnectorRecord {
     pub voice_connector_id: String,
@@ -266,24 +282,30 @@ pub struct VoiceConnectorRecord {
     pub require_encryption: bool,
     pub voice_connector_arn: String,
     pub integration_type: Option<String>,
-    pub network_type: Option<String>,
+    pub network_type: String,
     pub created_timestamp: DateTime,
     pub updated_timestamp: DateTime,
 }
 
 impl VoiceConnectorRecord {
-    /// Build the record a `CreateVoiceConnector` request asks for. `outbound_host_name`
-    /// and `voice_connector_arn` are DERIVED from the minted id (and the Region) rather
-    /// than taken from the request, so every operation that returns this resource
-    /// reports the same two values.
+    /// Build the record a `CreateVoiceConnector` request asks for. `voice_connector_arn`
+    /// is DERIVED from the minted id and the Region rather than taken from the request, and
+    /// `outbound_host_name` is the address this emulator announces the connector's SIP
+    /// traffic at ([`announced_outbound_host`]), resolved once here and stored — so every
+    /// operation that returns this resource reports the same two values.
+    ///
+    /// `network_type` is the create's own member, defaulted to [`DEFAULT_NETWORK_TYPE`]
+    /// when the request named none: the stored connector holds a network type either way,
+    /// which is what lets every later read report one.
     pub fn new(
         voice_connector_id: String,
         name: String,
         aws_region: String,
         require_encryption: bool,
+        network_type: Option<String>,
+        outbound_host_name: String,
         created: DateTime,
     ) -> Self {
-        let outbound_host_name = format!("{voice_connector_id}.{OUTBOUND_HOST_SUFFIX}");
         let voice_connector_arn = ::engine::emulator_arn(
             ARN_NAMESPACE,
             &aws_region,
@@ -297,7 +319,8 @@ impl VoiceConnectorRecord {
             require_encryption,
             voice_connector_arn,
             integration_type: None,
-            network_type: None,
+            network_type: network_type
+                .unwrap_or_else(|| DEFAULT_NETWORK_TYPE.to_string()),
             created_timestamp: created,
             updated_timestamp: created,
         }
@@ -317,7 +340,7 @@ impl VoiceConnectorRecord {
             updated_timestamp: Some(self.updated_timestamp),
             voice_connector_arn: Some(self.voice_connector_arn.clone()),
             integration_type: self.integration_type.clone(),
-            network_type: self.network_type.clone(),
+            network_type: Some(self.network_type.clone()),
         }
     }
 }
