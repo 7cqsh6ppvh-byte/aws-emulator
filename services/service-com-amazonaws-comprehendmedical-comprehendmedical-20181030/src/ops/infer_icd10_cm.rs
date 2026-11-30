@@ -2516,6 +2516,105 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
     entities
 }
 
+/// The JSON one analysed document contributes to an ICD-10-CM inference job's output: the
+/// entities this pass placed in THAT document's text, as the synchronous answer reports
+/// them, beside the version of the model that placed them.
+///
+/// One function, so a batch job's output and the synchronous answer are the same analysis
+/// of the same text and cannot drift: the member names are the model's own
+/// (`smithy_query(query="shape",shape="ICD10CMEntity")`).
+pub(crate) fn icd10_cm_analysis_entry(text: &str) -> ::serde_json::Value {
+    let entities: Vec<::serde_json::Value> =
+        infer_icd10_cm(text).iter().map(entity_json).collect();
+    ::serde_json::json!({
+        "Entities": entities,
+        "ModelVersion": MODEL_VERSION,
+    })
+}
+
+/// One placed entity as the model spells it on the wire.
+fn entity_json(entity: &ICD10CMEntity) -> ::serde_json::Value {
+    object([
+        ("Id", ::serde_json::json!(entity.id)),
+        ("Text", ::serde_json::json!(entity.text)),
+        ("Category", ::serde_json::json!(entity.category)),
+        ("Type", ::serde_json::json!(entity.r#type)),
+        ("Score", ::serde_json::json!(entity.score)),
+        ("BeginOffset", ::serde_json::json!(entity.begin_offset)),
+        ("EndOffset", ::serde_json::json!(entity.end_offset)),
+        (
+            "Attributes",
+            ::serde_json::json!(entity
+                .attributes
+                .as_ref()
+                .map(|attributes| attributes.iter().map(attribute_json).collect::<Vec<_>>())),
+        ),
+        ("Traits", traits_json(entity.traits.as_deref())),
+        (
+            "ICD10CMConcepts",
+            ::serde_json::json!(entity.icd10_cm_concepts.as_ref().map(|concepts| concepts
+                .iter()
+                .map(concept_json)
+                .collect::<Vec<_>>())),
+        ),
+    ])
+}
+
+/// One of an entity's attributes as the model spells it on the wire.
+fn attribute_json(attribute: &ICD10CMAttribute) -> ::serde_json::Value {
+    object([
+        ("Type", ::serde_json::json!(attribute.r#type)),
+        ("Score", ::serde_json::json!(attribute.score)),
+        (
+            "RelationshipScore",
+            ::serde_json::json!(attribute.relationship_score),
+        ),
+        (
+            "RelationshipType",
+            ::serde_json::json!(attribute.relationship_type),
+        ),
+        ("Id", ::serde_json::json!(attribute.id)),
+        ("BeginOffset", ::serde_json::json!(attribute.begin_offset)),
+        ("EndOffset", ::serde_json::json!(attribute.end_offset)),
+        ("Text", ::serde_json::json!(attribute.text)),
+        ("Traits", traits_json(attribute.traits.as_deref())),
+        ("Category", ::serde_json::json!(attribute.category)),
+    ])
+}
+
+/// One linked ICD-10-CM concept as the model spells it on the wire.
+fn concept_json(concept: &ICD10CMConcept) -> ::serde_json::Value {
+    object([
+        ("Description", ::serde_json::json!(concept.description)),
+        ("Code", ::serde_json::json!(concept.code)),
+        ("Score", ::serde_json::json!(concept.score)),
+    ])
+}
+
+/// The traits a span carries, as the model spells them on the wire.
+fn traits_json(traits: Option<&[ICD10CMTrait]>) -> ::serde_json::Value {
+    ::serde_json::json!(traits.map(|carried| carried
+        .iter()
+        .map(|carried| object([
+            ("Name", ::serde_json::json!(carried.name)),
+            ("Score", ::serde_json::json!(carried.score)),
+        ]))
+        .collect::<Vec<_>>()))
+}
+
+/// `members` as a JSON object, WITHOUT the ones that carry no value: a member the
+/// analysis placed nothing in is absent from the document, exactly as the wire protocol
+/// leaves an absent optional member out of the synchronous answer.
+fn object<const N: usize>(members: [(&str, ::serde_json::Value); N]) -> ::serde_json::Value {
+    let mut object = ::serde_json::Map::with_capacity(N);
+    for (member, value) in members {
+        if !value.is_null() {
+            object.insert(member.to_string(), value);
+        }
+    }
+    ::serde_json::Value::Object(object)
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the

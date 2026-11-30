@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartICD10CMInferenceJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartICD10CMInferenceJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartICD10CMInferenceJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. The call records one ICD-10-CM inference job in this service's own
+//! ICD-10-CM job store, RUNS it, and answers with the `JobId` it minted. The stored record
+//! is [`crate::state::AsyncJob`], the same record every job family keeps, so
+//! `DescribeICD10CMInferenceJob` reports exactly what this call was given.
+//!
+//! Running the job is the work the job's terminal status reports: every document under the
+//! submitted `InputDataConfig` is read from this account's own object storage, analysed by
+//! the SAME ontology-linking pass the synchronous `InferICD10CM` answers with, and its
+//! entities written back under the submitted `OutputDataConfig` prefix
+//! ([`crate::state::run_detection_job`]). What the run did is RECORDED against the job; the
+//! clock reveals it once the job's running span is over, so a job is reported `COMPLETED`
+//! only because its output really was written, and the modelled failure state is reserved
+//! for a run that could not be carried out.
+//!
+//! `ClientRequestToken` is the model's `@idempotencyToken`: the same token presented with
+//! the SAME request names the job that request already created, while the same token
+//! presented with a DIFFERENT request is another submission, which starts its own job and
+//! leaves the first one untouched (the model declares no error for a reused token).
+//!
+//! The job RUNS AS the `DataAccessRoleArn` it is given, so that role is resolved against
+//! this account's IAM records BEFORE a `JobId` is minted or anything is recorded: a role
+//! this service cannot assume backs no job, so the submission is refused with the modelled
+//! client error and the store is left exactly as it was (see
+//! [`crate::state::data_access_role_is_unassumable`]).
+//!
+//! The documents it analyses are the ones under the submitted `InputDataConfig` FOLDER, so
+//! that location is resolved the same way and at the same point: an input folder this
+//! account's object storage holds no document under — the key of one document among them —
+//! backs no job either, and the submission is refused with the modelled not-found error
+//! (see [`crate::state::input_folder_is_absent`]).
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +188,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartICD10CMInferenceJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartICD10CMInferenceJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartICD10CMInferenceJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("The service's job store is unavailable.".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        // The job reads its input documents and writes its output ACTING AS the role the
+        // request names, so that role is resolved before anything is minted or stored: a
+        // role this account's IAM holds nothing under, or one whose trust policy does not
+        // let this service assume it, backs no job at all, so the submission is refused
+        // with the modelled client error and NOTHING is persisted — which is what keeps a
+        // refused submission out of the describe and list operations.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartICD10CMInferenceJob"))
+        // The question is put to the emulator's OWN IAM over its OWN in-process callback
+        // (see [`crate::state::data_access_role_is_unassumable`]), awaited before the store
+        // is locked, and only what IAM ANSWERED is refused, so an emulator with no IAM to
+        // ask refuses nothing.
+        let region = crate::state::request_region(ctx);
+        if crate::state::data_access_role_is_unassumable(ctx, &region, &input.data_access_role_arn)
+            .await
+        {
+            return Err(
+                StartICD10CMInferenceJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::DATA_ACCESS_ROLE_NOT_TRUSTED.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        // And the documents the job analyses are the ones under the submitted input
+        // FOLDER, so that location is resolved where this account's object storage holds
+        // it before anything is minted or stored: a folder holding no document — the key
+        // of ONE document among them, since nothing is under it — backs no job, so the
+        // submission is refused with the modelled not-found error and NOTHING is
+        // persisted (see [`crate::state::input_folder_is_absent`], which refuses only
+        // what the object store ANSWERED). Awaited before the store is locked.
+        if crate::state::input_folder_is_absent(ctx, &region, &input.input_data_config).await {
+            return Err(
+                StartICD10CMInferenceJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::INPUT_FOLDER_ABSENT.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = crate::state::now_epoch_secs();
+        // What this submission ASKED FOR, beside the token it carries: the pair is what
+        // makes a second call a repeat of this one rather than a submission of its own.
+        let submission = crate::state::JobSubmission {
+            job_name: input.job_name,
+            input_data_config: input.input_data_config,
+            output_data_config: input.output_data_config,
+            language_code: input.language_code,
+            data_access_role_arn: input.data_access_role_arn,
+            kms_key: input.kms_key,
+            client_request_token: input.client_request_token,
+        };
+        let request_digest = submission.digest();
+        // The job's run reads and writes object storage, which is awaited with NO store
+        // guard held, so the guard below is scoped to the recording alone.
+        let (job_id, input_data_config, output_data_config) = {
+            let mut state = store.lock();
+            state.expire_jobs(now);
+
+            // `ClientRequestToken` is the model's @idempotencyToken: the same token
+            // presented with the SAME request names the job that request already
+            // created, which is what an SDK retrying a submission needs. The same token
+            // presented with a DIFFERENT request is another submission — the pair
+            // identifies the submission, and the model declares no error for a token
+            // reused on another request — so it starts its own job and leaves the first
+            // one exactly as it was.
+            if let Some(token) = submission.client_request_token.as_deref() {
+                if let Some(job_id) = state
+                    .icd10_cm_inference_jobs
+                    .job_for_submission(token, &request_digest)
+                {
+                    return Ok(StartICD10CMInferenceJobOutput {
+                        job_id: Some(job_id.to_string()),
+                    });
+                }
+            }
+
+            let job_id = state.mint_job_id(now);
+            let input_data_config = submission.input_data_config.clone();
+            let output_data_config = submission.output_data_config.clone();
+            // The record is persisted BEFORE the run starts, so the job exists — and its
+            // submission is claimed — from the instant the submission is accepted. What
+            // its run did is unknown until the run reports, which is exactly what a job
+            // still being processed has.
+            let job = crate::state::AsyncJob::submitted(
+                job_id.clone(),
+                now,
+                submission,
+                crate::state::JobRun::InFlight,
+            );
+            state.icd10_cm_inference_jobs.record(job);
+            (job_id, input_data_config, output_data_config)
+        };
+
+        // From here on the job exists, so whatever the run does — including this handler
+        // never getting to report it — is recorded against that job by the recorder's
+        // `Drop`. The run is the job's own work: what it could not do is the job's
+        // modelled failure state, never a failure of this request.
+        let mut recorder = crate::state::RunOutcomeRecorder::new(
+            store.clone(),
+            crate::state::JobFamily::Icd10CmInference,
+            job_id.clone(),
+        );
+        let outcome = crate::state::run_detection_job(
+            ctx,
+            &region,
+            crate::state::JobFamily::Icd10CmInference,
+            &job_id,
+            &input_data_config,
+            &output_data_config,
+            crate::ops::infer_icd10_cm::icd10_cm_analysis_entry,
+        )
+        .await;
+        // RECORDED, not revealed: the clock owes the terminal status (and, with it, the
+        // path of the file describing the results) only once the job's running span is
+        // over, which `AsyncJob::advance` applies.
+        recorder.report(outcome);
+
+        Ok(StartICD10CMInferenceJobOutput {
+            job_id: Some(job_id),
+        })
     }
 }

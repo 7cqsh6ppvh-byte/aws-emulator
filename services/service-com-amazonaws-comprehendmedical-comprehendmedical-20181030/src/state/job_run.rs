@@ -101,6 +101,7 @@ impl JobRunOutcome {
 pub enum JobFamily {
     EntitiesDetectionV2,
     PhiDetection,
+    Icd10CmInference,
 }
 
 impl JobFamily {
@@ -112,6 +113,7 @@ impl JobFamily {
         match self {
             Self::EntitiesDetectionV2 => &mut state.entities_detection_v2_jobs,
             Self::PhiDetection => &mut state.phi_detection_jobs,
+            Self::Icd10CmInference => &mut state.icd10_cm_inference_jobs,
         }
     }
 
@@ -121,6 +123,7 @@ impl JobFamily {
         match self {
             Self::EntitiesDetectionV2 => "EntitiesDetection",
             Self::PhiDetection => "PHI",
+            Self::Icd10CmInference => "ICD10CMInference",
         }
     }
 }

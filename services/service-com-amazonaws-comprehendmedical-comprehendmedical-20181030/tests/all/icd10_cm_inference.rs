@@ -1,26 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for `InferICD10CM`: the synchronous ontology linking that places
-//! medical-condition mentions in clinical text and links each one to the ICD-10-CM
-//! codes it could refer to.
+//! End-to-end tests for ICD-10-CM inference: the synchronous `InferICD10CM` ontology
+//! linking that places medical-condition mentions in clinical text and links each one to
+//! the ICD-10-CM codes it could refer to, and the asynchronous job family
+//! (`StartICD10CMInferenceJob` / `DescribeICD10CMInferenceJob`) that applies the SAME pass
+//! to every document of a submitted input folder.
 //!
-//! The rule under test is that the answer is computed from the SUBMITTED TEXT: every
+//! The rule under test for the synchronous operation is that the answer is computed from
+//! the SUBMITTED TEXT: every
 //! reported entity is a stretch of that text, its offsets delimit exactly the characters
 //! it reports, the context around it decides its traits and attributes, and a text that
 //! names no condition reports no entity. Each table below therefore spans a class of
 //! input — several conditions, several written forms of one condition, both ends of the
 //! accepted length, each context cue, each attribute type — rather than one document.
 //!
+//! The rule under test for the job family is that a started job's terminal status reports
+//! what its RUN did: the documents under the submitted `InputDataConfig` are read, analysed
+//! by that same pass and written back under the submitted `OutputDataConfig`, and the
+//! stored record a describe reports is exactly what the start call was given.
+//!
 //! Every request goes over the wire the service actually speaks (awsJson1_1, `POST /`
 //! with `X-Amz-Target: ComprehendMedical_20181030.<Operation>`) through the same
 //! `MultiServiceRouter` the emulator's front doors use, so these tests exercise routing,
 //! validation, the handler and serialization together.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 /// The `X-Amz-Target` prefix from the service's wire protocol.
 const TARGET_PREFIX: &str = "ComprehendMedical_20181030";
@@ -640,6 +649,852 @@ async fn a_text_outside_the_modelled_length_is_refused() {
             assert!(
                 answer["Entities"].is_array(),
                 "case {name:?}: an accepted text is analysed, got {answer}"
+            );
+        }
+    }
+}
+
+// The asynchronous ICD-10-CM inference job family: `StartICD10CMInferenceJob` records and
+// runs a job, `DescribeICD10CMInferenceJob` reports the stored record.
+
+/// The Region the job calls are scoped to, and the one object storage is addressed to: a
+/// call carrying no SigV4 credential scope is scoped to the service's default Region.
+const JOB_REGION: &str = "us-east-1";
+
+/// The statuses the model's `JobStatus` enum calls finished, for the poll below.
+const TERMINAL_STATUSES: &[&str] = &["COMPLETED", "PARTIAL_SUCCESS", "FAILED", "STOPPED"];
+
+/// How long a poll waits for a job to finish before the test gives up.
+///
+/// Deliberately generous: the job's own spans are fractions of a second, and this bound is
+/// only here so a wedged run fails the test instead of hanging it.
+const TERMINAL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks at a job.
+///
+/// `std::thread::sleep` rather than `tokio::time::sleep`: the workspace pins tokio without
+/// its `time` feature, and each test awaits nothing else while it waits.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// The `DataAccessRoleArn` every submission here names. No IAM is mounted beside this
+/// service in this suite, so nothing is KNOWN about the role and no submission is refused
+/// for it: how a role is resolved has its own suites.
+const JOB_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/CMBatchRole";
+
+/// This service mounted beside the object storage its jobs read and write, on ONE shared
+/// engine, plus an S3 client over the router's own in-process callback — the very seam a
+/// job's run reaches object storage through.
+struct JobEmulator {
+    router: MultiServiceRouter,
+    s3: ::aws_sdk_s3::Client,
+}
+
+impl JobEmulator {
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_comprehendmedical_comprehendmedical_20181030::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        let callback = EmbeddedEmulator::from_router(router.clone());
+        let s3 = ::service_common::s3_client::s3_client(&callback, JOB_REGION);
+        Self { router, s3 }
+    }
+
+    /// Create `bucket` through S3's own `CreateBucket`, accepting one this account already
+    /// holds so a row may name a bucket an earlier row created.
+    async fn create_bucket(&self, case: &str, bucket: &str) {
+        if let Err(error) = self.s3.create_bucket().bucket(bucket).send().await {
+            let already_held = error
+                .as_service_error()
+                .is_some_and(|service| service.is_bucket_already_owned_by_you());
+            assert!(
+                already_held,
+                "setup for case {case:?}: S3 must create {bucket}: {error:?}"
+            );
+        }
+    }
+
+    /// Stage one document at `bucket`/`key` through S3's own `PutObject`.
+    async fn put_object(&self, case: &str, bucket: &str, key: &str, body: &[u8]) {
+        self.s3
+            .put_object()
+            .bucket(bucket)
+            .key(key)
+            .body(::aws_sdk_s3::primitives::ByteStream::from(body.to_vec()))
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("setup for case {case:?}: S3 must hold s3://{bucket}/{key}: {error:?}")
+            });
+    }
+
+    /// The object at `bucket`/`key`, or `None` when the store holds nothing there.
+    async fn object(&self, bucket: &str, key: &str) -> Option<Vec<u8>> {
+        let answer = self
+            .s3
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .ok()?;
+        let body = answer.body.collect().await.ok()?;
+        Some(body.into_bytes().to_vec())
+    }
+
+    /// Every key under `bucket`/`prefix`.
+    async fn keys_under(&self, bucket: &str, prefix: &str) -> Vec<String> {
+        self.s3
+            .list_objects_v2()
+            .bucket(bucket)
+            .prefix(prefix)
+            .send()
+            .await
+            .map(|page| {
+                page.contents()
+                    .iter()
+                    .filter_map(|object| object.key().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Start an ICD-10-CM inference job with `body`, whatever the service answers.
+    async fn start(&self, body: &Value) -> (u16, Value) {
+        call(&self.router, "StartICD10CMInferenceJob", body).await
+    }
+
+    /// Start an ICD-10-CM inference job with `body` and return the `JobId` it minted.
+    async fn start_job(&self, case: &str, body: &Value) -> String {
+        let (status, answer) = self.start(body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: starting a job must answer 200, got {status} {answer}"
+        );
+        answer["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a JobId, got {answer}"))
+            .to_string()
+    }
+
+    /// Describe an ICD-10-CM inference job, whatever the service answers.
+    async fn describe(&self, job_id: &str) -> (u16, Value) {
+        call(
+            &self.router,
+            "DescribeICD10CMInferenceJob",
+            &json!({"JobId": job_id}),
+        )
+        .await
+    }
+
+    /// The `ComprehendMedicalAsyncJobProperties` of a job that must be describable.
+    async fn properties(&self, case: &str, job_id: &str) -> Value {
+        let (status, answer) = self.describe(job_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describing {job_id} must answer 200, got {status} {answer}"
+        );
+        answer["ComprehendMedicalAsyncJobProperties"].clone()
+    }
+
+    /// Look at the job until it reports a terminal status, or the deadline passes.
+    ///
+    /// Waits for the CONDITION rather than for a span: the job finishes when the clock owes
+    /// it its terminal status, and the loop simply looks again until it does.
+    async fn poll_until_terminal(&self, case: &str, job_id: &str) -> Value {
+        let started = Instant::now();
+        loop {
+            let properties = self.properties(case, job_id).await;
+            let status = properties["JobStatus"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if TERMINAL_STATUSES.contains(&status.as_str()) {
+                return properties;
+            }
+            assert!(
+                started.elapsed() < TERMINAL_DEADLINE,
+                "case {case:?}: the job never reached a terminal status, last seen {status:?} \
+                 in {properties}"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// The entities the SYNCHRONOUS linking reports for `text`, which is the analysis a run
+    /// writes for a document holding that text.
+    async fn linked_entities(&self, case: &str, text: &str) -> Value {
+        let (status, answer) = call(&self.router, "InferICD10CM", &json!({"Text": text})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: InferICD10CM must answer 200, got {status} {answer}"
+        );
+        answer["Entities"].clone()
+    }
+}
+
+/// A start body carrying everything the model requires, plus `extra`.
+///
+/// The required members are the model's own: `InputDataConfig`, `OutputDataConfig`,
+/// `DataAccessRoleArn` and `LanguageCode`
+/// (`smithy_query(query="operation",operation="StartICD10CMInferenceJob")`).
+fn job_body(input: Value, output: Value, extra: Vec<(&str, Value)>) -> Value {
+    let mut body = json!({
+        "InputDataConfig": input,
+        "OutputDataConfig": output,
+        "DataAccessRoleArn": JOB_ROLE_ARN,
+        "LanguageCode": "en",
+    });
+    for (member, value) in extra {
+        body[member] = value;
+    }
+    body
+}
+
+/// The directory a run writes its output into: the submitted prefix, then a directory
+/// named for the account, the analysis and the job id (`OutputDataConfig$S3Key`: the
+/// service "creates an output directory using the job ID").
+fn job_output_directory(output_key: Option<&str>, job_id: &str) -> String {
+    let prefix = match output_key.unwrap_or("").trim_end_matches('/') {
+        "" => String::new(),
+        trimmed => format!("{trimmed}/"),
+    };
+    format!(
+        "{prefix}{}-ICD10CMInference-{job_id}/",
+        ::emulator_server::emulator_account_id()
+    )
+}
+
+/// A row's case as a `JobName` the model admits: its `JobName` pattern
+/// (`^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$`) lists no comma, so a case sentence contributes its
+/// words alone.
+fn job_name(case: &str) -> String {
+    case.chars()
+        .filter(|character| character.is_alphanumeric() || *character == ' ')
+        .collect()
+}
+
+/// One document a row stages, and the condition its analysis must place.
+struct JobDocument {
+    key: &'static str,
+    text: &'static str,
+    /// The `Text` of one `DX_NAME` entity the analysis of this document reports, or `None`
+    /// for a document naming no condition at all.
+    mention: Option<&'static str>,
+}
+
+/// One row of the run table.
+struct JobRunCase {
+    case: &'static str,
+    input_bucket: &'static str,
+    input_prefix: &'static str,
+    output_bucket: &'static str,
+    output_key: Option<&'static str>,
+    documents: Vec<JobDocument>,
+}
+
+/// RULE: a batch inference job's terminal status reports what its run actually did — a run
+/// that read every document under the submitted `InputDataConfig`, analysed each one's text
+/// and wrote that analysis back under the submitted `OutputDataConfig` prefix reaches
+/// `COMPLETED` and reports the path of the file describing those results. The analysis
+/// written for a document is the SAME ontology linking the synchronous `InferICD10CM`
+/// answers with, so the output of a job is the ICD-10-CM entities of that document's own
+/// text — and the stored record a describe reports is exactly what the start call was
+/// given.
+///
+/// The rows span what the rule generalises over: how many documents an input holds and how
+/// they are keyed, how deep the input folder is, whether input and output share a bucket,
+/// whether an output prefix was given at all, and what the documents say (including a
+/// document naming no condition).
+#[tokio::test]
+async fn a_completed_icd10cm_job_wrote_the_analysis_of_every_input_document() {
+    let rows = vec![
+        JobRunCase {
+            case: "one document under an input prefix",
+            input_bucket: "icd10-run-one",
+            input_prefix: "input/",
+            output_bucket: "icd10-run-one",
+            output_key: Some("output/"),
+            documents: vec![JobDocument {
+                key: "input/doc.txt",
+                text: "The patient has type 2 diabetes mellitus and reports fatigue.",
+                mention: Some("diabetes mellitus"),
+            }],
+        },
+        JobRunCase {
+            case: "several documents one of them under a nested key",
+            input_bucket: "icd10-run-many",
+            input_prefix: "corpus/",
+            output_bucket: "icd10-run-many",
+            output_key: Some("results/icd10/"),
+            documents: vec![
+                JobDocument {
+                    key: "corpus/first.txt",
+                    text: "History of asthma since childhood.",
+                    mention: Some("asthma"),
+                },
+                JobDocument {
+                    key: "corpus/deeper/second.txt",
+                    text: "Admitted with pneumonia two days ago.",
+                    mention: Some("pneumonia"),
+                },
+                JobDocument {
+                    key: "corpus/third.txt",
+                    text: "Blood pressure was stable throughout.",
+                    mention: None,
+                },
+            ],
+        },
+        JobRunCase {
+            case: "input and output in different buckets",
+            input_bucket: "icd10-run-in",
+            input_prefix: "docs/",
+            output_bucket: "icd10-run-out",
+            output_key: Some("analysed/"),
+            documents: vec![JobDocument {
+                key: "docs/note.txt",
+                text: "Known hypertension, treated.",
+                mention: Some("hypertension"),
+            }],
+        },
+        JobRunCase {
+            case: "no output prefix at all",
+            input_bucket: "icd10-run-root",
+            input_prefix: "in/",
+            output_bucket: "icd10-run-root",
+            output_key: None,
+            documents: vec![JobDocument {
+                key: "in/note.txt",
+                text: "Patient reports influenza last winter.",
+                mention: Some("influenza"),
+            }],
+        },
+    ];
+
+    let emulator = JobEmulator::new();
+    for row in &rows {
+        let case = row.case;
+        emulator.create_bucket(case, row.input_bucket).await;
+        emulator.create_bucket(case, row.output_bucket).await;
+        for document in &row.documents {
+            emulator
+                .put_object(case, row.input_bucket, document.key, document.text.as_bytes())
+                .await;
+        }
+
+        let mut output = json!({"S3Bucket": row.output_bucket});
+        if let Some(output_key) = row.output_key {
+            output["S3Key"] = json!(output_key);
+        }
+        let name = job_name(case);
+        let input = json!({"S3Bucket": row.input_bucket, "S3Key": row.input_prefix});
+        let job_id = emulator
+            .start_job(
+                case,
+                &job_body(
+                    input.clone(),
+                    output.clone(),
+                    vec![("JobName", json!(name))],
+                ),
+            )
+            .await;
+
+        let properties = emulator.poll_until_terminal(case, &job_id).await;
+        assert_eq!(
+            properties["JobStatus"].as_str(),
+            Some("COMPLETED"),
+            "case {case:?}: a run that read and wrote its documents must report COMPLETED, got \
+             {properties}"
+        );
+        // The describe reports the stored record: the submission, read back member for
+        // member, under the id the start call minted.
+        for (member, expected) in [
+            ("JobId", json!(job_id)),
+            ("JobName", json!(name)),
+            ("InputDataConfig", input),
+            ("LanguageCode", json!("en")),
+            ("DataAccessRoleArn", json!(JOB_ROLE_ARN)),
+        ] {
+            assert_eq!(
+                properties[member], expected,
+                "case {case:?}: expected {member} {expected}, got {properties}"
+            );
+        }
+        assert_eq!(
+            properties["OutputDataConfig"]["S3Bucket"].as_str(),
+            Some(row.output_bucket),
+            "case {case:?}: the submitted output bucket is reported back, got {properties}"
+        );
+        assert!(
+            properties["ModelVersion"]
+                .as_str()
+                .is_some_and(|version| !version.is_empty()),
+            "case {case:?}: a job names the model that analysed it, got {properties}"
+        );
+        assert!(
+            properties["EndTime"].as_f64() > properties["SubmitTime"].as_f64(),
+            "case {case:?}: a finished job carries an EndTime after its SubmitTime, got \
+             {properties}"
+        );
+
+        // The analysed output of each document, where the submitted prefix says it is.
+        let directory = job_output_directory(row.output_key, &job_id);
+        for document in &row.documents {
+            let relative = document
+                .key
+                .strip_prefix(row.input_prefix)
+                .filter(|relative| !relative.is_empty())
+                .unwrap_or_else(|| document.key.rsplit('/').next().unwrap_or(document.key));
+            let output_key = format!("{directory}{relative}.out");
+            let written = emulator
+                .object(row.output_bucket, &output_key)
+                .await
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the analysis of {} at s3://{}/{output_key}, \
+                         found nothing",
+                        document.key, row.output_bucket,
+                    )
+                });
+            let analysed: Value = serde_json::from_slice(&written).unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?}: the output at s3://{}/{output_key} must be JSON ({error}): \
+                     {:?}",
+                    row.output_bucket,
+                    String::from_utf8_lossy(&written),
+                )
+            });
+            // The analysis written for a document is the SAME pass the synchronous
+            // operation answers with, member for member.
+            let synchronous = emulator.linked_entities(case, document.text).await;
+            assert_eq!(
+                analysed["Entities"], synchronous,
+                "case {case:?}: the output for {} must carry the entities the synchronous \
+                 linking reports, got {analysed}",
+                document.key,
+            );
+            let placed: BTreeSet<String> = analysed["Entities"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter(|entity| entity["Type"].as_str() == Some("DX_NAME"))
+                .map(|entity| entity["Text"].as_str().unwrap_or_default().to_string())
+                .collect();
+            match document.mention {
+                Some(mention) => assert!(
+                    placed.contains(mention),
+                    "case {case:?}: the analysis of {} must place {mention:?}, got {placed:?}",
+                    document.key,
+                ),
+                None => assert!(
+                    placed.is_empty(),
+                    "case {case:?}: a document naming no condition places none, got {placed:?}"
+                ),
+            }
+            assert_eq!(
+                analysed["ModelVersion"].as_str().map(str::is_empty),
+                Some(false),
+                "case {case:?}: the output for {} names the model that analysed it, got \
+                 {analysed}",
+                document.key,
+            );
+        }
+
+        // The file describing the results, which is what `ManifestFilePath` points at.
+        let manifest_path = properties["ManifestFilePath"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: a completed job reports a manifest, got {properties}")
+            })
+            .to_string();
+        let expected_path = format!("s3://{}/{directory}Manifest.json", row.output_bucket);
+        assert_eq!(
+            manifest_path, expected_path,
+            "case {case:?}: expected the manifest at {expected_path}, got {manifest_path}"
+        );
+        let manifest = emulator
+            .object(row.output_bucket, &format!("{directory}Manifest.json"))
+            .await
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the reported manifest {manifest_path} must exist")
+            });
+        let manifest: Value = serde_json::from_slice(&manifest)
+            .unwrap_or_else(|error| panic!("case {case:?}: the manifest must be JSON: {error}"));
+        assert_eq!(
+            manifest["DocumentCount"].as_u64(),
+            Some(row.documents.len() as u64),
+            "case {case:?}: the manifest must count the documents analysed, got {manifest}"
+        );
+        assert_eq!(
+            manifest["JobId"].as_str(),
+            Some(job_id.as_str()),
+            "case {case:?}: the manifest must name its own job, got {manifest}"
+        );
+
+        // Nothing else was written under the job's directory: one output file per
+        // document, plus the manifest.
+        let written = emulator.keys_under(row.output_bucket, &directory).await;
+        assert_eq!(
+            written.len(),
+            row.documents.len() + 1,
+            "case {case:?}: expected one output file per document and one manifest, got \
+             {written:?}"
+        );
+    }
+}
+
+/// One row of the input-location table: what the submission names as its input folder, and
+/// whether the object storage beside this service holds a document under it.
+struct JobInputCase {
+    case: &'static str,
+    /// The bucket the row submits, which a row may point at one this account does not hold.
+    bucket: &'static str,
+    /// The `S3Key` the row submits, or `None` for a submission that names no path at all.
+    s3_key: Option<&'static str>,
+    /// Whether the submission must be accepted.
+    accepted: bool,
+}
+
+/// RULE: `InputDataConfig$S3Key` is the path to the input data FILES — a folder — so a
+/// submission is resolved against that folder before a `JobId` is minted: a location this
+/// account's object storage holds no document under is refused with the modelled
+/// `ResourceNotFoundException` and nothing is minted for it, while the folder that DOES
+/// hold the documents starts a job.
+///
+/// The rows span what the rule generalises over: a folder holding a document, the same
+/// folder written without its trailing delimiter, a parent folder, no path at all, the KEY
+/// of an existing document (nothing is under it), a sibling prefix holding nothing, a
+/// prefix that is a stem of a key rather than a folder, a folder holding only a directory
+/// marker, and a bucket this account does not hold.
+#[tokio::test]
+async fn the_submitted_input_folder_is_resolved_before_an_icd10cm_job_is_started() {
+    let rows = vec![
+        JobInputCase {
+            case: "the folder holding the document",
+            bucket: "icd10-input-held",
+            s3_key: Some("visits/2024/"),
+            accepted: true,
+        },
+        JobInputCase {
+            case: "the folder written without its trailing delimiter",
+            bucket: "icd10-input-held",
+            s3_key: Some("visits/2024"),
+            accepted: true,
+        },
+        JobInputCase {
+            case: "a parent folder of the document",
+            bucket: "icd10-input-held",
+            s3_key: Some("visits/"),
+            accepted: true,
+        },
+        JobInputCase {
+            case: "no path at all, which is the whole bucket",
+            bucket: "icd10-input-held",
+            s3_key: None,
+            accepted: true,
+        },
+        JobInputCase {
+            case: "the key of the existing document, which holds nothing under it",
+            bucket: "icd10-input-held",
+            s3_key: Some("visits/2024/visit.txt"),
+            accepted: false,
+        },
+        JobInputCase {
+            case: "a sibling folder holding no document",
+            bucket: "icd10-input-held",
+            s3_key: Some("pending/"),
+            accepted: false,
+        },
+        JobInputCase {
+            case: "a stem of the document's key rather than a folder",
+            bucket: "icd10-input-held",
+            s3_key: Some("visits/20"),
+            accepted: false,
+        },
+        JobInputCase {
+            case: "a folder holding only a directory marker",
+            bucket: "icd10-input-held",
+            s3_key: Some("empty/"),
+            accepted: false,
+        },
+        JobInputCase {
+            case: "a bucket this account does not hold",
+            bucket: "icd10-input-absent",
+            s3_key: Some("visits/"),
+            accepted: false,
+        },
+    ];
+
+    let emulator = JobEmulator::new();
+    emulator
+        .create_bucket("the input bucket", "icd10-input-held")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "icd10-input-out")
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            "icd10-input-held",
+            "visits/2024/visit.txt",
+            b"Known hypertension and type 2 diabetes mellitus.",
+        )
+        .await;
+    // A directory marker is not a document: a folder holding only one holds nothing to
+    // analyse.
+    emulator
+        .put_object("the directory marker", "icd10-input-held", "empty/", b"")
+        .await;
+
+    for row in &rows {
+        let case = row.case;
+        let mut input = json!({"S3Bucket": row.bucket});
+        if let Some(s3_key) = row.s3_key {
+            input["S3Key"] = json!(s3_key);
+        }
+        let body = job_body(
+            input,
+            json!({"S3Bucket": "icd10-input-out", "S3Key": "out/"}),
+            vec![("JobName", json!(job_name(case)))],
+        );
+        let (status, answer) = emulator.start(&body).await;
+        if row.accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a folder holding a document starts a job, got {status} {answer}"
+            );
+            let job_id = answer["JobId"].as_str().unwrap_or_default().to_string();
+            assert!(
+                !job_id.is_empty(),
+                "case {case:?}: an accepted submission answers with a JobId, got {answer}"
+            );
+            // An accepted submission really is recorded: the id it answered resolves.
+            let properties = emulator.properties(case, &job_id).await;
+            assert_eq!(
+                properties["JobName"].as_str(),
+                Some(job_name(case).as_str()),
+                "case {case:?}: the recorded job carries the submitted JobName, got {properties}"
+            );
+        } else {
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an input folder holding no document is refused, got {status} \
+                 {answer}"
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: expected the modelled not-found error, got {answer}"
+            );
+            assert_eq!(
+                answer["Message"].as_str(),
+                Some("The input S3 folder specified does not exist"),
+                "case {case:?}: expected the fixed sentence, got {answer}"
+            );
+            assert!(
+                answer["JobId"].is_null(),
+                "case {case:?}: a refused submission mints no job id, got {answer}"
+            );
+        }
+    }
+}
+
+/// RULE: `ClientRequestToken` is the model's `@idempotencyToken`, so a repeat of ONE
+/// submission (the token with the same parameters) names the job it already created, while
+/// the same token carrying DIFFERENT parameters is a submission of its own and starts an
+/// independent job, leaving the first untouched.
+///
+/// The rows span the members a reuse of the token can differ in — the job name, the input
+/// location, the output location — because the submission, not the token alone, is what
+/// identifies a repeat.
+#[tokio::test]
+async fn repeating_one_icd10cm_submission_names_the_job_it_created() {
+    let emulator = JobEmulator::new();
+    emulator
+        .create_bucket("the input bucket", "icd10-token-in")
+        .await;
+    emulator
+        .create_bucket("the other input bucket", "icd10-token-in-other")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "icd10-token-out")
+        .await;
+    for bucket in ["icd10-token-in", "icd10-token-in-other"] {
+        emulator
+            .put_object(
+                "the staged document",
+                bucket,
+                "docs/note.txt",
+                b"Reports asthma and seasonal influenza.",
+            )
+            .await;
+    }
+
+    let token = "icd10-token-0001";
+    let first = job_body(
+        json!({"S3Bucket": "icd10-token-in", "S3Key": "docs/"}),
+        json!({"S3Bucket": "icd10-token-out", "S3Key": "out/"}),
+        vec![
+            ("ClientRequestToken", json!(token)),
+            ("JobName", json!("the first submission")),
+        ],
+    );
+    let original = emulator.start_job("the first submission", &first).await;
+    let repeated = emulator.start_job("the submission repeated", &first).await;
+    assert_eq!(
+        repeated, original,
+        "case the submission repeated: expected the job {original} it already created, got \
+         {repeated}"
+    );
+
+    // (case, the member this submission changes, its value)
+    let differing: Vec<(&str, &str, Value)> = vec![
+        ("a different job name", "JobName", json!("another name")),
+        (
+            "a different input location",
+            "InputDataConfig",
+            json!({"S3Bucket": "icd10-token-in-other", "S3Key": "docs/"}),
+        ),
+        (
+            "a different output location",
+            "OutputDataConfig",
+            json!({"S3Bucket": "icd10-token-out", "S3Key": "elsewhere/"}),
+        ),
+    ];
+    let mut minted = BTreeSet::from([original.clone()]);
+    for (case, member, value) in differing {
+        let mut body = first.clone();
+        body[member] = value;
+        let job_id = emulator.start_job(case, &body).await;
+        assert!(
+            minted.insert(job_id.clone()),
+            "case {case:?}: the same token on a different request is its own submission, got \
+             the job {job_id} again"
+        );
+        let properties = emulator.properties(case, &job_id).await;
+        assert_eq!(
+            properties["JobId"].as_str(),
+            Some(job_id.as_str()),
+            "case {case:?}: the new job is recorded under its own id, got {properties}"
+        );
+    }
+
+    // The first job is exactly what it was: another submission reusing its token changed
+    // nothing about it.
+    let properties = emulator.properties("the first submission", &original).await;
+    assert_eq!(
+        properties["JobName"].as_str(),
+        Some("the first submission"),
+        "case the first submission: a later submission must leave it untouched, got {properties}"
+    );
+}
+
+/// RULE: each job family keeps its own jobs, so a `JobId` resolves only within the family
+/// whose start operation minted it; an id this family holds no job for — one nothing
+/// minted, or one another family minted — is refused with the service's one fixed sentence,
+/// which echoes nothing of the request.
+#[tokio::test]
+async fn an_icd10cm_job_id_resolves_only_in_its_own_family() {
+    let emulator = JobEmulator::new();
+    emulator
+        .create_bucket("the input bucket", "icd10-family-in")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "icd10-family-out")
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            "icd10-family-in",
+            "docs/note.txt",
+            b"Known type 2 diabetes mellitus.",
+        )
+        .await;
+    let body = job_body(
+        json!({"S3Bucket": "icd10-family-in", "S3Key": "docs/"}),
+        json!({"S3Bucket": "icd10-family-out", "S3Key": "out/"}),
+        vec![("JobName", json!("the icd10 job"))],
+    );
+    let icd10_job = emulator.start_job("the icd10 job", &body).await;
+    let (status, answer) = call(&emulator.router, "StartPHIDetectionJob", &body).await;
+    assert_eq!(
+        status, 200,
+        "setup: starting the PHI job must answer 200, got {status} {answer}"
+    );
+    let phi_job = answer["JobId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: expected a JobId, got {answer}"))
+        .to_string();
+
+    // (case, the operation the id is sent to, the id, whether it resolves)
+    let rows: Vec<(&str, &str, String, bool)> = vec![
+        (
+            "the ICD-10-CM job in its own family",
+            "DescribeICD10CMInferenceJob",
+            icd10_job.clone(),
+            true,
+        ),
+        (
+            "a PHI job id sent to the ICD-10-CM family",
+            "DescribeICD10CMInferenceJob",
+            phi_job.clone(),
+            false,
+        ),
+        (
+            "an ICD-10-CM job id sent to the PHI family",
+            "DescribePHIDetectionJob",
+            icd10_job.clone(),
+            false,
+        ),
+        (
+            "an id nothing minted",
+            "DescribeICD10CMInferenceJob",
+            "0".repeat(32),
+            false,
+        ),
+    ];
+
+    for (case, operation, job_id, resolves) in rows {
+        let (status, answer) = call(&emulator.router, operation, &json!({"JobId": job_id})).await;
+        if resolves {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} {answer}"
+            );
+            assert_eq!(
+                answer["ComprehendMedicalAsyncJobProperties"]["JobId"].as_str(),
+                Some(job_id.as_str()),
+                "case {case:?}: expected the job {job_id}, got {answer}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} {answer}"
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: expected the modelled not-found error, got {answer}"
+            );
+            assert_eq!(
+                answer["Message"].as_str(),
+                Some("Could not find specified job."),
+                "case {case:?}: expected the fixed sentence, got {answer}"
+            );
+            assert!(
+                !answer["Message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&job_id),
+                "case {case:?}: the refusal must not echo the submitted id, got {answer}"
             );
         }
     }

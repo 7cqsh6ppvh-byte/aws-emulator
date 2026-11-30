@@ -5,9 +5,9 @@
 //! The asynchronous detection/inference operations of Amazon Comprehend Medical all
 //! share one record shape ([`AsyncJob`]), one status machine ([`JobStatus`]) and one
 //! per-family store ([`JobFamilyStore`]), so all of them live here rather than in any
-//! one operation's file: the entities-detection and PHI-detection families are
-//! implemented today and the ICD-10-CM / RxNorm / SNOMED CT families reuse these
-//! structures when they are implemented.
+//! one operation's file: the entities-detection, PHI-detection and ICD-10-CM families
+//! are implemented today and the RxNorm / SNOMED CT families reuse these structures when
+//! they are implemented.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -657,6 +657,8 @@ pub struct ComAmazonawsComprehendmedicalComprehendmedical20181030State {
     pub entities_detection_v2_jobs: JobFamilyStore,
     /// The protected-health-information detection jobs.
     pub phi_detection_jobs: JobFamilyStore,
+    /// The ICD-10-CM inference jobs.
+    pub icd10_cm_inference_jobs: JobFamilyStore,
     /// Distinguishes two jobs minted within the same microsecond.
     pub next_job_seq: u64,
 }
@@ -692,6 +694,7 @@ impl ComAmazonawsComprehendmedicalComprehendmedical20181030State {
     pub fn expire_jobs(&mut self, now: f64) {
         self.entities_detection_v2_jobs.expire(now);
         self.phi_detection_jobs.expire(now);
+        self.icd10_cm_inference_jobs.expire(now);
     }
 }
 

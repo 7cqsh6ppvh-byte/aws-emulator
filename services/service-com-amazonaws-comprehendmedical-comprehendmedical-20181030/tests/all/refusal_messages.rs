@@ -503,7 +503,7 @@ async fn every_modelled_error_reports_its_sentence_in_the_message_member() {
 
     // A failure whose class this model does not declare — the scaffold's own 501 — is
     // answered exactly as the framework rendered it, in the member it wrote.
-    let (status, answer) = call(&router, "StartICD10CMInferenceJob", &start_body(vec![])).await;
+    let (status, answer) = call(&router, "StartRxNormInferenceJob", &start_body(vec![])).await;
     assert_eq!(
         status, 501,
         "case a scaffolded operation: expected 501, got {status} {answer}"
@@ -734,7 +734,7 @@ async fn a_provided_data_access_role_arn_outside_its_shape_is_tagged() {
     for (operation, expected) in [
         ("StartEntitiesDetectionV2Job", 200_u16),
         ("StartPHIDetectionJob", 200),
-        ("StartICD10CMInferenceJob", 501),
+        ("StartICD10CMInferenceJob", 200),
         ("StartRxNormInferenceJob", 501),
         ("StartSNOMEDCTInferenceJob", 501),
     ] {
