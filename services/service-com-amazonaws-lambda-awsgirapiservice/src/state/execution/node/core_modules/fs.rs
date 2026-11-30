@@ -25,6 +25,10 @@ var Buffer = require('buffer').Buffer;
 // /tmp directory" — everything else a function can see is mounted read-only.
 var WRITABLE_ROOT = '/tmp';
 
+// The permissions the content of this filesystem was MATERIALISED with, which every entry
+// reports: the runtime's own and not the ones an archive recorded for an entry it extracted.
+var MATERIALISED_PERMISSIONS = 0o755;
+
 // How much `/tmp` may hold in this run: the function's own `EphemeralStorage.Size` ("the size
 // of the function's /tmp directory in MB"), which the host states. It is the ceiling on what
 // one environment keeps in the engine's memory for it as well, so a handler cannot turn a write
@@ -267,9 +271,12 @@ function encodingOf(options) {
 function Stats(path, kind) {
     var isFile = kind === 'file';
     this.size = isFile ? fileBytes(path, 'stat').length : 0;
-    // The mode a Lambda filesystem reports: a writable file under the ephemeral directory,
-    // and a read-only one everywhere else.
-    this.mode = (isFile ? 0o100000 : 0o040000) | (inWritableRoot(path) ? 0o755 : 0o555);
+    // The mode a Lambda filesystem reports: the permissions the entry was MATERIALISED with —
+    // read, write and execute for the user a function runs as and read and execute for everyone
+    // else — which are the runtime's and not the ones an archive's entry recorded for it, under
+    // the ephemeral directory and under the read-only mounts alike. A write outside the
+    // ephemeral directory is refused by the mount being read-only (EROFS) and not by these bits.
+    this.mode = (isFile ? 0o100000 : 0o040000) | MATERIALISED_PERMISSIONS;
     this.mtimeMs = modifiedAt(path);
     this.mtime = new Date(this.mtimeMs);
     this.ctimeMs = this.mtimeMs;

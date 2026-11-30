@@ -37,10 +37,19 @@
 //!   no host path is opened for a read either, because a file's bytes are the text the archive
 //!   carried.
 //!
-//! The readings a file reports are the mount's own: a read-only mode, the ids a function's
-//! files are owned by and the instant the mounts became visible, which is the same reading the
-//! node runtime of this crate reports for its own read-only mounts
-//! (`super::node::core_modules`'s `fs`).
+//! The readings a file reports are the mount's own: the permissions the service materialised
+//! the content with (`_MOUNT_FILE_MODE` below), the ids a function's files are owned by and the
+//! instant the mounts became visible, which is the same reading the node runtime of this crate
+//! reports for its own read-only mounts (`super::node::core_modules`'s `fs`).
+//!
+//! The permissions are the SERVICE's and not the archive's: the content an archive is unpacked
+//! into the environment from is materialised with permissions the runtime sets — every regular
+//! file and every directory of it readable and executable by the user a function runs as, and
+//! writable by that user — whatever mode the archive's own entry recorded for it. That is what
+//! makes a file shipped with restrictive bits (a script a build wrote under a tight mask, a
+//! bundled tool) readable and directly executable inside the environment. The mount being
+//! read-only is a different thing from the mode: a write under one answers `EROFS` rather than
+//! a permission refusal, exactly as it does on a managed runtime.
 
 /// The Python source of the filesystem, which is the FIRST section of the runtime source: it
 /// is evaluated in the runtime's own scope, before the part of that source which installs the
@@ -88,13 +97,22 @@ _MOUNT_DESCRIPTORS = {}
 # The next descriptor number handed out, above the three a process starts with.
 _MOUNT_NEXT_DESCRIPTOR = [3]
 
-# The mode a file and a directory of a read-only mount report: the file type, then read and
-# execute for everyone and write for nobody, because nothing under these roots can be written.
-_MOUNT_FILE_MODE = 0o100555
-_MOUNT_DIRECTORY_MODE = 0o040555
-# The type bits of a mode, and the type a directory is.
+# The permissions the content extracted into this environment was MATERIALISED with: read,
+# write and execute for the user a function runs as, read and execute for everyone else. They
+# are the runtime's and not the archive's — an entry stored executable for everyone, one stored
+# with the mode a build leaves under the usual mask, one stored readable only by its owner and
+# one stored with no permission bit at all are materialised alike — which is what makes a file
+# a package ships under a restrictive mask readable and runnable here. A write is refused all
+# the same, by the mount being read-only and not by these bits.
+_MOUNT_MATERIALISED_PERMISSIONS = 0o755
+# The type bits of a mode, and the type a directory and a regular file are.
 _MOUNT_TYPE_MASK = 0o170000
 _MOUNT_DIRECTORY_TYPE = 0o040000
+_MOUNT_REGULAR_TYPE = 0o100000
+# What a file and a directory of a mount therefore report: what the entry IS, and the
+# permissions above.
+_MOUNT_FILE_MODE = _MOUNT_REGULAR_TYPE | _MOUNT_MATERIALISED_PERMISSIONS
+_MOUNT_DIRECTORY_MODE = _MOUNT_DIRECTORY_TYPE | _MOUNT_MATERIALISED_PERMISSIONS
 # Who a function's own files belong to, and the block size a filesystem reports.
 _MOUNT_UID = 993
 _MOUNT_GID = 990
