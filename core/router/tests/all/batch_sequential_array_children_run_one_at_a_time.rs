@@ -75,7 +75,12 @@ const QUEUE: &str = "sequential-order-queue";
 const MAX_VCPUS: u32 = 16;
 
 /// One CloudWatch Logs call, which must answer 200.
-async fn logs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn logs(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
