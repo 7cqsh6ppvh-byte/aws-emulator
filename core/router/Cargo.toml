@@ -42,6 +42,7 @@ service-com-amazonaws-applicationdiscoveryservice-awsposeidonservice-v2015-11-01
 service-com-amazonaws-applicationinsights-ec2windowsbarleyservice = { workspace = true }
 service-com-amazonaws-applicationsignals-applicationsignals = { workspace = true }
 service-com-amazonaws-appmesh-appmesh = { workspace = true }
+service-com-amazonaws-appmonetization-awsmonetizationaifrontend = { workspace = true }
 service-com-amazonaws-apprunner-apprunner = { workspace = true }
 service-com-amazonaws-appstream-photonadminproxyservice = { workspace = true }
 service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice = { workspace = true }

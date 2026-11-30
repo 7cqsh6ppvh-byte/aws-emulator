@@ -31,6 +31,7 @@ members = [
     "services/service-com-amazonaws-applicationinsights-ec2windowsbarleyservice",
     "services/service-com-amazonaws-applicationsignals-applicationsignals",
     "services/service-com-amazonaws-appmesh-appmesh",
+    "services/service-com-amazonaws-appmonetization-awsmonetizationaifrontend",
     "services/service-com-amazonaws-apprunner-apprunner",
     "services/service-com-amazonaws-appstream-photonadminproxyservice",
     "services/service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice",
@@ -513,6 +514,7 @@ service-com-amazonaws-applicationdiscoveryservice-awsposeidonservice-v2015-11-01
 service-com-amazonaws-applicationinsights-ec2windowsbarleyservice = { path = "services/service-com-amazonaws-applicationinsights-ec2windowsbarleyservice" }
 service-com-amazonaws-applicationsignals-applicationsignals = { path = "services/service-com-amazonaws-applicationsignals-applicationsignals" }
 service-com-amazonaws-appmesh-appmesh = { path = "services/service-com-amazonaws-appmesh-appmesh" }
+service-com-amazonaws-appmonetization-awsmonetizationaifrontend = { path = "services/service-com-amazonaws-appmonetization-awsmonetizationaifrontend" }
 service-com-amazonaws-apprunner-apprunner = { path = "services/service-com-amazonaws-apprunner-apprunner" }
 service-com-amazonaws-appstream-photonadminproxyservice = { path = "services/service-com-amazonaws-appstream-photonadminproxyservice" }
 service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice = { path = "services/service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice" }

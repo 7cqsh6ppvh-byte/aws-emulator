@@ -125,6 +125,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/app-mesh/service/2019-01-25/app-mesh-2019-01-25.json"
     },
     {
+      "shape_id": "com.amazonaws.appmonetization#AWSMonetizationAIFrontEnd",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/a1da0bc9d6861a87acff780146319b8a05e48b59/models/appmonetization/service/2022-07-26/appmonetization-2022-07-26.json"
+    },
+    {
       "shape_id": "com.amazonaws.apprunner#AppRunner",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/apprunner/service/2020-05-15/apprunner-2020-05-15.json"
     },
