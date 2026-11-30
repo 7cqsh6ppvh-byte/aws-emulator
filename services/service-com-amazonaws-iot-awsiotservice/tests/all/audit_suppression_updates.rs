@@ -58,7 +58,7 @@ const CA_CERTIFICATE_ID: &str =
 
 /// The sentence this service refuses an expiration definition that is neither alternative
 /// with: wholly fixed text, naming the two alternatives and nothing of the request.
-const UNDEFINED_EXPIRATION_MESSAGE: &str = "Definition for suppression's expiration in request \
+pub const UNDEFINED_EXPIRATION_MESSAGE: &str = "Definition for suppression's expiration in request \
      is invalid. Either set isSuppressIndefinitely flag to true or provide a valid expiration \
      date but not both.";
 
