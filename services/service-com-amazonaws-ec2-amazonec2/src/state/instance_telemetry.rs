@@ -48,31 +48,37 @@
 //! * every other metric of an instance with basic monitoring is published once per
 //!   [`BASIC_MONITORING_PERIOD`].
 //!
-//! A sample is TAKEN at the boundaries of that period — the instants of the WALL CLOCK that are
-//! multiples of the period's own length, the grid CloudWatch itself aggregates a period on
-//! ("CloudWatch aggregates data points based on the length of the period that you specify",
-//! `GetMetricStatistics`) — and each reading measures the period that ENDED at the boundary it
-//! was taken at ([`due_sample_instant`]). A datapoint carries the instant its reading was taken,
-//! which is what makes the cadence observable: the boundaries of a 5-minute period are 5-minute
-//! boundaries, so a datapoint stamped off that grid can only have been taken at the boundary of a
-//! 1-minute period. One boundary yields one reading however often the sampler looks
-//! ([`ComAmazonawsEc2Amazonec2State::instance_metric_periods`] remembers which instant each
-//! series was last read at), so a period holds one reading of one instance rather than as many as
-//! something happened to look.
+//! The periods are the windows of the WALL CLOCK whose bounds are multiples of the period's own
+//! length, the grid CloudWatch itself aggregates a period on ("CloudWatch aggregates data points
+//! based on the length of the period that you specify", `GetMetricStatistics`), and one reading
+//! measures ONE of those windows. A datapoint carries the instant that window BEGINS — "The time
+//! stamp used for the data point" (`Datapoint$Timestamp`), which is the stamp every reader of a
+//! period folds a datapoint under — so the stamps of a 5-minute series are 5-minute boundaries
+//! and a datapoint stamped off that grid can only be a reading of a 1-minute window.
 //!
-//! A reading is of the period BEHIND the instant it was taken at, so a reader sees a series that
-//! stops at the last boundary the clock has passed and a 5-minute series lags further behind the
-//! clock than a 1-minute one.
+//! A window is only a reading once it is OVER: the quantity a reading measures is measured
+//! ACROSS that window, so the window the clock is still inside has not been measured yet and the
+//! reading due at any instant is the last window that has ELAPSED ([`due_period_start`]) — the
+//! same rule the volume series of this store are published by ([`super::volume_telemetry`]). A
+//! reader therefore sees a series that stops one whole period behind the clock, and a 5-minute
+//! series lags five minutes behind it where a 1-minute series lags one: at any instant a
+//! 300-second window of a basic-monitoring series holds at most the one reading its period owes,
+//! while a detailed one holds the five of its minutes. One window yields one reading however
+//! often the sampler looks ([`ComAmazonawsEc2Amazonec2State::instance_metric_periods`] remembers
+//! which window each series was last read for), so a period holds one reading of one instance
+//! rather than as many as something happened to look.
 //!
 //! Only a RUNNING instance publishes: these measurements are taken on a guest that is up, so
 //! an instance that is pending, stopped or terminated has nothing measuring it and no datapoint
 //! at the instants it was not running at — which is what tells an idle instance from one that
 //! is not there. That is a fact of each DATAPOINT and not only of the series as a whole: a
-//! reading is stamped with the instant it was taken, so an instance's series carries nothing
-//! stamped before its guest came up and nothing stamped after it went away, and a client reading
-//! the series of an instance FROM ITS LAUNCH sees the instance's first reading one period after
-//! that launch rather than two. Publication resumes with the instance: one started again is
-//! running again, so the next boundary it is running at carries its reading.
+//! window is a reading of this instance only if its guest was up inside that window
+//! ([`was_measured_in`]), so the series carries nothing for a window the instance did not exist
+//! in and nothing for one it spent stopped, and the first reading of a freshly launched instance
+//! is the window it came up in — measured across the part of it the guest was up for, as the
+//! reading of the window a guest is taken away in is measured across the part it was up for.
+//! Publication resumes with the instance: one started again is running again, so the next window
+//! it is running in carries its reading.
 //!
 //! Two things drive those samples:
 //!
@@ -82,9 +88,9 @@
 //! * [`drive_instance_metric_clock`], the one bounded in-process task per store, which keeps
 //!   sampling while the store holds a running instance. A client watching an instance's
 //!   utilisation makes no further EC2 call before it looks for the next datapoint, so without
-//!   the task a series would stop at the last request's own reading. It does not change WHEN a
-//!   sample is due — [`due_sample_instant`] alone decides that — only how soon after a period's
-//!   boundary the reading of that period is taken.
+//!   the task a series would stop at the last request's own reading. It does not change WHICH
+//!   window a sample is due for — [`due_period_start`] alone decides that — only how soon after
+//!   a period is over the reading of it is taken.
 //!
 //! # The agent's series travel the same way
 //!
@@ -337,8 +343,8 @@ pub fn publish_period(metric: &InstanceMetric, monitoring_state: &str) -> Durati
 /// The START of the `period`-long window `at` falls in, as epoch seconds.
 ///
 /// The windows are anchored at multiples of the period, which is how CloudWatch aggregates one,
-/// so this is the last BOUNDARY of that period the clock has passed — the instant the reading of
-/// the period behind it was taken at ([`due_sample_instant`]).
+/// so this is the last BOUNDARY of that period the clock has passed — the window the clock is
+/// still inside, which has not been measured yet ([`due_period_start`]).
 pub fn period_start(at: SystemTime, period: Duration) -> i64 {
     let seconds = at
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -348,21 +354,31 @@ pub fn period_start(at: SystemTime, period: Duration) -> i64 {
     i64::try_from(seconds - seconds % length).unwrap_or_default()
 }
 
-/// The instant the reading DUE at `at` was taken: the most recent boundary of `period` the clock
-/// has passed, as epoch seconds.
+/// The window whose reading is DUE at `at`, as the epoch second it BEGINS at — the time stamp
+/// that reading's datapoint carries.
 ///
-/// A sample is taken at a period's boundary and measures the period that ended there, so the
-/// reading due at any instant is the one belonging to the last boundary behind it: the period the
-/// clock is still inside has not been measured yet. That is both when the sample happened and the
-/// time stamp its datapoint carries, which is why a reader sees a series that stops at the last
-/// boundary the clock has passed, and why a 5-minute series lags further behind it than a
-/// 1-minute one.
-fn due_sample_instant(at: SystemTime, period: Duration) -> i64 {
-    period_start(at, period)
+/// A reading measures a whole `period`-long window of the wall clock, so the window the clock is
+/// still inside is not a reading yet: the one due at any instant is the last window that has
+/// ELAPSED, which begins one period before the boundary the clock has just passed. That is why a
+/// reader sees a series that stops one whole period behind the clock, and why a 5-minute series
+/// lags five minutes behind it where a 1-minute series lags one.
+fn due_period_start(at: SystemTime, period: Duration) -> i64 {
+    period_start(at, period).saturating_sub(period_secs(period))
 }
 
-/// One datapoint an instance owes: which series it belongs to, what it measured and the instant
-/// it was read at.
+/// The instant the `period`-long window beginning at `period_start_secs` is OVER: the boundary
+/// the reading of that window is taken at.
+fn period_end(period_start_secs: i64, period: Duration) -> i64 {
+    period_start_secs.saturating_add(period_secs(period))
+}
+
+/// `period` as the whole seconds the window grid is laid out in.
+fn period_secs(period: Duration) -> i64 {
+    i64::try_from(period.as_secs().max(1)).unwrap_or(1)
+}
+
+/// One datapoint an instance owes: which series it belongs to, what it measured and the window
+/// it is a reading of.
 #[derive(Debug, Clone)]
 struct DueSample {
     /// The instance the series is dimensioned on.
@@ -371,8 +387,8 @@ struct DueSample {
     metric: &'static InstanceMetric,
     /// The value that reading took.
     value: f64,
-    /// The instant it was taken at, which is the time stamp it carries.
-    taken_at_secs: i64,
+    /// The instant the window it measures begins at, which is the time stamp it carries.
+    period_start_secs: i64,
     /// The AGGREGATE series this reading is also a contribution to, as `(dimension name,
     /// dimension value)` — empty for a reading that is published under the instance's own
     /// dimension alone ([`aggregate_dimensions`]).
@@ -595,8 +611,8 @@ fn publishes_metrics(instance: &InstanceRecord) -> bool {
     instance.state == InstanceStateName::Running
 }
 
-/// The datapoints the instances of `store` owe at `now`, and the instants they were read at
-/// recorded as taken — so each boundary of each series yields exactly one.
+/// The datapoints the instances of `store` owe at `now`, and the windows they were read for
+/// recorded as taken — so each window of each series yields exactly one.
 ///
 /// The bookkeeping of instances this store no longer holds goes with them, so a terminated
 /// instance that has been reclaimed leaves nothing behind.
@@ -617,26 +633,35 @@ fn due_samples(store: &mut ComAmazonawsEc2Amazonec2State, now: SystemTime) -> Ve
             .or_default();
         for metric in INSTANCE_METRICS {
             let period = publish_period(metric, &instance.monitoring_state);
-            let taken_at_secs = due_sample_instant(now, period);
-            if published.get(metric.name) == Some(&taken_at_secs) {
+            // The window this reading measures: the last one of this metric's period that is
+            // OVER, which is also the instant the datapoint is stamped with. A window at or
+            // before the one this series was last read for is a window this series has already
+            // passed — the same window looked at twice, or, right after a monitoring move
+            // SHORTENED the periods it was read at, a coarse window whose minutes were each read
+            // on their own — and a series gains no second reading of a window it has passed.
+            let period_start_secs = due_period_start(now, period);
+            if published
+                .get(metric.name)
+                .is_some_and(|last_read| *last_read >= period_start_secs)
+            {
                 continue;
             }
-            // The instant the sample was TAKEN, which is the instant its reading is a reading as
-            // of: a guest that was not up then was measured by nothing, and the verdict a status
-            // check publishes is the verdict it had reached by then.
-            let taken_at = instant_at(taken_at_secs);
-            if !was_measured_at(instance, taken_at) {
+            // The instant that window CLOSED, which is when its reading was taken: a guest that
+            // was up at no instant of the window was measured by nothing in it, and the verdict a
+            // status check publishes for the window is the verdict it had reached by its close.
+            let closed_at = instant_at(period_end(period_start_secs, period));
+            if !was_measured_in(instance, closed_at) {
                 continue;
             }
-            let Some(value) = measurement(instance, metric, taken_at) else {
+            let Some(value) = measurement(instance, metric, closed_at) else {
                 continue;
             };
-            published.insert(metric.name, taken_at_secs);
+            published.insert(metric.name, period_start_secs);
             samples.push(DueSample {
                 instance_id: instance.instance_id.clone(),
                 metric,
                 value,
-                taken_at_secs,
+                period_start_secs,
                 aggregates: aggregate_dimensions(instance, metric),
             });
         }
@@ -677,17 +702,20 @@ fn aggregate_dimensions(
     .collect()
 }
 
-/// Whether the guest of `instance` was up at `taken_at`, the instant a sample was taken.
+/// Whether the guest of `instance` was up inside the window that CLOSED at `closed_at`.
 ///
-/// A reading taken before this guest came up is a reading of nothing of this instance, so there
-/// is none: an instance that has just launched has no history of instants it did not exist at,
-/// and its series therefore carries nothing stamped before its launch. The instant measured
-/// against is the boot the guest actually had ([`super::instance_boots`]), which is also what the
-/// status checks are measured from.
-fn was_measured_at(instance: &InstanceRecord, taken_at: SystemTime) -> bool {
+/// A window this guest was up at no instant of is a window nothing of this instance was measured
+/// in, so there is no reading of it: an instance that has just launched has no history of the
+/// windows it did not exist in, and its series therefore carries nothing for a window wholly
+/// before its launch. A guest that came up PART WAY through a window was measured in it all the
+/// same — that part of it is what the window's reading measures — so the window a launch falls in
+/// is the first reading of a freshly launched instance. The instant measured against is the boot
+/// the guest actually had ([`super::instance_boots`]), which is also what the status checks are
+/// measured from.
+fn was_measured_in(instance: &InstanceRecord, closed_at: SystemTime) -> bool {
     super::instance_boots(instance)
         .last()
-        .is_some_and(|boot| boot.booted_at < taken_at)
+        .is_some_and(|boot| boot.booted_at < closed_at)
 }
 
 /// The instant the epoch second `secs` names, or the epoch itself for a second no instant can be
@@ -761,11 +789,11 @@ fn append<Eng: Send + Sync + 'static>(engine: &Eng, samples: &[DueSample], at: S
     let mut written: Vec<cloudwatch::state::WrittenSeries> = Vec::new();
     for sample in samples {
         let datum = cloudwatch::state::StoredDatum {
-            // The instant the reading was taken at: the reading is the reading of the period
-            // behind that instant, so an `Average`, a `Minimum` and a `Maximum` over the window
-            // holding it all answer from this one datapoint.
+            // The instant the window this reading measures BEGINS at, which is the stamp
+            // CloudWatch folds a reading of that window under, so an `Average`, a `Minimum` and a
+            // `Maximum` over the window holding it all answer from this one datapoint.
             #[allow(clippy::cast_precision_loss)]
-            timestamp_secs: sample.taken_at_secs as f64,
+            timestamp_secs: sample.period_start_secs as f64,
             // One observation: the datapoint IS the reading taken of the instance.
             sample_count: 1.0,
             sum: sample.value,

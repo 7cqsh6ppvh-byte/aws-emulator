@@ -3,32 +3,33 @@
 //! WHEN an instance's `AWS/EC2` series begins and ends, as a client reading that series from
 //! the instance's own launch sees it.
 //!
-//! THE RULE: a reading of an instance's guest is TAKEN at a boundary of the publication period
-//! its monitoring state selects — one minute while detailed monitoring is in force ("Detailed
-//! monitoring | You can get metrics in 1-minute periods"), five minutes while it is off ("All
-//! other metrics are available in 5-minute periods") and one minute for the status-check metrics
-//! in either state ("Basic monitoring | Status check metrics are available in 1-minute periods";
-//! Amazon EC2 User Guide, instance monitoring) — and the datapoint it produces carries THE INSTANT
-//! IT WAS TAKEN AT. So every datapoint of an instance's series is stamped with an instant at which
-//! that instance's guest was up: the series carries nothing stamped before the instance came up
-//! and nothing stamped after it went away, and the first reading of a freshly launched instance is
-//! therefore taken at the FIRST boundary of its period after it came up — one period after the
-//! launch, not two.
+//! THE RULE: a reading of an instance's guest measures ONE whole period of the publication
+//! cadence its monitoring state selects — one minute while detailed monitoring is in force
+//! ("Detailed monitoring | You can get metrics in 1-minute periods"), five minutes while it is off
+//! ("All other metrics are available in 5-minute periods") and one minute for the status-check
+//! metrics in either state ("Basic monitoring | Status check metrics are available in 1-minute
+//! periods"; Amazon EC2 User Guide, instance monitoring) — and the datapoint it produces carries
+//! THE INSTANT THAT PERIOD BEGINS. A period is only a reading once it is OVER, and only for an
+//! instance whose guest was up inside it. So an instance's series carries a reading of every
+//! period its guest was up in and of no other: the first reading of a freshly launched instance is
+//! of the period it came up IN — owed one period after that period began, which is within one
+//! period of the launch — and the series carries nothing for a period that was already over
+//! before the instance existed and nothing for one it spent gone.
 //!
 //! That is what a client waiting for an instance's first datapoint observes, because it reads the
-//! series from the instance's own launch: a reading stamped before the launch is not in the window
-//! it asked for at all, so a series whose readings are labelled one period early is empty to such
-//! a reader until a whole further period has passed.
+//! series from one period before the instance's own launch: the period a launch falls in begins
+//! before that launch, so a reader anchored at the launch itself sees that first reading only if
+//! it opens its window wide enough to hold the period the launch fell in.
 //!
 //! "After it came up" is after the series became MEASURABLE on that instance, which is what the
-//! reading of a boundary needs to exist: a guest measurement is measurable as soon as the guest is
+//! reading of a period needs to exist: a guest measurement is measurable as soon as the guest is
 //! up, which the instance reporting `running` is, while a status check is measurable only once it
 //! has reached a VERDICT — "it can take a few minutes for the instance to pass its status checks"
-//! (Amazon EC2 User Guide, status checks), and a check still initializing has no verdict to publish
-//! for the period it was looked at in. So each case waits for the CONDITION its own series needs,
-//! asked of the service itself, and then asks for the first boundary past it; nothing here waits
-//! for a span or asserts on how long anything took, so where an instance's boot happens to fall on
-//! the period grid cannot decide a case.
+//! (Amazon EC2 User Guide, status checks), and a check with no verdict by the time a period closed
+//! has none to publish for that period. So each case waits for the CONDITION its own series needs,
+//! asked of the service itself, and then asks for the first period that closes past it; nothing
+//! here waits for a span or asserts on how long anything took, so where an instance's boot happens
+//! to fall on the period grid cannot decide a case.
 //!
 //! The rows span what the rule generalises over: the monitoring state and so the period (five
 //! minutes under basic monitoring, one minute under detailed), how detailed monitoring was reached
@@ -103,14 +104,14 @@ impl Monitoring {
     }
 }
 
-/// What a row's series needs of the instance before a reading of it can be TAKEN at a boundary.
+/// What a row's series needs of the instance before a reading of a period of it can exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Measurable {
     /// A quantity measured on the GUEST: it is measurable as soon as the guest is up, which is
     /// the instance reporting `running`.
     GuestUp,
     /// A status CHECK's verdict: a check that is still initializing has reached none, so the
-    /// series begins at the first boundary after the check reports one.
+    /// series begins with the first period that closes once the check reports one.
     CheckVerdict,
 }
 
@@ -121,7 +122,7 @@ enum Measurable {
 const CHECK_VERDICTS: [&str; 2] = ["ok", "impaired"];
 
 /// One row of the table: a metric, the unit it is measured in, the monitoring state the instance
-/// publishes it under and the period its readings are taken at under that state.
+/// publishes it under and the period one reading of it measures.
 struct Row {
     /// What the row is called in a failure.
     case: &'static str,
@@ -131,7 +132,7 @@ struct Row {
     metric: &'static str,
     /// The `StandardUnit` its datapoints must carry.
     unit: &'static str,
-    /// The period its readings are taken at, in seconds.
+    /// The period one of its readings measures, in seconds.
     period: i64,
     /// What the instance owes before a reading of this series exists at all.
     measurable: Measurable,
@@ -338,7 +339,7 @@ async fn reported_check_statuses(
 }
 
 /// An upper bound, in epoch seconds, on the instant this row's series became MEASURABLE on the
-/// instance it is of — the instant the first reading of it is owed at the next boundary past.
+/// instance it is of — the instant the first reading of it is owed one period past.
 ///
 /// The condition is waited for through what the service itself reports, and the bound is read
 /// once that report holds: a guest measurement needs the guest up, which [`running_instance`]
@@ -418,17 +419,17 @@ impl Series<'_> {
     }
 }
 
-/// Rule: every datapoint of an instance's series is stamped with an instant at which that
-/// instance was up, so the first reading of a freshly launched instance is taken at the first
-/// boundary of its own period after the series became measurable on it — within one period of
-/// that, and never before the launch.
+/// Rule: every datapoint of an instance's series is a reading of a period its guest was up
+/// inside, so the first reading of a freshly launched instance is of the period this series
+/// became measurable on it IN — owed within one period of that, stamped at that period's own
+/// start, and never of a period that was already over before the launch.
 #[tokio::test]
 async fn the_series_of_a_launched_instance_begins_after_it_came_up() {
     for row in ROWS {
         let case = row.case;
         let (router, engine) = emulator();
         let (instance_id, launched_at) = running_instance(&router, case, row.monitoring).await;
-        // The instant the first reading is owed at the next boundary past: the guest up, and the
+        // The instant the first reading is owed one period past: the guest up, and the
         // verdict reached for a series that is a status check's — each waited for through the
         // service's own reports.
         let measurable_by = polled_measurable_by(&router, case, &instance_id, row.measurable).await;
@@ -446,9 +447,10 @@ async fn the_series_of_a_launched_instance_begins_after_it_came_up() {
             .await;
         let found = found.unwrap_or_else(|| {
             panic!(
-                "case {case:?}: a reading is taken at every boundary of this {}-second period, so \
-                 one is owed within {} seconds of this series becoming measurable on the \
-                 instance; after {} seconds of the sampler's clock the series held {points:?}",
+                "case {case:?}: a reading is owed for every {}-second period this series was \
+                 measurable in, so one is owed within {} seconds of this series becoming \
+                 measurable on the instance; after {} seconds of the sampler's clock the series \
+                 held {points:?}",
                 row.period,
                 row.period,
                 row.period + TICK_SLACK
@@ -464,29 +466,29 @@ async fn the_series_of_a_launched_instance_begins_after_it_came_up() {
             .first()
             .expect("a non-empty series has a first datapoint");
         assert!(
-            first.at > launched_at,
-            "case {case:?}: a reading is stamped with the instant it was taken, and nothing was \
-             measured before the launch at {launched_at}, got {first:?}"
+            first.at + row.period > launched_at,
+            "case {case:?}: a reading is of the period its stamp begins, and no period that was \
+             already over before the launch at {launched_at} measured anything of this instance, \
+             got {first:?}"
         );
         assert_eq!(
             first.at.rem_euclid(row.period),
             0,
-            "case {case:?}: a reading is taken at a boundary of its own {}-second period, got \
-             {first:?}",
+            "case {case:?}: a reading is of one whole {}-second period, so it is stamped on that \
+             period's own grid, got {first:?}",
             row.period
         );
         assert!(
-            first.at <= measurable_by + row.period,
-            "case {case:?}: the first reading is taken at the FIRST boundary after this series \
-             became measurable on the instance, which it had by {measurable_by}, so it is stamped \
-             no later than one {}-second period past that, got {first:?}",
-            row.period
+            first.at <= measurable_by,
+            "case {case:?}: the first reading is of the period this series became measurable on \
+             the instance IN, which it had by {measurable_by}, so that period had begun by then, \
+             got {first:?}"
         );
         for point in &points {
             assert!(
-                point.at > launched_at,
-                "case {case:?}: no datapoint of this series may be stamped before the launch at \
-                 {launched_at}, got {point:?} in {points:?}"
+                point.at + row.period > launched_at,
+                "case {case:?}: no datapoint of this series may be a reading of a period that was \
+                 over before the launch at {launched_at}, got {point:?} in {points:?}"
             );
             assert_eq!(
                 point.unit, row.unit,
@@ -498,8 +500,8 @@ async fn the_series_of_a_launched_instance_begins_after_it_came_up() {
 }
 
 /// Rule, at the other end of the same series: an instance that is gone is being measured by
-/// nothing, so no reading is ever stamped later than the last instant the sampler looked at while
-/// it ran — and the readings taken while it ran are still there.
+/// nothing, so no reading is ever of a period that began later than the last instant the sampler
+/// looked at while it ran — and the readings of the periods it ran in are still there.
 #[tokio::test]
 async fn the_series_of_a_terminated_instance_gains_nothing_stamped_after_it_stopped() {
     let case = "an instance terminated after its first reading";
@@ -524,8 +526,8 @@ async fn the_series_of_a_terminated_instance_gains_nothing_stamped_after_it_stop
         panic!("case {case:?}: the instance must publish while it runs, got {while_running:?}")
     });
     // The last instant the sampler was asked about while the instance was still RUNNING: every
-    // reading of it was taken at or before that instant, since a reading is taken at a boundary
-    // the sampler's clock has passed.
+    // reading of it is of a period that had begun by that instant, since a reading is of a period
+    // the sampler's clock has passed the end of.
     let last_look_while_running = measurable_by + found;
 
     ec2_ok(
@@ -555,7 +557,7 @@ async fn the_series_of_a_terminated_instance_gains_nothing_stamped_after_it_stop
     );
 
     // Several periods of the sampler's clock AFTER the instance is gone: nothing is measuring it,
-    // so none of those boundaries carries a reading of it.
+    // so none of those periods carries a reading of it.
     for tick in 1..=(3 * MINUTE / SAMPLE_TICK) {
         sample_at(&engine, terminated_at + tick * SAMPLE_TICK);
     }
@@ -568,28 +570,29 @@ async fn the_series_of_a_terminated_instance_gains_nothing_stamped_after_it_stop
     for point in &after {
         assert!(
             point.at <= last_look_while_running,
-            "case {case:?}: every reading was taken at a boundary the sampler had passed while \
-             the instance ran, the last of which was {last_look_while_running}, got {point:?}"
+            "case {case:?}: every reading is of a period that had begun by the last instant the \
+             sampler looked while the instance ran, which was {last_look_while_running}, got \
+             {point:?}"
         );
         assert!(
-            point.at > launched_at,
-            "case {case:?}: no reading may be stamped before the launch at {launched_at}, got \
-             {point:?}"
+            point.at + MINUTE > launched_at,
+            "case {case:?}: no reading may be of a period that was over before the launch at \
+             {launched_at}, got {point:?}"
         );
     }
 }
 
 /// Rule, for the cadence class whose reading is a VERDICT rather than a quantity: a status
-/// check's datapoint carries the verdict that check had reached at the boundary it was taken at,
-/// so the series of one begins at the first boundary at or after the check reported a verdict and
-/// carries a reading at every boundary the sampler passes from there on.
+/// check's datapoint carries the verdict that check had reached by the time the period it measures
+/// closed, so the series of one begins with the first period that closes once the check reported a
+/// verdict and carries a reading of every period that closes from there on.
 ///
-/// Which boundary the guest's own coming up fell next to is therefore not what decides where the
-/// series begins: a boundary between the boot and the verdict carries nothing, because a check
-/// still initializing has no verdict to publish for the period it was looked at in. This case
-/// pins that half of the window on its own, over the three checks Amazon EC2 publishes a verdict
-/// of and under both monitoring cadences, with the reference instant read off the service's own
-/// reports rather than off the wall clock.
+/// Which period the guest's own coming up fell in is therefore not what decides where the series
+/// begins: a period that closed between the boot and the verdict carries nothing, because a check
+/// with no verdict by the time it closed has none to publish for it. This case pins that half of
+/// the window on its own, over the three checks Amazon EC2 publishes a verdict of and under both
+/// monitoring cadences, with the reference instant read off the service's own reports rather than
+/// off the wall clock.
 #[tokio::test]
 async fn a_status_check_series_begins_at_the_first_boundary_after_its_verdict() {
     for (case, monitoring, metric) in STATUS_CHECK_ROWS {
@@ -598,9 +601,9 @@ async fn a_status_check_series_begins_at_the_first_boundary_after_its_verdict() 
         let (instance_id, launched_at) = running_instance(&router, case, *monitoring).await;
 
         // A second the checks were seen with NO verdict at, read BEFORE the status it belongs
-        // to, so it is at or before that look: no boundary at or before it may carry a reading
-        // of this series. `None` when the verdict was already in at the first look, which is a
-        // row with no such second to bound the series from below by.
+        // to, so it is at or before that look: no period that closed at or before it may carry a
+        // reading of this series. `None` when the verdict was already in at the first look, which
+        // is a row with no such second to bound the series from below by.
         let before_the_look = now_secs();
         let (system, instance) = reported_check_statuses(&router, case, &instance_id).await;
         let still_initializing_at = (!CHECK_VERDICTS.contains(&system.as_str())
@@ -633,43 +636,44 @@ async fn a_status_check_series_begins_at_the_first_boundary_after_its_verdict() 
         let points = series.read().await;
         let first = points.first().unwrap_or_else(|| {
             panic!(
-                "case {case:?}: the check had a verdict by {verdict_by}, so the boundary after \
-                 that carries a reading of {metric}; after {} seconds of the sampler's clock the \
+                "case {case:?}: the check had a verdict by {verdict_by}, so the next period to \
+                 close carries a reading of {metric}; after {} seconds of the sampler's clock the \
                  series held nothing",
                 VERDICT_SPAN_MINUTES * MINUTE
             )
         });
         assert!(
-            first.at > launched_at,
-            "case {case:?}: a reading is stamped with the instant it was taken, and nothing was \
-             measured before the launch at {launched_at}, got {first:?}"
+            first.at + MINUTE > launched_at,
+            "case {case:?}: a reading is of the period its stamp begins, and no period that was \
+             over before the launch at {launched_at} measured anything of this instance, got \
+             {first:?}"
         );
         if let Some(initializing_at) = still_initializing_at {
             assert!(
-                first.at > initializing_at,
+                first.at + MINUTE > initializing_at,
                 "case {case:?}: the check had reached no verdict at {initializing_at}, so no \
-                 boundary at or before it carries a reading of {metric}, got {first:?} in \
-                 {points:?}"
+                 period that closed at or before it carries a reading of {metric}, got {first:?} \
+                 in {points:?}"
             );
         }
         assert!(
-            first.at <= verdict_by + MINUTE,
-            "case {case:?}: the series begins at the FIRST boundary after the verdict, which was \
-             in by {verdict_by}, so it is stamped no later than one {MINUTE}-second period past \
-             that, got {first:?}"
+            first.at <= verdict_by,
+            "case {case:?}: the series begins with the FIRST period to close once the verdict was \
+             in, which it was by {verdict_by}, so that period had begun by then, got {first:?}"
         );
         let stamps: Vec<i64> = points.iter().map(|point| point.at).collect();
-        // Every minute boundary from the one the series begins at to the last the sampler was
-        // asked past: a reading is taken at each of them, so the series has no gap in between.
-        let expected: Vec<i64> = (first.at..=minute_start(last_look))
+        // Every minute period from the one the series begins with to the last that closed by the
+        // instant the sampler was asked about last: a reading is of each of them, so the series
+        // has no gap in between.
+        let last_published = minute_start(last_look) - MINUTE;
+        let expected: Vec<i64> = (first.at..=last_published)
             .step_by(usize::try_from(MINUTE).unwrap_or(1))
             .collect();
         assert_eq!(
             stamps, expected,
-            "case {case:?}: expected a reading of {metric} at every minute boundary from \
-             {} through {}, got {points:?}",
+            "case {case:?}: expected a reading of {metric} of every minute period from {} through \
+             {last_published}, got {points:?}",
             first.at,
-            minute_start(last_look)
         );
         for point in &points {
             assert_eq!(

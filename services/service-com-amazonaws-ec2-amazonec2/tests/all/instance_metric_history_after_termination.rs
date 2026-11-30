@@ -4,18 +4,18 @@
 //! GONE: the history a client reads back after terminating the instance it measured.
 //!
 //! THE RULE: a datapoint of an instance's `AWS/EC2` series is a reading that was TAKEN on that
-//! instance's guest at the boundary it is stamped with, so the series is a record of measurements
-//! already made: it belongs to the account's metric store rather than to the instance, and
-//! terminating the instance takes none of those readings away and adds none. An instance that is
-//! gone is being measured by nothing — "Only a running instance is measured" is the other half of
-//! the same fact — so no boundary past its last running instant carries a reading of it, while
-//! every boundary it was running at still does, and `ListMetrics` still reports the series that
-//! was published into, under exactly the `{InstanceId}` dimension it was published under. None of
-//! that depends on the cadence the instance published at: the cadence decides WHICH boundaries
-//! carry a reading ("Basic monitoring | Status check metrics are available in 1-minute periods.
-//! All other metrics are available in 5-minute periods" against "Detailed monitoring | You can get
-//! metrics in 1-minute periods"; Amazon EC2 User Guide, instance monitoring), not whether the
-//! readings outlive the instance.
+//! instance's guest, of the period beginning at the instant it is stamped with, so the series is a
+//! record of measurements already made: it belongs to the account's metric store rather than to
+//! the instance, and terminating the instance takes none of those readings away and adds none. An
+//! instance that is gone is being measured by nothing — "Only a running instance is measured" is
+//! the other half of the same fact — so no period past its last running instant carries a reading
+//! of it, while every period it was running in still does, and `ListMetrics` still reports the
+//! series that was published into, under exactly the `{InstanceId}` dimension it was published
+//! under. None of that depends on the cadence the instance published at: the cadence decides WHICH
+//! periods carry a reading ("Basic monitoring | Status check metrics are available in 1-minute
+//! periods. All other metrics are available in 5-minute periods" against "Detailed monitoring |
+//! You can get metrics in 1-minute periods"; Amazon EC2 User Guide, instance monitoring), not
+//! whether the readings outlive the instance.
 //!
 //! That is what a client reading an instance's utilisation across its whole life observes: it
 //! launches the instance, watches its series fill up, terminates it and then reads the series
@@ -58,8 +58,8 @@ const AMI: &str = "ami-0123456789abcdef0";
 
 /// How far into each minute of a span the sampler is asked for the readings due, in seconds: NOT
 /// on a boundary of either cadence, so a datapoint stamped with a boundary can only have been
-/// stamped with the instant its reading was TAKEN at rather than with the instant the sampler
-/// happened to look.
+/// stamped with the START of the period its reading is OF rather than with the instant the
+/// sampler happened to look.
 const SAMPLE_OFFSET_SECS: i64 = 7;
 
 /// How many minutes of the sampler's clock the instance is sampled over while it RUNS: wide enough
@@ -257,20 +257,25 @@ async fn terminate(
     .await;
 }
 
-/// The boundaries of `period` inside `[base, last_look]` — the instants a series published at
-/// `period` was read at over a span the sampler was asked about up to `last_look`.
-fn boundaries_in(base: i64, period: i64, last_look: i64) -> Vec<i64> {
-    let mut boundaries = Vec::new();
-    let mut at = base;
-    while at <= last_look {
-        boundaries.push(at);
+/// The STAMPS of the readings a series published at `period` owes over a span the sampler was
+/// asked about from `base` up to `last_look`.
+///
+/// A reading measures a period that is OVER and is stamped with that period's START, so the
+/// reading due at a boundary the sampler passes is stamped one period BEFORE that boundary: the
+/// first look, just past `base`, is owed the period that closed at `base`, and the last look is
+/// owed the last period that closed by `last_look`.
+fn published_stamps(base: i64, period: i64, last_look: i64) -> Vec<i64> {
+    let mut stamps = Vec::new();
+    let mut at = base - period;
+    while at <= last_look - period {
+        stamps.push(at);
         at += period;
     }
-    boundaries
+    stamps
 }
 
 /// Rule: the readings taken while an instance ran are still served after that instance is
-/// terminated, and no boundary past its last running instant carries a reading of it — whichever
+/// terminated, and no period past its last running instant carries a reading of it — whichever
 /// cadence it published at.
 #[tokio::test]
 async fn the_series_of_a_terminated_instance_still_serves_what_it_measured_while_it_ran() {
@@ -280,9 +285,8 @@ async fn the_series_of_a_terminated_instance_still_serves_what_it_measured_while
         let (instance_id, launched_at) = running_instance(&router, case, row.monitoring).await;
 
         // The span the instance is sampled over while it RUNS, and the last instant the sampler
-        // was asked about in it: every reading of this instance was taken at a boundary at or
-        // before that instant, since a reading is taken at a boundary the sampler's clock has
-        // passed.
+        // was asked about in it: every reading of this instance is of a period that was over by
+        // that instant, since a reading is of a period the sampler's clock has passed the end of.
         let base = span_base();
         sample_minutes(&engine, base, 0..RUNNING_MINUTES);
         let last_look = base + (RUNNING_MINUTES - 1) * MINUTE + SAMPLE_OFFSET_SECS;
@@ -296,18 +300,18 @@ async fn the_series_of_a_terminated_instance_still_serves_what_it_measured_while
             base + (RUNNING_MINUTES + MINUTES_AFTER_TERMINATION) * MINUTE + READ_PAST_THE_SPAN;
         let kept = datapoints(&router, case, &instance_id, row.metric, start, end).await;
         let stamps: Vec<i64> = kept.iter().map(|point| point.at).collect();
-        for boundary in boundaries_in(base, row.period, last_look) {
+        for stamp in published_stamps(base, row.period, last_look) {
             assert!(
-                stamps.contains(&boundary),
-                "case {case:?}: the reading taken at {boundary}, a boundary of this \
-                 {}-second period the instance was running at, must still be served after the \
+                stamps.contains(&stamp),
+                "case {case:?}: the reading of the {}-second period beginning at {stamp}, which \
+                 closed while the instance was running, must still be served after the \
                  termination, got {kept:?}",
                 row.period
             );
         }
         assert_point_invariants(case, row, &kept, launched_at, last_look);
 
-        // Several boundaries of BOTH cadences past the termination: an instance that is gone is
+        // Several periods of BOTH cadences past the termination: an instance that is gone is
         // measured by nothing, so none of them carries a reading of it and the history is
         // unchanged.
         sample_minutes(
@@ -343,18 +347,19 @@ fn assert_point_invariants(
         assert_eq!(
             point.at.rem_euclid(row.period),
             0,
-            "case {case:?}: a reading is taken at a boundary of its own {}-second period, got \
-             {point:?}",
+            "case {case:?}: a reading is of one whole {}-second period, so it is stamped on that \
+             period's own grid, got {point:?}",
             row.period
         );
         assert!(
-            point.at > launched_at,
-            "case {case:?}: nothing was measured before the launch at {launched_at}, got {point:?}"
+            point.at + row.period > launched_at,
+            "case {case:?}: nothing was measured in a period that was over before the launch at \
+             {launched_at}, got {point:?}"
         );
         assert!(
             point.at <= last_look,
-            "case {case:?}: every reading was taken at a boundary the sampler had passed while \
-             the instance ran, the last of which was {last_look}, got {point:?}"
+            "case {case:?}: every reading is of a period that was over by the last instant the \
+             sampler looked while the instance ran, which was {last_look}, got {point:?}"
         );
         assert_eq!(
             point.unit, row.unit,

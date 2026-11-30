@@ -40,9 +40,10 @@ use super::instance_metric_publication::{
 /// closed, cannot reach the span while a case is running.
 const SPAN_PHASE: i64 = 1;
 
-/// How many minutes of the span are sampled: wide enough that every window below is closed and so
-/// carries every reading it owes.
-const SPAN_MINUTES: i64 = 20;
+/// How many minutes of the span are sampled: wide enough that every window below is closed and
+/// that the period AFTER it has closed too, since a reading measures a period that is over and so
+/// is only due once the clock has passed that period's end.
+const SPAN_MINUTES: i64 = 25;
 
 /// Which minute of the span the compared window opens in: a multiple of five, so the window is a
 /// whole period of both cadences before a phase is added to it.

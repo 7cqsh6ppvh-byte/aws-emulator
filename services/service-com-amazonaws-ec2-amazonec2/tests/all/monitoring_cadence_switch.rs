@@ -11,12 +11,12 @@
 //! on one minute in either state ("Basic monitoring | Status check metrics are available in
 //! 1-minute periods"; Amazon EC2 User Guide, instance monitoring). The cadence is therefore
 //! decided AT INGEST and changes when the monitoring move settles, for the instances the call
-//! NAMED and no other: each reading is taken at a boundary of that period — a multiple of its own
-//! length on the wall clock — and stamped with the instant it was taken, so one identical
-//! 300-second window holds one datapoint of a 5-minute series and one per minute of a 1-minute
-//! one — and a stamp off the 5-minute grid can only have been taken at the boundary of a 1-minute
-//! period. A later `Period=60` read cannot invent a bucket that was never stored, which is what
-//! makes the two cadences tell a detailed instance from a basic twin.
+//! NAMED and no other: each reading measures one whole period of that cadence — a window of the
+//! wall clock whose bounds are multiples of its own length — and carries the instant that window
+//! begins, so one identical 300-second window holds one datapoint of a 5-minute series and one
+//! per minute of a 1-minute one — and a stamp off the 5-minute grid can only be a reading of a
+//! 1-minute window. A later `Period=60` read cannot invent a bucket that was never stored, which
+//! is what makes the two cadences tell a detailed instance from a basic twin.
 //!
 //! This is the SWITCH itself, which the sibling suites do not cover: `instance_metric_publication`
 //! settles each monitoring state before it drives a span and reads one instance per span, and
@@ -45,8 +45,8 @@ use super::instance_metric_publication::{
     Datapoint, FIVE_MINUTES, MINUTE,
 };
 
-/// Which minute of the span the monitoring call is made at: a multiple of five, so the window
-/// before it and the window after it are both whole periods of both cadences.
+/// Which minute of the span the monitoring call is made at: a multiple of five, so the windows
+/// before it and the window after it are all whole periods of both cadences.
 const SWITCH_MINUTE: i64 = 10;
 
 /// Which of the sibling suite's phases this suite lays its span over: one far enough ahead of
@@ -56,8 +56,13 @@ const SWITCH_MINUTE: i64 = 10;
 const SPAN_PHASE: i64 = 1;
 
 /// How many minutes of the span are sampled in all — wide enough that the 300-second window
-/// after the switch is closed and so has every reading it owes.
+/// after the switch is closed, and that the period after THAT one is closed too, since a reading
+/// measures a period that is over.
 const SPAN_MINUTES: i64 = 20;
+
+/// How many minutes past a period the sampler is driven for that period's reading to be due: one
+/// whole 5-minute period, because a reading measures a period that is OVER.
+const TRAILING_MINUTES: i64 = FIVE_MINUTES / MINUTE;
 
 /// The monitoring states `MonitorInstances` may report for an instance it just named: the
 /// transient one it enters at once, or the settled one if the move has already come due.
@@ -296,7 +301,9 @@ async fn monitor_instances_shortens_the_period_of_the_instance_it_names_only() {
 
     let base = span_base(SPAN_PHASE);
     let switch_at = base + SWITCH_MINUTE * MINUTE;
-    // The span up to the switch: both twins are under basic monitoring for every period of it.
+    // The span up to the switch: both twins are under basic monitoring for every period of it, so
+    // the last 300-second window whose reading is due before the switch is the one that CLOSED at
+    // the switch minus a period.
     sample_minutes(&engine, base, 0..SWITCH_MINUTE);
     for instance_id in [&twin, &named] {
         assert_window(
@@ -304,7 +311,7 @@ async fn monitor_instances_shortens_the_period_of_the_instance_it_names_only() {
             &format!("{case}, before the switch"),
             instance_id,
             Cadence::Basic,
-            switch_at - FIVE_MINUTES,
+            switch_at - 2 * FIVE_MINUTES,
         )
         .await;
     }
@@ -372,7 +379,9 @@ async fn unmonitor_instances_restores_the_period_of_the_instance_it_names_only()
 
     let base = span_base(SPAN_PHASE);
     let switch_at = base + SWITCH_MINUTE * MINUTE;
-    // The span up to the switch: both instances are under detailed monitoring for it.
+    // The span up to the switch: both instances are under detailed monitoring for it, and the
+    // last 300-second window whose readings are all due before the switch is the one that CLOSED
+    // at the switch minus a period.
     sample_minutes(&engine, base, 0..SWITCH_MINUTE);
     for instance_id in [&twin, &named] {
         assert_window(
@@ -380,7 +389,7 @@ async fn unmonitor_instances_restores_the_period_of_the_instance_it_names_only()
             &format!("{case}, before the switch"),
             instance_id,
             Cadence::Detailed,
-            switch_at - FIVE_MINUTES,
+            switch_at - 2 * FIVE_MINUTES,
         )
         .await;
     }
@@ -461,8 +470,9 @@ async fn the_switch_reaches_exactly_the_named_instances_of_a_larger_set() {
     poll_until_reported(&router, case, &untouched, "running", "disabled").await;
 
     let base = span_base(SPAN_PHASE);
-    sample_minutes(&engine, base, 0..SWITCH_MINUTE);
-    // The last whole 300-second window of the sampled span, read for all three.
+    sample_minutes(&engine, base, 0..SWITCH_MINUTE + TRAILING_MINUTES);
+    // The last whole 300-second window of the sampled span whose readings have all come due, read
+    // for all three.
     let window_start = base + SWITCH_MINUTE * MINUTE - FIVE_MINUTES;
     for (instance_id, cadence) in [
         (&first, Cadence::Detailed),

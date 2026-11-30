@@ -9,12 +9,13 @@
 //! are available in 1-minute periods"), one minute for every other metric while detailed
 //! monitoring is on ("Detailed monitoring | You can get metrics in 1-minute periods") and five
 //! minutes while it is off ("All other metrics are available in 5-minute periods"). Each reading
-//! is taken at a boundary of that period — a multiple of its own length on the wall clock — and
-//! carries the instant it was taken, which is what makes the cadence observable: the boundaries
-//! of a 5-minute period are 5-minute boundaries, so a stamp off that grid can only have been
-//! taken at the boundary of a 1-minute period. Only an instance that is RUNNING is being
-//! measured, so one that is stopped publishes nothing for the instants it was not running at, and
-//! publication resumes when it runs again.
+//! measures one whole period of that cadence — a window of the wall clock whose bounds are
+//! multiples of the period's own length — and carries the instant that window BEGINS, which is
+//! what makes the cadence observable: the windows of a 5-minute period begin on 5-minute
+//! boundaries, so a stamp off that grid can only be a reading of a 1-minute window. A window is
+//! only a reading once it is over, so a series stops one whole period behind the clock. Only an
+//! instance that is RUNNING is being measured, so one that is stopped publishes nothing for the
+//! periods it was not running in, and publication resumes when it runs again.
 //!
 //! The rows span what the rule generalises over: the monitoring state (basic and detailed), the
 //! cadence class (a guest measurement and a status check), the metric (the whole published
@@ -60,6 +61,15 @@ pub(crate) const FIVE_MINUTES: i64 = 300;
 /// How many minutes of the sampler's clock one simulated span covers: wide enough to hold
 /// several 5-minute periods and so to tell the two cadences apart.
 pub(crate) const SPAN_MINUTES: i64 = 10;
+
+/// How many minutes PAST a span the sampler's clock is advanced, so the span's last period is
+/// read.
+///
+/// A reading measures a period that is OVER, so the reading of a period is only due once the
+/// clock has passed its END: one whole 5-minute period past the span covers the last period of
+/// either cadence. Every span is this much wider than [`SPAN_MINUTES`] on the grid
+/// [`span_base`] lays, so one phase's trailing minutes never reach into the next phase's span.
+pub(crate) const TRAILING_MINUTES: i64 = FIVE_MINUTES / MINUTE;
 
 /// How far into a minute each simulated sample is taken, in seconds: NOT on a period boundary,
 /// so a datapoint stamped with a boundary can only have been stamped with the instant its
@@ -407,25 +417,25 @@ fn window_start(at: i64, period: i64) -> i64 {
     at - at.rem_euclid(period)
 }
 
-/// Advance the sampler's clock minute by minute over `[base, base + SPAN_MINUTES * 60)`,
-/// sampling [`SAMPLE_OFFSET_SECS`] into each of those minutes.
+/// Advance the sampler's clock minute by minute over `[base, base + (SPAN_MINUTES +
+/// TRAILING_MINUTES) * 60)`, sampling [`SAMPLE_OFFSET_SECS`] into each of those minutes.
 ///
-/// A reading is taken at a period's boundary and measures the period behind it, so sampling just
-/// past each minute of the span is what makes the readings taken AT the minutes of the span due.
-/// Each sample is the publish the running emulator makes on its own, asked for at an instant of
-/// this suite's choosing: that is what lets one test cover ten periods of two cadences without
-/// waiting ten minutes for them.
+/// A reading measures a period that is OVER, so sampling just past each minute of the span is
+/// what makes the reading of the period that CLOSED at that minute due, and the trailing minutes
+/// are what close the span's own last period. Each sample is the publish the running emulator
+/// makes on its own, asked for at an instant of this suite's choosing: that is what lets one test
+/// cover ten periods of two cadences without waiting ten minutes for them.
 pub(crate) fn sample_the_span(engine: &engine::InMemoryEngine, base: i64) {
-    sample_minutes(engine, base, 0..SPAN_MINUTES);
+    sample_minutes(engine, base, 0..SPAN_MINUTES + TRAILING_MINUTES);
 }
 
 /// The same sampling over an arbitrary run of `minutes` of the span based at `base`, each sample
 /// taken [`SAMPLE_OFFSET_SECS`] into the minute it names.
 ///
-/// [`sample_the_span`] is this over the whole span. The run is a parameter so that a case can
-/// sample PART of a span, make a call that changes what the rest of it publishes, and go on
-/// sampling the same span — which is how the cadence a monitoring move switches is driven
-/// without waiting for those periods to pass.
+/// [`sample_the_span`] is this over the whole span and its trailing minutes. The run is a
+/// parameter so that a case can sample PART of a span, make a call that changes what the rest of
+/// it publishes, and go on sampling the same span — which is how the cadence a monitoring move
+/// switches is driven without waiting for those periods to pass.
 pub(crate) fn sample_minutes(
     engine: &engine::InMemoryEngine,
     base: i64,
@@ -460,8 +470,13 @@ fn expected_periods(base: i64, period: i64) -> Vec<i64> {
 /// wall clock, so each span is laid over a whole number of periods of both cadences, and one
 /// phase's periods never overlap another's or one the service's own clock publishes into on the
 /// wall clock meanwhile.
+///
+/// The stride is the span PLUS its trailing minutes ([`TRAILING_MINUTES`]), so the minutes one
+/// phase samples to close its own last period stop short of the next phase's base.
 pub(crate) fn span_base(phase: i64) -> i64 {
-    window_start(now_secs(), FIVE_MINUTES) + FIVE_MINUTES + phase * SPAN_MINUTES * MINUTE
+    window_start(now_secs(), FIVE_MINUTES)
+        + FIVE_MINUTES
+        + phase * (SPAN_MINUTES + TRAILING_MINUTES) * MINUTE
 }
 
 /// Rule: every metric of the catalog is published for a running instance, dimensioned on that
@@ -757,8 +772,8 @@ async fn publication_stops_with_the_instance_and_resumes_with_it() {
 }
 
 /// Rule, on the WALL clock: the series of a launched instance appears without any further EC2
-/// call, carrying the instant its reading was taken and not one the clock has not reached, and it
-/// is dimensioned on exactly `{InstanceId}`.
+/// call, carrying the instant the period it measures began at and not one the clock has not
+/// reached, and it is dimensioned on exactly `{InstanceId}`.
 #[tokio::test]
 async fn a_launched_instance_publishes_its_cpu_series_with_no_further_call() {
     let case = "a launch with detailed monitoring and nothing else";
@@ -781,8 +796,8 @@ async fn a_launched_instance_publishes_its_cpu_series_with_no_further_call() {
     let instance_id = ec2_query::element(&body, "instanceId")
         .unwrap_or_else(|| panic!("case {case:?}: RunInstances must report its instance: {body}"));
     // The launch answers a `pending` instance, so nothing has been measured yet: what publishes
-    // the first reading is that clock, at the first minute boundary after the instance is
-    // running. Nothing below calls EC2 again — the poll asks CloudWatch alone.
+    // the first reading is that clock, once the first 1-minute period the instance is running in
+    // is over. Nothing below calls EC2 again — the poll asks CloudWatch alone.
     let start = window_start(now_secs(), FIVE_MINUTES) - FIVE_MINUTES;
     let end = start + 4 * FIVE_MINUTES;
     let deadline = Instant::now() + FIRST_READING_DEADLINE;
@@ -810,8 +825,8 @@ async fn a_launched_instance_publishes_its_cpu_series_with_no_further_call() {
         );
         assert!(
             point.at <= now_secs(),
-            "case {case:?}: a reading is taken at the boundary it is stamped with, so that \
-             instant must have passed by now ({}), got {point:?}",
+            "case {case:?}: a reading measures the period its stamp begins, so that instant must \
+             have passed by now ({}), got {point:?}",
             now_secs()
         );
         assert!(
