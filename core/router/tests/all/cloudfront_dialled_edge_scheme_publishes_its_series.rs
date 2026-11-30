@@ -35,6 +35,10 @@
 //! same rule on the binary a customer starts — it reads the vocabulary below rather than
 //! restating it, so the two arms cannot drift.
 //!
+//! `all/cloudfront_edge_series_hold_whatever_addressing_served_them` drives the same relation
+//! over the ADDRESSINGS one edge is reached by rather than over the scheme, and reads the dial,
+//! the opt-in call and the series readers below rather than copying them.
+//!
 //! The rows span what the rule generalises over: the scheme the viewer dialled, times whether
 //! the distribution's opt-in is on. Every expected value is DERIVED from what the dialled
 //! answers carried — their status and the `X-Cache` naming who produced each — so no row states
@@ -68,13 +72,15 @@ pub(crate) const CACHING_OPTIMIZED: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6
 /// scheme the viewer dialled and the opt-in, never the origin.
 const ORIGIN_BUCKET: &str = "dialled-scheme-origin";
 
-/// The key that bucket HOLDS, and the bytes it holds there.
-const PRESENT_KEY: &str = "present.txt";
-const PRESENT_BODY: &str = "the object the dialled edge serves";
+/// The key the origin bucket of a suite driving this traffic HOLDS, and the bytes it holds
+/// there. `pub(crate)` for the reason the vocabulary below is: a sibling suite that places the
+/// same traffic ([`driven`]) writes the same object into an origin bucket of its own.
+pub(crate) const PRESENT_KEY: &str = "present.txt";
+pub(crate) const PRESENT_BODY: &str = "the object the dialled edge serves";
 
-/// A key the bucket does NOT hold. The policy grants `s3:GetObject` alone, so the ORIGIN
+/// A key such a bucket does NOT hold. The policy grants `s3:GetObject` alone, so the ORIGIN
 /// refuses a read of it rather than answering not-found.
-const ABSENT_KEY: &str = "absent-never-written.txt";
+pub(crate) const ABSENT_KEY: &str = "absent-never-written.txt";
 
 /// The status the origin refuses that read with, under that rule.
 pub(crate) const ORIGIN_REFUSAL_STATUS: u16 = 403;
@@ -275,17 +281,20 @@ pub(crate) fn source_arn_condition(distribution_arns: &[String]) -> String {
     format!("{{\"StringEquals\":{{\"AWS:SourceArn\":[{arns}]}}}}")
 }
 
-/// One viewer request a row dials, and the status the edge is expected to answer it with.
-struct Driven {
-    case: &'static str,
-    key: &'static str,
-    status: u16,
+/// One viewer request a row places, and the status the edge is expected to answer it with.
+pub(crate) struct Driven {
+    pub(crate) case: &'static str,
+    pub(crate) key: &'static str,
+    pub(crate) status: u16,
 }
 
 /// The traffic every row drives at the address it was handed, in order: a read the origin
 /// answers, the same read again (which the edge cache answers), and a read of a key the origin
 /// refuses.
-fn driven() -> [Driven; 3] {
+///
+/// `pub(crate)` so a sibling suite reconciling the same series over another dimension places
+/// exactly this traffic, and the two cannot drift in what a minute of it contains.
+pub(crate) fn driven() -> [Driven; 3] {
     [
         Driven {
             case: "a read the origin answers",
@@ -353,7 +362,13 @@ fn rows() -> [Row; 4] {
 /// which is what a client of a local emulator does for an address it signed itself. It is built
 /// and dropped INSIDE that blocking thread: a blocking client owns a runtime of its own, and
 /// dropping one from an asynchronous context panics, so it cannot be hoisted out of here.
-async fn dial(case: &str, scheme: &str, address: &str, domain: &str, key: &str) -> Served {
+pub(crate) async fn dial(
+    case: &str,
+    scheme: &str,
+    address: &str,
+    domain: &str,
+    key: &str,
+) -> Served {
     let url = format!("{scheme}://{domain}/{key}");
     let named = case.to_string();
     let dialled = url.clone();
@@ -392,7 +407,7 @@ async fn dial(case: &str, scheme: &str, address: &str, domain: &str, key: &str) 
 
 /// `CreateMonitoringSubscription` with the flag that buys the additional series, and the
 /// `GetMonitoringSubscription` read that confirms a client sees it.
-async fn subscribe(router: &MultiServiceRouter, case: &str, id: &str) {
+pub(crate) async fn subscribe(router: &MultiServiceRouter, case: &str, id: &str) {
     let document = format!(
         "<MonitoringSubscription xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
          <RealtimeMetricsSubscriptionConfig>\
@@ -437,7 +452,7 @@ async fn subscribe(router: &MultiServiceRouter, case: &str, id: &str) {
 
 /// Every datapoint `GetMetricStatistics` answers for one of a distribution's series in the
 /// window around `at`.
-async fn datapoints(
+pub(crate) async fn datapoints(
     router: &MultiServiceRouter,
     case: &str,
     distribution_id: &str,
@@ -468,7 +483,7 @@ async fn datapoints(
 }
 
 /// What one series holds in that window, folded over every period it answered.
-async fn held(
+pub(crate) async fn held(
     router: &MultiServiceRouter,
     case: &str,
     distribution_id: &str,
@@ -515,7 +530,7 @@ async fn percentile_of(
 
 /// What `ListMetrics` reports for one of a distribution's series — the filter a client uses to
 /// ask whether a series exists at all.
-async fn listed(
+pub(crate) async fn listed(
     router: &MultiServiceRouter,
     case: &str,
     distribution_id: &str,

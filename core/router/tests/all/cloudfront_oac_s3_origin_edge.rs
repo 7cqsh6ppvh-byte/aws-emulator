@@ -209,6 +209,14 @@ pub(crate) async fn view(router: &MultiServiceRouter, domain: &str, path: &str) 
     }
 }
 
+/// The reserved data-plane path a client that resolves no published domain name reaches a
+/// distribution's edge at, ahead of the distribution's id:
+/// `/_aws/cloudfront/{distribution-id}/{viewer-path}`.
+///
+/// `pub(crate)` for the reason the rest of this vocabulary is: every suite addressing the edge
+/// this way spells the one reserved prefix the service reads.
+pub(crate) const EDGE_PATH_PREFIX: &str = "/_aws/cloudfront";
+
 /// The host a bucket of this Region is addressed at VIRTUAL-HOSTED style, which is what an S3
 /// origin's `DomainName` carries and what the edge's own origin fetch is addressed to.
 pub(crate) fn origin_domain(bucket: &str) -> String {
