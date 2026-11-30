@@ -196,10 +196,10 @@ async fn every_answered_window_is_stamped_a_whole_number_of_periods_from_the_rou
     }
 }
 
-/// Rule, read where it differs from a grid of clock multiples: the range opens at the ROUNDED
-/// start, so an observation of a minute BEFORE that instant is not answered at all, while the
-/// window that opens there answers its own — a read anchored on clock multiples of the period
-/// would have reported both under one earlier stamp.
+/// Rule, read where it differs from a grid of clock multiples: the windows a read answers are
+/// STAMPED from the rounded start, so an observation of a minute BEFORE the range is not answered
+/// at all, while the window that opens there answers its own — a read anchored on clock multiples
+/// of the period would have reported both under one earlier stamp.
 #[tokio::test]
 async fn the_grid_opens_at_the_rounded_start_rather_than_on_a_clock_multiple_of_the_period() {
     let router = build_router();
@@ -270,7 +270,9 @@ async fn a_wider_read_folds_the_windows_it_covers() {
     );
 
     // Read at five minutes, from an instant in the MIDDLE of the third minute: the grid opens on
-    // that whole minute, so the first window holds minutes 2..6 and the second the rest.
+    // that whole minute, so the first window holds the minutes of [2, 7) — of which the
+    // observation of minute 2, published before the requested start, is not in range — and the
+    // second window the rest.
     let case = "the same ten minutes read five minutes at a time from the third minute";
     let folded = read_windows(
         &router,
@@ -283,7 +285,7 @@ async fn a_wider_read_folds_the_windows_it_covers() {
     .await;
     assert_eq!(
         folded,
-        vec![(base + 2.0 * MINUTE, 5.0), (base + 7.0 * MINUTE, 3.0)],
+        vec![(base + 2.0 * MINUTE, 4.0), (base + 7.0 * MINUTE, 3.0)],
         "case {case:?}: expected the minutes folded five to a window laid from the rounded start \
          {}, got {folded:?}",
         base + 2.0 * MINUTE

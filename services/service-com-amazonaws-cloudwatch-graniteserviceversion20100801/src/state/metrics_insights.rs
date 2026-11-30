@@ -444,7 +444,7 @@ impl Query {
             answered.datapoints = answered.datapoints.saturating_add(stored.len());
             // A query names no unit, so the fold resolves the series' own unit exactly as every
             // other reader of one does.
-            let windows = super::windows_of(stored, rounded, end, period_secs, None, now);
+            let windows = super::windows_of(stored, start, end, period_secs, None, now);
             let values: Vec<String> = labels.values().cloned().collect();
             if grouped.len() >= MAX_GROUPS && !grouped.contains_key(&values) {
                 continue;

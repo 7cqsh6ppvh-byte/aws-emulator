@@ -277,13 +277,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         validate_period(input.period)?;
 
         let requested_start = crate::state::from_timestamp(&input.start_time);
-        let end = crate::state::from_timestamp(&input.end_time);
+        let requested_end = crate::state::from_timestamp(&input.end_time);
         // Each instant is judged on its OWN before the requirement between the two: a moment
         // outside the span this service reads is a bad value for the member that carried it,
         // whatever the other member says ([`crate::state::instant_range_error`]).
         for (parameter, instant) in [
             (crate::state::START_TIME, requested_start),
-            (crate::state::END_TIME, end),
+            (crate::state::END_TIME, requested_end),
         ] {
             if let Some(message) = crate::state::instant_range_error(parameter, instant) {
                 return Err(invalid_value(message));
@@ -292,12 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same two classes as every other read of a range: a window that begins exactly
         // where it ends is the shape of the request ([`crate::state::equal_range_message`]), and
         // one that runs backwards is a parameter value this read cannot use.
-        if end == requested_start {
+        if requested_end == requested_start {
             return Err(GetMetricStatisticsError::validation_error(
                 crate::state::equal_range_message(),
             ));
         }
-        if end < requested_start {
+        if requested_end < requested_start {
             return Err(invalid_value(crate::state::range_order_message()));
         }
         let period = f64::from(input.period);
@@ -305,11 +305,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still readable at, and the datapoints inside it are all judged at the same instant.
         let now = crate::state::now_secs();
         // "CloudWatch rounds the specified time stamp" (`GetMetricStatisticsInput$StartTime`):
-        // the range opens at the ROUNDED start time rather than at the requested instant, and the
-        // windows this read answers run in whole PERIODS FROM that instant — the one anchor rule
-        // every read of this service that lays period windows uses
-        // ([`crate::state::rounded_start`], shared with `GetMetricData`'s fold), so the same
-        // window over the same range is stamped alike whichever operation asked for it.
+        // the windows this read answers are stamped from the ROUNDED start time rather than from
+        // the requested instant, and run in whole PERIODS from it — the one anchor rule every read
+        // of this service that lays period windows uses ([`crate::state::rounded_start`], shared
+        // with `GetMetricData`'s fold), so the same window over the same range is stamped alike
+        // whichever operation asked for it. WHICH datapoints it answers is the range the request
+        // named, not this grid ([`crate::state::windows_by_unit`]).
         let start = crate::state::rounded_start(requested_start, input.period, now);
         // How many data points this call ASKED for: the whole periods of the window the caller
         // named, at the period the caller named — the two numbers the refusal states come from
@@ -320,7 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // inside their clock windows, and a range that runs part-way into a further period is
         // reported as N too — that part is not a period of the window the caller named.
         let requested_datapoints =
-            crate::state::requested_datapoint_count(requested_start, end, period);
+            crate::state::requested_datapoint_count(requested_start, requested_end, period);
         if requested_datapoints > MAX_DATAPOINTS {
             return Err(invalid_combination(crate::state::datapoint_cap_exceeded(
                 requested_datapoints,
@@ -351,14 +352,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &[][..]
             };
 
-        // `StartTime` inclusive, `EndTime` exclusive; windows are `Period` seconds wide and laid
-        // from the rounded start time, folded by the one shared helper every reader of a series
-        // uses ([`crate::state::windows_by_unit`]), which also decides, by the one retention
+        // `StartTime` inclusive, `EndTime` exclusive — the range the REQUEST named, whatever the
+        // grid its windows are stamped on — folded by the one shared helper every reader of a
+        // series uses ([`crate::state::windows_by_unit`]), which also decides, by the one retention
         // rule, what a read at this period can still see.
         let buckets = crate::state::windows_by_unit(
             series,
-            start,
-            end,
+            requested_start,
+            requested_end,
             input.period,
             input.unit.as_deref(),
             now,

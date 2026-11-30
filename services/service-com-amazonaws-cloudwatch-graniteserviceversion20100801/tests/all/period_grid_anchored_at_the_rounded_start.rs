@@ -11,6 +11,9 @@
 //! […] Start time greater than 63 days ago - Round down to the nearest 1-hour clock interval."
 //! (`GetMetricStatisticsInput$StartTime`, in the same words as `GetMetricDataInput$StartTime`),
 //! and "The time stamp used for the data point" (`Datapoint$Timestamp`) is that window's start.
+//! That rounding decides the GRID alone: which observations a read answers is the range the
+//! request named, so an observation stamped before the requested start is in none of those
+//! windows (the `metric_range_selection` suite tables that half).
 //!
 //! Both reads that lay such a grid answer the same stamps and the same per-window aggregates for
 //! one range, because the grid is one rule: `GetMetricStatistics` over a series and
@@ -174,7 +177,9 @@ async fn the_windows_of_a_recent_range_step_from_the_minute_the_start_rounds_ont
     let base = mark();
 
     // (case, period, how far past the mark the request starts, how far past it the range ends,
-    // the windows expected as (seconds past the mark, Sum))
+    // the windows expected as (seconds past the mark, Sum)) — a row starting part way into a
+    // minute leaves the observation of that minute, published before its start, out of range,
+    // while the window the rest of them fold into is still stamped on the whole minute.
     type Row = (&'static str, i64, f64, f64, Vec<(f64, f64)>);
     let rows: Vec<Row> = vec![
         (
@@ -189,7 +194,7 @@ async fn the_windows_of_a_recent_range_step_from_the_minute_the_start_rounds_ont
             300,
             2.0 * MINUTE + 17.0,
             12.0 * MINUTE,
-            vec![(2.0 * MINUTE, 25.0), (7.0 * MINUTE, 27.0)],
+            vec![(2.0 * MINUTE, 22.0), (7.0 * MINUTE, 27.0)],
         ),
         (
             "two minutes from one minute past the mark, so odd-minute windows",
@@ -216,7 +221,7 @@ async fn the_windows_of_a_recent_range_step_from_the_minute_the_start_rounds_ont
             60,
             30.0,
             10.0 * MINUTE + 30.0,
-            (0..SAMPLES)
+            (1..SAMPLES)
                 .map(|minute| (f64::from(minute * 60), value_of(minute)))
                 .collect(),
         ),
@@ -290,10 +295,11 @@ async fn the_windows_of_an_older_range_step_from_the_five_minute_interval_its_ag
     }
 
     // A request opening seconds past a whole minute inside that 5-minute interval rounds back to
-    // the interval, and the hourly windows step from there.
+    // the interval, and the hourly windows are stamped from there — while the four observations
+    // published before that request's own start are out of range.
     let start = base + 3.0 * MINUTE + 34.0;
     let end = base + 90.0 * MINUTE;
-    let expected = vec![(base, 60.0), (base + 3_600.0, 30.0)];
+    let expected = vec![(base, 56.0), (base + 3_600.0, 30.0)];
     for (case, got) in [
         (
             "GetMetricStatistics",

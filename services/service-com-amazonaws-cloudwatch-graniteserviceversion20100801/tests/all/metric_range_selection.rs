@@ -3,30 +3,31 @@
 //! WHICH datapoints a requested range selects, and which bucket each selected one is reported
 //! under, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **a read selects every datapoint whose STORED SPAN reaches
-//! into the requested range — "The
+//! ONE rule, asserted over a table: **a read selects every datapoint whose OWN TIME STAMP falls
+//! in the requested range — "The
 //! value specified is inclusive; results include data points with the specified time stamp"
 //! (`GetMetricStatisticsInput$StartTime`) against "The value specified is exclusive" (`$EndTime`)
-//! — where a datapoint's stored span is the one its own `StorageResolution` aggregates it into:
-//! its own second for a high-resolution datapoint ("Setting this to 1 specifies this metric as a
-//! high-resolution metric, so that CloudWatch stores the metric with sub-minute resolution down to
-//! one second") and the whole minute it was published in for a regular-resolution one ("Setting
-//! this to 60 specifies this metric as regular resolution, which CloudWatch stores at 1-minute
-//! resolution", `smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). Each
-//! selected datapoint is reported under the period window that span BEGINS in — so a
+//! — and reports each selected datapoint under the period window its STORED SPAN begins in, that
+//! span being the one its own `StorageResolution` aggregates it into: its own second for a
+//! high-resolution datapoint ("Setting this to 1 specifies this metric as a high-resolution
+//! metric, so that CloudWatch stores the metric with sub-minute resolution down to one second")
+//! and the whole minute it was published in for a regular-resolution one ("Setting this to 60
+//! specifies this metric as regular resolution, which CloudWatch stores at 1-minute resolution",
+//! `smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). So a
 //! regular-resolution datapoint is reported under its whole minute even where that minute began
-//! before the range did, that minute having no other instant to be reported at.**
+//! before the range did, that minute having no other instant to be reported at — while an
+//! observation stamped outside the range is answered by no read of that range at all.**
 //!
-//! So the storage granularity decides what a range is judged against and the bucket a selected one
-//! is reported at: a regular-resolution
-//! datapoint stands for the minute it is stored in, not for the instant inside that minute it
-//! happened to be published at, and a read asking for a period finer than that minute is answered
-//! with that minute's own aggregate on the minute — the half of the rule the
+//! So the storage granularity decides the bucket a selected datapoint is reported at, and the
+//! datapoint's own time stamp decides whether a range holds it: a regular-resolution datapoint is
+//! reported under the minute it is stored in, not under the instant inside that minute it happened
+//! to be published at, and a read asking for a period finer than that minute is answered with that
+//! minute's own aggregate on the minute — the half of the rule the
 //! `metric_storage_resolution` and `per_second_period_selection` suites table over.
 //!
 //! The rows differ along what the rule generalises over: where inside its minute the observation
 //! is published (the first second, the middle, and the last second — the phase that decides
-//! whether the minute it is stored in began before the range did), the resolution it is
+//! whether the minute it is reported under began before the range did), the resolution it is
 //! published at (1, 60 and omitted, which is documented to read as 60), and the period the read
 //! asks for (every sub-minute period `MetricStat$Period` admits, plus one minute). Both readers
 //! of a series are driven, because one fold answers for both.
@@ -267,37 +268,34 @@ async fn a_read_selects_by_the_publish_instant_and_reports_at_the_stored_bucket(
 }
 
 #[tokio::test]
-async fn a_range_the_stored_span_does_not_reach_selects_nothing() {
-    // The other side of the same rule, and the case that tells the stored SPAN from the publish
-    // instant: a range that closes before a high-resolution observation was published selects
-    // nothing, because the second it is stored in lies outside that range — while the same
-    // range over a regular-resolution series selects the observation, because the MINUTE it is
-    // stored in reaches into the range, and reports it under that minute at every period.
+async fn a_range_the_publish_instant_falls_outside_selects_nothing() {
+    // The other side of the same rule, and the case that tells the publish INSTANT from the span
+    // a datapoint is STORED in: a range that closes before an observation was published selects
+    // nothing at either storage resolution, because that range holds no observation stamped
+    // inside it. The minute a regular-resolution datapoint is stored in decides which bucket a
+    // selected one is reported under (the suite's first test) — it does not make a range the
+    // datapoint's own time stamp falls outside answer it.
     let router = build_router();
     let base = base_minute();
 
-    // (case, the StorageResolution published, whether the span it is stored as reaches the
-    // range) — the span that reaches it holds the observation, and reports it under that
-    // span's own start at every period a read may ask for.
-    let rows: [(&str, Option<i64>, bool); 3] = [
-        ("high resolution", Some(1), false),
-        ("regular resolution", Some(60), true),
-        ("an omitted StorageResolution", None, true),
+    // (case, the StorageResolution published) — the span a datapoint is stored as differs per
+    // row, and no row's observation is selected: the instant each was published at lies past the
+    // end of the range.
+    let rows: [(&str, Option<i64>); 3] = [
+        ("high resolution", Some(1)),
+        ("regular resolution", Some(60)),
+        ("an omitted StorageResolution", None),
     ];
 
-    for (index, (case, resolution, reaches)) in rows.into_iter().enumerate() {
+    for (index, (case, resolution)) in rows.into_iter().enumerate() {
         for period in PERIODS {
             let case = format!("{case} read at Period {period}");
             let metric = format!("Missed{index}x{period}");
             // Fifty seconds into the minute, read over the first thirty seconds of that same
-            // minute: the minute the observation is stored in reaches into the range; the
-            // second it is stored in does not.
+            // minute: the minute the observation is stored in reaches into the range, and the
+            // instant it was published at does not.
             publish(&router, &metric, resolution, base + 50.0).await;
-            let expected: Vec<(f64, f64)> = if reaches {
-                vec![(base, VALUE)]
-            } else {
-                Vec::new()
-            };
+            let expected: Vec<(f64, f64)> = Vec::new();
             for (reader, got) in [
                 (
                     "GetMetricStatistics",
