@@ -499,6 +499,10 @@ pub mod maintenance_window_events;
 /// `TaskArn` names, and the request document it carries.
 pub mod maintenance_window_task_calls;
 
+/// The pseudo parameters a registered maintenance-window task's parameters may state, and the
+/// live ids one dispatch of that task resolves them against before its target is called.
+pub mod maintenance_window_pseudo_parameters;
+
 /// What a parameter POLICY does when it comes due: the expiry that deletes the parameter, the
 /// notifications that do not, and the policy-action event each of them publishes.
 pub mod parameter_policies;

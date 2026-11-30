@@ -15,6 +15,14 @@
 //! and the value it resolves to may be thousands, so what the substitution would produce is
 //! accumulated reference by reference and checked against the caller's budget FIRST —
 //! nothing larger than that budget is ever allocated.
+//!
+//! What differs between readers is only what an UNHELD name does. A document's own
+//! resolution refuses a text naming a parameter the call did not supply
+//! ([`resolved_text`]); a reader that owns only some of the names a text may carry — the
+//! maintenance-window pseudo parameters a dispatch resolves
+//! ([`super::maintenance_window_pseudo_parameters`]) — leaves the rest standing exactly as
+//! they were written ([`resolved_leaving_unheld`]), because they belong to whoever reads the
+//! text next.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +63,18 @@ pub enum ReferenceProblem {
     OverBudget,
 }
 
+/// What a resolution does with a reference the caller holds no value for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unheld {
+    /// Answer [`ReferenceProblem::Unresolved`]: the text names a parameter the call did not
+    /// supply, which is what a document's own resolution refuses.
+    Refuse,
+    /// Write the reference back exactly as it stood, and carry on. What a resolution that
+    /// owns only SOME of the names in a text does: the rest belong to whoever reads the text
+    /// next, so they have to reach it as written.
+    LeaveStanding,
+}
+
 /// `text` with every reference in it replaced by what `value_of` answers for that name, or
 /// the first name it answers nothing for — or the budget the substitution would have run
 /// over, in which case the budget is spent so a later call cannot attempt its own
@@ -67,6 +87,32 @@ pub fn resolved_text(
     value_of: &dyn Fn(&str) -> Option<String>,
     budget: &mut usize,
 ) -> Result<String, ReferenceProblem> {
+    resolved_with(text, value_of, budget, Unheld::Refuse)
+}
+
+/// [`resolved_text`] for a caller that holds values for only SOME of the names a text may
+/// carry: a reference it answers nothing for is written back exactly as it stood — braces,
+/// inner spacing and all — rather than refused, so whoever reads the text next still sees
+/// the reference it was handed.
+///
+/// The scan and the budget are the same ones every other reader of this form uses; only
+/// what an unheld name does differs.
+pub fn resolved_leaving_unheld(
+    text: &str,
+    value_of: &dyn Fn(&str) -> Option<String>,
+    budget: &mut usize,
+) -> Result<String, ReferenceProblem> {
+    resolved_with(text, value_of, budget, Unheld::LeaveStanding)
+}
+
+/// The one scan and the one substitution, under the policy `unheld` states for a name the
+/// caller holds no value for.
+fn resolved_with(
+    text: &str,
+    value_of: &dyn Fn(&str) -> Option<String>,
+    budget: &mut usize,
+    unheld: Unheld,
+) -> Result<String, ReferenceProblem> {
     let mut projected = text.len();
     if projected > *budget {
         *budget = 0;
@@ -75,8 +121,14 @@ pub fn resolved_text(
     for captured in REFERENCE.captures_iter(text) {
         let reference = captured.get(0).map_or(0, |reference| reference.len());
         let name = captured.get(1).map_or("", |name| name.as_str());
-        let Some(held) = value_of(name) else {
-            return Err(ReferenceProblem::Unresolved(name.to_string()));
+        let held = match (value_of(name), unheld) {
+            (Some(held), _) => held,
+            // A reference left standing is its own text, so it changes nothing about what
+            // the substitution comes to.
+            (None, Unheld::LeaveStanding) => continue,
+            (None, Unheld::Refuse) => {
+                return Err(ReferenceProblem::Unresolved(name.to_string()))
+            }
         };
         projected = projected
             .saturating_sub(reference)
@@ -90,7 +142,15 @@ pub fn resolved_text(
     // budget, which is what this builds.
     let resolved = REFERENCE.replace_all(text, |captured: &::regex::Captures<'_>| {
         let name = captured.get(1).map_or("", |name| name.as_str());
-        value_of(name).unwrap_or_default()
+        match value_of(name) {
+            Some(held) => held,
+            None => match unheld {
+                Unheld::LeaveStanding => captured.get(0).map_or(String::new(), |whole| {
+                    whole.as_str().to_string()
+                }),
+                Unheld::Refuse => String::new(),
+            },
+        }
     });
     *budget = budget.saturating_sub(resolved.len());
     Ok(resolved.into_owned())
@@ -170,5 +230,41 @@ mod tests {
             Err(ReferenceProblem::Unresolved("missing".to_string())),
             "expected the unresolved name, got {answered:?}"
         );
+    }
+
+    /// RULE: a resolution that LEAVES an unheld name standing writes that reference back
+    /// exactly as it stood, braces and inner spacing and all, while every name it does hold
+    /// resolves. The rows differ along what the text carries: a held name, an unheld one, both
+    /// together, the inner spacing of each, and text with no reference at all.
+    #[test]
+    fn a_reference_left_standing_is_written_back_as_it_stood() {
+        let values = BTreeMap::from([("held".to_string(), "value".to_string())]);
+        // (case, the text, the resolution)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a held name", "{{ held }}", "value"),
+            ("a held name, no inner space", "{{held}}", "value"),
+            ("an unheld name", "{{ missing }}", "{{ missing }}"),
+            (
+                "an unheld name carrying a colon",
+                "{{ssm:/app/version}}",
+                "{{ssm:/app/version}}",
+            ),
+            (
+                "both, inside surrounding text",
+                "echo {{ held }} and {{ missing }}",
+                "echo value and {{ missing }}",
+            ),
+            ("no reference at all", "echo hello", "echo hello"),
+            ("an opening with no close", "echo {{ held", "echo {{ held"),
+        ];
+        for (case, text, expected) in rows {
+            let mut budget = 1_024;
+            let answered = resolved_leaving_unheld(text, &|name| values.get(name).cloned(), &mut budget);
+            assert_eq!(
+                answered.as_deref(),
+                Ok(*expected),
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
     }
 }

@@ -33,6 +33,12 @@
 //! attached to it, an inline policy allowing the action on every resource, an inline policy
 //! allowing it on ANOTHER state machine only), and whether the task states an `Input` at all.
 //!
+//! A SECOND rule is pinned here, for the same reason: the registered `Input` is a TEMPLATE, so
+//! each maintenance-window pseudo parameter it states arrives at the state machine as the live
+//! id of the dispatch being made, while the registration keeps the template. Only both services
+//! together can show it — Systems Manager resolves the ids, Step Functions holds the execution
+//! whose input is what was delivered.
+//!
 //! Nothing here sleeps for a transition: the window's `CreatedDate` is moved BACK through the
 //! engine so an occurrence its own schedule names has already passed, and every read that
 //! waits looks AGAIN until the condition holds or a generous deadline passes.
@@ -646,4 +652,184 @@ async fn a_role_that_may_not_start_the_machine_starts_nothing() {
         listed.is_empty(),
         "case {case:?}: expected a refused start to start nothing, got {listed:?}"
     );
+}
+
+/// The `WindowTaskId` the one task registered with `window_id` was minted under.
+async fn window_task_id(router: &MultiServiceRouter, case: &str, window_id: &str) -> String {
+    let listed = ssm(
+        router,
+        case,
+        "DescribeMaintenanceWindowTasks",
+        &json!({ "WindowId": window_id }),
+    )
+    .await;
+    listed["Tasks"][0]["WindowTaskId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the window must hold its one task, got {listed}"))
+        .to_string()
+}
+
+/// The `TaskInvocationParameters` a read of that task reports.
+async fn registered_input(
+    router: &MultiServiceRouter,
+    case: &str,
+    window_id: &str,
+    task_id: &str,
+) -> Value {
+    let read = ssm(
+        router,
+        case,
+        "GetMaintenanceWindowTask",
+        &json!({ "WindowId": window_id, "WindowTaskId": task_id }),
+    )
+    .await;
+    read["TaskInvocationParameters"]["StepFunctions"]["Input"].clone()
+}
+
+/// RULE: "the inputs for the STEP_FUNCTIONS task"
+/// (`MaintenanceWindowStepFunctionsParameters$Input`) are a TEMPLATE: each maintenance-window
+/// pseudo parameter the registered input states is replaced, in the input the dispatch delivers,
+/// by the live id of the dispatch being made — the window, the registered task, the run, the
+/// task execution and the invocation — so the execution the state machine really runs sees ids
+/// a caller can read the window invocation back through. Anything the dispatch holds no id for
+/// is handed on as written, and the registration itself still reports the template.
+///
+/// Only this suite can pin it: Systems Manager resolves the ids and Step Functions holds the
+/// execution whose input is what was delivered.
+///
+/// The rows differ along the FORM of the template: the flat object whose every value is one
+/// placeholder, placeholders embedded in surrounding text beside a name no id stands for, and
+/// placeholders nested in an object and an array, one of them stated twice.
+#[tokio::test]
+async fn a_window_task_starts_the_machine_with_its_pseudo_parameters_resolved() {
+    // (case, the registered input template, the input the execution must carry)
+    #[allow(clippy::type_complexity)]
+    let rows: [(&str, &str, fn(&Ids) -> Value); 3] = [
+        (
+            "one placeholder per value",
+            r#"{"window":"{{WINDOW_ID}}","windowTask":"{{WINDOW_TASK_ID}}","windowExecution":"{{WINDOW_EXECUTION_ID}}","taskExecution":"{{TASK_EXECUTION_ID}}","invocation":"{{INVOCATION_ID}}"}"#,
+            |ids| {
+                json!({
+                    "window": ids.window,
+                    "windowTask": ids.task,
+                    "windowExecution": ids.run,
+                    "taskExecution": ids.task_execution,
+                    "invocation": ids.invocation,
+                })
+            },
+        ),
+        (
+            "placeholders embedded in text, beside a name no id of a window run stands for",
+            r#"{"correlation":"run {{WINDOW_EXECUTION_ID}} of {{WINDOW_ID}}","other":"{{NOT_A_PSEUDO_PARAMETER}}"}"#,
+            |ids| {
+                json!({
+                    "correlation": format!("run {} of {}", ids.run, ids.window),
+                    "other": "{{NOT_A_PSEUDO_PARAMETER}}",
+                })
+            },
+        ),
+        (
+            "placeholders nested in an object and an array, the invocation stated twice",
+            r#"{"nested":{"invocation":"{{INVOCATION_ID}}"},"all":["{{INVOCATION_ID}}","{{ TASK_EXECUTION_ID }}"]}"#,
+            |ids| {
+                json!({
+                    "nested": { "invocation": ids.invocation },
+                    "all": [ids.invocation, ids.task_execution],
+                })
+            },
+        ),
+    ];
+
+    for (ordinal, (case, template, expected)) in rows.into_iter().enumerate() {
+        let (router, engine) = build_router();
+        let machine_name = format!("ssm-pseudo-parameter-workflow-{ordinal}");
+        let machine_arn = state_machine(&router, case, &machine_name).await;
+        let role_arn = service_role(
+            &router,
+            case,
+            &format!("{machine_name}-window"),
+            &Grant::ManagedWindowPolicy,
+        )
+        .await;
+        let window_id = window_running(
+            &router,
+            &engine,
+            case,
+            &machine_name,
+            &machine_arn,
+            &role_arn,
+            Some(template),
+        )
+        .await;
+        let task_id = window_task_id(&router, case, &window_id).await;
+
+        let invocation = settled_invocation(
+            &router,
+            case,
+            &window_id,
+            "the invocation to report the execution it started",
+            |invocation| invocation["ExecutionId"].as_str().is_some(),
+        )
+        .await;
+        let member = |name: &str| {
+            invocation[name]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the invocation reports {name}, got {invocation}")
+                })
+                .to_string()
+        };
+        let ids = Ids {
+            window: window_id.clone(),
+            task: task_id.clone(),
+            run: member("WindowExecutionId"),
+            task_execution: member("TaskExecutionId"),
+            invocation: member("InvocationId"),
+        };
+
+        // What the EXECUTION was started with, read back through Step Functions' own describe:
+        // the delivered input, not the registered template.
+        let described = sfn(
+            &router,
+            case,
+            "DescribeExecution",
+            &json!({ "executionArn": member("ExecutionId") }),
+        )
+        .await;
+        let started_with: Value = described["input"]
+            .as_str()
+            .map(|text| serde_json::from_str(text).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null);
+        let want = expected(&ids);
+        assert_eq!(
+            started_with, want,
+            "case {case:?}: expected the execution to carry the ids of its own dispatch \
+             {want}, got {described}"
+        );
+
+        // The REGISTRATION is untouched: a read of the task still reports the template, so the
+        // next run of the window resolves it against its own ids.
+        let read_back = registered_input(&router, case, &window_id, &task_id).await;
+        assert_eq!(
+            read_back,
+            json!(template),
+            "case {case:?}: expected the registered template read back as written, got \
+             {read_back}"
+        );
+    }
+}
+
+/// The live ids ONE dispatch of a window task carries, as the window's own reads report them.
+#[derive(Debug, Clone)]
+struct Ids {
+    /// The `WindowId` the create minted.
+    window: String,
+    /// The `WindowTaskId` the register minted.
+    task: String,
+    /// The `WindowExecutionId` of the run that dispatched it.
+    run: String,
+    /// The `TaskExecutionId` of that run's task execution.
+    task_execution: String,
+    /// The `InvocationId` of the invocation itself.
+    invocation: String,
 }

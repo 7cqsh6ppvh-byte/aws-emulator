@@ -66,6 +66,7 @@ use super::maintenance_window_executions::{
     MaintenanceWindowExecutionRecord, EXECUTION_STATUS_PENDING,
 };
 use super::maintenance_window_dispatch::TASK_TYPE_AUTOMATION;
+use super::maintenance_window_pseudo_parameters::InvocationIds;
 use super::maintenance_window_events::{
     WindowEvent, EXECUTION_STATE_CHANGE, INVOCATION_STATE_CHANGE, TASK_EXECUTION_STATE_CHANGE,
 };
@@ -593,12 +594,22 @@ impl ComAmazonawsSsmAmazonssmState {
                 // made here — this walk is pure computation under the store's lock, and a
                 // call into another service is neither — so it is made by whichever request
                 // next reports the run.
+                //
+                // The parameters the registration states are a template, resolved against the
+                // ids of THIS dispatch as the document is built
+                // ([`super::maintenance_window_pseudo_parameters`]) — which is why the ids are
+                // minted before it.
                 let owed_start = self.owed_task_start(
                     region,
-                    window_id,
                     task,
-                    &invocation_id,
-                    window_target_id.as_deref(),
+                    InvocationIds {
+                        window_id,
+                        window_task_id: &task.window_task_id,
+                        window_execution_id: &window_execution_id,
+                        task_execution_id: &task_execution_id,
+                        invocation_id: &invocation_id,
+                        window_target_id: window_target_id.as_deref(),
+                    },
                 );
                 self.insert_maintenance_window_execution_task_invocation(
                     MaintenanceWindowExecutionTaskInvocationRecord {

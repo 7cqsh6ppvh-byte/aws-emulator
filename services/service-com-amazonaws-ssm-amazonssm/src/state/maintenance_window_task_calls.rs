@@ -37,6 +37,13 @@
 //! own default. Building it is pure computation, which is why it happens in the walk that
 //! opens a run; the call itself is made with no store guard held
 //! ([`super::maintenance_window_dispatch`]).
+//!
+//! What the registration states for a task's parameters is a TEMPLATE, not a constant: the
+//! parameter values it holds are resolved against the ids of the dispatch being made before the
+//! target is called ([`super::maintenance_window_pseudo_parameters`]), so a target sees the
+//! window, the task, the run, the task execution and the invocation it was started for. The
+//! stored registration is untouched by that — it is what a read of the task reports — so the
+//! expansion exists only in the document one dispatch carries.
 
 use ::serde_json::{Map, Value};
 
@@ -50,6 +57,7 @@ use super::maintenance_window_dispatch::{
     STEP_FUNCTIONS_SERVICE, TASK_TYPE_AUTOMATION, TASK_TYPE_RUN_COMMAND,
     TASK_TYPE_STEP_FUNCTIONS,
 };
+use super::maintenance_window_pseudo_parameters::InvocationIds;
 use super::maintenance_window_tasks::{MaintenanceWindowTaskRecord, WINDOW_TARGET_IDS_KEY};
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -67,25 +75,21 @@ impl ComAmazonawsSsmAmazonssmState {
     /// What ONE dispatch of `task` has to PERFORM in the service the task's `TaskArn` names,
     /// or `None` for a task type whose work nothing in this emulator performs.
     ///
-    /// `invocation_id` is the invocation the dispatch is recorded on, which is what names the
-    /// work where the serving operation takes a name for it; `window_target_id` is the
-    /// registered target this invocation is for, whose own criteria are the nodes a command is
-    /// sent to.
+    /// `ids` are the live ids of the dispatch: the invocation it is recorded on, which is what
+    /// names the work where the serving operation takes a name for it, the registered target it
+    /// is for — whose own criteria are the nodes a command is sent to — and the run, task
+    /// execution and registration the parameter templates resolve against.
     #[must_use]
     pub fn owed_task_start(
         &self,
         region: &str,
-        window_id: &str,
         task: &MaintenanceWindowTaskRecord,
-        invocation_id: &str,
-        window_target_id: Option<&str>,
+        ids: InvocationIds<'_>,
     ) -> Option<OwedTaskStart> {
         let body = match task.task_type.as_str() {
-            TASK_TYPE_STEP_FUNCTIONS => state_machine_start(task, invocation_id),
-            TASK_TYPE_AUTOMATION => automation_start(task),
-            TASK_TYPE_RUN_COMMAND => {
-                self.command_send(region, window_id, task, window_target_id)?
-            }
+            TASK_TYPE_STEP_FUNCTIONS => state_machine_start(task, ids),
+            TASK_TYPE_AUTOMATION => automation_start(task, ids),
+            TASK_TYPE_RUN_COMMAND => self.command_send(region, task, ids)?,
             _ => return None,
         };
         let (service, operation, id_path) = match task.task_type.as_str() {
@@ -117,17 +121,16 @@ impl ComAmazonawsSsmAmazonssmState {
     fn command_send(
         &self,
         region: &str,
-        window_id: &str,
         task: &MaintenanceWindowTaskRecord,
-        window_target_id: Option<&str>,
+        ids: InvocationIds<'_>,
     ) -> Option<Map<String, Value>> {
         // WHERE the command goes: the criteria of the registered target this invocation is
         // for — "the targets, either managed nodes or tags" that target was registered with
         // (`MaintenanceWindowTarget$Targets`) — and, for an invocation against no registered
         // target, the node criteria the TASK itself names.
-        let targets: Vec<Target> = match window_target_id {
+        let targets: Vec<Target> = match ids.window_target_id {
             Some(window_target_id) => self
-                .maintenance_window_target(region, window_id, window_target_id)?
+                .maintenance_window_target(region, ids.window_id, window_target_id)?
                 .targets
                 .clone(),
             None => task
@@ -177,7 +180,7 @@ impl ComAmazonawsSsmAmazonssmState {
             .as_ref()
             .and_then(|held| held.run_command.as_ref())
         {
-            stated_run_command(&mut input, parameters);
+            stated_run_command(&mut input, parameters, ids);
         }
         // "For RUN_COMMAND tasks, Systems Manager uses specified values for TaskParameters and
         // LoggingInfo only if no values are specified for TaskInvocationParameters"
@@ -187,7 +190,7 @@ impl ComAmazonawsSsmAmazonssmState {
         if !input.contains_key("Parameters") && !task.task_parameters.is_empty() {
             input.insert(
                 "Parameters".to_string(),
-                deprecated_task_parameters(&task.task_parameters),
+                deprecated_task_parameters(&task.task_parameters, ids),
             );
         }
         Some(input)
@@ -200,7 +203,11 @@ impl ComAmazonawsSsmAmazonssmState {
 /// Every member is carried as the registration stated it and one it stated nothing for is left
 /// out, so the send runs under its own documented default rather than under a value invented
 /// here.
-fn stated_run_command(input: &mut Map<String, Value>, parameters: &MaintenanceWindowRunCommandParameters) {
+fn stated_run_command(
+    input: &mut Map<String, Value>,
+    parameters: &MaintenanceWindowRunCommandParameters,
+    ids: InvocationIds<'_>,
+) {
     if let Some(comment) = &parameters.comment {
         input.insert("Comment".to_string(), Value::String(comment.clone()));
     }
@@ -241,7 +248,7 @@ fn stated_run_command(input: &mut Map<String, Value>, parameters: &MaintenanceWi
         );
     }
     if let Some(supplied) = &parameters.parameters {
-        input.insert("Parameters".to_string(), stated_parameters(supplied));
+        input.insert("Parameters".to_string(), stated_parameters(supplied, ids));
     }
     if let Some(notification) = &parameters.notification_config {
         input.insert(
@@ -258,7 +265,10 @@ fn stated_run_command(input: &mut Map<String, Value>, parameters: &MaintenanceWi
 }
 
 /// The `StartAutomationExecution` one dispatch of an `AUTOMATION` task owes.
-fn automation_start(task: &MaintenanceWindowTaskRecord) -> Map<String, Value> {
+fn automation_start(
+    task: &MaintenanceWindowTaskRecord,
+    ids: InvocationIds<'_>,
+) -> Map<String, Value> {
     let mut input = Map::new();
     // "The name of the SSM document to run" (`StartAutomationExecutionRequest$DocumentName`),
     // which for this task type is what its `TaskArn` names.
@@ -278,7 +288,7 @@ fn automation_start(task: &MaintenanceWindowTaskRecord) -> Map<String, Value> {
             );
         }
         if let Some(supplied) = &parameters.parameters {
-            input.insert("Parameters".to_string(), stated_parameters(supplied));
+            input.insert("Parameters".to_string(), stated_parameters(supplied, ids));
         }
     }
     input
@@ -296,7 +306,7 @@ fn automation_start(task: &MaintenanceWindowTaskRecord) -> Map<String, Value> {
 /// rather than a run of its own.
 fn state_machine_start(
     task: &MaintenanceWindowTaskRecord,
-    invocation_id: &str,
+    ids: InvocationIds<'_>,
 ) -> Map<String, Value> {
     let mut input = Map::new();
     input.insert(
@@ -304,19 +314,23 @@ fn state_machine_start(
         Value::String(task.task_arn.clone()),
     );
     // "The inputs for the STEP_FUNCTIONS task": the document the execution is started with,
-    // exactly as the registration stated it. A task that stated none starts an execution
-    // carrying none, which is the input Step Functions' own default supplies.
+    // which is the registered template resolved against the ids of THIS dispatch
+    // ([`super::maintenance_window_pseudo_parameters`]). A task that stated none starts an
+    // execution carrying none, which is the input Step Functions' own default supplies.
     if let Some(stated) = task
         .task_invocation_parameters
         .as_ref()
         .and_then(|held| held.step_functions.as_ref())
-        .and_then(|step_functions| step_functions.input.clone())
+        .and_then(|step_functions| step_functions.input.as_deref())
     {
-        input.insert(INPUT_MEMBER.to_string(), Value::String(stated));
+        input.insert(
+            INPUT_MEMBER.to_string(),
+            Value::String(ids.expanded(stated)),
+        );
     }
     input.insert(
         NAME_MEMBER.to_string(),
-        Value::String(invocation_id.to_string()),
+        Value::String(ids.invocation_id.to_string()),
     );
     input
 }
@@ -357,6 +371,7 @@ fn deprecated_task_parameters(
         String,
         crate::ops::types::MaintenanceWindowTaskParameterValueExpression,
     >,
+    ids: InvocationIds<'_>,
 ) -> Value {
     Value::Object(
         supplied
@@ -367,10 +382,9 @@ fn deprecated_task_parameters(
                     Value::Array(
                         expression
                             .values
-                            .clone()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(Value::String)
+                            .iter()
+                            .flat_map(|values| values.iter())
+                            .map(|value| Value::String(ids.expanded(value)))
                             .collect(),
                     ),
                 )
@@ -382,6 +396,7 @@ fn deprecated_task_parameters(
 /// A document's parameters as the serving operation's `Parameters` map carries them.
 fn stated_parameters(
     supplied: &::std::collections::HashMap<String, Vec<String>>,
+    ids: InvocationIds<'_>,
 ) -> Value {
     // Ordered, so one registration builds one document however the map is iterated.
     let ordered: ::std::collections::BTreeMap<&String, &Vec<String>> = supplied.iter().collect();
@@ -394,7 +409,7 @@ fn stated_parameters(
                     Value::Array(
                         values
                             .iter()
-                            .map(|value| Value::String(value.clone()))
+                            .map(|value| Value::String(ids.expanded(value)))
                             .collect(),
                     ),
                 )
