@@ -297,14 +297,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // well as against existence: "The subnets must be in the same VPC as the
             // cluster" (`UpdateComputeNodeGroupRequest$subnetIds`). The cluster's stored
             // control-plane placement is read out of the store and the guard DROPPED before
-            // the hop; an identifier that resolves to no cluster leaves nothing to compare
-            // against and is answered as a cluster refusal below.
-            let cluster_subnet_ids = {
-                let held = state.lock();
-                held.cluster(&input.cluster_identifier)
-                    .and_then(|cluster| cluster.networking.subnet_ids.clone())
-                    .unwrap_or_default()
-            };
+            // the hop. That read is this handler's FIRST act on this store, so it SETTLES
+            // first like every other first act
+            // (`crate::state::settled_cluster_subnet_ids`): a cluster whose removal a
+            // previous request already owed is gone before anything of it is read, and an
+            // identifier that resolves to no cluster leaves nothing to compare against and
+            // is answered as a cluster refusal below.
+            let cluster_subnet_ids = state
+                .lock()
+                .settled_cluster_subnet_ids(&input.cluster_identifier);
             if let Some(refusal) = crate::state::ec2_subnets::placement_violation(
                 ctx,
                 &region,

@@ -77,7 +77,7 @@ fn caller() -> String {
 }
 
 /// The whole sentence a cluster-scoped refusal of `operation` naming `identifier` states.
-fn not_authorized(operation: &str, identifier: &str) -> String {
+pub(crate) fn not_authorized(operation: &str, identifier: &str) -> String {
     format!(
         "User: {} is not authorized to perform: pcs:{operation} on resource: {identifier} \
          {UNDECIDABLE_REASON}",
@@ -86,7 +86,7 @@ fn not_authorized(operation: &str, identifier: &str) -> String {
 }
 
 /// The awsJson1_0 error code, without the namespace the envelope may prefix.
-fn error_code(payload: &Value) -> String {
+pub(crate) fn error_code(payload: &Value) -> String {
     payload["__type"]
         .as_str()
         .unwrap_or_default()
@@ -106,7 +106,12 @@ const CLUSTER_IDENTIFIER_KIND: &str = "Cluster ID";
 
 /// Assert `refused` is the modelled cluster not-found naming `identifier`, with none of the
 /// members a refusal of the caller carries.
-fn assert_cluster_not_found(case: &str, status: u16, refused: &Value, identifier: &str) {
+pub(crate) fn assert_cluster_not_found(
+    case: &str,
+    status: u16,
+    refused: &Value,
+    identifier: &str,
+) {
     assert_eq!(
         (status, error_code(refused).as_str()),
         (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),

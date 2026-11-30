@@ -30,14 +30,15 @@ use crate::cluster_lifecycle::{call, emulator};
 
 /// What PCS answers a request that would place compute nodes outside the cluster's VPC. The
 /// whole sentence is fixed text: it names no subnet id and no VPC id.
-const SUBNETS_OUTSIDE_CLUSTER_VPC: &str = "The subnets must be in the same VPC as the cluster.";
+pub(super) const SUBNETS_OUTSIDE_CLUSTER_VPC: &str =
+    "The subnets must be in the same VPC as the cluster.";
 
 /// The CIDR of the SECOND VPC these cases carve subnets out of — the one no cluster of the
 /// case under test was created over.
-const OTHER_VPC_CIDR: &str = "10.99.0.0/16";
+pub(super) const OTHER_VPC_CIDR: &str = "10.99.0.0/16";
 
 /// A `CreateComputeNodeGroup` request placing `name` in `subnets`, under `cluster`.
-fn create_group(cluster: &str, name: &str, subnets: &[String]) -> Value {
+pub(super) fn create_group(cluster: &str, name: &str, subnets: &[String]) -> Value {
     json!({
         "clusterIdentifier": cluster,
         "computeNodeGroupName": name,
@@ -79,7 +80,7 @@ type UpdateRow = (&'static str, Option<Vec<String>>, Option<&'static str>);
 /// when the member is carried at all. `None` omits `subnetIds` and moves another member
 /// instead, so the request is a real change with no placement for the networking gate to
 /// judge.
-fn update_group(cluster: &str, group: &str, subnets: Option<&[String]>) -> Value {
+pub(super) fn update_group(cluster: &str, group: &str, subnets: Option<&[String]>) -> Value {
     let mut request = json!({
         "clusterIdentifier": cluster,
         "computeNodeGroupIdentifier": group,
@@ -94,7 +95,11 @@ fn update_group(cluster: &str, group: &str, subnets: Option<&[String]>) -> Value
 }
 
 /// The subnets `GetComputeNodeGroup` reports for a stored group.
-async fn stored_subnets(router: &MultiServiceRouter, cluster: &str, group: &str) -> Value {
+pub(super) async fn stored_subnets(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    group: &str,
+) -> Value {
     let (status, read) = call(
         router,
         "GetComputeNodeGroup",

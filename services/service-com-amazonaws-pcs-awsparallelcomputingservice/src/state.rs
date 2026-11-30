@@ -1246,6 +1246,24 @@ impl ComAmazonawsPcsAwsparallelcomputingserviceState {
             self.forget_creates_for_cluster(&id);
         }
     }
+
+    /// The control-plane placement of the cluster `identifier` names
+    /// (`Networking$subnetIds`), as of this store SETTLED, and an EMPTY list when it names
+    /// no cluster — including one whose removal a previous request already owed.
+    ///
+    /// The one way a handler reads that placement for the VPC comparison a resource created
+    /// or moved INSIDE a cluster is judged by (`crate::state::ec2_subnets`), because that
+    /// read happens BEFORE the hop and so is the handler's first act on this store: it
+    /// [`Self::settle`]s first, exactly as every other handler's first act does, so no
+    /// placement is ever compared against a record this request was already obliged to have
+    /// forgotten. A cluster that is not there has no VPC to judge anything against, which
+    /// leaves the identifier to be answered as a cluster refusal.
+    pub fn settled_cluster_subnet_ids(&mut self, identifier: &str) -> Vec<String> {
+        self.settle();
+        self.cluster(identifier)
+            .and_then(|cluster| cluster.networking.subnet_ids.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

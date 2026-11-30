@@ -51,6 +51,11 @@ mod cluster_vpc_placement;
 #[path = "subnet_placement/security_group_membership.rs"]
 mod security_group_membership;
 
+// WHAT a placement is compared against when the cluster's removal is already DUE — the
+// settle-first invariant this store states of itself — declared the same way.
+#[path = "subnet_placement/settle_precedes_the_placement_read.rs"]
+mod settle_precedes_the_placement_read;
+
 /// The region every case signs for, matching the scope `crate::cluster_lifecycle` signs
 /// with: the Region a request is signed for is the one its subnets are resolved in.
 const REGION: &str = "us-east-1";
