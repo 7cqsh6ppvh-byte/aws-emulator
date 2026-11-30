@@ -12,6 +12,10 @@
 //! * every `Group` structure a response carries reports exactly the members the model
 //!   declares for it — both required ones always, and nothing the model does not declare
 //!   — whatever the operation that answers and whatever the group was created with;
+//! * every `Group` structure a response carries names the account that OWNS the
+//!   group, as a modelled twelve-digit account id equal to the account segment of
+//!   that group's own `GroupArn`, whichever operation answers it, whichever region
+//!   the group lives in and whichever identifier form the request addressed it by;
 //! * a group created with a service `Configuration` is an ordinary group: it is
 //!   stored, reports the configuration it holds, and resolves by name or by ARN
 //!   through every operation that addresses one group, up to and including its
@@ -712,6 +716,239 @@ async fn update_group_resolves_every_identifier_form_and_refuses_the_rest() {
             "case {label:?}: a refused update must leave the stored group alone: \
              was {}, now {}",
             before["Group"], after["Group"],
+        );
+    }
+}
+
+/// The identifier form a request AFTER the create addresses the group by: the three
+/// every operation of this service that addresses one group accepts — the name or
+/// the group's own ARN in `Group`, or the name in the deprecated `GroupName`.
+#[derive(Clone, Copy, Debug)]
+enum AddressedBy {
+    Name,
+    DeprecatedGroupName,
+    Arn,
+}
+
+impl AddressedBy {
+    /// The identifier members that name the group called `name`, whose stored ARN
+    /// is `arn`.
+    fn identifier(self, name: &str, arn: &str) -> Value {
+        match self {
+            Self::Name => json!({ "Group": name }),
+            Self::DeprecatedGroupName => json!({ "GroupName": name }),
+            Self::Arn => json!({ "Group": arn }),
+        }
+    }
+}
+
+/// One row of the owner table: a whole `CreateGroup` request, the region the
+/// creating caller's credential scope names, and the identifier form every later
+/// request addresses the group by.
+struct OwnerCase {
+    label: &'static str,
+    region: &'static str,
+    request: Value,
+    addressed_by: AddressedBy,
+}
+
+/// The rows the owner rule generalises over: what the group was created with (only
+/// its name, every optional attribute, a resource query, a service configuration,
+/// and the configuration that makes it an APPLICATION group — whose identity
+/// qualifies its name, so its ARN carries one segment more), the region it lives in,
+/// and the identifier form the requests after the create address it by.
+fn owner_cases() -> Vec<OwnerCase> {
+    vec![
+        OwnerCase {
+            label: "only the required Name, addressed by name",
+            region: "us-east-1",
+            request: json!({ "Name": "account-minimal" }),
+            addressed_by: AddressedBy::Name,
+        },
+        OwnerCase {
+            label: "every optional attribute set, addressed by the group ARN",
+            region: "eu-west-1",
+            request: json!({
+                "Name": "account-full",
+                "Description": "Owner probe group",
+                "Criticality": 7,
+                "Owner": "owner@example.com",
+                "DisplayName": "Account Full",
+            }),
+            addressed_by: AddressedBy::Arn,
+        },
+        OwnerCase {
+            label: "a tag-filter resource query, addressed by the deprecated GroupName",
+            region: "ap-southeast-2",
+            request: json!({
+                "Name": "account-query",
+                "ResourceQuery": {
+                    "Type": "TAG_FILTERS_1_0",
+                    "Query": "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[]}"
+                }
+            }),
+            addressed_by: AddressedBy::DeprecatedGroupName,
+        },
+        OwnerCase {
+            label: "a service configuration, addressed by name",
+            region: "us-west-2",
+            request: json!({
+                "Name": "account-configured",
+                "Configuration": [{ "Type": "AWS::EC2::HostManagement" }]
+            }),
+            addressed_by: AddressedBy::Name,
+        },
+        OwnerCase {
+            // The application-group configuration type
+            // (`smithy_query(query="doc",shape="Group",member="ApplicationTag")`),
+            // whose group is identified by an ARN that qualifies the group's name
+            // with an application id: one segment more after the account, which the
+            // owner is read from.
+            label: "an application group, addressed by its qualified ARN",
+            region: "eu-central-1",
+            request: json!({
+                "Name": "account-application",
+                "Configuration": [{ "Type": "AWS::ResourceGroups::ApplicationGroup" }]
+            }),
+            addressed_by: AddressedBy::Arn,
+        },
+    ]
+}
+
+/// Whether `value` is the modelled `AccountId` — exactly twelve ASCII digits
+/// (`length 12..12`, `pattern ^[0-9]{12}$`), the target `Group$OwnerId` names.
+fn is_modelled_account_id(value: &str) -> bool {
+    value.len() == 12 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Assert that `group` — a `Group` structure answered by `source` — names the
+/// account that OWNS the group: a modelled twelve-digit account id, which is the
+/// account the group's own `GroupArn` names and the one account every ARN this
+/// emulator mints carries. Answers the owner it reported, so a caller can require
+/// one owner across every operation that answers the same group.
+fn assert_owner_account(case: &str, source: &str, group: &Value) -> String {
+    let arn = group["GroupArn"].as_str().unwrap_or_else(|| {
+        panic!("case {case:?}: {source} must answer a Group carrying its GroupArn, got {group}")
+    });
+    let owner = group["OwnerId"].as_str().unwrap_or_else(|| {
+        panic!("case {case:?}: {source} must report Group.OwnerId, got {group}")
+    });
+    assert!(
+        is_modelled_account_id(owner),
+        "case {case:?}: {source} must report Group.OwnerId as a twelve-digit account \
+         id, got {owner:?}",
+    );
+    assert_eq!(
+        owner,
+        arn_account(arn),
+        "case {case:?}: {source} must report Group.OwnerId as the account the group's \
+         own ARN {arn} names, got {owner}",
+    );
+    assert_eq!(
+        owner, ACCOUNT,
+        "case {case:?}: {source} must report the account this emulator owns every \
+         group in, {ACCOUNT}, got {owner}",
+    );
+    owner.to_string()
+}
+
+/// Every operation that answers a `Group` names the account that owns it — the
+/// create, the read, the deprecated listing, the update and the delete — whatever
+/// the group was created with, whichever region it lives in, and whichever
+/// identifier form the request addressed it by.
+#[tokio::test]
+async fn every_group_payload_names_the_owning_account() {
+    for case in owner_cases() {
+        let label = case.label;
+        let emulator = Emulator::new();
+        let name = case.request["Name"]
+            .as_str()
+            .expect("the case names the group")
+            .to_string();
+
+        let created = emulator.ok_in(case.region, "/groups", &case.request).await;
+        let owner = assert_owner_account(label, "CreateGroup", &created["Group"]);
+        let arn = created["Group"]["GroupArn"]
+            .as_str()
+            .expect("CreateGroup answers a GroupArn")
+            .to_string();
+        let identifier = case.addressed_by.identifier(&name, &arn);
+
+        let mut reported = Vec::new();
+
+        let read = emulator.ok_in(case.region, "/get-group", &identifier).await;
+        reported.push((
+            "GetGroup",
+            assert_owner_account(label, "GetGroup", &read["Group"]),
+        ));
+
+        let listed = emulator.ok_in(case.region, "/groups-list", &json!({})).await;
+        let in_listing = listed["Groups"]
+            .as_array()
+            .expect("ListGroups answers a Groups list")
+            .iter()
+            .find(|group| group["Name"].as_str() == Some(name.as_str()))
+            .unwrap_or_else(|| panic!("case {label:?}: expected the group in {listed}"))
+            .clone();
+        reported.push((
+            "the deprecated ListGroups$Groups",
+            assert_owner_account(label, "the deprecated ListGroups$Groups", &in_listing),
+        ));
+
+        let mut update = identifier.clone();
+        update["Description"] = json!("Owned by the calling account");
+        let updated = emulator.ok_in(case.region, "/update-group", &update).await;
+        reported.push((
+            "UpdateGroup",
+            assert_owner_account(label, "UpdateGroup", &updated["Group"]),
+        ));
+
+        let deleted = emulator
+            .ok_in(case.region, "/delete-group", &identifier)
+            .await;
+        reported.push((
+            "DeleteGroup",
+            assert_owner_account(label, "DeleteGroup", &deleted["Group"]),
+        ));
+
+        for (source, answered) in reported {
+            assert_eq!(
+                answered, owner,
+                "case {label:?}: {source} must report the owner the create reported \
+                 {owner}, got {answered}",
+            );
+        }
+    }
+}
+
+/// The owner a `Group` reports is the ACCOUNT that owns it, not the region it lives
+/// in: groups of one name in several regions are several groups, and each names the
+/// same owning account as the account segment of its own regional ARN.
+#[tokio::test]
+async fn the_reported_owner_is_the_account_and_not_the_region() {
+    let emulator = Emulator::new();
+    let name = "account-per-region";
+    for region in ["us-east-1", "eu-west-2", "ap-southeast-1", "sa-east-1"] {
+        let created = emulator
+            .ok_in(region, "/groups", &json!({ "Name": name }))
+            .await;
+        let owner = assert_owner_account(region, "CreateGroup", &created["Group"]);
+        let arn = created["Group"]["GroupArn"]
+            .as_str()
+            .expect("CreateGroup answers a GroupArn");
+        assert!(
+            arn.contains(&format!(":{region}:")),
+            "case {region:?}: expected the group's ARN to name the region it was \
+             created in, got {arn}",
+        );
+        let read = emulator
+            .ok_in(region, "/get-group", &json!({ "Group": name }))
+            .await;
+        assert_eq!(
+            assert_owner_account(region, "GetGroup", &read["Group"]),
+            owner,
+            "case {region:?}: expected the region's own group to report the owner its \
+             create reported {owner}",
         );
     }
 }
