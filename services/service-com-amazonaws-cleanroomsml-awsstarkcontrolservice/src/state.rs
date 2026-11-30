@@ -24,6 +24,12 @@
 //! job — the run of one trained model over a data source, held here beside the
 //! model it ran.
 //!
+//! The ML configuration is the one record of this service a membership has at
+//! most one of: `PutMLConfiguration` assigns where that membership's ML output
+//! goes, a second assignment replaces the first rather than adding a record
+//! beside it, `GetMLConfiguration` reports it and `DeleteMLConfiguration`
+//! releases it — so the three operations read and write that one record.
+//!
 //! Tags are part of the record of the resource they are assigned to, whichever
 //! kind of resource that is: `TagResource` and `UntagResource` change that one
 //! map and `ListTagsForResource` reports it, so a resource's tags never live in
@@ -57,7 +63,8 @@ use crate::ops::types::{
     CollaborationTrainedModelInferenceJobSummary, CollaborationTrainedModelSummary,
     ConfiguredModelAlgorithmAssociationSummary, ConflictException, ContainerConfig, Dataset,
     IncrementalTrainingDataChannelOutput, InferenceContainerConfig, InferenceOutputConfiguration,
-    PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException, TrainingDatasetSummary,
+    MLOutputConfiguration, PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException,
+    TrainingDatasetSummary,
 };
 
 /// The region a minted ARN names when the request carries no SigV4 credential
@@ -912,6 +919,34 @@ impl MembershipScoped for ConfiguredModelAlgorithmAssociation {
     }
 }
 
+/// The ML configuration of ONE membership: where the models that membership runs
+/// write their output by default.
+///
+/// A membership has at most one — `PutMLConfiguration` assigns it, so a second
+/// assignment REPLACES the location the first one carried rather than adding a
+/// record beside it, `GetMLConfiguration` reports it, and `DeleteMLConfiguration`
+/// releases it. It is addressed by the membership alone (the operations carry no
+/// other identifier and mint no ARN), which is why this record is keyed by the
+/// membership rather than by an ARN the way every other resource here is.
+#[derive(Debug, Clone)]
+pub struct MlConfiguration {
+    /// The membership this configuration belongs to.
+    pub membership_identifier: String,
+    /// The region of the endpoint the assignment reached, so an endpoint reports
+    /// the configurations assigned through its own region and no others.
+    pub region: String,
+    /// Where ML output is stored for this membership, exactly as the assignment
+    /// carried it.
+    pub default_output_location: MLOutputConfiguration,
+    /// When the membership's configuration was first assigned. A replacement
+    /// keeps it: it changes where the output goes, not when the membership was
+    /// configured.
+    pub create_time: SystemTime,
+    /// When it was last assigned — the instant of the most recent replacement,
+    /// else the instant it was created.
+    pub update_time: SystemTime,
+}
+
 /// Which kind of resource a `TaggableArn` names a record of in this store.
 ///
 /// `TaggableArn` is one pattern over every resource Clean Rooms ML tags, and
@@ -960,6 +995,16 @@ pub struct ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
     /// the collaboration- and membership-scoped lists that page over the jobs
     /// carry that ARN in their pagination token.
     pub trained_model_inference_jobs: BTreeMap<String, TrainedModelInferenceJob>,
+    /// Every membership's ML configuration, keyed by the endpoint region and the
+    /// membership it belongs to — the pair that addresses one, since a
+    /// configuration carries no ARN of its own and a membership has at most one
+    /// per region.
+    ///
+    /// The map holds one record per configured membership and is bounded:
+    /// `PutMLConfiguration` refuses an assignment that would add another
+    /// record past [`RESOURCE_QUOTA`], and `DeleteMLConfiguration` releases a
+    /// record again, which is what frees room for the next one.
+    pub ml_configurations: BTreeMap<(String, String), MlConfiguration>,
     /// The counter the resource segment of every minted ARN comes from.
     resource_id_seq: u64,
 }
@@ -1148,6 +1193,64 @@ impl ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
         })
     }
 
+    /// The ML configuration assigned to `membership_identifier` through the
+    /// endpoint `region`, or `None` when that endpoint holds none for it.
+    ///
+    /// The same regional scope as every other read of this service: a Clean Rooms
+    /// ML endpoint reports what was assigned through its own region and nothing
+    /// else.
+    pub fn ml_configuration(
+        &self,
+        membership_identifier: &str,
+        region: &str,
+    ) -> Option<&MlConfiguration> {
+        self.ml_configurations
+            .get(&ml_configuration_key(region, membership_identifier))
+    }
+
+    /// Assign `default_output_location` as the ML configuration of
+    /// `membership_identifier` at the endpoint `region`.
+    ///
+    /// One membership has one configuration, so an assignment over an existing
+    /// one REPLACES the location it carried and moves its `update_time`, keeping
+    /// the `create_time` of the assignment that first configured the membership.
+    pub fn put_ml_configuration(
+        &mut self,
+        membership_identifier: &str,
+        region: &str,
+        default_output_location: MLOutputConfiguration,
+        now: SystemTime,
+    ) {
+        let key = ml_configuration_key(region, membership_identifier);
+        if let Some(held) = self.ml_configurations.get_mut(&key) {
+            held.default_output_location = default_output_location;
+            held.update_time = now;
+        } else {
+            self.ml_configurations.insert(
+                key,
+                MlConfiguration {
+                    membership_identifier: membership_identifier.to_string(),
+                    region: region.to_string(),
+                    default_output_location,
+                    create_time: now,
+                    update_time: now,
+                },
+            );
+        }
+    }
+
+    /// Release the ML configuration of `membership_identifier` at the endpoint
+    /// `region`, answering the record that was released, or `None` when that
+    /// endpoint held none for it.
+    pub fn remove_ml_configuration(
+        &mut self,
+        membership_identifier: &str,
+        region: &str,
+    ) -> Option<MlConfiguration> {
+        self.ml_configurations
+            .remove(&ml_configuration_key(region, membership_identifier))
+    }
+
     /// The audience model `arn` names, if the endpoint `region` serves it, with
     /// any status change the clock owes it already materialised.
     pub fn settled_audience_model_mut(
@@ -1163,6 +1266,13 @@ impl ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
         model.settle(now);
         Some(model)
     }
+}
+
+/// How an ML configuration is addressed in the store: the endpoint region and the
+/// membership it belongs to, in that order, so the records of one region sort
+/// together.
+fn ml_configuration_key(region: &str, membership_identifier: &str) -> (String, String) {
+    (region.to_string(), membership_identifier.to_string())
 }
 
 /// The ARN of a training dataset with resource id `id`, in `region`.
@@ -1447,6 +1557,10 @@ pub const KIND_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION: &str =
 pub const KIND_TRAINED_MODEL: &str = "Trained Model";
 /// See [`KIND_TRAINING_DATASET`].
 pub const KIND_MEMBERSHIP: &str = "Membership";
+/// See [`KIND_TRAINING_DATASET`]. The ML configuration of a membership is addressed by
+/// that membership alone, so this is the kind a read or a delete of one states when the
+/// endpoint holds none for the membership the request named.
+pub const KIND_ML_CONFIGURATION: &str = "ML Configuration";
 
 /// The `ResourceNotFoundException` payload for an identifier that names no
 /// persisted resource of `kind`.

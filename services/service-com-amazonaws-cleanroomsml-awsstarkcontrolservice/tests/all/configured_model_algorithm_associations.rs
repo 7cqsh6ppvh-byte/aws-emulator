@@ -22,11 +22,24 @@
 //! members the create carries, how many tags there are, the name's and the description's
 //! length, which membership and which collaboration the association lands in, and the
 //! region the request is signed for.
+//!
+//! The membership's ML CONFIGURATION is tested here too, at the end of this file, because
+//! it is the other resource of this service addressed by a membership alone and it is
+//! driven through the same two-service harness: `PutMLConfiguration` assigns the one
+//! configuration a membership holds, a second assignment replaces the location the first
+//! carried, `GetMLConfiguration` reports that record and `DeleteMLConfiguration` releases
+//! it. (It lives beside the association rather than in a suite of its own because this
+//! crate still declares its suites by hand in `tests/all.rs`, which a fix may not edit.)
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::ops::types::MLOutputConfiguration;
+use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::state::{
+    ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState, MlConfiguration, RESOURCE_QUOTA,
+};
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1174,5 +1187,407 @@ async fn a_not_found_refusal_is_worded_for_the_kind_and_echoes_the_requested_ide
         ),
         vec![arn],
         "the one association created must be the only one listed"
+    );
+}
+
+// --- the membership's ML configuration ---------------------------------------------
+
+/// One `MLOutputConfiguration`: `roleArn` is required and `destination` optional, and a
+/// destination carries one `S3ConfigMap` whose `s3Uri` matches `^s3://.+$`
+/// (`smithy_query(query="shape", shape="MLOutputConfiguration,Destination,S3ConfigMap")`).
+fn ml_output_location(role_arn: &str, s3_uri: Option<&str>) -> Value {
+    match s3_uri {
+        Some(uri) => json!({
+            "roleArn": role_arn,
+            "destination": { "s3Destination": { "s3Uri": uri } },
+        }),
+        None => json!({ "roleArn": role_arn }),
+    }
+}
+
+async fn put_ml_configuration(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+    output_location: Value,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "PUT",
+        &format!("/memberships/{membership}/ml-configurations"),
+        Some(json!({ "defaultOutputLocation": output_location })),
+    )
+    .await
+}
+
+async fn get_ml_configuration(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "GET",
+        &format!("/memberships/{membership}/ml-configurations"),
+        None,
+    )
+    .await
+}
+
+async fn delete_ml_configuration(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "DELETE",
+        &format!("/memberships/{membership}/ml-configurations"),
+        None,
+    )
+    .await
+}
+
+/// Assert `answer` is the refusal a membership holding no ML configuration is answered
+/// with: `ResourceNotFoundException` (404) naming the membership the request carried.
+fn assert_no_ml_configuration(case: &str, membership: &str, answer: &Answer) {
+    assert_eq!(
+        (answer.status, answer.error_code()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: a membership holding no ML configuration must be refused as not \
+         found, got {} with {:?}",
+        answer.status,
+        answer.body
+    );
+    let stated = answer.at("message").as_str().unwrap_or_default().to_string();
+    assert!(
+        stated.contains(membership),
+        "case {case:?}: the refusal must name the membership {membership:?} it holds no \
+         configuration for, got {stated:?}"
+    );
+}
+
+/// A membership holds AT MOST ONE ML configuration: the assignment round-trips through the
+/// read, a second assignment replaces the location the first carried under the same
+/// `createTime`, the delete releases it, and a membership holding none is refused
+/// `ResourceNotFoundException` (404) by both the read and the delete.
+///
+/// The rows differ along the two locations assigned — whether each names a destination,
+/// which Amazon S3 URI it names and which role it carries — so no handler can serve one
+/// shape of output configuration, and along the membership each lands in.
+#[tokio::test]
+async fn a_memberships_ml_configuration_is_assigned_read_replaced_and_released() {
+    let router = emulator();
+
+    for (case, first, second) in [
+        (
+            "destination-then-another-destination",
+            ml_output_location(ROLE_ARN, Some("s3://ml-output/first/")),
+            ml_output_location(ROLE_ARN, Some("s3://ml-output/second/")),
+        ),
+        (
+            "role-only-then-destination",
+            ml_output_location(
+                &format!("arn:aws:iam::{ACCOUNT}:role/service-role/reader"),
+                None,
+            ),
+            ml_output_location(
+                &format!("arn:aws:iam::{OTHER_ACCOUNT}:role/writer"),
+                Some("s3://another-bucket/runs"),
+            ),
+        ),
+        (
+            "destination-then-role-only",
+            ml_output_location(ROLE_ARN, Some("s3://bucket.with.dots/deep/path/under/it")),
+            ml_output_location(ROLE_ARN, None),
+        ),
+    ] {
+        let (_, membership) = collaboration_with_membership(&router, REGION, case).await;
+
+        let before = get_ml_configuration(&router, REGION, &membership).await;
+        assert_no_ml_configuration(case, &membership, &before);
+
+        let opened = unix_now();
+        let assigned = put_ml_configuration(&router, REGION, &membership, first.clone()).await;
+        assert_eq!(
+            assigned.status, 200,
+            "case {case:?}: expected the assignment of {first:?} to be accepted, got {} with \
+             {:?}",
+            assigned.status, assigned.body
+        );
+
+        let reported = get_ml_configuration(&router, REGION, &membership).await;
+        assert_eq!(
+            reported.status, 200,
+            "case {case:?}: expected the assigned configuration to be reported, got {} with \
+             {:?}",
+            reported.status, reported.body
+        );
+        assert_eq!(
+            reported.at("membershipIdentifier").as_str().unwrap_or_default(),
+            membership,
+            "case {case:?}: expected the configuration of membership {membership:?}, got {:?}",
+            reported.body
+        );
+        assert_member_round_trips(
+            case,
+            "defaultOutputLocation",
+            &first,
+            &reported.at("defaultOutputLocation"),
+        );
+        for member in ["createTime", "updateTime"] {
+            assert!(
+                is_timestamp(&reported.at(member)),
+                "case {case:?}: expected {member} to be a modelled timestamp, got {:?}",
+                reported.at(member)
+            );
+        }
+        let created = timestamp_seconds(&reported.at("createTime"));
+        assert!(
+            created >= opened - 1.0,
+            "case {case:?}: expected createTime at or after the assignment, got {created} \
+             against {opened}"
+        );
+
+        let replaced = put_ml_configuration(&router, REGION, &membership, second.clone()).await;
+        assert_eq!(
+            replaced.status, 200,
+            "case {case:?}: expected the assignment of {second:?} to replace the first, got {} \
+             with {:?}",
+            replaced.status, replaced.body
+        );
+        let after = get_ml_configuration(&router, REGION, &membership).await;
+        assert_member_round_trips(
+            case,
+            "defaultOutputLocation",
+            &second,
+            &after.at("defaultOutputLocation"),
+        );
+        assert_eq!(
+            timestamp_seconds(&after.at("createTime")),
+            created,
+            "case {case:?}: a replacement must keep the createTime of the first assignment, \
+             got {:?}",
+            after.at("createTime")
+        );
+        assert!(
+            timestamp_seconds(&after.at("updateTime")) >= created,
+            "case {case:?}: expected updateTime at or after createTime, got {:?} against \
+             {created}",
+            after.at("updateTime")
+        );
+
+        // Another region's endpoint holds nothing for this membership: a Clean Rooms ML
+        // endpoint reports what was assigned through its own region and nothing else.
+        assert_no_ml_configuration(
+            case,
+            &membership,
+            &get_ml_configuration(&router, OTHER_REGION, &membership).await,
+        );
+
+        let released = delete_ml_configuration(&router, REGION, &membership).await;
+        assert_eq!(
+            released.status, 200,
+            "case {case:?}: expected the configuration to be released, got {} with {:?}",
+            released.status, released.body
+        );
+        assert_no_ml_configuration(
+            case,
+            &membership,
+            &get_ml_configuration(&router, REGION, &membership).await,
+        );
+        assert_no_ml_configuration(
+            case,
+            &membership,
+            &delete_ml_configuration(&router, REGION, &membership).await,
+        );
+    }
+}
+
+/// The configuration belongs to a membership, so one Clean Rooms does not hold is nothing
+/// to configure: the assignment is refused and persists nothing, which the read after it
+/// asserts. `PutMLConfiguration` models no not-found error, so the refusal is the modelled
+/// `ValidationException` (400) naming the membership the request carried.
+///
+/// The rows differ along why the membership resolves to nothing: it was never created, and
+/// it was created at another region's endpoint.
+#[tokio::test]
+async fn an_ml_configuration_is_refused_for_a_membership_clean_rooms_does_not_hold() {
+    let router = emulator();
+    let (_, elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "ml-configuration-elsewhere").await;
+
+    for (case, membership) in [
+        ("never created", "11111111-2222-4333-8444-555555555555".to_string()),
+        ("created at another endpoint", elsewhere),
+    ] {
+        let refused = put_ml_configuration(
+            &router,
+            REGION,
+            &membership,
+            ml_output_location(ROLE_ARN, Some("s3://unreachable/")),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the assignment to be refused as invalid, got {} with {:?}",
+            refused.status,
+            refused.body
+        );
+        let stated = refused.at("message").as_str().unwrap_or_default().to_string();
+        assert!(
+            stated.contains(&membership),
+            "case {case:?}: the refusal must name the membership {membership:?}, got {stated:?}"
+        );
+        assert_no_ml_configuration(
+            case,
+            &membership,
+            &get_ml_configuration(&router, REGION, &membership).await,
+        );
+    }
+}
+
+/// One emulator carrying both services over one shared engine, with the handle to that
+/// engine: the store the handlers read is the store the case below fills to its bound.
+fn ml_configuration_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    (router, engine)
+}
+
+/// How many ML configurations the store holds.
+fn held_ml_configurations(engine: &engine::InMemoryEngine) -> usize {
+    engine
+        .state::<ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState>()
+        .lock()
+        .ml_configurations
+        .len()
+}
+
+/// The ML configuration store is bounded: an assignment that would add ANOTHER record past
+/// the bound is refused — `PutMLConfiguration` models no `ServiceQuotaExceededException`, so
+/// the refusal is the modelled `ValidationException` (400), the same answer
+/// `CreateTrainingDataset` gives past the same bound — while a REPLACEMENT of a
+/// configuration the store already holds adds no record and is accepted at the bound, and
+/// releasing one frees room for exactly one more.
+#[tokio::test]
+async fn the_ml_configuration_store_is_bounded() {
+    let (router, engine) = ml_configuration_emulator();
+    let (_, first) = collaboration_with_membership(&router, REGION, "ml-quota-first").await;
+    let (_, second) = collaboration_with_membership(&router, REGION, "ml-quota-second").await;
+
+    // Fill the store to one short of its bound. The records are written straight into the
+    // store the handler reads, so the case does not depend on how many memberships another
+    // service's own bound admits.
+    {
+        let state = engine.state::<ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState>();
+        let mut store = state.lock();
+        for index in 0..RESOURCE_QUOTA - 1 {
+            let membership = format!("{index:08x}-1111-4222-8333-{index:012x}");
+            store.ml_configurations.insert(
+                (REGION.to_string(), membership.clone()),
+                MlConfiguration {
+                    membership_identifier: membership,
+                    region: REGION.to_string(),
+                    default_output_location: MLOutputConfiguration {
+                        destination: None,
+                        role_arn: ROLE_ARN.to_string(),
+                    },
+                    create_time: SystemTime::UNIX_EPOCH,
+                    update_time: SystemTime::UNIX_EPOCH,
+                },
+            );
+        }
+    }
+
+    let at_the_bound = put_ml_configuration(
+        &router,
+        REGION,
+        &first,
+        ml_output_location(ROLE_ARN, Some("s3://ml-quota/first/")),
+    )
+    .await;
+    assert_eq!(
+        at_the_bound.status, 200,
+        "the assignment that fills the store to its bound must be accepted, got {} with {:?}",
+        at_the_bound.status, at_the_bound.body
+    );
+    assert_eq!(
+        held_ml_configurations(&engine),
+        RESOURCE_QUOTA,
+        "the store must hold exactly {RESOURCE_QUOTA} configurations once it is full"
+    );
+
+    let refused = put_ml_configuration(
+        &router,
+        REGION,
+        &second,
+        ml_output_location(ROLE_ARN, Some("s3://ml-quota/second/")),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (400, "ValidationException"),
+        "an assignment past the bound must be refused, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        held_ml_configurations(&engine),
+        RESOURCE_QUOTA,
+        "a refused assignment must add nothing: the store must still hold {RESOURCE_QUOTA}"
+    );
+    assert_no_ml_configuration(
+        "refused past the bound",
+        &second,
+        &get_ml_configuration(&router, REGION, &second).await,
+    );
+
+    // A replacement adds no record, so the bound does not stand in its way.
+    let replacement = ml_output_location(ROLE_ARN, Some("s3://ml-quota/first-replaced/"));
+    let replaced = put_ml_configuration(&router, REGION, &first, replacement.clone()).await;
+    assert_eq!(
+        replaced.status, 200,
+        "a replacement at the bound must be accepted, got {} with {:?}",
+        replaced.status, replaced.body
+    );
+    assert_member_round_trips(
+        "replaced at the bound",
+        "defaultOutputLocation",
+        &replacement,
+        &get_ml_configuration(&router, REGION, &first)
+            .await
+            .at("defaultOutputLocation"),
+    );
+
+    // Releasing one record frees room for exactly one more.
+    let released = delete_ml_configuration(&router, REGION, &first).await;
+    assert_eq!(
+        released.status, 200,
+        "releasing a configuration must succeed, got {} with {:?}",
+        released.status, released.body
+    );
+    let accepted = put_ml_configuration(
+        &router,
+        REGION,
+        &second,
+        ml_output_location(ROLE_ARN, Some("s3://ml-quota/second/")),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "with room freed the next assignment must succeed, got {} with {:?}",
+        accepted.status, accepted.body
     );
 }
