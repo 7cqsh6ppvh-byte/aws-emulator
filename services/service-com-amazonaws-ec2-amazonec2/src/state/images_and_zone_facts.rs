@@ -1897,6 +1897,11 @@ impl ComAmazonawsEc2Amazonec2State {
             kernel_id: spec.kernel_id,
             ramdisk_id: spec.ramdisk_id,
             platform: spec.platform,
+            // "The Amazon Inspector scan results for the AMI. This information is present
+            // ONLY FOR AMIs THAT AMAZON INSPECTOR HAS SCANNED" (`Image$ScanResults`):
+            // scanning an AMI is Amazon Inspector's work and nothing in this emulator
+            // performs it, so an image this store holds carries no results.
+            scan_results: None,
         };
         self.add_stored_bytes(payload_bytes);
         // "Base64 representation of the non-volatile UEFI variable store"

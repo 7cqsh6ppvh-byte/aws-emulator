@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSecondaryNetwork
-//! IMPLEMENTED: stores one secondary network of the requested type, with the requested
-//! IPv4 CIDR block associated to it, and answers it as [`crate::state`] now holds it —
-//! `create-in-progress`, with `create-complete` owed by the clock. This is the ONLY file to
-//! touch for this operation.
+//! IMPLEMENTED: stores one secondary network of the requested type, with the members that
+//! type takes, and answers it as [`crate::state`] now holds it — `create-in-progress`, with
+//! `create-complete` owed by the clock. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -56,10 +55,23 @@
 //!   without actually making the request, and provides an error response. If you have the
 //!   required permissions, the error response is DryRunOperation. Otherwise, it is
 //!   UnauthorizedOperation.
-//! * `Ipv4CidrBlock` (String) **required** — The IPv4 CIDR block for the secondary network.
-//!   The CIDR block size must be between /12 and /28.
-//! * `NetworkType` (SecondaryNetworkType, one of: rdma) **required** — The type of secondary
-//!   network.
+//! * `Ipv4CidrBlock` (String) — The IPv4 CIDR block for the secondary network. The allowed
+//!   size for the CIDR block is between /28 netmask (16 IP addresses) and /12 netmask
+//!   (1,048,576 IP addresses). Required for rdma secondary networks, and not supported for
+//!   virtual-edge secondary networks.
+//! * `NetworkType` (SecondaryNetworkType, one of: rdma, virtual-edge) **required** — The type
+//!   of secondary network. To create a virtual edge network, specify virtual-edge.
+//! * `VlanMode` (SecondaryNetworkVlanMode, one of: access) — The VLAN mode of the secondary
+//!   network. Required for virtual-edge secondary networks, and not supported for rdma
+//!   secondary networks.
+//! * `AvailabilityZone` (AvailabilityZoneName) / `AvailabilityZoneId` (AvailabilityZoneId) —
+//!   The Availability Zone or Local Zone where you run the secondary network. You must
+//!   specify either AvailabilityZone or AvailabilityZoneId, but not both. Supported only for
+//!   virtual-edge secondary networks.
+//! * `DefaultNativeVlan` (BoxedInteger) — The default native VLAN ID for the secondary
+//!   network. Secondary subnets that you create in the secondary network use this VLAN. Valid
+//!   values are from 1 to 4094. The default is 1. Supported only for virtual-edge secondary
+//!   networks.
 //! * `TagSpecifications` (TagSpecificationList) — The tags to assign to the secondary
 //!   network.
 //!
@@ -144,28 +156,144 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = state::request_region(ctx.parts());
 
-        // "The IPv4 CIDR block for the secondary network. The CIDR block size must be
-        // between /12 and /28" (`Ipv4CidrBlock`), canonicalised the one way this crate
-        // canonicalises an IPv4 block. `NetworkType` is a modelled enum
-        // (`SecondaryNetworkType`), so a value that is not one of its members is already
-        // refused at the boundary and never reaches here.
-        let requested_cidr = input.ipv4_cidr_block.as_str();
-        let ipv4_cidr_block = match state::canonical_secondary_network_ipv4_cidr(requested_cidr) {
-            Ok(canonical) => canonical,
-            Err(state::CidrProblem::Malformed) => {
-                return Err(state::invalid_parameter_value(format!(
-                    "Value ({requested_cidr}) for parameter ipv4CidrBlock is invalid. \
-                     This is not a valid CIDR block."
-                )))
+        // WHICH members a secondary network takes follows from its TYPE: "Required for
+        // `rdma` secondary networks, and not supported for `virtual-edge` secondary
+        // networks" (`Ipv4CidrBlock`) and the mirror of that sentence on `VlanMode`, with
+        // the zone and the native VLAN "supported only for `virtual-edge` secondary
+        // networks". `NetworkType` is a modelled enum (`SecondaryNetworkType`), so a value
+        // that is not one of its members is already refused at the boundary and never
+        // reaches here — which is what lets the two branches below be read as exhaustive.
+        let virtual_edge = input.network_type == state::SECONDARY_NETWORK_TYPE_VIRTUAL_EDGE;
+
+        // "The IPv4 CIDR block for the secondary network. The allowed size for the CIDR
+        // block is between /28 netmask […] and /12 netmask" (`Ipv4CidrBlock`), canonicalised
+        // the one way this crate canonicalises an IPv4 block.
+        let ipv4_cidr_block = match input.ipv4_cidr_block.as_deref() {
+            Some(_) if virtual_edge => {
+                return Err(unsupported_for_type(
+                    "Ipv4CidrBlock",
+                    &input.network_type,
+                ))
             }
-            Err(state::CidrProblem::PrefixLength) => {
-                // A block of a size the resource does not permit is refused with the
-                // resource's own RANGE code, in the sentence the member states that rule in
-                // ([`crate::state::invalid_secondary_network_range`]). A value that is no
-                // block at all keeps the parameter-value code above: the two are different
-                // repairs, so a caller can tell "widen the block" from "that is not a block".
-                return Err(state::invalid_secondary_network_range())
+            None if !virtual_edge => {
+                return Err(state::missing_required_parameter("Ipv4CidrBlock"))
             }
+            None => None,
+            Some(requested_cidr) => {
+                match state::canonical_secondary_network_ipv4_cidr(requested_cidr) {
+                    Ok(canonical) => Some(canonical),
+                    Err(state::CidrProblem::Malformed) => {
+                        return Err(state::invalid_parameter_value(format!(
+                            "Value ({requested_cidr}) for parameter ipv4CidrBlock is \
+                             invalid. This is not a valid CIDR block."
+                        )))
+                    }
+                    Err(state::CidrProblem::PrefixLength) => {
+                        // A block of a size the resource does not permit is refused with the
+                        // resource's own RANGE code, in the sentence the member states that
+                        // rule in ([`crate::state::invalid_secondary_network_range`]). A
+                        // value that is no block at all keeps the parameter-value code
+                        // above: the two are different repairs, so a caller can tell "widen
+                        // the block" from "that is not a block".
+                        return Err(state::invalid_secondary_network_range());
+                    }
+                }
+            }
+        };
+
+        // "The VLAN mode of the secondary network. Required for `virtual-edge` secondary
+        // networks, and not supported for `rdma` secondary networks" (`VlanMode`), a
+        // modelled enum (`SecondaryNetworkVlanMode`) whose members the boundary has already
+        // held the value to.
+        let vlan_mode = match input.vlan_mode.clone() {
+            Some(_) if !virtual_edge => {
+                return Err(unsupported_for_type("VlanMode", &input.network_type))
+            }
+            None if virtual_edge => return Err(state::missing_required_parameter("VlanMode")),
+            given => given,
+        };
+
+        // "The Availability Zone or Local Zone where you run the secondary network. You must
+        // specify either `AvailabilityZone` or `AvailabilityZoneId`, but not both. Supported
+        // only for `virtual-edge` secondary networks" (`AvailabilityZone` /
+        // `AvailabilityZoneId`): one zone, named from either side, resolved against the ones
+        // the Region has so a network never reports a zone `DescribeAvailabilityZones` does
+        // not list — and BOTH sides of it are reported, whichever side the request named.
+        let zone = match (
+            input.availability_zone.as_deref(),
+            input.availability_zone_id.as_deref(),
+        ) {
+            (None, None) if !virtual_edge => None,
+            (Some(_), _) | (_, Some(_)) if !virtual_edge => {
+                return Err(unsupported_for_type(
+                    "AvailabilityZone and AvailabilityZoneId",
+                    &input.network_type,
+                ))
+            }
+            (None, None) => {
+                return Err(crate::scaffolded::Scaffolded::missing_parameter(
+                    "Either availabilityZone or availabilityZoneId must be specified",
+                ))
+            }
+            (Some(_), Some(_)) => {
+                return Err(state::invalid_parameter_combination(
+                    "Either availabilityZone or availabilityZoneId may be specified, not both",
+                ))
+            }
+            (zone_name, zone_id) => {
+                // ONE lookup for both spellings of a zone, and one sentence for a zone the
+                // Region does not have — the crate's own
+                // ([`crate::state::availability_zone_of_region`]), which every operation
+                // that places a resource in a caller-named zone resolves it through, so
+                // neither the search nor the refusal is written a second time here.
+                let zones = state::availability_zones_in_region(&region);
+                let (member, requested, select): (_, _, fn(&_) -> &str) = match (
+                    zone_name, zone_id,
+                ) {
+                    (Some(zone_name), _) => ("availabilityZone", zone_name, |zone: &state::AvailabilityZoneRecord| {
+                        zone.zone_name.as_str()
+                    }),
+                    (_, zone_id) => (
+                        "availabilityZoneId",
+                        zone_id.unwrap_or_default(),
+                        |zone: &state::AvailabilityZoneRecord| zone.zone_id.as_str(),
+                    ),
+                };
+                let zone = state::availability_zone_of_region(
+                    &zones,
+                    &region,
+                    member,
+                    requested,
+                    select,
+                )?;
+                Some((zone.zone_name.clone(), zone.zone_id.clone()))
+            }
+        };
+
+        // "The default native VLAN ID for the secondary network. Secondary subnets that you
+        // create in the secondary network use this VLAN. Valid values are from 1 to 4094.
+        // The default is 1. Supported only for `virtual-edge` secondary networks"
+        // (`DefaultNativeVlan`): the member publishes the range in prose rather than as a
+        // `@range`, so the bound is held here, against the one definition of it
+        // ([`crate::state::NATIVE_VLAN_RANGE`]).
+        let default_native_vlan = match input.default_native_vlan {
+            Some(_) if !virtual_edge => {
+                return Err(unsupported_for_type(
+                    "DefaultNativeVlan",
+                    &input.network_type,
+                ))
+            }
+            Some(requested) => {
+                let within = state::require_within_published_range(
+                    i64::from(requested),
+                    state::NATIVE_VLAN_RANGE,
+                    "defaultNativeVlan",
+                )?;
+                // Inside the published range by the reading above, which is inside `i32`.
+                Some(i32::try_from(within).unwrap_or(requested))
+            }
+            None if virtual_edge => Some(state::DEFAULT_NATIVE_VLAN),
+            None => None,
         };
 
         // "The tags to assign to the secondary network" (`TagSpecifications`) — "you must
@@ -259,6 +387,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let secondary_network_id = store.insert_secondary_network(state::SecondaryNetworkSpec {
             ipv4_cidr_block,
             network_type: input.network_type.clone(),
+            vlan_mode,
+            availability_zone: zone.as_ref().map(|(zone_name, _)| zone_name.clone()),
+            availability_zone_id: zone.as_ref().map(|(_, zone_id)| zone_id.clone()),
+            default_native_vlan,
             region,
             tags,
             create_complete_at: now + state::TRANSITION_DELAY,
@@ -288,4 +420,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })
     }
+}
+
+/// Refuse a parameter the type of secondary network the request asked for does not take:
+/// HTTP 400 `InvalidParameterCombination`, naming the parameter and that type.
+///
+/// WHICH members a secondary network takes is a fact of its `NetworkType` — each of them is
+/// documented as "not supported for" or "supported only for" one of the two types — so a
+/// request carrying one of them beside the other type names a pair of parameters that cannot
+/// hold together, which is the class EC2 answers with that code. Both variable parts come
+/// from the request: the member as the model declares it, and the type the request named.
+fn unsupported_for_type<E>(
+    parameter: &str,
+    network_type: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::state::invalid_parameter_combination(format!(
+        "{parameter} is not supported for {network_type} secondary networks"
+    ))
 }

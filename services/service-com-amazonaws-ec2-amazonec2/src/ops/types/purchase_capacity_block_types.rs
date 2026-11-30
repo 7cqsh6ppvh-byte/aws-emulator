@@ -25,5 +25,6 @@ pub struct PurchaseCapacityBlockInput {
 pub struct PurchaseCapacityBlockOutput {
     pub capacity_reservation: Option<CapacityReservation>,
     pub capacity_blocks: Option<Vec<CapacityBlock>>,
+    pub capacity_reservations: Option<Vec<CapacityReservation>>,
 }
 

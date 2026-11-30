@@ -28,26 +28,3 @@ pub struct DescribeTransitGatewayAttachmentsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayAttachment")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayAttachment {
-    pub transit_gateway_attachment_id: Option<String>,
-    pub transit_gateway_id: Option<String>,
-    pub transit_gateway_owner_id: Option<String>,
-    pub resource_owner_id: Option<String>,
-    pub resource_type: Option<String>,
-    pub resource_id: Option<String>,
-    pub state: Option<String>,
-    pub association: Option<TransitGatewayAttachmentAssociation>,
-    pub creation_time: Option<::aws_smithy_types::DateTime>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayAttachmentAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayAttachmentAssociation {
-    pub transit_gateway_route_table_id: Option<String>,
-    pub transit_gateway_policy_table_id: Option<String>,
-    pub state: Option<String>,
-}
-

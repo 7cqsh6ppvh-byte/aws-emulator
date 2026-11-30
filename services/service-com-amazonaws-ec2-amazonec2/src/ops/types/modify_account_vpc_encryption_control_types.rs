@@ -24,6 +24,8 @@ pub struct ModifyAccountVpcEncryptionControlInput {
     pub lambda: Option<String>,
     pub vpc_lattice: Option<String>,
     pub elastic_file_system: Option<String>,
+    pub global_accelerator: Option<String>,
+    pub api_gateway_v2: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#ModifyAccountVpcEncryptionControlResult")]

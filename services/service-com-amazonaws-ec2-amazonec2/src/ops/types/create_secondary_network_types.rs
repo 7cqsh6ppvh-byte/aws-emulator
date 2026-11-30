@@ -16,9 +16,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 pub struct CreateSecondaryNetworkInput {
     pub client_token: Option<String>,
     pub dry_run: Option<bool>,
-    pub ipv4_cidr_block: String,
+    pub ipv4_cidr_block: Option<String>,
     pub network_type: String,
+    pub vlan_mode: Option<String>,
     pub tag_specifications: Option<Vec<TagSpecification>>,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub default_native_vlan: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreateSecondaryNetworkResult")]

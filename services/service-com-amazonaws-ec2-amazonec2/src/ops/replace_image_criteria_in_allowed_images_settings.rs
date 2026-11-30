@@ -332,6 +332,25 @@ fn validated_criterion(
                     .collect::<Result<Vec<_>, _>>()?,
             ),
         },
+        // "The Amazon Inspector scan-result criteria that an AMI must meet to be allowed"
+        // (`ImageCriterion$ScanResultCondition`): every member of it is a single value the
+        // model bounds itself — each day count by its own `@range`, the severity by the
+        // `SeverityLabel` enum — so the condition is carried over exactly as the request
+        // gave it, the way the two conditions above are.
+        scan_result_condition: criterion.scan_result_condition.as_ref().map(|condition| {
+            ScanResultCondition {
+                max_days_since_last_finding_scan: condition.max_days_since_last_finding_scan,
+                maximum_severity_label: condition.maximum_severity_label.clone(),
+                max_days_since_informational_fix_available: condition
+                    .max_days_since_informational_fix_available,
+                max_days_since_low_fix_available: condition.max_days_since_low_fix_available,
+                max_days_since_medium_fix_available: condition
+                    .max_days_since_medium_fix_available,
+                max_days_since_high_fix_available: condition.max_days_since_high_fix_available,
+                max_days_since_critical_fix_available: condition
+                    .max_days_since_critical_fix_available,
+            }
+        }),
     })
 }
 

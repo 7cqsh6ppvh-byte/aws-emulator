@@ -15,6 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 #[derive(Debug, Clone, Default)]
 pub struct MonitorInstancesInput {
     pub instance_ids: Vec<String>,
+    pub metric_category_ids: Option<Vec<String>>,
     pub dry_run: Option<bool>,
 }
 

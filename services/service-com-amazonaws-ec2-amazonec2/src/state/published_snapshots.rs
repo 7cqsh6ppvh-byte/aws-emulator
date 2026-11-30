@@ -170,5 +170,9 @@ fn image_backing_snapshot(
         state_message: None,
         data_encryption_key_id: None,
         sse_type: None,
+        // "The additional KMS keys that are associated with the snapshot"
+        // (`Snapshot$AssociatedKmsKeys`): additional keys are attached by
+        // `AssociateKmsKeyId`, which nothing has been asked of a published snapshot.
+        associated_kms_keys: None,
     }
 }

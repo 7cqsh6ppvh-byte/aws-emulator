@@ -1592,6 +1592,96 @@ pub const OPTION_ENABLE: &str = "enable";
 /// A transit gateway option turned OFF: those enums' other member.
 pub const OPTION_DISABLE: &str = "disable";
 
+/// NAT gateway support off for a transit gateway attachment:
+/// `TransitGatewayAttachmentNatGatewaySupportState`'s `disabled` member, where an attachment
+/// nothing has configured NAT for sits — `ModifyTransitGatewayAttachmentNatConfiguration` is
+/// what turns it on.
+pub const TRANSIT_GATEWAY_ATTACHMENT_NAT_GATEWAY_SUPPORT_DISABLED: &str = "disabled";
+
+/// The multipath resilience mode a side of a peering attachment that allows multipath
+/// resilience takes when it names none: "If `AllowMultipathResilience` is `true` and you
+/// don't specify a mode, the default is `always-on`"
+/// (`CreateTransitGatewayPeeringAttachmentRequestOptions$MultipathResilienceMode`) — the
+/// `TransitGatewayPeeringAttachmentMultipathResilienceMode` enum's only member.
+pub const MULTIPATH_RESILIENCE_MODE_ALWAYS_ON: &str = "always-on";
+
+/// Both ends of a peering attachment allow multipath resilience: "`enabled` – Both the
+/// requester and the accepter allow multipath resilience"
+/// (`TransitGatewayPeeringAttachmentOptions$MultipathResilienceStatus`).
+pub const MULTIPATH_RESILIENCE_STATUS_ENABLED: &str = "enabled";
+
+/// One end allows multipath resilience and the other does not: "`pending` – Either the
+/// requester or the accepter allows multipath resilience, but not both" (same member).
+pub const MULTIPATH_RESILIENCE_STATUS_PENDING: &str = "pending";
+
+/// Neither end allows multipath resilience: "`disabled` – Neither the requester nor the
+/// accepter allows multipath resilience" (same member).
+pub const MULTIPATH_RESILIENCE_STATUS_DISABLED: &str = "disabled";
+
+/// The `MultipathResilienceStatus` a peering attachment reports when its requester and its
+/// accepter allow multipath resilience as given.
+///
+/// The member's three values are defined by exactly that pair
+/// (`TransitGatewayPeeringAttachmentOptions$MultipathResilienceStatus`), so the status is
+/// DERIVED here rather than stored beside the two flags: whichever side was written last,
+/// one reading of the pair answers it.
+pub fn multipath_resilience_status(requester_allows: bool, accepter_allows: bool) -> &'static str {
+    match (requester_allows, accepter_allows) {
+        (true, true) => MULTIPATH_RESILIENCE_STATUS_ENABLED,
+        (false, false) => MULTIPATH_RESILIENCE_STATUS_DISABLED,
+        _ => MULTIPATH_RESILIENCE_STATUS_PENDING,
+    }
+}
+
+/// What one side of a peering asks for about multipath resilience: whether it allows it, and
+/// the `MultipathResilienceMode` that side then takes.
+///
+/// The ONE reading of that pair of members, shared by every peering whose options carry them
+/// (a transit gateway peering attachment's and a VPC peering connection's), so the two cannot
+/// read one request differently. `parameter_path` is the structure the request states them
+/// under, which is what a refusal has to name; `modes` is the catalog of the mode enum that
+/// structure targets.
+///
+/// Three rules, each the member's own: "If you don't specify this parameter, the default is
+/// `false`" (`$AllowMultipathResilience`); "You can specify this parameter ONLY IF
+/// `AllowMultipathResilience` is `true`", which is a pair of parameters that cannot hold
+/// together and so EC2's `InvalidParameterCombination`; and "If `AllowMultipathResilience` is
+/// `true` and you don't specify a mode, the default is `always-on`"
+/// ([`MULTIPATH_RESILIENCE_MODE_ALWAYS_ON`]). A mode the enum does not publish is refused
+/// with `InvalidParameterValue`, the way every other enum this crate reads by hand is. The
+/// mode comes back only for a side that allows multipath resilience, which is the rule the
+/// reported member states ("this value is present only when […] allows multipath
+/// resilience").
+pub fn multipath_resilience_choice<E>(
+    allow: Option<bool>,
+    requested_mode: Option<&str>,
+    modes: &[&str],
+    parameter_path: &str,
+) -> Result<(bool, Option<String>), Scaffolded<E>> {
+    let allows = allow.unwrap_or(false);
+    if let Some(requested) = requested_mode {
+        if !modes.contains(&requested) {
+            return Err(invalid_parameter_value(format!(
+                "Invalid value '{requested}' for {parameter_path}.MultipathResilienceMode. \
+                 Valid values are '{allowed}'",
+                allowed = modes.join("', '"),
+            )));
+        }
+        if !allows {
+            return Err(invalid_parameter_combination(format!(
+                "{parameter_path}.MultipathResilienceMode can only be specified when \
+                 {parameter_path}.AllowMultipathResilience is true"
+            )));
+        }
+    }
+    let mode = allows.then(|| {
+        requested_mode
+            .unwrap_or(MULTIPATH_RESILIENCE_MODE_ALWAYS_ON)
+            .to_string()
+    });
+    Ok((allows, mode))
+}
+
 /// The `ResourceType` a `CreateTransitGateway` tag specification may name: the transit
 /// gateway it creates.
 pub const RESOURCE_TYPE_TRANSIT_GATEWAY: &str = "transit-gateway";

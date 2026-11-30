@@ -67,6 +67,12 @@ impl ComAmazonawsEc2Amazonec2State {
             tags: Some(spec.tags),
             vpc_endpoint_region: Some(spec.vpc_endpoint_region),
             payer_responsibilities: Some(spec.payer_responsibilities),
+            // "The ID of the transit gateway attachment, IF THE CONNECTION IS FOR A TRANSIT
+            // GATEWAY ATTACHMENT" (`$TransitGatewayAttachmentId`), and the account that owns
+            // it (`$TransitGatewayAttachmentOwner`): a connection this store holds is a VPC
+            // endpoint's connection to a service, so neither member names anything.
+            transit_gateway_attachment_id: None,
+            transit_gateway_attachment_owner: None,
         };
         let vpc_endpoint_id = connection.vpc_endpoint_id.clone().unwrap_or_default();
         // A replacement gives the displaced record's bytes back before the new record is

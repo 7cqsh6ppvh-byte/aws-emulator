@@ -42,7 +42,7 @@ use service_com_amazonaws_ec2_amazonec2::state::{
     BYOIP_CIDR_STATE_ADVERTISED, BYOIP_CIDR_STATE_PENDING_PROVISION, BYOIP_CIDR_STATE_PROVISIONED,
     BYOIP_CIDR_STATE_PROVISIONED_NOT_PUBLICLY_ADVERTISABLE, DRY_RUN_OPERATION,
     INVALID_IPAM_RESOURCE_DISCOVERY_ID_MALFORMED, INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND,
-    INVALID_MAX_RESULTS, INVALID_PAGINATION_TOKEN, INVALID_PARAMETER_VALUE,
+    INVALID_MAX_RESULTS, INVALID_PAGINATION_TOKEN, INVALID_PARAMETER, INVALID_PARAMETER_VALUE,
     LOCAL_ZONE_NETWORK_BORDER_GROUPS, MISSING_PARAMETER,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -987,10 +987,10 @@ async fn max_results_pages_the_report_and_a_token_resumes_only_its_own_report() 
         .map(|row| (row.cidr.to_string(), row.asn.unwrap_or_default().to_string()))
         .collect();
 
-    // The model's own range for the member is 5..1000
-    // (`smithy_query(query="operation",operation="GetIpamDiscoveredRoutes")`), so 5 is the
+    // The model's own range for the member is 1..1000
+    // (`smithy_query(query="operation",operation="GetIpamDiscoveredRoutes")`), so 1 is the
     // smallest page a request may ask for and 1000 the largest.
-    for size in [5_usize, 6, 999, 1000] {
+    for size in [1_usize, 2, 999, 1000] {
         let row = format!("MaxResults={size}");
         let mut walked: Vec<(String, String)> = Vec::new();
         let mut token: Option<String> = None;
@@ -1170,12 +1170,15 @@ async fn an_unresolvable_request_is_refused_and_reading_the_report_changes_nothi
             code: MISSING_PARAMETER,
         },
         Refusal {
-            case: "a page size one below the modelled minimum",
+            // The model's `IpamMaxResults` admits every page from 1 up, so a page size below
+            // its minimum is a page of NONE — no page size at all, which EC2 answers for as a
+            // parameter it cannot use rather than with its own page-size code.
+            case: "a page size of none",
             discovery_id: fixture.discovery.as_str(),
             region: REGION,
-            extra: vec![p("MaxResults", "4")],
+            extra: vec![p("MaxResults", "0")],
             status: 400,
-            code: INVALID_MAX_RESULTS,
+            code: INVALID_PARAMETER,
         },
         Refusal {
             case: "a page size one above the modelled maximum",

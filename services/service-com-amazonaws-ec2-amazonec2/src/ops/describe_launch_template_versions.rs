@@ -1047,6 +1047,11 @@ fn response_launch_template_data(
             .as_ref()
             .map(|monitoring| LaunchTemplatesMonitoring {
                 enabled: monitoring.enabled,
+                // "The IDs of the metric categories to associate with the instance"
+                // (`LaunchTemplatesMonitoring$MetricCategoryIds`): the ids the version was
+                // written with, carried through so a read reports the version as it was
+                // stored.
+                metric_category_ids: monitoring.metric_category_ids.clone(),
             }),
         placement: data.placement.as_ref().map(|placement| LaunchTemplatePlacement {
             availability_zone: placement.availability_zone.clone(),
@@ -1228,6 +1233,21 @@ fn response_launch_template_data(
                         secondary_subnet_id: interface.secondary_subnet_id.clone(),
                         interface_type: interface.interface_type.clone(),
                         network_card_index: interface.network_card_index,
+                        // The members a secondary interface in a `virtual-edge` secondary
+                        // network carries (`$Ipv6Addresses`, `$Ipv6AddressCount`,
+                        // `$EnaQueueCount`, `$VlanMode`), each read back off the version as
+                        // it was written.
+                        ipv6_addresses: interface.ipv6_addresses.as_ref().map(|addresses| {
+                            addresses
+                                .iter()
+                                .map(|address| LaunchTemplateSecondaryInterfaceIpv6Address {
+                                    ipv6_address: address.ipv6_address.clone(),
+                                })
+                                .collect()
+                        }),
+                        ipv6_address_count: interface.ipv6_address_count,
+                        ena_queue_count: interface.ena_queue_count,
+                        vlan_mode: interface.vlan_mode.clone(),
                     },
                 )
                 .collect()

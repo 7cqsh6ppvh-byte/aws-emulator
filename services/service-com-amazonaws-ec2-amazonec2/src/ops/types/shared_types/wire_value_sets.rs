@@ -38,6 +38,10 @@ pub const ACCOUNT_VPC_ENCRYPTION_CONTROL_STATE_VALUES: &[&str] = &["default-stat
 pub const ACTIVITY_STATUS_VALUES: &[&str] = &["error", "fulfilled", "pending_fulfillment", "pending_termination"];
 
 
+/// The values `AdditionalKeyExchangeRequirement` accepts on the wire.
+pub const ADDITIONAL_KEY_EXCHANGE_REQUIREMENT_VALUES: &[&str] = &["optional", "required"];
+
+
 /// The values `AddressAttributeName` accepts on the wire.
 pub const ADDRESS_ATTRIBUTE_NAME_VALUES: &[&str] = &["domain-name"];
 
@@ -310,6 +314,10 @@ pub const CAPACITY_RESERVATION_TYPE_VALUES: &[&str] = &["capacity-block", "defau
 pub const CAPACITY_TENANCY_VALUES: &[&str] = &["dedicated", "default"];
 
 
+/// The values `CapacityUnit` accepts on the wire.
+pub const CAPACITY_UNIT_VALUES: &[&str] = &["instances", "vcpus"];
+
+
 /// The values `CarrierGatewayState` accepts on the wire.
 pub const CARRIER_GATEWAY_STATE_VALUES: &[&str] = &["available", "deleted", "deleting", "pending"];
 
@@ -566,6 +574,14 @@ pub const FILTER_BY_DIMENSION_VALUES: &[&str] = &["account-id", "account-name", 
 pub const FINDINGS_FOUND_VALUES: &[&str] = &["false", "true", "unknown"];
 
 
+/// The values `FirewallMode` accepts on the wire.
+pub const FIREWALL_MODE_VALUES: &[&str] = &["enforce", "monitor"];
+
+
+/// The values `FirewallOnboardingStatus` accepts on the wire.
+pub const FIREWALL_ONBOARDING_STATUS_VALUES: &[&str] = &["active", "disabling", "pending"];
+
+
 /// The values `FleetActivityStatus` accepts on the wire.
 pub const FLEET_ACTIVITY_STATUS_VALUES: &[&str] = &["error", "fulfilled", "pending_fulfillment", "pending_termination"];
 
@@ -618,12 +634,32 @@ pub const FLEET_STATE_CODE_VALUES: &[&str] = &["active", "deleted", "deleted_run
 pub const FLEET_TYPE_VALUES: &[&str] = &["instant", "maintain", "request"];
 
 
+/// The values `FlexCostAllocationAssociationMode` accepts on the wire.
+pub const FLEX_COST_ALLOCATION_ASSOCIATION_MODE_VALUES: &[&str] = &["direct", "scope"];
+
+
+/// The values `FlexCostAllocationCostDimension` accepts on the wire.
+pub const FLEX_COST_ALLOCATION_COST_DIMENSION_VALUES: &[&str] = &["data-processing", "data-transfer"];
+
+
+/// The values `FlexCostAllocationNetworkResourceScopeType` accepts on the wire.
+pub const FLEX_COST_ALLOCATION_NETWORK_RESOURCE_SCOPE_TYPE_VALUES: &[&str] = &["account", "subnet", "vpc"];
+
+
+/// The values `FlexCostAllocationNetworkResourceType` accepts on the wire.
+pub const FLEX_COST_ALLOCATION_NETWORK_RESOURCE_TYPE_VALUES: &[&str] = &["ec2", "natgw", "pcx"];
+
+
+/// The values `FlexCostAllocationReportingGranularity` accepts on the wire.
+pub const FLEX_COST_ALLOCATION_REPORTING_GRANULARITY_VALUES: &[&str] = &["account", "cidr", "ec2", "eni", "peering-id", "subnet", "vpc"];
+
+
 /// The values `FlexibleEnaQueuesSupport` accepts on the wire.
 pub const FLEXIBLE_ENA_QUEUES_SUPPORT_VALUES: &[&str] = &["supported", "unsupported"];
 
 
 /// The values `FlowLogsResourceType` accepts on the wire.
-pub const FLOW_LOGS_RESOURCE_TYPE_VALUES: &[&str] = &["NetworkInterface", "RegionalNatGateway", "Subnet", "TransitGateway", "TransitGatewayAttachment", "VPC"];
+pub const FLOW_LOGS_RESOURCE_TYPE_VALUES: &[&str] = &["CoreNetwork", "CoreNetworkAttachment", "CoreNetworkEdge", "NetworkInterface", "RegionalNatGateway", "Subnet", "TransitGateway", "TransitGatewayAttachment", "VPC"];
 
 
 /// The values `FpgaImageAttributeName` accepts on the wire.
@@ -899,7 +935,7 @@ pub const IPAM_POLICY_MANAGED_BY_VALUES: &[&str] = &["account", "delegated-admin
 
 
 /// The values `IpamPolicyResourceType` accepts on the wire.
-pub const IPAM_POLICY_RESOURCE_TYPE_VALUES: &[&str] = &["alb", "eip", "rds", "rnat"];
+pub const IPAM_POLICY_RESOURCE_TYPE_VALUES: &[&str] = &["alb", "eip", "igw-firewall", "lambda-network-connector", "rds", "rnat"];
 
 
 /// The values `IpamPolicyState` accepts on the wire.
@@ -907,11 +943,11 @@ pub const IPAM_POLICY_STATE_VALUES: &[&str] = &["create-complete", "create-faile
 
 
 /// The values `IpamPoolAllocationResourceType` accepts on the wire.
-pub const IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VALUES: &[&str] = &["anycast-ip-list", "custom", "ec2-public-ipv4-pool", "eip", "ipam-pool", "subnet", "vpc"];
+pub const IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VALUES: &[&str] = &["anycast-ip-list", "custom", "ec2-public-ipv4-pool", "eip", "ipam-pool", "subnet", "virtual-edge-network-gateway-allowed-advertisement", "vpc"];
 
 
 /// The values `IpamPoolAwsService` accepts on the wire.
-pub const IPAM_POOL_AWS_SERVICE_VALUES: &[&str] = &["ec2", "global-services"];
+pub const IPAM_POOL_AWS_SERVICE_VALUES: &[&str] = &["ec2", "global-services", "virtual-edge-network"];
 
 
 /// The values `IpamPoolCidrFailureCode` accepts on the wire.
@@ -987,7 +1023,7 @@ pub const IPAM_ROUTING_POLICY_REGISTRATION_DELTA_STATE_VALUES: &[&str] = &["fail
 
 
 /// The values `IpamRoutingPolicyRegistrationState` accepts on the wire.
-pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_VALUES: &[&str] = &["activate-failed", "create-complete", "create-in-progress", "delete-complete", "delete-in-progress", "pending-activate", "update-complete", "update-in-progress"];
+pub const IPAM_ROUTING_POLICY_REGISTRATION_STATE_VALUES: &[&str] = &["activate-failed", "create-complete", "create-in-progress", "delete-complete", "delete-in-progress", "disable-complete", "pending-activate", "update-complete", "update-in-progress"];
 
 
 /// The values `IpamRpkiStatus` accepts on the wire.
@@ -1147,7 +1183,7 @@ pub const METADATA_DEFAULT_HTTP_TOKENS_STATE_VALUES: &[&str] = &["no-preference"
 
 
 /// The values `Metric` accepts on the wire.
-pub const METRIC_VALUES: &[&str] = &["reservation-avg-committed-size-inst", "reservation-avg-committed-size-vcpu", "reservation-avg-future-size-inst", "reservation-avg-future-size-vcpu", "reservation-avg-utilization-inst", "reservation-avg-utilization-vcpu", "reservation-max-committed-size-inst", "reservation-max-committed-size-vcpu", "reservation-max-future-size-inst", "reservation-max-future-size-vcpu", "reservation-max-size-inst", "reservation-max-size-vcpu", "reservation-max-unused-size-inst", "reservation-max-unused-size-vcpu", "reservation-max-utilization", "reservation-min-committed-size-inst", "reservation-min-committed-size-vcpu", "reservation-min-future-size-inst", "reservation-min-future-size-vcpu", "reservation-min-size-inst", "reservation-min-size-vcpu", "reservation-min-unused-size-inst", "reservation-min-unused-size-vcpu", "reservation-min-utilization", "reservation-total-capacity-hrs-inst", "reservation-total-capacity-hrs-vcpu", "reservation-total-count", "reservation-total-estimated-cost", "reservation-unused-total-capacity-hrs-inst", "reservation-unused-total-capacity-hrs-vcpu", "reservation-unused-total-estimated-cost", "reserved-total-estimated-cost", "reserved-total-usage-hrs-inst", "reserved-total-usage-hrs-vcpu", "spot-avg-run-time-before-interruption-inst", "spot-interruption-rate-inst", "spot-interruption-rate-vcpu", "spot-max-run-time-before-interruption-inst", "spot-min-run-time-before-interruption-inst", "spot-total-count-inst", "spot-total-count-vcpu", "spot-total-estimated-cost", "spot-total-interruptions-inst", "spot-total-interruptions-vcpu", "spot-total-usage-hrs-inst", "spot-total-usage-hrs-vcpu", "unreserved-total-estimated-cost", "unreserved-total-usage-hrs-inst", "unreserved-total-usage-hrs-vcpu"];
+pub const METRIC_VALUES: &[&str] = &["avg-inst-az-count-per-requested-vcpu", "capacity-request-fulfillment-rate", "capacity-total-fulfilled-vcpu", "capacity-total-requested-vcpu", "inst-az-fulfillment-rate", "reservation-avg-committed-size-inst", "reservation-avg-committed-size-vcpu", "reservation-avg-future-size-inst", "reservation-avg-future-size-vcpu", "reservation-avg-utilization-inst", "reservation-avg-utilization-vcpu", "reservation-max-committed-size-inst", "reservation-max-committed-size-vcpu", "reservation-max-future-size-inst", "reservation-max-future-size-vcpu", "reservation-max-size-inst", "reservation-max-size-vcpu", "reservation-max-unused-size-inst", "reservation-max-unused-size-vcpu", "reservation-max-utilization", "reservation-min-committed-size-inst", "reservation-min-committed-size-vcpu", "reservation-min-future-size-inst", "reservation-min-future-size-vcpu", "reservation-min-size-inst", "reservation-min-size-vcpu", "reservation-min-unused-size-inst", "reservation-min-unused-size-vcpu", "reservation-min-utilization", "reservation-total-capacity-hrs-inst", "reservation-total-capacity-hrs-vcpu", "reservation-total-count", "reservation-total-estimated-cost", "reservation-unused-total-capacity-hrs-inst", "reservation-unused-total-capacity-hrs-vcpu", "reservation-unused-total-estimated-cost", "reserved-total-estimated-cost", "reserved-total-usage-hrs-inst", "reserved-total-usage-hrs-vcpu", "spot-avg-inst-az-count-per-requested-vcpu", "spot-avg-run-time-before-interruption-inst", "spot-capacity-request-fulfillment-rate", "spot-capacity-total-fulfilled-vcpu", "spot-capacity-total-requested-vcpu", "spot-inst-az-fulfillment-rate", "spot-interruption-rate-inst", "spot-interruption-rate-vcpu", "spot-max-run-time-before-interruption-inst", "spot-min-run-time-before-interruption-inst", "spot-total-count-inst", "spot-total-count-vcpu", "spot-total-estimated-cost", "spot-total-interruptions-inst", "spot-total-interruptions-vcpu", "spot-total-usage-hrs-inst", "spot-total-usage-hrs-vcpu", "unreserved-total-estimated-cost", "unreserved-total-usage-hrs-inst", "unreserved-total-usage-hrs-vcpu"];
 
 
 /// The values `MetricType` accepts on the wire.
@@ -1168,6 +1204,14 @@ pub const MOVE_STATUS_VALUES: &[&str] = &["movingToVpc", "restoringToClassic"];
 
 /// The values `MulticastSupportValue` accepts on the wire.
 pub const MULTICAST_SUPPORT_VALUE_VALUES: &[&str] = &["disable", "enable"];
+
+
+/// The values `MultipathResilienceMode` accepts on the wire.
+pub const MULTIPATH_RESILIENCE_MODE_VALUES: &[&str] = &["always-on"];
+
+
+/// The values `MultipathResilienceStatus` accepts on the wire.
+pub const MULTIPATH_RESILIENCE_STATUS_VALUES: &[&str] = &["disabled", "enabled", "pending"];
 
 
 /// The values `NatGatewayAddressStatus` accepts on the wire.
@@ -1196,6 +1240,10 @@ pub const NESTED_VIRTUALIZATION_SPECIFICATION_VALUES: &[&str] = &["disabled", "e
 
 /// The values `NetworkCardInterfaceType` accepts on the wire.
 pub const NETWORK_CARD_INTERFACE_TYPE_VALUES: &[&str] = &["efa", "efa-only", "interface", "secondary"];
+
+
+/// The values `NetworkFirewallConnectivityType` accepts on the wire.
+pub const NETWORK_FIREWALL_CONNECTIVITY_TYPE_VALUES: &[&str] = &["az-unsupported", "bidirectional", "exclude", "flexible", "outbound-only"];
 
 
 /// The values `NetworkInterfaceAttribute` accepts on the wire.
@@ -1276,6 +1324,10 @@ pub const PERIOD_TYPE_VALUES: &[&str] = &["fifteen-minutes", "five-minutes", "on
 
 /// The values `PermissionGroup` accepts on the wire.
 pub const PERMISSION_GROUP_VALUES: &[&str] = &["all"];
+
+
+/// The values `PermissionType` accepts on the wire.
+pub const PERMISSION_TYPE_VALUES: &[&str] = &["transit-gateway-attachment", "vpc-endpoint"];
 
 
 /// The values `PhcSupport` accepts on the wire.
@@ -1387,7 +1439,7 @@ pub const RESET_IMAGE_ATTRIBUTE_NAME_VALUES: &[&str] = &["launchPermission"];
 
 
 /// The values `ResourceType` accepts on the wire.
-pub const RESOURCE_TYPE_VALUES: &[&str] = &["application-status-check", "capacity-block", "capacity-manager-data-export", "capacity-reservation", "capacity-reservation-cancellation-quote", "capacity-reservation-fleet", "capacity-reservation-modification-quote", "carrier-gateway", "client-vpn-endpoint", "coip-pool", "customer-gateway", "declarative-policies-report", "dedicated-host", "dhcp-options", "egress-only-internet-gateway", "elastic-gpu", "elastic-ip", "export-image-task", "export-instance-task", "fleet", "fpga-image", "host-reservation", "image", "image-usage-report", "import-image-task", "import-snapshot-task", "instance", "instance-connect-endpoint", "instance-event-window", "internet-gateway", "ipam", "ipam-external-resource-verification-token", "ipam-internet-registry-association", "ipam-policy", "ipam-pool", "ipam-pool-allocation", "ipam-prefix-list-resolver", "ipam-prefix-list-resolver-target", "ipam-resource-discovery", "ipam-resource-discovery-association", "ipam-scope", "ipv4pool-ec2", "ipv6pool-ec2", "key-pair", "launch-template", "local-gateway", "local-gateway-route-table", "local-gateway-route-table-virtual-interface-group-association", "local-gateway-route-table-vpc-association", "local-gateway-virtual-interface", "local-gateway-virtual-interface-group", "mac-modification-task", "natgateway", "network-acl", "network-insights-access-scope", "network-insights-access-scope-analysis", "network-insights-analysis", "network-insights-path", "network-interface", "outpost-lag", "placement-group", "prefix-list", "replace-root-volume-task", "reserved-instances", "route-server", "route-server-endpoint", "route-server-peer", "route-table", "secondary-interface", "secondary-network", "secondary-subnet", "security-group", "security-group-rule", "service-link-virtual-interface", "snapshot", "spot-fleet-request", "spot-instances-request", "subnet", "subnet-cidr-reservation", "traffic-mirror-filter", "traffic-mirror-filter-rule", "traffic-mirror-session", "traffic-mirror-target", "transit-gateway", "transit-gateway-attachment", "transit-gateway-connect-peer", "transit-gateway-metering-policy", "transit-gateway-multicast-domain", "transit-gateway-policy-table", "transit-gateway-route-table", "transit-gateway-route-table-announcement", "verified-access-endpoint", "verified-access-endpoint-target", "verified-access-group", "verified-access-instance", "verified-access-policy", "verified-access-trust-provider", "volume", "vpc", "vpc-block-public-access-exclusion", "vpc-encryption-control", "vpc-endpoint", "vpc-endpoint-connection", "vpc-endpoint-connection-device-type", "vpc-endpoint-service", "vpc-endpoint-service-permission", "vpc-flow-log", "vpc-peering-connection", "vpn-concentrator", "vpn-connection", "vpn-connection-device-type", "vpn-gateway"];
+pub const RESOURCE_TYPE_VALUES: &[&str] = &["application-status-check", "capacity-block", "capacity-manager-data-export", "capacity-reservation", "capacity-reservation-cancellation-quote", "capacity-reservation-fleet", "capacity-reservation-modification-quote", "carrier-gateway", "client-vpn-endpoint", "coip-pool", "customer-gateway", "declarative-policies-report", "dedicated-host", "dhcp-options", "egress-only-internet-gateway", "elastic-gpu", "elastic-ip", "export-image-task", "export-instance-task", "fca-policy", "fleet", "fpga-image", "host-reservation", "image", "image-usage-report", "import-image-task", "import-snapshot-task", "instance", "instance-connect-endpoint", "instance-event-window", "internet-gateway", "ipam", "ipam-external-resource-verification-token", "ipam-internet-registry-association", "ipam-policy", "ipam-pool", "ipam-pool-allocation", "ipam-prefix-list-resolver", "ipam-prefix-list-resolver-target", "ipam-resource-discovery", "ipam-resource-discovery-association", "ipam-scope", "ipv4pool-ec2", "ipv6pool-ec2", "key-pair", "launch-template", "local-gateway", "local-gateway-route-table", "local-gateway-route-table-virtual-interface-group-association", "local-gateway-route-table-vpc-association", "local-gateway-virtual-interface", "local-gateway-virtual-interface-group", "mac-modification-task", "metric-category", "natgateway", "network-acl", "network-insights-access-scope", "network-insights-access-scope-analysis", "network-insights-analysis", "network-insights-path", "network-interface", "outpost-lag", "placement-group", "prefix-list", "replace-root-volume-task", "reserved-instances", "route-server", "route-server-endpoint", "route-server-peer", "route-table", "secondary-interface", "secondary-network", "secondary-network-acl", "secondary-network-acl-association", "secondary-subnet", "security-group", "security-group-rule", "service-link-virtual-interface", "snapshot", "spot-fleet-request", "spot-instances-request", "subnet", "subnet-cidr-reservation", "traffic-mirror-filter", "traffic-mirror-filter-rule", "traffic-mirror-session", "traffic-mirror-target", "transit-gateway", "transit-gateway-attachment", "transit-gateway-connect-peer", "transit-gateway-metering-policy", "transit-gateway-multicast-domain", "transit-gateway-policy-table", "transit-gateway-route-table", "transit-gateway-route-table-announcement", "verified-access-endpoint", "verified-access-endpoint-target", "verified-access-group", "verified-access-instance", "verified-access-policy", "verified-access-trust-provider", "virtual-edge-network-gateway", "virtual-edge-network-gateway-route-table", "virtual-edge-network-gateway-route-table-association", "virtual-edge-network-route-server-peer", "volume", "vpc", "vpc-block-public-access-exclusion", "vpc-encryption-control", "vpc-endpoint", "vpc-endpoint-connection", "vpc-endpoint-connection-device-type", "vpc-endpoint-service", "vpc-endpoint-service-permission", "vpc-flow-log", "vpc-peering-connection", "vpn-concentrator", "vpn-connection", "vpn-connection-device-type", "vpn-gateway"];
 
 
 /// The values `Rir` accepts on the wire.
@@ -1478,6 +1530,30 @@ pub const SECONDARY_INTERFACE_STATUS_VALUES: &[&str] = &["available", "in-use"];
 pub const SECONDARY_INTERFACE_TYPE_VALUES: &[&str] = &["secondary"];
 
 
+/// The values `SecondaryInterfaceVlanMode` accepts on the wire.
+pub const SECONDARY_INTERFACE_VLAN_MODE_VALUES: &[&str] = &["access"];
+
+
+/// The values `SecondaryNetworkAclAddressType` accepts on the wire.
+pub const SECONDARY_NETWORK_ACL_ADDRESS_TYPE_VALUES: &[&str] = &["ipv4", "ipv6"];
+
+
+/// The values `SecondaryNetworkAclAssociationState` accepts on the wire.
+pub const SECONDARY_NETWORK_ACL_ASSOCIATION_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress", "update-complete", "update-failed", "update-in-progress"];
+
+
+/// The values `SecondaryNetworkAclEntryAction` accepts on the wire.
+pub const SECONDARY_NETWORK_ACL_ENTRY_ACTION_VALUES: &[&str] = &["allow", "deny"];
+
+
+/// The values `SecondaryNetworkAclEntryDirection` accepts on the wire.
+pub const SECONDARY_NETWORK_ACL_ENTRY_DIRECTION_VALUES: &[&str] = &["egress", "ingress"];
+
+
+/// The values `SecondaryNetworkAclState` accepts on the wire.
+pub const SECONDARY_NETWORK_ACL_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress", "update-complete", "update-failed", "update-in-progress"];
+
+
 /// The values `SecondaryNetworkCidrBlockAssociationState` accepts on the wire.
 pub const SECONDARY_NETWORK_CIDR_BLOCK_ASSOCIATION_STATE_VALUES: &[&str] = &["associated", "associating", "association-failed", "disassociated", "disassociating", "disassociation-failed"];
 
@@ -1487,7 +1563,11 @@ pub const SECONDARY_NETWORK_STATE_VALUES: &[&str] = &["create-complete", "create
 
 
 /// The values `SecondaryNetworkType` accepts on the wire.
-pub const SECONDARY_NETWORK_TYPE_VALUES: &[&str] = &["rdma"];
+pub const SECONDARY_NETWORK_TYPE_VALUES: &[&str] = &["rdma", "virtual-edge"];
+
+
+/// The values `SecondaryNetworkVlanMode` accepts on the wire.
+pub const SECONDARY_NETWORK_VLAN_MODE_VALUES: &[&str] = &["access"];
 
 
 /// The values `SecondarySubnetCidrBlockAssociationState` accepts on the wire.
@@ -1519,7 +1599,7 @@ pub const SERVICE_LINK_VIRTUAL_INTERFACE_CONFIGURATION_STATE_VALUES: &[&str] = &
 
 
 /// The values `ServiceManaged` accepts on the wire.
-pub const SERVICE_MANAGED_VALUES: &[&str] = &["alb", "nlb", "rds", "rnat"];
+pub const SERVICE_MANAGED_VALUES: &[&str] = &["alb", "igw-firewall", "lambda-network-connector", "nlb", "rds", "rnat"];
 
 
 /// The values `ServiceState` accepts on the wire.
@@ -1528,6 +1608,10 @@ pub const SERVICE_STATE_VALUES: &[&str] = &["Available", "Deleted", "Deleting", 
 
 /// The values `ServiceType` accepts on the wire.
 pub const SERVICE_TYPE_VALUES: &[&str] = &["Gateway", "GatewayLoadBalancer", "Interface"];
+
+
+/// The values `SeverityLabel` accepts on the wire.
+pub const SEVERITY_LABEL_VALUES: &[&str] = &["critical", "high", "informational", "low", "medium"];
 
 
 /// The values `ShutdownBehavior` accepts on the wire.
@@ -1622,6 +1706,14 @@ pub const SUBNET_STATE_VALUES: &[&str] = &["available", "failed", "failed-insuff
 pub const SUMMARY_STATUS_VALUES: &[&str] = &["impaired", "initializing", "insufficient-data", "not-applicable", "ok"];
 
 
+/// The values `SupportabilityMarketType` accepts on the wire.
+pub const SUPPORTABILITY_MARKET_TYPE_VALUES: &[&str] = &["on-demand", "spot"];
+
+
+/// The values `SupportabilityScore` accepts on the wire.
+pub const SUPPORTABILITY_SCORE_VALUES: &[&str] = &["high", "low", "medium", "unsupported"];
+
+
 /// The values `SupportedAdditionalProcessorFeature` accepts on the wire.
 pub const SUPPORTED_ADDITIONAL_PROCESSOR_FEATURE_VALUES: &[&str] = &["amd-sev-snp", "nested-virtualization"];
 
@@ -1698,8 +1790,20 @@ pub const TRANSFER_TYPE_VALUES: &[&str] = &["standard", "time-based"];
 pub const TRANSIT_GATEWAY_ASSOCIATION_STATE_VALUES: &[&str] = &["associated", "associating", "disassociated", "disassociating"];
 
 
+/// The values `TransitGatewayAttachmentNatGatewaySupportState` accepts on the wire.
+pub const TRANSIT_GATEWAY_ATTACHMENT_NAT_GATEWAY_SUPPORT_STATE_VALUES: &[&str] = &["disabled", "disabling", "enabled", "enabling"];
+
+
+/// The values `TransitGatewayAttachmentNatGatewaySupportValue` accepts on the wire.
+pub const TRANSIT_GATEWAY_ATTACHMENT_NAT_GATEWAY_SUPPORT_VALUE_VALUES: &[&str] = &["disable", "enable"];
+
+
+/// The values `TransitGatewayAttachmentNatSystemRouteSupportValue` accepts on the wire.
+pub const TRANSIT_GATEWAY_ATTACHMENT_NAT_SYSTEM_ROUTE_SUPPORT_VALUE_VALUES: &[&str] = &["disable", "enable"];
+
+
 /// The values `TransitGatewayAttachmentResourceType` accepts on the wire.
-pub const TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VALUES: &[&str] = &["client-vpn", "connect", "direct-connect-gateway", "network-function", "peering", "tgw-peering", "vpc", "vpn", "vpn-concentrator"];
+pub const TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VALUES: &[&str] = &["client-vpn", "connect", "direct-connect-gateway", "network-function", "peering", "sse-connect", "tgw-peering", "vpc", "vpn", "vpn-concentrator"];
 
 
 /// The values `TransitGatewayAttachmentState` accepts on the wire.
@@ -1732,6 +1836,18 @@ pub const TRANSIT_GATEWAY_MULITCAST_DOMAIN_ASSOCIATION_STATE_VALUES: &[&str] = &
 
 /// The values `TransitGatewayMulticastDomainState` accepts on the wire.
 pub const TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_VALUES: &[&str] = &["available", "deleted", "deleting", "pending"];
+
+
+/// The values `TransitGatewayNatRuleState` accepts on the wire.
+pub const TRANSIT_GATEWAY_NAT_RULE_STATE_VALUES: &[&str] = &["activated", "deactivated", "deleting", "pending"];
+
+
+/// The values `TransitGatewayPeeringAttachmentMultipathResilienceMode` accepts on the wire.
+pub const TRANSIT_GATEWAY_PEERING_ATTACHMENT_MULTIPATH_RESILIENCE_MODE_VALUES: &[&str] = &["always-on"];
+
+
+/// The values `TransitGatewayPeeringAttachmentMultipathResilienceStatus` accepts on the wire.
+pub const TRANSIT_GATEWAY_PEERING_ATTACHMENT_MULTIPATH_RESILIENCE_STATUS_VALUES: &[&str] = &["disabled", "enabled", "pending"];
 
 
 /// The values `TransitGatewayPolicyTableEntryState` accepts on the wire.
@@ -1767,7 +1883,7 @@ pub const TRANSIT_GATEWAY_ROUTE_TABLE_STATE_VALUES: &[&str] = &["available", "de
 
 
 /// The values `TransitGatewayRouteType` accepts on the wire.
-pub const TRANSIT_GATEWAY_ROUTE_TYPE_VALUES: &[&str] = &["propagated", "static"];
+pub const TRANSIT_GATEWAY_ROUTE_TYPE_VALUES: &[&str] = &["propagated", "static", "system"];
 
 
 /// The values `TransitGatewayState` accepts on the wire.
@@ -1787,7 +1903,7 @@ pub const TUNNEL_INSIDE_IP_VERSION_VALUES: &[&str] = &["ipv4", "ipv6"];
 
 
 /// The values `UnlimitedSupportedInstanceFamily` accepts on the wire.
-pub const UNLIMITED_SUPPORTED_INSTANCE_FAMILY_VALUES: &[&str] = &["t2", "t3", "t3a", "t4g", "t8i"];
+pub const UNLIMITED_SUPPORTED_INSTANCE_FAMILY_VALUES: &[&str] = &["t2", "t3", "t3a", "t4g", "t8i", "t9g"];
 
 
 /// The values `UnsuccessfulInstanceCreditSpecificationErrorCode` accepts on the wire.
@@ -1824,6 +1940,74 @@ pub const VERIFIED_ACCESS_ENDPOINT_TYPE_VALUES: &[&str] = &["cidr", "load-balanc
 
 /// The values `VerifiedAccessLogDeliveryStatusCode` accepts on the wire.
 pub const VERIFIED_ACCESS_LOG_DELIVERY_STATUS_CODE_VALUES: &[&str] = &["failed", "success"];
+
+
+/// The values `VirtualEdgeNetworkGatewayAllowedAdvertisementState` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ALLOWED_ADVERTISEMENT_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress"];
+
+
+/// The values `VirtualEdgeNetworkGatewayAllowedAdvertisementType` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ALLOWED_ADVERTISEMENT_TYPE_VALUES: &[&str] = &["aws-global-network", "internet"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteAnnouncementTarget` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_ANNOUNCEMENT_TARGET_VALUES: &[&str] = &["aws-global-network", "internet", "local"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteBorderScope` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_BORDER_SCOPE_VALUES: &[&str] = &["continental", "global", "region"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteFilteredReason` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_FILTERED_REASON_VALUES: &[&str] = &["another-route-preferred", "bogon-or-martian", "dampened", "internal-error", "invalid-prepend-value", "invalid-scope-community-value", "prefix-length-exceeded", "prefix-limit-exceeded", "prefix-not-allowed", "private-prefix-requires-community", "route-propagation-disabled", "transit-violation"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteInternetScope` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_INTERNET_SCOPE_VALUES: &[&str] = &["city"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteOrigin` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_ORIGIN_VALUES: &[&str] = &["create-virtual-edge-network-gateway-route", "route-server-peer-endpoint-1", "route-server-peer-endpoint-2"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteReachabilityScope` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_REACHABILITY_SCOPE_VALUES: &[&str] = &["aws-global-network", "internet"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteStatus` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_STATUS_VALUES: &[&str] = &["active", "mismatch"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteTableAddressType` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_TABLE_ADDRESS_TYPE_VALUES: &[&str] = &["ipv4", "ipv6"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteTableAssociationState` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_TABLE_ASSOCIATION_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress", "update-complete", "update-failed", "update-in-progress"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteTableState` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_TABLE_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress", "update-complete", "update-failed", "update-in-progress"];
+
+
+/// The values `VirtualEdgeNetworkGatewayRouteTargetType` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_ROUTE_TARGET_TYPE_VALUES: &[&str] = &["blackhole", "internet", "subnet"];
+
+
+/// The values `VirtualEdgeNetworkGatewayState` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_GATEWAY_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress", "update-complete", "update-failed", "update-in-progress"];
+
+
+/// The values `VirtualEdgeNetworkRouteServerPeerEndpoint` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_ROUTE_SERVER_PEER_ENDPOINT_VALUES: &[&str] = &["endpoint-1", "endpoint-2"];
+
+
+/// The values `VirtualEdgeNetworkRouteServerPeerLivenessDetection` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_ROUTE_SERVER_PEER_LIVENESS_DETECTION_VALUES: &[&str] = &["bfd", "bgp-keepalive"];
+
+
+/// The values `VirtualEdgeNetworkRouteServerPeerState` accepts on the wire.
+pub const VIRTUAL_EDGE_NETWORK_ROUTE_SERVER_PEER_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress"];
 
 
 /// The values `VirtualizationType` accepts on the wire.

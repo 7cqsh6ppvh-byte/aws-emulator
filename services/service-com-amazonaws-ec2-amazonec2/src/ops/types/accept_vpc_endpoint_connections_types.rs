@@ -17,6 +17,7 @@ pub struct AcceptVpcEndpointConnectionsInput {
     pub dry_run: Option<bool>,
     pub service_id: String,
     pub vpc_endpoint_ids: Vec<String>,
+    pub transit_gateway_attachment_ids: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#AcceptVpcEndpointConnectionsResult")]

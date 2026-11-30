@@ -221,6 +221,14 @@ pub fn modified_tunnel_option<E>(
             &STARTUP_ACTIONS,
         ));
     }
+    // The IKE versions the tunnel is left permitting, settled before the additional key
+    // exchange rounds below: whether a `required` round may be asked for is read off them.
+    let ike_versions = permitted_text(
+        "ikeVersion",
+        text_values(requested.ike_versions.as_deref(), |value| value.value.clone())
+            .or_else(|| text_values(held.ike_versions.as_deref(), |value| value.value.clone())),
+        &IKE_VERSIONS,
+    )?;
 
     Ok(TunnelOption {
         // The outside address names the tunnel this call is about, so a modify cannot move
@@ -335,17 +343,11 @@ pub fn modified_tunnel_option<E>(
             .collect(),
         ),
         ike_versions: Some(
-            permitted_text(
-                "ikeVersion",
-                text_values(requested.ike_versions.as_deref(), |value| value.value.clone())
-                    .or_else(|| {
-                        text_values(held.ike_versions.as_deref(), |value| value.value.clone())
-                    }),
-                &IKE_VERSIONS,
-            )?
-            .into_iter()
-            .map(|value| IKEVersionsListValue { value: Some(value) })
-            .collect(),
+            ike_versions
+                .iter()
+                .cloned()
+                .map(|value| IKEVersionsListValue { value: Some(value) })
+                .collect(),
         ),
         startup_action: Some(startup_action),
         log_options: Some(VpnTunnelLogOptions {
@@ -354,6 +356,27 @@ pub fn modified_tunnel_option<E>(
         enable_tunnel_lifecycle_control: requested
             .enable_tunnel_lifecycle_control
             .or(held.enable_tunnel_lifecycle_control),
+        // "The permitted additional key exchange rounds for the VPN tunnel"
+        // (`TunnelOption$Phase1AdditionalKeyExchanges` / `$Phase2AdditionalKeyExchanges`):
+        // the rounds the request names, read through the one reader of that member, and the
+        // tunnel's own for a phase the request names none for — the rule every other list of
+        // a modified tunnel follows.
+        phase1_additional_key_exchanges: match permitted_additional_key_exchanges(
+            "phase1AdditionalKeyExchange",
+            requested.phase1_additional_key_exchanges.as_deref(),
+            &ike_versions,
+        )? {
+            None => held.phase1_additional_key_exchanges.clone(),
+            given => given,
+        },
+        phase2_additional_key_exchanges: match permitted_additional_key_exchanges(
+            "phase2AdditionalKeyExchange",
+            requested.phase2_additional_key_exchanges.as_deref(),
+            &ike_versions,
+        )? {
+            None => held.phase2_additional_key_exchanges.clone(),
+            given => given,
+        },
     })
 }
 

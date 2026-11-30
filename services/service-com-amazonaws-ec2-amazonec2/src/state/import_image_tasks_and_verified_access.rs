@@ -1095,10 +1095,29 @@ impl SecondaryNetworkRecord {
 #[derive(Debug, Clone)]
 pub struct SecondaryNetworkSpec {
     /// The network's IPv4 CIDR block, already canonical
-    /// ([`canonical_secondary_network_ipv4_cidr`]).
-    pub ipv4_cidr_block: String,
+    /// ([`canonical_secondary_network_ipv4_cidr`]), and `None` for a network of a type that
+    /// carries none: "Information about the IPv4 CIDR blocks associated with the secondary
+    /// network. This value is returned only for `rdma` secondary networks"
+    /// (`SecondaryNetwork$Ipv4CidrBlockAssociations`).
+    pub ipv4_cidr_block: Option<String>,
     /// The `SecondaryNetworkType` the request named.
     pub network_type: String,
+    /// The `SecondaryNetworkVlanMode` the request named, and `None` for a type that takes
+    /// none: "This value is returned only for `virtual-edge` secondary networks"
+    /// (`SecondaryNetwork$VlanMode`).
+    pub vlan_mode: Option<String>,
+    /// The zone the network runs in, by name and by id, and `None` for a type that runs in
+    /// no one zone (same rule as [`Self::vlan_mode`], for
+    /// `SecondaryNetwork$AvailabilityZone` / `$AvailabilityZoneId`). Both are derived from
+    /// the ONE zone the request named, whichever side it named it by, so they cannot
+    /// disagree.
+    pub availability_zone: Option<String>,
+    /// The id of [`Self::availability_zone`].
+    pub availability_zone_id: Option<String>,
+    /// "The default native VLAN ID for the secondary network" the network's secondary
+    /// subnets use (`SecondaryNetwork$DefaultNativeVlan`), and `None` for a type that
+    /// carries none.
+    pub default_native_vlan: Option<i32>,
     /// The Region the request was signed for, which the network's ARN names.
     pub region: String,
     /// The tags the request assigned to the network.
@@ -1129,7 +1148,18 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`Self::would_exceed_stored_bytes`] first so it can refuse instead of overshooting.
     pub fn insert_secondary_network(&mut self, spec: SecondaryNetworkSpec) -> String {
         let secondary_network_id = self.next_id(SECONDARY_NETWORK_ID_PREFIX);
-        let association_id = self.next_id(SECONDARY_NETWORK_CIDR_ASSOCIATION_ID_PREFIX);
+        // A block is associated only where the type carries one, so the association id is
+        // minted only then: "this value is returned only for `rdma` secondary networks"
+        // (`SecondaryNetwork$Ipv4CidrBlockAssociations`).
+        let ipv4_cidr_block_associations = spec.ipv4_cidr_block.map(|cidr_block| {
+            let association_id = self.next_id(SECONDARY_NETWORK_CIDR_ASSOCIATION_ID_PREFIX);
+            vec![SecondaryNetworkIpv4CidrBlockAssociation {
+                association_id: Some(association_id),
+                cidr_block: Some(cidr_block),
+                state: None,
+                state_reason: None,
+            }]
+        });
         let view = SecondaryNetwork {
             secondary_network_id: Some(secondary_network_id.clone()),
             secondary_network_arn: Some(::engine::emulator_arn(
@@ -1145,12 +1175,14 @@ impl ComAmazonawsEc2Amazonec2State {
             // network that is being created as asked has nothing to explain, and no
             // operation of this emulator fails one.
             state_reason: None,
-            ipv4_cidr_block_associations: Some(vec![SecondaryNetworkIpv4CidrBlockAssociation {
-                association_id: Some(association_id),
-                cidr_block: Some(spec.ipv4_cidr_block),
-                state: None,
-                state_reason: None,
-            }]),
+            ipv4_cidr_block_associations,
+            // The members a network reports only for the type that takes them, each the
+            // value the request asked for and `None` for a type that takes none
+            // ([`SecondaryNetworkSpec`]).
+            vlan_mode: spec.vlan_mode,
+            availability_zone: spec.availability_zone,
+            availability_zone_id: spec.availability_zone_id,
+            default_native_vlan: spec.default_native_vlan,
             tags: Some(spec.tags),
         };
         self.add_stored_bytes(tag_list_bytes(view.tags.as_deref().unwrap_or_default()));
@@ -1195,9 +1227,21 @@ impl ComAmazonawsEc2Amazonec2State {
 }
 
 /// The caller-chosen bytes one stored secondary network holds: its tags and the
-/// `ClientToken` the token map keeps for it. Everything else on the record — the ids, the
-/// ARN, the account, the canonical CIDR block and the states — is derived by this module or
-/// bounded by the model, so it is fixed-size.
+/// `ClientToken` the token map keeps for it. Everything else on the record is derived by
+/// this module or bounded by the model, so it is fixed-size, and the charge below is the
+/// whole of what a caller can grow:
+///
+/// * the ids, the ARN, the owning account and the states are this module's own;
+/// * the IPv4 CIDR block is the canonical form of a block whose size the member publishes
+///   ([`canonical_secondary_network_ipv4_cidr`]), so it is at most an address and a prefix
+///   length;
+/// * the VLAN mode is a word of the `SecondaryNetworkVlanMode` enum, held to it by the
+///   boundary's own constraint walk;
+/// * the Availability Zone and its id are READ OFF the Region's own zone table rather than
+///   taken from the request ([`availability_zones_in_region`]), so a request cannot choose
+///   their length;
+/// * the default native VLAN is an integer inside the range its member publishes
+///   ([`NATIVE_VLAN_RANGE`]).
 ///
 /// The ONE definition of that charge: `CreateSecondaryNetwork` asks it before the write and
 /// charges exactly it, and a removal path must give back the same number.

@@ -445,6 +445,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // "The type of zone where the Capacity Block offering is available",
                     // read off the zone the offering is in.
                     zone_type: Some(zone.zone_type.to_string()),
+                    // "The individual segments that compose the Capacity Block offering. Each
+                    // segment describes a distinct block of capacity with its own
+                    // Availability Zone, instance type, schedule, and pricing"
+                    // (`$CapacityBlockOfferingSegments`): an offering this service composes
+                    // is ONE block of capacity — one instance type, in one zone, over one
+                    // window, at one price — so it is composed of no segments at all.
+                    capacity_block_offering_segments: None,
                 }
             })
             .collect();

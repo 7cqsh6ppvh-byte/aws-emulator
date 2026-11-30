@@ -62,6 +62,7 @@ pub struct Image {
     pub free_tier_eligible: Option<bool>,
     pub public_ssm_parameter_name: Option<String>,
     pub image_watermarks: Option<Vec<ImageWatermark>>,
+    pub scan_results: Option<ScanResults>,
     pub instance_type_specification: Option<InstanceTypeSpecification>,
     pub image_id: Option<String>,
     pub image_location: Option<String>,
@@ -75,6 +76,18 @@ pub struct Image {
     pub kernel_id: Option<String>,
     pub ramdisk_id: Option<String>,
     pub platform: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ScanResults")]
+#[derive(Debug, Clone, Default)]
+pub struct ScanResults {
+    pub highest_finding_severity_label: Option<String>,
+    pub finding_scan_date: Option<::aws_smithy_types::DateTime>,
+    pub informational_fix_available_since: Option<::aws_smithy_types::DateTime>,
+    pub low_fix_available_since: Option<::aws_smithy_types::DateTime>,
+    pub medium_fix_available_since: Option<::aws_smithy_types::DateTime>,
+    pub high_fix_available_since: Option<::aws_smithy_types::DateTime>,
+    pub critical_fix_available_since: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#InstanceTypeSpecification")]

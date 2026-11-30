@@ -483,10 +483,10 @@ async fn max_results_pages_the_report_and_the_walk_ends() {
     let discovery = default_discovery(case, &router, &[]).await;
     let account = engine::emulator_account_id().to_string();
 
-    // The model's own range for the member is 5..1000
-    // (`smithy_query(query="operation",operation="GetIpamDiscoveredAccounts")`), so 5 is the
+    // The model's own range for the member is 1..1000
+    // (`smithy_query(query="operation",operation="GetIpamDiscoveredAccounts")`), so 1 is the
     // smallest page a request may ask for and 1000 the largest.
-    for size in [5_usize, 6, 999, 1000] {
+    for size in [1_usize, 2, 999, 1000] {
         let row = format!("MaxResults={size}");
         let mut walked: Vec<String> = Vec::new();
         let mut token: Option<String> = None;
@@ -597,10 +597,10 @@ async fn an_unresolvable_request_is_refused_and_a_dry_run_reports_it() {
             code: MISSING_PARAMETER,
         },
         Refusal {
-            case: "a page size one below the modelled minimum",
+            case: "a page size below the modelled minimum",
             discovery_id: discovery.as_str(),
             region: REGION,
-            extra: vec![p("MaxResults", "4")],
+            extra: vec![p("MaxResults", "0")],
             status: 400,
             code: INVALID_MAX_RESULTS,
         },

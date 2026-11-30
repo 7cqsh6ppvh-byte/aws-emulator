@@ -48,13 +48,14 @@ const REGION: &str = "us-west-2";
 /// (`RunInstancesRequest$CreditSpecification`); a later unlimited-supported family follows T3
 /// rather than T2. The family list is the model's own `UnlimitedSupportedInstanceFamily`
 /// catalog, which [`the_table_covers_the_whole_modelled_catalog`] pins this table against — so
-/// `t8i`, a family no recorded request cites, is covered here too.
-const AWS_DEFAULTS: [(&str, &str); 5] = [
+/// `t8i` and `t9g`, families no recorded request cites, are covered here too.
+const AWS_DEFAULTS: [(&str, &str); 6] = [
     ("t2", "standard"),
     ("t3", "unlimited"),
     ("t3a", "unlimited"),
     ("t4g", "unlimited"),
     ("t8i", "unlimited"),
+    ("t9g", "unlimited"),
 ];
 
 /// The two credit options a request may name: "Valid values: `standard` | `unlimited`"
@@ -109,13 +110,27 @@ const UNHELD_AMI: &str = "ami-0123456789abcdef0";
 /// One instance type of `family`, taken from the catalog of types this emulator OFFERS
 /// (`DescribeInstanceTypeOfferings`'s own), so a family is driven on a type the service really
 /// launches rather than on one spelled into this suite.
-fn instance_type_of(family: &str) -> String {
-    ec2::state::offered_instance_types()
+///
+/// `None` for a family the model publishes no `InstanceType` of at all
+/// (`smithy_query(query="shape",shape="InstanceType")`): the burstable-family catalog names
+/// such a family, and there is no instance of it to launch — which is a fact of the model, not
+/// a gap in the offered catalog, so a family the model DOES publish a type of still fails
+/// here rather than being skipped.
+fn instance_type_of(family: &str) -> Option<String> {
+    let modelled = ec2::ops::types::INSTANCE_TYPE_VALUES
         .iter()
-        .copied()
-        .find(|offered| ec2::state::instance_family_of(offered) == family)
-        .unwrap_or_else(|| panic!("the offered catalog must hold an instance type of {family}"))
-        .to_string()
+        .any(|modelled| ec2::state::instance_family_of(modelled) == family);
+    if !modelled {
+        return None;
+    }
+    Some(
+        ec2::state::offered_instance_types()
+            .iter()
+            .copied()
+            .find(|offered| ec2::state::instance_family_of(offered) == family)
+            .unwrap_or_else(|| panic!("the offered catalog must hold an instance type of {family}"))
+            .to_string(),
+    )
 }
 
 /// Launch `count` instances of `instance_type`, with `cpu_credits` as the launch's own
@@ -274,7 +289,10 @@ async fn the_table_covers_the_whole_modelled_catalog() {
 async fn a_launch_that_names_an_option_runs_under_it() {
     let (router, image_id) = emulator();
     for (family, _) in AWS_DEFAULTS {
-        let instance_type = instance_type_of(family);
+        // A family the model publishes no instance type of has nothing to launch.
+        let Some(instance_type) = instance_type_of(family) else {
+            continue;
+        };
         for cpu_credits in CPU_CREDITS {
             let case = format!("{instance_type} launched as {cpu_credits}");
             let ids = launch(
@@ -303,7 +321,10 @@ async fn a_launch_that_names_an_option_runs_under_it() {
 async fn a_launch_that_names_no_option_takes_the_family_default() {
     let (router, image_id) = emulator();
     for (family, expected) in AWS_DEFAULTS {
-        let instance_type = instance_type_of(family);
+        // A family the model publishes no instance type of has nothing to launch.
+        let Some(instance_type) = instance_type_of(family) else {
+            continue;
+        };
         let case = format!("{instance_type} launched with no credit specification");
         let ids = launch(&router, &case, &image_id, &instance_type, None, 1).await;
         let got = option_of(&router, &case, &ids[0]).await;
@@ -356,7 +377,10 @@ async fn the_family_default_decides_the_next_launch_only() {
             .expect("the pair holds another option");
         let case = format!("{family} moved from {aws_default} to {flipped}");
         let (router, image_id) = emulator();
-        let instance_type = instance_type_of(family);
+        // A family the model publishes no instance type of has nothing to launch.
+        let Some(instance_type) = instance_type_of(family) else {
+            continue;
+        };
 
         let before = launch(&router, &case, &image_id, &instance_type, None, 1).await;
         set_default(&router, &case, family, flipped).await;

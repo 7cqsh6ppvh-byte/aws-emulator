@@ -1238,6 +1238,10 @@ async fn a_request_past_its_expiration_time_is_reported_expired() {
                     region: REGION.to_string(),
                     peer_region: REGION.to_string(),
                     tags: Vec::new(),
+                    // The requester asked for no multipath resilience, which is the
+                    // member's own default.
+                    requester_allow_multipath_resilience: false,
+                    requester_multipath_resilience_mode: None,
                 },
                 SystemTime::now() - *age,
             );
@@ -1401,6 +1405,10 @@ fn seed(engine: &engine::InMemoryEngine) -> Seeded {
                     region: REGION.to_string(),
                     peer_region: fixture.peer_region.to_string(),
                     tags: fixture.tags,
+                    // The requester asked for no multipath resilience, which is the
+                    // member's own default.
+                    requester_allow_multipath_resilience: false,
+                    requester_multipath_resilience_mode: None,
                 },
                 SystemTime::now(),
             );

@@ -756,6 +756,12 @@ fn launch_from_specification(launch: &SpotFleetLaunchSpecification) -> LaunchSpe
         monitoring: launch.monitoring.as_ref().map(|monitoring| {
             RunInstancesMonitoringEnabled {
                 enabled: monitoring.enabled.unwrap_or(false),
+                // "The IDs of the metric categories to associate with the instance"
+                // (`RunInstancesMonitoringEnabled$MetricCategoryIds`): a fleet's launch
+                // specification states its monitoring through `SpotFleetMonitoring`, which
+                // carries whether it is enabled and nothing else, so there is no category
+                // the request named.
+                metric_category_ids: None,
             }
         }),
         placement: launch.placement.clone(),

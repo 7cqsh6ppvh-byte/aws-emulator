@@ -150,14 +150,24 @@ pub struct InstanceSecondaryInterfaceSpecificationRequest {
     pub device_index: Option<i32>,
     pub private_ip_addresses: Option<Vec<InstanceSecondaryInterfacePrivateIpAddressRequest>>,
     pub private_ip_address_count: Option<i32>,
+    pub ipv6_addresses: Option<Vec<InstanceSecondaryInterfaceIpv6AddressRequest>>,
+    pub ipv6_address_count: Option<i32>,
     pub secondary_subnet_id: Option<String>,
     pub interface_type: Option<String>,
     pub network_card_index: Option<i32>,
+    pub ena_queue_count: Option<i32>,
+    pub vlan_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#InstanceSecondaryInterfacePrivateIpAddressRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct InstanceSecondaryInterfacePrivateIpAddressRequest {
     pub private_ip_address: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#InstanceSecondaryInterfaceIpv6AddressRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct InstanceSecondaryInterfaceIpv6AddressRequest {
+    pub ipv6_address: Option<String>,
 }
 

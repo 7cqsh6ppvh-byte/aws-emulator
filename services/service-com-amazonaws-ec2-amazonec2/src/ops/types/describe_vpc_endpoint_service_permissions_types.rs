@@ -36,5 +36,6 @@ pub struct AllowedPrincipal {
     pub service_permission_id: Option<String>,
     pub tags: Option<Vec<Tag>>,
     pub service_id: Option<String>,
+    pub permission_type: Option<String>,
 }
 

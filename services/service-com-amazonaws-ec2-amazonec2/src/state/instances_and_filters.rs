@@ -2791,6 +2791,11 @@ impl ComAmazonawsEc2Amazonec2State {
             ebs_optimized: Some(instance.ebs_optimized),
             monitoring: Some(Monitoring {
                 state: Some(instance.monitoring_state.clone()),
+                // "The IDs of the metric categories that are associated with the instance"
+                // (`Monitoring$MetricCategoryIds`): a metric category is a resource
+                // `CreateMetricCategory` makes, and this store holds none associated with
+                // an instance.
+                metric_category_ids: None,
             }),
             // `placement` is filled by `report_instance_detail` below, which reads the
             // zone, its id and the tenancy off one record.

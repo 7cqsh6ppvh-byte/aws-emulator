@@ -19,7 +19,10 @@
 //! parameters read them here and cannot disagree about one tunnel.
 
 use super::*;
-use crate::ops::types::{ActiveVpnTunnelStatus, TunnelOption};
+use crate::ops::types::{
+    ActiveVpnTunnelAdditionalKeyExchange, ActiveVpnTunnelStatus, TunnelOption,
+    VpnAdditionalKeyExchange,
+};
 
 /// The `VpnTunnelProvisioningStatus` of a tunnel whose provisioning has finished: that enum's
 /// `available` member (`smithy_query(query="shape",shape="VpnTunnelProvisioningStatus")`).
@@ -200,6 +203,25 @@ pub fn active_vpn_tunnel_status(
         _ => return None,
     };
     let negotiated = negotiated_tunnel_parameters(tunnel);
+    // "The key exchange method number NEGOTIATED for this round"
+    // (`ActiveVpnTunnelAdditionalKeyExchange$KeyExchangeMethod`): one method per round the
+    // tunnel permits, picked by the same rule every other negotiated value of this report is
+    // picked by ([`negotiated_tunnel_parameters`]) — the first of the list the round permits.
+    let negotiated_rounds = |rounds: Option<&Vec<VpnAdditionalKeyExchange>>| {
+        rounds.map(|rounds| {
+            rounds
+                .iter()
+                .map(|round| ActiveVpnTunnelAdditionalKeyExchange {
+                    additional_key_exchange_round: round.additional_key_exchange_round,
+                    key_exchange_method: round
+                        .key_exchange_methods
+                        .as_deref()
+                        .and_then(|methods| methods.first())
+                        .and_then(|method| method.value),
+                })
+                .collect()
+        })
+    };
     Some(ActiveVpnTunnelStatus {
         ike_version: negotiated.ike_version,
         phase1_encryption_algorithm: negotiated.phase1_encryption_algorithm,
@@ -210,5 +232,11 @@ pub fn active_vpn_tunnel_status(
         phase2_dh_group: negotiated.phase2_dh_group,
         provisioning_status: Some(provisioning_status.to_string()),
         provisioning_status_reason,
+        phase1_additional_key_exchanges: negotiated_rounds(
+            tunnel.phase1_additional_key_exchanges.as_ref(),
+        ),
+        phase2_additional_key_exchanges: negotiated_rounds(
+            tunnel.phase2_additional_key_exchanges.as_ref(),
+        ),
     })
 }

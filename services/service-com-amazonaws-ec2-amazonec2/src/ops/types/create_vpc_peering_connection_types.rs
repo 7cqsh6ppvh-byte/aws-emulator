@@ -16,10 +16,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 pub struct CreateVpcPeeringConnectionInput {
     pub peer_region: Option<String>,
     pub tag_specifications: Option<Vec<TagSpecification>>,
+    pub requester_peering_connection_options: Option<CreatePeeringConnectionOptionsRequest>,
     pub dry_run: Option<bool>,
     pub vpc_id: String,
     pub peer_vpc_id: Option<String>,
     pub peer_owner_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreatePeeringConnectionOptionsRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct CreatePeeringConnectionOptionsRequest {
+    pub allow_multipath_resilience: Option<bool>,
+    pub multipath_resilience_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreateVpcPeeringConnectionResult")]

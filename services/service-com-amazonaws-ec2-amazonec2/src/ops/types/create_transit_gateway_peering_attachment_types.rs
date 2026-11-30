@@ -27,6 +27,8 @@ pub struct CreateTransitGatewayPeeringAttachmentInput {
 #[derive(Debug, Clone, Default)]
 pub struct CreateTransitGatewayPeeringAttachmentRequestOptions {
     pub dynamic_routing: Option<String>,
+    pub allow_multipath_resilience: Option<bool>,
+    pub multipath_resilience_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreateTransitGatewayPeeringAttachmentResult")]

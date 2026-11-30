@@ -246,6 +246,8 @@ pub fn exclusion_request_member(resource: ExcludableResource) -> &'static str {
         ExcludableResource::Lambda => "lambdaExclusion",
         ExcludableResource::VpcLattice => "vpcLatticeExclusion",
         ExcludableResource::ElasticFileSystem => "elasticFileSystemExclusion",
+        ExcludableResource::GlobalAccelerator => "globalAcceleratorExclusion",
+        ExcludableResource::ApiGatewayV2 => "apiGatewayV2Exclusion",
     }
 }
 
@@ -374,6 +376,10 @@ impl VpcEncryptionControlRecord {
                 elastic_file_system: Some(
                     self.exclusion_at(ExcludableResource::ElasticFileSystem, now),
                 ),
+                global_accelerator: Some(
+                    self.exclusion_at(ExcludableResource::GlobalAccelerator, now),
+                ),
+                api_gateway_v2: Some(self.exclusion_at(ExcludableResource::ApiGatewayV2, now)),
             }),
             tags: Some(self.tags.clone()),
         }

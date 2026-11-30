@@ -338,6 +338,11 @@ impl ComAmazonawsEc2Amazonec2State {
             state: Some(vpc_state.to_string()),
             cidr_block: Some(cidr_block.to_string()),
             dhcp_options_id: Some(dhcp_options_id),
+            // "Describes an Automated Internet Firewall that inspects traffic between a VPC
+            // and its internet gateway or egress-only internet gateway"
+            // (`NetworkFirewallAssociation`): no operation of this emulator onboards a
+            // firewall onto a VPC, so a VPC it holds is associated with none.
+            network_firewall_associations: None,
         };
         self.add_stored_bytes(tag_list_bytes(vpc.tags.as_deref().unwrap_or_default()));
         self.vpcs.insert(vpc_id.clone(), vpc);
@@ -528,6 +533,12 @@ impl ComAmazonawsEc2Amazonec2State {
             availability_zone: Some(spec.availability_zone),
             default_for_az: Some(spec.default_for_az),
             map_public_ip_on_launch: Some(spec.map_public_ip_on_launch),
+            // "The internet connectivity treatment that the Automated Internet Firewall
+            // applies to the subnet. The response includes this value ONLY IF THE SUBNET IS
+            // IN A VPC THAT HAS A FIREWALL" (`Subnet$NetworkFirewallConnectivityType`): no
+            // operation of this emulator onboards a firewall onto a VPC, so no subnet of one
+            // reports a treatment.
+            network_firewall_connectivity_type: None,
         };
         self.add_stored_bytes(tag_list_bytes(subnet.tags.as_deref().unwrap_or_default()));
         self.subnets.insert(subnet_id.clone(), subnet);

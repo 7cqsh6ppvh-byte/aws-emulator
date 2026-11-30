@@ -627,6 +627,12 @@ impl RouteSpec {
             core_network_arn: None,
             odb_network_arn: None,
             ip_address: None,
+            // "Information about the Automated Internet Firewall that inspects traffic for
+            // this route. The response includes this value ONLY FOR ROUTES THAT TARGET AN
+            // INTERNET GATEWAY OR EGRESS-ONLY INTERNET GATEWAY IN A VPC THAT HAS A FIREWALL"
+            // (`Route$IgwFirewall`): no operation of this emulator onboards a firewall onto
+            // a VPC, so no VPC has one and no route of one reports a firewall.
+            igw_firewall: None,
         };
         match self.target {
             RouteTarget::Gateway(gateway_id) => route.gateway_id = Some(gateway_id),

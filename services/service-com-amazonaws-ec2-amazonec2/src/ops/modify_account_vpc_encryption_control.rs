@@ -204,6 +204,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ExcludableResource::Lambda => input.lambda.as_deref(),
                 ExcludableResource::VpcLattice => input.vpc_lattice.as_deref(),
                 ExcludableResource::ElasticFileSystem => input.elastic_file_system.as_deref(),
+                ExcludableResource::GlobalAccelerator => input.global_accelerator.as_deref(),
+                ExcludableResource::ApiGatewayV2 => input.api_gateway_v2.as_deref(),
             };
             let Some(requested) = requested else {
                 continue;

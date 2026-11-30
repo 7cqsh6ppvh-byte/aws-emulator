@@ -27,6 +27,7 @@ pub struct ImageCriterionRequest {
     pub deprecation_time_condition: Option<DeprecationTimeConditionRequest>,
     pub creation_date_condition: Option<CreationDateConditionRequest>,
     pub image_watermarks: Option<Vec<ImageWatermarkFilterRequest>>,
+    pub scan_result_condition: Option<ScanResultConditionRequest>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#DeprecationTimeConditionRequest")]
@@ -48,6 +49,18 @@ pub struct ImageWatermarkFilterRequest {
     pub source_image_region: Option<String>,
     pub maximum_days_since_source_image_created: Option<i32>,
     pub maximum_days_since_watermark_created: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ScanResultConditionRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct ScanResultConditionRequest {
+    pub max_days_since_last_finding_scan: Option<i32>,
+    pub maximum_severity_label: Option<String>,
+    pub max_days_since_informational_fix_available: Option<i32>,
+    pub max_days_since_low_fix_available: Option<i32>,
+    pub max_days_since_medium_fix_available: Option<i32>,
+    pub max_days_since_high_fix_available: Option<i32>,
+    pub max_days_since_critical_fix_available: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#ReplaceImageCriteriaInAllowedImagesSettingsResult")]

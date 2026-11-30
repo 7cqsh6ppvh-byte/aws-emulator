@@ -98,11 +98,24 @@ fn emulator() -> (MultiServiceRouter, String) {
 /// An AMI id of the right FORM that this account holds no image for.
 const UNHELD_AMI: &str = "ami-0123456789abcdef0";
 
-/// Every burstable performance family, from the model's own `UnlimitedSupportedInstanceFamily`
-/// catalog — the one list of the families whose instances have a credit option at all — so a
-/// family the model gains is covered here without this suite being touched.
+/// Every burstable performance family the model publishes an instance TYPE of, out of its own
+/// `UnlimitedSupportedInstanceFamily` catalog — the one list of the families whose instances
+/// have a credit option at all — so a family the model gains is covered here without this
+/// suite being touched.
+///
+/// A family that catalog names but publishes no `InstanceType` of
+/// (`smithy_query(query="shape",shape="InstanceType")`) is not a row: there is no instance of
+/// it to launch, let alone to give a credit option to.
 fn burstable_families() -> Vec<&'static str> {
-    ec2::ops::types::UNLIMITED_SUPPORTED_INSTANCE_FAMILY_VALUES.to_vec()
+    ec2::ops::types::UNLIMITED_SUPPORTED_INSTANCE_FAMILY_VALUES
+        .iter()
+        .copied()
+        .filter(|family| {
+            ec2::ops::types::INSTANCE_TYPE_VALUES
+                .iter()
+                .any(|modelled| ec2::state::instance_family_of(modelled) == *family)
+        })
+        .collect()
 }
 
 /// One instance type of `family`, taken from the catalog of types this emulator OFFERS

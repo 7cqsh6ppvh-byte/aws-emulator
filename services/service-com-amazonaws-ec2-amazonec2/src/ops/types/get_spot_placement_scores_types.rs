@@ -26,14 +26,6 @@ pub struct GetSpotPlacementScoresInput {
     pub include_local_zones: Option<bool>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#InstanceRequirementsWithMetadataRequest")]
-#[derive(Debug, Clone, Default)]
-pub struct InstanceRequirementsWithMetadataRequest {
-    pub architecture_types: Option<Vec<String>>,
-    pub virtualization_types: Option<Vec<String>>,
-    pub instance_requirements: Option<InstanceRequirementsRequest>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#GetSpotPlacementScoresResult")]
 #[derive(Debug, Clone, Default)]
 pub struct GetSpotPlacementScoresOutput {

@@ -18,9 +18,10 @@ pub struct CreateSecondarySubnetInput {
     pub availability_zone: Option<String>,
     pub availability_zone_id: Option<String>,
     pub dry_run: Option<bool>,
-    pub ipv4_cidr_block: String,
+    pub ipv4_cidr_block: Option<String>,
     pub secondary_network_id: String,
     pub tag_specifications: Option<Vec<TagSpecification>>,
+    pub ipv6_cidr_block: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreateSecondarySubnetResult")]

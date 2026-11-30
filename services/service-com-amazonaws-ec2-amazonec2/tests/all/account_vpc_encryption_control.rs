@@ -65,7 +65,7 @@ const MANAGED_BY: [&str; 2] = ["account", "declarative-policy"];
 /// as the RESULT member that reports it is spelled
 /// (`smithy_query(query="operation",operation="ModifyAccountVpcEncryptionControl")` and
 /// `smithy_query(query="shape",shape="AccountVpcEncryptionControlExclusions")`).
-const EXCLUDABLE: [(&str, &str); 8] = [
+const EXCLUDABLE: [(&str, &str); 10] = [
     ("InternetGateway", "internetGateway"),
     ("EgressOnlyInternetGateway", "egressOnlyInternetGateway"),
     ("NatGateway", "natGateway"),
@@ -74,6 +74,8 @@ const EXCLUDABLE: [(&str, &str); 8] = [
     ("Lambda", "lambda"),
     ("VpcLattice", "vpcLattice"),
     ("ElasticFileSystem", "elasticFileSystem"),
+    ("GlobalAccelerator", "globalAccelerator"),
+    ("ApiGatewayV2", "apiGatewayV2"),
 ];
 
 /// Long enough past [`TRANSITION_DELAY`] that the moves a modify started are certainly

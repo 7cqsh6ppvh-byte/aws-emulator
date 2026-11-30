@@ -37,5 +37,14 @@ pub struct ActiveVpnTunnelStatus {
     pub ike_version: Option<String>,
     pub provisioning_status: Option<String>,
     pub provisioning_status_reason: Option<String>,
+    pub phase1_additional_key_exchanges: Option<Vec<ActiveVpnTunnelAdditionalKeyExchange>>,
+    pub phase2_additional_key_exchanges: Option<Vec<ActiveVpnTunnelAdditionalKeyExchange>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ActiveVpnTunnelAdditionalKeyExchange")]
+#[derive(Debug, Clone, Default)]
+pub struct ActiveVpnTunnelAdditionalKeyExchange {
+    pub additional_key_exchange_round: Option<i32>,
+    pub key_exchange_method: Option<i32>,
 }
 

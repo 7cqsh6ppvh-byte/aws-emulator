@@ -2031,6 +2031,10 @@ fn launch_overlaid_with_template(
                 // optional on a template, so a template that holds the option without
                 // answering it is not asking for detailed monitoring.
                 enabled: monitoring.enabled.unwrap_or(false),
+                // "The IDs of the metric categories to associate with the instance"
+                // (`$MetricCategoryIds`): the template's own, carried into the launch the
+                // way every other member of its monitoring is.
+                metric_category_ids: monitoring.metric_category_ids.clone(),
             })
     });
     merged.placement = merged

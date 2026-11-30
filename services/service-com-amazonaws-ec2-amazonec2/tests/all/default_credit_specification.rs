@@ -40,14 +40,15 @@ const OTHER_REGIONS: [&str; 2] = ["eu-west-1", "ap-southeast-2"];
 /// default"; a later unlimited-supported family follows T3 rather than T2. The family list
 /// is the model's own `UnlimitedSupportedInstanceFamily` catalog
 /// (`smithy_query(query="shape",shape="UnlimitedSupportedInstanceFamily")`), which
-/// [`the_table_covers_the_whole_modelled_catalog`] pins this table against — so `t8i`, a
-/// family no recorded request cites, is covered here too.
-const AWS_DEFAULTS: [(&str, &str); 5] = [
+/// [`the_table_covers_the_whole_modelled_catalog`] pins this table against — so `t8i` and
+/// `t9g`, families no recorded request cites, are covered here too.
+const AWS_DEFAULTS: [(&str, &str); 6] = [
     ("t2", "standard"),
     ("t3", "unlimited"),
     ("t3a", "unlimited"),
     ("t4g", "unlimited"),
     ("t8i", "unlimited"),
+    ("t9g", "unlimited"),
 ];
 
 /// The two credit options a default credit specification can hold: "Valid values are

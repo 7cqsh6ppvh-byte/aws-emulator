@@ -71,7 +71,7 @@ const EXCLUSION_STATES: [&str; 4] = ["enabling", "enabled", "disabling", "disabl
 /// asks about it is spelled and as the reported `VpcEncryptionControlExclusions` member is
 /// spelled (`smithy_query(query="operation",operation="ModifyVpcEncryptionControl")` and
 /// `smithy_query(query="shape",shape="VpcEncryptionControlExclusions")`).
-const EXCLUDABLE: [(&str, &str); 8] = [
+const EXCLUDABLE: [(&str, &str); 10] = [
     ("InternetGatewayExclusion", "internetGateway"),
     (
         "EgressOnlyInternetGatewayExclusion",
@@ -83,6 +83,8 @@ const EXCLUDABLE: [(&str, &str); 8] = [
     ("LambdaExclusion", "lambda"),
     ("VpcLatticeExclusion", "vpcLattice"),
     ("ElasticFileSystemExclusion", "elasticFileSystem"),
+    ("GlobalAcceleratorExclusion", "globalAccelerator"),
+    ("ApiGatewayV2Exclusion", "apiGatewayV2"),
 ];
 
 /// How long a clock-owed move takes to fall due: the service's own span, plus a margin so a

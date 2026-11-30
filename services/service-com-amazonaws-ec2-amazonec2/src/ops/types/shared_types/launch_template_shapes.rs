@@ -13,59 +13,6 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-// `skip_validation = ["InstanceType"]`: a launch template is a set of launch PARAMETERS
-// rather than a launch, so an instance type the published catalog does not hold is STORED by
-// the write and reported in its `Warning` ([`crate::state::launch_template_warning`]) instead
-// of refusing it — "the error codes and error messages that are returned for the parameters
-// or parameter combinations that are not valid when a new launch template or new version of a
-// launch template is created" (`ValidationWarning`), and neither write binds an error for it.
-// The launch that tries to USE such a type is what refuses it
-// (`crate::ops::run_instances`). `skip_validation` drops only this member's constraint traits:
-// every other member of these parameters is still judged at the boundary, and every other
-// shape that names the type a resource is PLACED as keeps the catalog as its value set — see
-// `crate::service::launch_template_instance_types`, which pins both halves.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.ec2#RequestLaunchTemplateData",
-    skip_validation = ["InstanceType"]
-)]
-#[derive(Debug, Clone, Default)]
-pub struct RequestLaunchTemplateData {
-    pub kernel_id: Option<String>,
-    pub ebs_optimized: Option<bool>,
-    pub iam_instance_profile: Option<LaunchTemplateIamInstanceProfileSpecificationRequest>,
-    pub block_device_mappings: Option<Vec<LaunchTemplateBlockDeviceMappingRequest>>,
-    pub network_interfaces: Option<Vec<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest>>,
-    pub image_id: Option<String>,
-    pub instance_type: Option<String>,
-    pub key_name: Option<String>,
-    pub monitoring: Option<LaunchTemplatesMonitoringRequest>,
-    pub placement: Option<LaunchTemplatePlacementRequest>,
-    pub ram_disk_id: Option<String>,
-    pub disable_api_termination: Option<bool>,
-    pub instance_initiated_shutdown_behavior: Option<String>,
-    pub user_data: Option<String>,
-    pub tag_specifications: Option<Vec<LaunchTemplateTagSpecificationRequest>>,
-    pub elastic_gpu_specifications: Option<Vec<ElasticGpuSpecification>>,
-    pub elastic_inference_accelerators: Option<Vec<LaunchTemplateElasticInferenceAccelerator>>,
-    pub security_group_ids: Option<Vec<String>>,
-    pub security_groups: Option<Vec<String>>,
-    pub instance_market_options: Option<LaunchTemplateInstanceMarketOptionsRequest>,
-    pub credit_specification: Option<CreditSpecificationRequest>,
-    pub cpu_options: Option<LaunchTemplateCpuOptionsRequest>,
-    pub capacity_reservation_specification: Option<LaunchTemplateCapacityReservationSpecificationRequest>,
-    pub license_specifications: Option<Vec<LaunchTemplateLicenseConfigurationRequest>>,
-    pub hibernation_options: Option<LaunchTemplateHibernationOptionsRequest>,
-    pub metadata_options: Option<LaunchTemplateInstanceMetadataOptionsRequest>,
-    pub enclave_options: Option<LaunchTemplateEnclaveOptionsRequest>,
-    pub instance_requirements: Option<InstanceRequirementsRequest>,
-    pub private_dns_name_options: Option<LaunchTemplatePrivateDnsNameOptionsRequest>,
-    pub maintenance_options: Option<LaunchTemplateInstanceMaintenanceOptionsRequest>,
-    pub disable_api_stop: Option<bool>,
-    pub operator: Option<OperatorRequest>,
-    pub network_performance_options: Option<LaunchTemplateNetworkPerformanceOptionsRequest>,
-    pub secondary_interfaces: Option<Vec<LaunchTemplateInstanceSecondaryInterfaceSpecificationRequest>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateIamInstanceProfileSpecificationRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct LaunchTemplateIamInstanceProfileSpecificationRequest {
@@ -175,6 +122,7 @@ pub struct ConnectionTrackingSpecificationRequest {
 #[derive(Debug, Clone, Default)]
 pub struct LaunchTemplatesMonitoringRequest {
     pub enabled: Option<bool>,
+    pub metric_category_ids: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplatePlacementRequest")]
@@ -322,12 +270,22 @@ pub struct LaunchTemplateInstanceSecondaryInterfaceSpecificationRequest {
     pub secondary_subnet_id: Option<String>,
     pub interface_type: Option<String>,
     pub network_card_index: Option<i32>,
+    pub ipv6_addresses: Option<Vec<LaunchTemplateSecondaryInterfaceIpv6AddressRequest>>,
+    pub ipv6_address_count: Option<i32>,
+    pub ena_queue_count: Option<i32>,
+    pub vlan_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#SecondaryInterfacePrivateIpAddressSpecificationRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct SecondaryInterfacePrivateIpAddressSpecificationRequest {
     pub private_ip_address: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateSecondaryInterfaceIpv6AddressRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct LaunchTemplateSecondaryInterfaceIpv6AddressRequest {
+    pub ipv6_address: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplate")]
@@ -512,6 +470,7 @@ pub struct ConnectionTrackingSpecification {
 #[derive(Debug, Clone, Default)]
 pub struct LaunchTemplatesMonitoring {
     pub enabled: Option<bool>,
+    pub metric_category_ids: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplatePlacement")]
@@ -654,10 +613,20 @@ pub struct LaunchTemplateInstanceSecondaryInterfaceSpecification {
     pub secondary_subnet_id: Option<String>,
     pub interface_type: Option<String>,
     pub network_card_index: Option<i32>,
+    pub ipv6_addresses: Option<Vec<LaunchTemplateSecondaryInterfaceIpv6Address>>,
+    pub ipv6_address_count: Option<i32>,
+    pub ena_queue_count: Option<i32>,
+    pub vlan_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#SecondaryInterfacePrivateIpAddressSpecification")]
 #[derive(Debug, Clone, Default)]
 pub struct SecondaryInterfacePrivateIpAddressSpecification {
     pub private_ip_address: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateSecondaryInterfaceIpv6Address")]
+#[derive(Debug, Clone, Default)]
+pub struct LaunchTemplateSecondaryInterfaceIpv6Address {
+    pub ipv6_address: Option<String>,
 }

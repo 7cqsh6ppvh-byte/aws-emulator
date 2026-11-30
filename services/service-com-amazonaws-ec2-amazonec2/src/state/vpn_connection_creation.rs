@@ -14,10 +14,11 @@
 
 use super::*;
 use crate::ops::types::{
-    CloudWatchLogOptions, IKEVersionsListValue, Phase1DHGroupNumbersListValue,
-    Phase1EncryptionAlgorithmsListValue, Phase1IntegrityAlgorithmsListValue,
-    Phase2DHGroupNumbersListValue, Phase2EncryptionAlgorithmsListValue,
-    Phase2IntegrityAlgorithmsListValue, TunnelOption, VgwTelemetry, VpnConnectionOptions,
+    AdditionalKeyExchangeMethodsListValue, CloudWatchLogOptions, IKEVersionsListValue,
+    Phase1DHGroupNumbersListValue, Phase1EncryptionAlgorithmsListValue,
+    Phase1IntegrityAlgorithmsListValue, Phase2DHGroupNumbersListValue,
+    Phase2EncryptionAlgorithmsListValue, Phase2IntegrityAlgorithmsListValue, TunnelOption,
+    VgwTelemetry, VpnAdditionalKeyExchange, VpnAdditionalKeyExchangeRequest, VpnConnectionOptions,
     VpnConnectionOptionsSpecification, VpnTunnelLogOptions, VpnTunnelOptionsSpecification,
 };
 
@@ -213,6 +214,97 @@ pub const PHASE2_DH_GROUP_NUMBERS: [i32; 13] =
 /// "Valid values: `ikev1` | `ikev2`" (`VpnTunnelOptionsSpecification$IKEVersions`), in the
 /// order published. A tunnel the request names none for permits both.
 pub const IKE_VERSIONS: [&str; 2] = ["ikev1", "ikev2"];
+
+/// The IKE version an additional key exchange round needs: "additional key exchanges are
+/// supported only with IKEv2" (`VpnTunnelOptionsSpecification$Phase1AdditionalKeyExchanges`),
+/// which is [`IKE_VERSIONS`]'s second value.
+pub const IKE_VERSION_2: &str = "ikev2";
+
+/// A round the tunnel must complete: `AdditionalKeyExchangeRequirement`'s `required` member,
+/// against which "you can't specify a `required` round if `IKEVersions` contains only
+/// `ikev1`" (same member). The whole catalog is the generated
+/// [`crate::ops::types::ADDITIONAL_KEY_EXCHANGE_REQUIREMENT_VALUES`].
+pub const ADDITIONAL_KEY_EXCHANGE_REQUIRED: &str = "required";
+
+/// A round the tunnel may skip: that enum's other member, and the one a request that names
+/// none takes — a round nothing declared mandatory is not mandatory.
+pub const ADDITIONAL_KEY_EXCHANGE_OPTIONAL: &str = "optional";
+
+/// The additional key exchange rounds a tunnel permits for one IKE phase: the request's own,
+/// each held to what the member publishes, and `None` for a phase the request named none for
+/// — a tunnel with no additional rounds reports no set rather than an empty one.
+///
+/// The ONE reader of that member, shared by the path that CREATES a connection's tunnel
+/// options and the path that MODIFIES one tunnel's, so the two hold a request to the same
+/// rules in the same words. Three rules, each the member's own: "each round must have a
+/// unique round number"; the key exchange method numbers permitted for a round, held to the
+/// published Diffie-Hellman groups the round negotiates over ([`PHASE2_DH_GROUP_NUMBERS`],
+/// the wider of the two published sets); and "additional key exchanges are supported only
+/// with IKEv2. You can't specify a `required` round if `IKEVersions` contains only `ikev1`",
+/// which is read against the versions THIS tunnel permits.
+pub(super) fn permitted_additional_key_exchanges<E>(
+    parameter: &str,
+    requested: Option<&[VpnAdditionalKeyExchangeRequest]>,
+    ike_versions: &[String],
+) -> Result<Option<Vec<VpnAdditionalKeyExchange>>, Scaffolded<E>> {
+    let Some(requested) = requested.filter(|rounds| !rounds.is_empty()) else {
+        return Ok(None);
+    };
+    let ikev2_permitted = ike_versions
+        .iter()
+        .any(|version| version == IKE_VERSION_2);
+    let mut rounds: Vec<VpnAdditionalKeyExchange> = Vec::with_capacity(requested.len());
+    for round in requested {
+        if rounds.iter().any(|held| {
+            held.additional_key_exchange_round == Some(round.additional_key_exchange_round)
+        }) {
+            return Err(invalid_vpn_option_value(
+                parameter,
+                &round.additional_key_exchange_round,
+                "a round number no other round of the same phase carries",
+            ));
+        }
+        let requirement = round
+            .requirement
+            .clone()
+            .unwrap_or_else(|| ADDITIONAL_KEY_EXCHANGE_OPTIONAL.to_string());
+        if !crate::ops::types::ADDITIONAL_KEY_EXCHANGE_REQUIREMENT_VALUES
+            .contains(&requirement.as_str())
+        {
+            return Err(one_of_value(
+                parameter,
+                &requirement,
+                crate::ops::types::ADDITIONAL_KEY_EXCHANGE_REQUIREMENT_VALUES,
+            ));
+        }
+        if requirement == ADDITIONAL_KEY_EXCHANGE_REQUIRED && !ikev2_permitted {
+            return Err(invalid_parameter_combination(format!(
+                "{parameter} cannot carry a {ADDITIONAL_KEY_EXCHANGE_REQUIRED} round when \
+                 ikeVersion permits only {}",
+                ike_versions.join(", "),
+            )));
+        }
+        let methods = permitted_numbers(
+            parameter,
+            round
+                .key_exchange_methods
+                .as_deref()
+                .map(|values| values.iter().map(|value| value.value).collect()),
+            &PHASE2_DH_GROUP_NUMBERS,
+        )?;
+        rounds.push(VpnAdditionalKeyExchange {
+            additional_key_exchange_round: Some(round.additional_key_exchange_round),
+            key_exchange_methods: Some(
+                methods
+                    .into_iter()
+                    .map(|value| AdditionalKeyExchangeMethodsListValue { value: Some(value) })
+                    .collect(),
+            ),
+            requirement: Some(requirement),
+        });
+    }
+    Ok(Some(rounds))
+}
 
 /// How long a pre-shared key may be: "Must be between 8 and 64 characters in length"
 /// (`VpnTunnelOptionsSpecification$PreSharedKey`).
@@ -706,6 +798,26 @@ fn tunnel_option<E>(
             &STARTUP_ACTIONS,
         ));
     }
+    // The IKE versions this tunnel permits, settled before the additional key exchange
+    // rounds below: whether a `required` round may be asked for at all is read off them.
+    let ike_versions = permitted_text(
+        "ikeVersion",
+        requested
+            .ike_versions
+            .as_deref()
+            .map(|values| values.iter().map(|value| value.value.clone()).collect()),
+        &IKE_VERSIONS,
+    )?;
+    let phase1_additional_key_exchanges = permitted_additional_key_exchanges(
+        "phase1AdditionalKeyExchange",
+        requested.phase1_additional_key_exchanges.as_deref(),
+        &ike_versions,
+    )?;
+    let phase2_additional_key_exchanges = permitted_additional_key_exchanges(
+        "phase2AdditionalKeyExchange",
+        requested.phase2_additional_key_exchanges.as_deref(),
+        &ike_versions,
+    )?;
     Ok(TunnelOption {
         // Minted by the write path: an outside address is the service's to assign.
         outside_ip_address: None,
@@ -785,17 +897,12 @@ fn tunnel_option<E>(
         .into_iter()
         .map(|value| Phase2DHGroupNumbersListValue { value: Some(value) })
         .collect()),
-        ike_versions: Some(permitted_text(
-            "ikeVersion",
-            requested
-                .ike_versions
-                .as_deref()
-                .map(|values| values.iter().map(|value| value.value.clone()).collect()),
-            &IKE_VERSIONS,
-        )?
-        .into_iter()
-        .map(|value| IKEVersionsListValue { value: Some(value) })
-        .collect()),
+        ike_versions: Some(
+            ike_versions
+                .into_iter()
+                .map(|value| IKEVersionsListValue { value: Some(value) })
+                .collect(),
+        ),
         startup_action: Some(startup_action),
         log_options: Some(VpnTunnelLogOptions {
             // "Options for logging VPN tunnel activity" (`LogOptions`), as the request asked
@@ -806,6 +913,11 @@ fn tunnel_option<E>(
         enable_tunnel_lifecycle_control: Some(
             requested.enable_tunnel_lifecycle_control.unwrap_or(false),
         ),
+        // "The permitted additional key exchange rounds for the VPN tunnel"
+        // (`TunnelOption$Phase1AdditionalKeyExchanges` / `$Phase2AdditionalKeyExchanges`),
+        // read through the one reader of that member above.
+        phase1_additional_key_exchanges,
+        phase2_additional_key_exchanges,
     })
 }
 

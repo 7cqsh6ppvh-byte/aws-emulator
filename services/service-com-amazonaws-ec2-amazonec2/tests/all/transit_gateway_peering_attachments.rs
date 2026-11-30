@@ -279,6 +279,7 @@ fn stored_attachment(fixture: &Fixture) -> TransitGatewayPeeringAttachment {
             .dynamic_routing
             .map(|routing| TransitGatewayPeeringAttachmentOptions {
                 dynamic_routing: Some(routing.to_string()),
+                ..TransitGatewayPeeringAttachmentOptions::default()
             }),
         // "The status of the transit gateway peering attachment" is the status OF the state
         // it is in, which is how every writer of this store sets it.

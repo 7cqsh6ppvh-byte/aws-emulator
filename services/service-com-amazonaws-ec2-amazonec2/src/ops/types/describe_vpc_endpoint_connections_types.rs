@@ -43,5 +43,7 @@ pub struct VpcEndpointConnection {
     pub tags: Option<Vec<Tag>>,
     pub vpc_endpoint_region: Option<String>,
     pub payer_responsibilities: Option<Vec<PayerResponsibilityEntry>>,
+    pub transit_gateway_attachment_id: Option<String>,
+    pub transit_gateway_attachment_owner: Option<String>,
 }
 

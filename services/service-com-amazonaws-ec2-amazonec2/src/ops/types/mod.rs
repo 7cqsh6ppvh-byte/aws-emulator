@@ -20,6 +20,7 @@ pub mod accept_reserved_instances_exchange_quote_types;
 pub mod accept_transit_gateway_client_vpn_attachment_types;
 pub mod accept_transit_gateway_multicast_domain_associations_types;
 pub mod accept_transit_gateway_peering_attachment_types;
+pub mod accept_transit_gateway_sse_connect_attachment_types;
 pub mod accept_transit_gateway_vpc_attachment_types;
 pub mod accept_vpc_endpoint_connections_types;
 pub mod accept_vpc_peering_connection_types;
@@ -41,7 +42,9 @@ pub mod associate_iam_instance_profile_types;
 pub mod associate_instance_event_window_types;
 pub mod associate_ipam_byoasn_types;
 pub mod associate_ipam_resource_discovery_types;
+pub mod associate_kms_key_id_types;
 pub mod associate_nat_gateway_address_types;
+pub mod associate_networking_flex_cost_allocation_policy_types;
 pub mod associate_route_server_types;
 pub mod associate_route_table_types;
 pub mod associate_security_group_vpc_types;
@@ -128,6 +131,7 @@ pub mod create_local_gateway_virtual_interface_group_types;
 pub mod create_local_gateway_virtual_interface_types;
 pub mod create_mac_system_integrity_protection_modification_task_types;
 pub mod create_managed_prefix_list_types;
+pub mod create_metric_category_types;
 pub mod create_nat_gateway_types;
 pub mod create_network_acl_entry_types;
 pub mod create_network_acl_types;
@@ -135,6 +139,7 @@ pub mod create_network_insights_access_scope_types;
 pub mod create_network_insights_path_types;
 pub mod create_network_interface_permission_types;
 pub mod create_network_interface_types;
+pub mod create_networking_flex_cost_allocation_policy_types;
 pub mod create_placement_group_types;
 pub mod create_public_ipv4_pool_types;
 pub mod create_replace_root_volume_task_types;
@@ -145,6 +150,9 @@ pub mod create_route_server_peer_types;
 pub mod create_route_server_types;
 pub mod create_route_table_types;
 pub mod create_route_types;
+pub mod create_secondary_network_acl_association_types;
+pub mod create_secondary_network_acl_entries_types;
+pub mod create_secondary_network_acl_types;
 pub mod create_secondary_network_types;
 pub mod create_secondary_subnet_types;
 pub mod create_security_group_types;
@@ -164,6 +172,7 @@ pub mod create_transit_gateway_connect_types;
 pub mod create_transit_gateway_metering_policy_entry_types;
 pub mod create_transit_gateway_metering_policy_types;
 pub mod create_transit_gateway_multicast_domain_types;
+pub mod create_transit_gateway_network_function_attachment_types;
 pub mod create_transit_gateway_peering_attachment_types;
 pub mod create_transit_gateway_policy_table_entry_types;
 pub mod create_transit_gateway_policy_table_types;
@@ -177,6 +186,12 @@ pub mod create_verified_access_endpoint_types;
 pub mod create_verified_access_group_types;
 pub mod create_verified_access_instance_types;
 pub mod create_verified_access_trust_provider_types;
+pub mod create_virtual_edge_network_gateway_allowed_advertisement_types;
+pub mod create_virtual_edge_network_gateway_route_table_association_types;
+pub mod create_virtual_edge_network_gateway_route_table_types;
+pub mod create_virtual_edge_network_gateway_routes_types;
+pub mod create_virtual_edge_network_gateway_types;
+pub mod create_virtual_edge_network_route_server_peer_types;
 pub mod create_volume_types;
 pub mod create_vpc_block_public_access_exclusion_types;
 pub mod create_vpc_encryption_control_types;
@@ -227,6 +242,7 @@ pub mod delete_local_gateway_route_types;
 pub mod delete_local_gateway_virtual_interface_group_types;
 pub mod delete_local_gateway_virtual_interface_types;
 pub mod delete_managed_prefix_list_types;
+pub mod delete_metric_category_types;
 pub mod delete_nat_gateway_types;
 pub mod delete_network_acl_entry_types;
 pub mod delete_network_acl_types;
@@ -236,6 +252,7 @@ pub mod delete_network_insights_analysis_types;
 pub mod delete_network_insights_path_types;
 pub mod delete_network_interface_permission_types;
 pub mod delete_network_interface_types;
+pub mod delete_networking_flex_cost_allocation_policies_types;
 pub mod delete_placement_group_types;
 pub mod delete_public_ipv4_pool_types;
 pub mod delete_queued_reserved_instances_types;
@@ -244,6 +261,9 @@ pub mod delete_route_server_peer_types;
 pub mod delete_route_server_types;
 pub mod delete_route_table_types;
 pub mod delete_route_types;
+pub mod delete_secondary_network_acl_association_types;
+pub mod delete_secondary_network_acl_entries_types;
+pub mod delete_secondary_network_acl_types;
 pub mod delete_secondary_network_types;
 pub mod delete_secondary_subnet_types;
 pub mod delete_security_group_types;
@@ -262,6 +282,7 @@ pub mod delete_transit_gateway_connect_types;
 pub mod delete_transit_gateway_metering_policy_entry_types;
 pub mod delete_transit_gateway_metering_policy_types;
 pub mod delete_transit_gateway_multicast_domain_types;
+pub mod delete_transit_gateway_network_function_attachment_types;
 pub mod delete_transit_gateway_peering_attachment_types;
 pub mod delete_transit_gateway_policy_table_entry_types;
 pub mod delete_transit_gateway_policy_table_types;
@@ -275,6 +296,12 @@ pub mod delete_verified_access_endpoint_types;
 pub mod delete_verified_access_group_types;
 pub mod delete_verified_access_instance_types;
 pub mod delete_verified_access_trust_provider_types;
+pub mod delete_virtual_edge_network_gateway_allowed_advertisement_types;
+pub mod delete_virtual_edge_network_gateway_route_table_association_types;
+pub mod delete_virtual_edge_network_gateway_route_table_types;
+pub mod delete_virtual_edge_network_gateway_routes_types;
+pub mod delete_virtual_edge_network_gateway_types;
+pub mod delete_virtual_edge_network_route_server_peer_types;
 pub mod delete_volume_types;
 pub mod delete_vpc_block_public_access_exclusion_types;
 pub mod delete_vpc_encryption_control_types;
@@ -397,6 +424,7 @@ pub mod describe_locked_snapshots_types;
 pub mod describe_mac_hosts_types;
 pub mod describe_mac_modification_tasks_types;
 pub mod describe_managed_prefix_lists_types;
+pub mod describe_metric_categories_types;
 pub mod describe_moving_addresses_types;
 pub mod describe_nat_gateways_types;
 pub mod describe_network_acls_types;
@@ -407,6 +435,8 @@ pub mod describe_network_insights_paths_types;
 pub mod describe_network_interface_attribute_types;
 pub mod describe_network_interface_permissions_types;
 pub mod describe_network_interfaces_types;
+pub mod describe_networking_flex_cost_allocation_policies_types;
+pub mod describe_networking_flex_cost_allocation_policy_associations_types;
 pub mod describe_outpost_lags_types;
 pub mod describe_placement_groups_types;
 pub mod describe_prefix_lists_types;
@@ -425,6 +455,9 @@ pub mod describe_route_tables_types;
 pub mod describe_scheduled_instance_availability_types;
 pub mod describe_scheduled_instances_types;
 pub mod describe_secondary_interfaces_types;
+pub mod describe_secondary_network_acl_associations_types;
+pub mod describe_secondary_network_acl_entries_types;
+pub mod describe_secondary_network_acls_types;
 pub mod describe_secondary_networks_types;
 pub mod describe_secondary_subnets_types;
 pub mod describe_security_group_references_types;
@@ -454,6 +487,7 @@ pub mod describe_transit_gateway_connect_peers_types;
 pub mod describe_transit_gateway_connects_types;
 pub mod describe_transit_gateway_metering_policies_types;
 pub mod describe_transit_gateway_multicast_domains_types;
+pub mod describe_transit_gateway_network_function_attachments_types;
 pub mod describe_transit_gateway_peering_attachments_types;
 pub mod describe_transit_gateway_policy_tables_types;
 pub mod describe_transit_gateway_route_table_announcements_types;
@@ -466,6 +500,14 @@ pub mod describe_verified_access_groups_types;
 pub mod describe_verified_access_instance_logging_configurations_types;
 pub mod describe_verified_access_instances_types;
 pub mod describe_verified_access_trust_providers_types;
+pub mod describe_virtual_edge_network_gateway_allowed_advertisements_types;
+pub mod describe_virtual_edge_network_gateway_route_table_associations_types;
+pub mod describe_virtual_edge_network_gateway_route_table_fib_types;
+pub mod describe_virtual_edge_network_gateway_route_table_rib_types;
+pub mod describe_virtual_edge_network_gateway_route_tables_types;
+pub mod describe_virtual_edge_network_gateway_routes_types;
+pub mod describe_virtual_edge_network_gateways_types;
+pub mod describe_virtual_edge_network_route_server_peers_types;
 pub mod describe_volume_attribute_types;
 pub mod describe_volume_status_types;
 pub mod describe_volumes_modifications_types;
@@ -526,7 +568,9 @@ pub mod disassociate_iam_instance_profile_types;
 pub mod disassociate_instance_event_window_types;
 pub mod disassociate_ipam_byoasn_types;
 pub mod disassociate_ipam_resource_discovery_types;
+pub mod disassociate_kms_key_id_types;
 pub mod disassociate_nat_gateway_address_types;
+pub mod disassociate_networking_flex_cost_allocation_policy_types;
 pub mod disassociate_route_server_types;
 pub mod disassociate_route_table_types;
 pub mod disassociate_security_group_vpc_types;
@@ -575,6 +619,7 @@ pub mod get_capacity_manager_attributes_types;
 pub mod get_capacity_manager_metric_data_types;
 pub mod get_capacity_manager_metric_dimensions_types;
 pub mod get_capacity_manager_monitored_tag_keys_types;
+pub mod get_capacity_manager_supportability_scores_types;
 pub mod get_capacity_reservation_usage_types;
 pub mod get_client_vpn_endpoint_authorization_policy_types;
 pub mod get_coip_pool_usage_types;
@@ -590,6 +635,7 @@ pub mod get_groups_for_capacity_reservation_types;
 pub mod get_host_reservation_purchase_preview_types;
 pub mod get_image_ancestry_types;
 pub mod get_image_block_public_access_state_types;
+pub mod get_image_findings_types;
 pub mod get_instance_metadata_defaults_types;
 pub mod get_instance_tpm_ek_pub_types;
 pub mod get_instance_types_from_instance_requirements_types;
@@ -619,6 +665,7 @@ pub mod get_managed_prefix_list_entries_types;
 pub mod get_managed_resource_visibility_types;
 pub mod get_network_insights_access_scope_analysis_findings_types;
 pub mod get_network_insights_access_scope_content_types;
+pub mod get_networking_flex_cost_allocation_policy_versions_types;
 pub mod get_password_data_types;
 pub mod get_reserved_instances_exchange_quote_types;
 pub mod get_route_server_associations_types;
@@ -629,6 +676,7 @@ pub mod get_serial_console_access_status_types;
 pub mod get_snapshot_block_public_access_state_types;
 pub mod get_spot_placement_scores_types;
 pub mod get_subnet_cidr_reservations_types;
+pub mod get_transit_gateway_attachment_nat_configuration_types;
 pub mod get_transit_gateway_attachment_propagations_types;
 pub mod get_transit_gateway_metering_policy_entries_types;
 pub mod get_transit_gateway_multicast_domain_associations_types;
@@ -696,7 +744,9 @@ pub mod modify_launch_template_types;
 pub mod modify_local_gateway_route_types;
 pub mod modify_managed_prefix_list_types;
 pub mod modify_managed_resource_visibility_types;
+pub mod modify_metric_category_types;
 pub mod modify_network_interface_attribute_types;
+pub mod modify_networking_flex_cost_allocation_policy_types;
 pub mod modify_private_dns_name_options_types;
 pub mod modify_public_ip_dns_name_options_types;
 pub mod modify_reserved_instances_types;
@@ -709,7 +759,10 @@ pub mod modify_subnet_attribute_types;
 pub mod modify_traffic_mirror_filter_network_services_types;
 pub mod modify_traffic_mirror_filter_rule_types;
 pub mod modify_traffic_mirror_session_types;
+pub mod modify_transit_gateway_attachment_nat_configuration_types;
 pub mod modify_transit_gateway_metering_policy_types;
+pub mod modify_transit_gateway_network_function_attachment_types;
+pub mod modify_transit_gateway_peering_attachment_types;
 pub mod modify_transit_gateway_policy_table_entry_types;
 pub mod modify_transit_gateway_prefix_list_reference_types;
 pub mod modify_transit_gateway_types;
@@ -761,6 +814,7 @@ pub mod reject_capacity_reservation_billing_ownership_types;
 pub mod reject_transit_gateway_client_vpn_attachment_types;
 pub mod reject_transit_gateway_multicast_domain_associations_types;
 pub mod reject_transit_gateway_peering_attachment_types;
+pub mod reject_transit_gateway_sse_connect_attachment_types;
 pub mod reject_transit_gateway_vpc_attachment_types;
 pub mod reject_vpc_endpoint_connections_types;
 pub mod reject_vpc_peering_connection_types;
@@ -836,6 +890,8 @@ pub use accept_transit_gateway_multicast_domain_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use accept_transit_gateway_peering_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use accept_transit_gateway_sse_connect_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use accept_transit_gateway_vpc_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use accept_vpc_endpoint_connections_types::*;
@@ -878,7 +934,11 @@ pub use associate_ipam_byoasn_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_ipam_resource_discovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_kms_key_id_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_nat_gateway_address_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_networking_flex_cost_allocation_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_route_server_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1052,6 +1112,8 @@ pub use create_mac_system_integrity_protection_modification_task_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_managed_prefix_list_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_metric_category_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_nat_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_network_acl_entry_types::*;
@@ -1065,6 +1127,8 @@ pub use create_network_insights_path_types::*;
 pub use create_network_interface_permission_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_network_interface_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_networking_flex_cost_allocation_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_placement_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1085,6 +1149,12 @@ pub use create_route_server_types::*;
 pub use create_route_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_route_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_secondary_network_acl_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_secondary_network_acl_entries_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_secondary_network_acl_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_secondary_network_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1124,6 +1194,8 @@ pub use create_transit_gateway_metering_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_transit_gateway_multicast_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_transit_gateway_network_function_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_transit_gateway_peering_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_transit_gateway_policy_table_entry_types::*;
@@ -1149,6 +1221,18 @@ pub use create_verified_access_group_types::*;
 pub use create_verified_access_instance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_verified_access_trust_provider_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_virtual_edge_network_gateway_allowed_advertisement_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_virtual_edge_network_gateway_route_table_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_virtual_edge_network_gateway_route_table_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_virtual_edge_network_gateway_routes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_virtual_edge_network_gateway_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_virtual_edge_network_route_server_peer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_volume_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1250,6 +1334,8 @@ pub use delete_local_gateway_virtual_interface_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_managed_prefix_list_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_metric_category_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_nat_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_network_acl_entry_types::*;
@@ -1268,6 +1354,8 @@ pub use delete_network_interface_permission_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_network_interface_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_networking_flex_cost_allocation_policies_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_placement_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_public_ipv4_pool_types::*;
@@ -1283,6 +1371,12 @@ pub use delete_route_server_types::*;
 pub use delete_route_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_route_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_secondary_network_acl_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_secondary_network_acl_entries_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_secondary_network_acl_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_secondary_network_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1320,6 +1414,8 @@ pub use delete_transit_gateway_metering_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_transit_gateway_multicast_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_transit_gateway_network_function_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_transit_gateway_peering_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_transit_gateway_policy_table_entry_types::*;
@@ -1345,6 +1441,18 @@ pub use delete_verified_access_group_types::*;
 pub use delete_verified_access_instance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_verified_access_trust_provider_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_virtual_edge_network_gateway_allowed_advertisement_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_virtual_edge_network_gateway_route_table_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_virtual_edge_network_gateway_route_table_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_virtual_edge_network_gateway_routes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_virtual_edge_network_gateway_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_virtual_edge_network_route_server_peer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_volume_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1590,6 +1698,8 @@ pub use describe_mac_modification_tasks_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_managed_prefix_lists_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_metric_categories_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_moving_addresses_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_nat_gateways_types::*;
@@ -1609,6 +1719,10 @@ pub use describe_network_interface_attribute_types::*;
 pub use describe_network_interface_permissions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_network_interfaces_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_networking_flex_cost_allocation_policies_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_networking_flex_cost_allocation_policy_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_outpost_lags_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1645,6 +1759,12 @@ pub use describe_scheduled_instance_availability_types::*;
 pub use describe_scheduled_instances_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_secondary_interfaces_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_secondary_network_acl_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_secondary_network_acl_entries_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_secondary_network_acls_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_secondary_networks_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1704,6 +1824,8 @@ pub use describe_transit_gateway_metering_policies_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_transit_gateway_multicast_domains_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_transit_gateway_network_function_attachments_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_transit_gateway_peering_attachments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_transit_gateway_policy_tables_types::*;
@@ -1727,6 +1849,22 @@ pub use describe_verified_access_instance_logging_configurations_types::*;
 pub use describe_verified_access_instances_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_verified_access_trust_providers_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateway_allowed_advertisements_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateway_route_table_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateway_route_table_fib_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateway_route_table_rib_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateway_route_tables_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateway_routes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_gateways_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_virtual_edge_network_route_server_peers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_volume_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1848,7 +1986,11 @@ pub use disassociate_ipam_byoasn_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_ipam_resource_discovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_kms_key_id_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_nat_gateway_address_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_networking_flex_cost_allocation_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_route_server_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1946,6 +2088,8 @@ pub use get_capacity_manager_metric_dimensions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_capacity_manager_monitored_tag_keys_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_capacity_manager_supportability_scores_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_capacity_reservation_usage_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_client_vpn_endpoint_authorization_policy_types::*;
@@ -1975,6 +2119,8 @@ pub use get_host_reservation_purchase_preview_types::*;
 pub use get_image_ancestry_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_image_block_public_access_state_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_image_findings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_instance_metadata_defaults_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -2034,6 +2180,8 @@ pub use get_network_insights_access_scope_analysis_findings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_network_insights_access_scope_content_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_networking_flex_cost_allocation_policy_versions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_password_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_reserved_instances_exchange_quote_types::*;
@@ -2053,6 +2201,8 @@ pub use get_snapshot_block_public_access_state_types::*;
 pub use get_spot_placement_scores_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_subnet_cidr_reservations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_transit_gateway_attachment_nat_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_transit_gateway_attachment_propagations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -2188,7 +2338,11 @@ pub use modify_managed_prefix_list_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_managed_resource_visibility_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_metric_category_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_network_interface_attribute_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_networking_flex_cost_allocation_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_private_dns_name_options_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -2214,7 +2368,13 @@ pub use modify_traffic_mirror_filter_rule_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_traffic_mirror_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_transit_gateway_attachment_nat_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_transit_gateway_metering_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_transit_gateway_network_function_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_transit_gateway_peering_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_transit_gateway_policy_table_entry_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -2317,6 +2477,8 @@ pub use reject_transit_gateway_client_vpn_attachment_types::*;
 pub use reject_transit_gateway_multicast_domain_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reject_transit_gateway_peering_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use reject_transit_gateway_sse_connect_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reject_transit_gateway_vpc_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -41,6 +41,8 @@ pub struct VpcEncryptionControlConfiguration {
     pub lambda_exclusion: Option<String>,
     pub vpc_lattice_exclusion: Option<String>,
     pub elastic_file_system_exclusion: Option<String>,
+    pub global_accelerator_exclusion: Option<String>,
+    pub api_gateway_v2_exclusion: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreateVpcResult")]

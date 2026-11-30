@@ -43,8 +43,13 @@ const REGION: &str = "us-east-1";
 /// the spec members live here only.
 pub(super) fn create_network(guard: &mut Ec2State, ordinal: u8) -> String {
     guard.insert_secondary_network(SecondaryNetworkSpec {
-        ipv4_cidr_block: format!("10.{ordinal}.0.0/16"),
+        ipv4_cidr_block: Some(format!("10.{ordinal}.0.0/16")),
         network_type: SECONDARY_NETWORK_TYPE_RDMA.to_string(),
+        // The members only a `virtual-edge` network carries, which an `rdma` one does not.
+        vlan_mode: None,
+        availability_zone: None,
+        availability_zone_id: None,
+        default_native_vlan: None,
         region: REGION.to_string(),
         tags: Vec::new(),
         // Already past its `create-in-progress` -> `create-complete` move: nothing here

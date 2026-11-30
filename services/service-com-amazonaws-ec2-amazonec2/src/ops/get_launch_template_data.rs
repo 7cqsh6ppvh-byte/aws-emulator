@@ -276,6 +276,11 @@ fn launch_template_data_of(
             enabled: Some(crate::state::instance_telemetry::is_detailed_monitoring(
                 &instance.monitoring_state,
             )),
+            // "The IDs of the metric categories to associate with the instance"
+            // (`LaunchTemplatesMonitoring$MetricCategoryIds`): a metric category is a
+            // resource `CreateMetricCategory` makes, and this store holds none associated
+            // with the instance this data is read off.
+            metric_category_ids: None,
         }),
         placement: view.placement.map(|placement| LaunchTemplatePlacement {
             availability_zone: placement.availability_zone,

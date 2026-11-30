@@ -41,7 +41,7 @@ use std::time::Duration;
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, FIRST_PREFIX_LIST_VERSION, IDEMPOTENT_PARAMETER_MISMATCH,
     INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND,
-    INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND, INVALID_MAX_RESULTS,
+    INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND, INVALID_MAX_RESULTS, INVALID_PARAMETER,
     INVALID_PREFIX_LIST_ID_MALFORMED, INVALID_PREFIX_LIST_ID_NOT_FOUND,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_PREFIX,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_CREATE_COMPLETE,
@@ -1156,8 +1156,9 @@ async fn the_describe_narrows_by_id_resolver_and_filter() {
 #[tokio::test]
 async fn the_describe_pages_in_a_stable_order() {
     let (router, _engine) = emulator();
-    // The model's `IpamMaxResults` has a minimum of 5, so paging needs more than five targets
-    // for a second page to exist at all.
+    // The model's `IpamMaxResults` admits pages from 1 to 1000
+    // (`smithy_query(query="shape",shape="IpamMaxResults")`); paging is driven on sizes that
+    // need more than one page over the targets seeded here.
     let (seeded, _first, _second) = seed_targets(&router, 7).await;
     let all = expected_ids(&seeded, |_| true);
 
@@ -1205,10 +1206,13 @@ async fn the_describe_pages_in_a_stable_order() {
             code: "InvalidPaginationToken",
         },
         RefusalCase {
-            case: "a page size below the modelled minimum",
-            params: vec![param("MaxResults", "4")],
+            // The model's `IpamMaxResults` admits every page from 1 up, so a page size below
+            // its minimum is a page of NONE — no page size at all, which EC2 answers for as a
+            // parameter it cannot use rather than with its own page-size code.
+            case: "a page size of none",
+            params: vec![param("MaxResults", "0")],
             status: 400,
-            code: INVALID_MAX_RESULTS,
+            code: INVALID_PARAMETER,
         },
         RefusalCase {
             case: "a page size above the modelled maximum",

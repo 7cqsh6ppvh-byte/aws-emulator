@@ -99,7 +99,7 @@ pub const EXCLUSION_DISABLED: &str = "disabled";
 /// writes.
 ///
 /// `VpcEncryptionControlExclusions` — what a PER-VPC configuration reports — declares the
-/// same eight resource types (`smithy_query(query="shape",shape="VpcEncryptionControlExclusions")`),
+/// same resource types (`smithy_query(query="shape",shape="VpcEncryptionControlExclusions")`),
 /// so the per-VPC surface reads this one catalog too and only spells the REQUEST member
 /// differently ([`crate::ops::create_vpc_encryption_control::vpc_encryption_controls`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,12 +120,16 @@ pub enum ExcludableResource {
     VpcLattice,
     /// `AccountVpcEncryptionControlExclusions$ElasticFileSystem`.
     ElasticFileSystem,
+    /// `AccountVpcEncryptionControlExclusions$GlobalAccelerator`.
+    GlobalAccelerator,
+    /// `AccountVpcEncryptionControlExclusions$ApiGatewayV2`.
+    ApiGatewayV2,
 }
 
 /// Every excludable resource type, in the order `AccountVpcEncryptionControlExclusions`
 /// declares its members — the one order this crate reads them in, so a modify and a report
 /// cannot disagree about which member is which.
-pub const EXCLUDABLE_RESOURCES: [ExcludableResource; 8] = [
+pub const EXCLUDABLE_RESOURCES: [ExcludableResource; 10] = [
     ExcludableResource::InternetGateway,
     ExcludableResource::EgressOnlyInternetGateway,
     ExcludableResource::NatGateway,
@@ -134,6 +138,8 @@ pub const EXCLUDABLE_RESOURCES: [ExcludableResource; 8] = [
     ExcludableResource::Lambda,
     ExcludableResource::VpcLattice,
     ExcludableResource::ElasticFileSystem,
+    ExcludableResource::GlobalAccelerator,
+    ExcludableResource::ApiGatewayV2,
 ];
 
 impl ExcludableResource {
@@ -149,6 +155,8 @@ impl ExcludableResource {
             Self::Lambda => 5,
             Self::VpcLattice => 6,
             Self::ElasticFileSystem => 7,
+            Self::GlobalAccelerator => 8,
+            Self::ApiGatewayV2 => 9,
         }
     }
 
@@ -164,6 +172,8 @@ impl ExcludableResource {
             Self::Lambda => "lambda",
             Self::VpcLattice => "vpcLattice",
             Self::ElasticFileSystem => "elasticFileSystem",
+            Self::GlobalAccelerator => "globalAccelerator",
+            Self::ApiGatewayV2 => "apiGatewayV2",
         }
     }
 }
@@ -313,6 +323,14 @@ impl AccountConfiguration {
                 ),
                 elastic_file_system: Some(
                     self.exclusion_at(ExcludableResource::ElasticFileSystem, now)
+                        .to_string(),
+                ),
+                global_accelerator: Some(
+                    self.exclusion_at(ExcludableResource::GlobalAccelerator, now)
+                        .to_string(),
+                ),
+                api_gateway_v2: Some(
+                    self.exclusion_at(ExcludableResource::ApiGatewayV2, now)
                         .to_string(),
                 ),
             }),

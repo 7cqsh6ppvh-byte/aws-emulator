@@ -932,7 +932,7 @@ async fn a_page_size_outside_the_published_range_is_refused_in_aws_words() {
             vec![
                 param("IpamResourceDiscoveryId", A_RESOURCE_DISCOVERY),
                 param("DiscoveryRegion", REGION),
-                param("MaxResults", "1"),
+                param("MaxResults", "0"),
             ],
             "InvalidMaxResults",
             "The number of requested max results must be between 100 and 1000.".to_string(),

@@ -481,7 +481,7 @@ pub const NETWORK_INSIGHTS_PAGE_SIZE_RANGE: (i32, i32) = (1, 100);
 /// The `(minimum, maximum)` the IPAM discovery reads STATE in their page-size sentence.
 ///
 /// AWS words that sentence with these bounds, which are not the ones the member's own `@range`
-/// publishes (`IpamMaxResults`, 5..1000): the range a request is held to is the model's, and
+/// publishes (`IpamMaxResults`, 1..1000): the range a request is held to is the model's, and
 /// this pair is only what the sentence says. Kept beside the wording it belongs to so the two
 /// cannot drift apart.
 pub const IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE: (i32, i32) = (100, 1000);

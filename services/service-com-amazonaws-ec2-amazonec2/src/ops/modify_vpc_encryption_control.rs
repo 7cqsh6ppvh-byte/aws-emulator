@@ -211,6 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ExcludableResource::ElasticFileSystem => {
                     input.elastic_file_system_exclusion.as_deref()
                 }
+                ExcludableResource::GlobalAccelerator => {
+                    input.global_accelerator_exclusion.as_deref()
+                }
+                ExcludableResource::ApiGatewayV2 => input.api_gateway_v2_exclusion.as_deref(),
             };
             let Some(requested) = requested else {
                 continue;

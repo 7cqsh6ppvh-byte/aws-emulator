@@ -212,6 +212,10 @@ fn snapshot_view(snapshot: &DirectApiSnapshot, now: SystemTime) -> SnapshotView 
         completion_duration_minutes: None,
         state_message: None,
         data_encryption_key_id: None,
+        // "The additional KMS keys that are associated with the snapshot"
+        // (`Snapshot$AssociatedKmsKeys`): additional keys are attached by
+        // `AssociateKmsKeyId`, which no snapshot of this store has been given.
+        associated_kms_keys: None,
     }
 }
 

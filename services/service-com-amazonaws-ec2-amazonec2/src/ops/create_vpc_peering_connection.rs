@@ -232,6 +232,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::INVALID_VPC_ID_MALFORMED,
         )?;
 
+        // "The VPC peering connection options to apply to the REQUESTER VPC when you create a
+        // VPC peering connection" (`RequesterPeeringConnectionOptions`), read through the one
+        // reader of that pair of members
+        // ([`crate::state::multipath_resilience_choice`]); the accepter's side follows from
+        // the requester's choice and the acceptance, so the store derives it.
+        let (requester_allow_multipath_resilience, requester_multipath_resilience_mode) =
+            state::multipath_resilience_choice(
+                input
+                    .requester_peering_connection_options
+                    .as_ref()
+                    .and_then(|options| options.allow_multipath_resilience),
+                input
+                    .requester_peering_connection_options
+                    .as_ref()
+                    .and_then(|options| options.multipath_resilience_mode.as_deref()),
+                MULTIPATH_RESILIENCE_MODE_VALUES,
+                "RequesterPeeringConnectionOptions",
+            )?;
+
         // "The tags to assign to the peering connection" (`TagSpecifications`) — the shared
         // reader refuses a specification naming any other resource type and holds the
         // payload to the documented bounds.
@@ -316,6 +335,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region,
                 peer_region,
                 tags,
+                requester_allow_multipath_resilience,
+                requester_multipath_resilience_mode,
             },
             ::std::time::SystemTime::now(),
         );

@@ -42,6 +42,9 @@ pub struct CapacityReservationFleet {
     pub instance_match_criteria: Option<String>,
     pub allocation_strategy: Option<String>,
     pub instance_type_specifications: Option<Vec<FleetCapacityReservation>>,
+    pub instance_requirements: Option<InstanceRequirementsRequest>,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
     pub tags: Option<Vec<Tag>>,
 }
 

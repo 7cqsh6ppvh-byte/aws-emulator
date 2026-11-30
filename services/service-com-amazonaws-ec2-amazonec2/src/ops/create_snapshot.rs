@@ -354,6 +354,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state: None,
                 progress: None,
                 completion_time: None,
+                // "The additional KMS keys that are associated with the snapshot"
+                // (`Snapshot$AssociatedKmsKeys`): additional keys are attached by
+                // `AssociateKmsKeyId`, so a snapshot carries none when it is created.
+                associated_kms_keys: None,
             },
             started_at,
         );
@@ -418,6 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state_message: view.state_message,
             data_encryption_key_id: view.data_encryption_key_id,
             full_snapshot_size_in_bytes: view.full_snapshot_size_in_bytes,
+            associated_kms_keys: view.associated_kms_keys,
         })
     }
 }

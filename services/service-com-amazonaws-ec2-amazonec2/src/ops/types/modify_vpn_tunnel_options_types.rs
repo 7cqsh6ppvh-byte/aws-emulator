@@ -45,6 +45,8 @@ pub struct ModifyVpnTunnelOptionsSpecification {
     pub startup_action: Option<String>,
     pub log_options: Option<VpnTunnelLogOptionsSpecification>,
     pub enable_tunnel_lifecycle_control: Option<bool>,
+    pub phase1_additional_key_exchanges: Option<Vec<VpnAdditionalKeyExchangeRequest>>,
+    pub phase2_additional_key_exchanges: Option<Vec<VpnAdditionalKeyExchangeRequest>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#ModifyVpnTunnelOptionsResult")]

@@ -243,8 +243,13 @@ fn create_network_and_subnet(guard: &mut Ec2State, ordinal: usize) -> (String, S
     let zones = availability_zones_in_region(REGION);
     let zone = &zones[ordinal % zones.len()];
     let network_id = guard.insert_secondary_network(SecondaryNetworkSpec {
-        ipv4_cidr_block: format!("10.{ordinal}.0.0/16"),
+        ipv4_cidr_block: Some(format!("10.{ordinal}.0.0/16")),
         network_type: SECONDARY_NETWORK_TYPE_RDMA.to_string(),
+        // The members only a `virtual-edge` network carries, which an `rdma` one does not.
+        vlan_mode: None,
+        availability_zone: None,
+        availability_zone_id: None,
+        default_native_vlan: None,
         region: REGION.to_string(),
         tags: Vec::new(),
         // Already past its `create-in-progress` -> `create-complete` move: nothing here

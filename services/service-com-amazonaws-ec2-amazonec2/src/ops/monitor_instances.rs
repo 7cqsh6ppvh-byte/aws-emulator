@@ -244,6 +244,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     instance_id: Some(instance.instance_id.clone()),
                     monitoring: Some(Monitoring {
                         state: Some(instance.monitoring_state.clone()),
+                        // "The IDs of the metric categories that are associated with the
+                        // instance" (`Monitoring$MetricCategoryIds`): a metric category is a
+                        // resource `CreateMetricCategory` makes, and this store holds none
+                        // associated with an instance.
+                        metric_category_ids: None,
                     }),
                 })
             })

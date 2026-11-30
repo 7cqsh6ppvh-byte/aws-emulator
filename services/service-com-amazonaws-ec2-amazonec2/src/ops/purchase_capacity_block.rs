@@ -377,6 +377,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The Capacity Block" (`CapacityBlocks`): one purchase buys the one offering it
             // names, so the set carries that block.
             capacity_blocks: Some(vec![capacity_block]),
+            // "The Capacity Reservations created as a result of the Capacity Block purchase.
+            // When a Capacity Block offering contains multiple segments, a separate Capacity
+            // Reservation is created for each segment" (`$CapacityReservations`): an offering
+            // this service composes carries no segments
+            // ([`crate::ops::describe_capacity_block_offerings`]), so the purchase creates
+            // the ONE reservation both members report.
+            capacity_reservations: Some(vec![capacity_reservation.clone()]),
             capacity_reservation: Some(capacity_reservation),
         })
     }

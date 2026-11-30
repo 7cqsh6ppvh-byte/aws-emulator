@@ -202,6 +202,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 // (`TagSpecifications`): the tags are the concentrator's, not the
                 // attachment's.
                 tags: None,
+                // Derived by the reader off the gateway this attachment is on, which is what
+                // decides whether the caller is its owner at all
+                // ([`crate::ops::describe_transit_gateway_attachments`]).
+                nat_gateway_support: None,
             }),
         );
         let Some(transit_gateway_attachment_id) = attachment else {

@@ -25,8 +25,9 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{
-    ComAmazonawsEc2Amazonec2State, PendingStateMove, cidr_association_holds_its_block,
-    ipv4_cidr_blocks_overlap, system_time_to_date_time, tag_list_bytes,
+    ComAmazonawsEc2Amazonec2State, MULTIPATH_RESILIENCE_MODE_ALWAYS_ON, PendingStateMove,
+    cidr_association_holds_its_block, ipv4_cidr_blocks_overlap, multipath_resilience_status,
+    system_time_to_date_time, tag_list_bytes,
 };
 use crate::ops::types::{
     CidrBlock, Ipv6CidrBlock, PeeringConnectionOptions, PeeringConnectionOptionsRequest, Tag, Vpc,
@@ -449,6 +450,16 @@ impl VpcPeeringConnectionSide {
             Self::Accepter => "accepter",
         }
     }
+
+    /// The REQUEST member `ModifyVpcPeeringConnectionOptions` carries this side's options
+    /// under, which is the structure a refusal of a pair of them has to name.
+    #[must_use]
+    pub fn request_member(self) -> &'static str {
+        match self {
+            Self::Requester => "requesterPeeringConnectionOptions",
+            Self::Accepter => "accepterPeeringConnectionOptions",
+        }
+    }
 }
 
 /// Refuse a change to a side's peering options asked for in a Region other than that side's:
@@ -506,13 +517,18 @@ pub fn vpc_peering_connection_options_wrong_account<E>(
 /// (`PeeringConnectionOptionsRequest$AllowDnsResolutionFromRemoteVpc`) — and nothing has
 /// enabled any of them on a connection nobody has asked
 /// `ModifyVpcPeeringConnectionOptions` of, so each is reported `false` rather than absent: the
-/// option exists on the side from the moment the side does.
+/// option exists on the side from the moment the side does. A side that allows no multipath
+/// resilience reports no MODE for it: "the multipath resilience mode for this side of the VPC
+/// peering connection. This value is present only when this side allows multipath resilience"
+/// (`$MultipathResilienceMode`).
 #[must_use]
 pub fn vpc_peering_connection_default_options() -> VpcPeeringConnectionOptionsDescription {
     VpcPeeringConnectionOptionsDescription {
         allow_dns_resolution_from_remote_vpc: Some(false),
         allow_egress_from_local_classic_link_to_remote_vpc: Some(false),
         allow_egress_from_local_vpc_to_remote_classic_link: Some(false),
+        allow_multipath_resilience: Some(false),
+        multipath_resilience_mode: None,
     }
 }
 
@@ -533,6 +549,8 @@ pub fn reported_peering_connection_options(
             .allow_egress_from_local_classic_link_to_remote_vpc,
         allow_egress_from_local_vpc_to_remote_classic_link: options
             .allow_egress_from_local_vpc_to_remote_classic_link,
+        allow_multipath_resilience: options.allow_multipath_resilience,
+        multipath_resilience_mode: options.multipath_resilience_mode.clone(),
     }
 }
 
@@ -558,6 +576,15 @@ pub struct VpcPeeringConnectionSpec {
     pub peer_region: String,
     /// "The tags to assign to the peering connection" (`$TagSpecifications`).
     pub tags: Vec<Tag>,
+    /// "Specifies whether you allow multipath resilience for the requester VPC. […] If you
+    /// don't specify this parameter, the default is `false`"
+    /// (`CreatePeeringConnectionOptionsRequest$AllowMultipathResilience`): the request
+    /// speaks for the REQUESTER side only.
+    pub requester_allow_multipath_resilience: bool,
+    /// The `MultipathResilienceMode` the requester side takes, reported "only when this side
+    /// allows multipath resilience"
+    /// (`VpcPeeringConnectionOptionsDescription$MultipathResilienceMode`).
+    pub requester_multipath_resilience_mode: Option<String>,
 }
 
 /// One stored VPC peering connection: the modelled [`VpcPeeringConnection`] shape beside
@@ -712,13 +739,17 @@ impl ComAmazonawsEc2Amazonec2State {
                 vpc_id: Some(spec.vpc_id),
                 owner_id: Some(requester_owner_id),
                 region: Some(spec.region),
-                // "Information about the VPC peering connection options for the accepter or
-                // requester VPC" (`VpcPeeringConnectionVpcInfo$PeeringOptions`): each side has
-                // its own set, off until that side's owner turns one on
-                // ([`vpc_peering_connection_default_options`]), and
-                // [`ComAmazonawsEc2Amazonec2State::set_vpc_peering_connection_options`] is the
-                // one writer of them.
-                peering_options: Some(vpc_peering_connection_default_options()),
+                // Every option a side ENABLES is off until that side's owner turns it on
+                // ([`vpc_peering_connection_default_options`]) — except the multipath
+                // resilience this create states for the REQUESTER side itself ("the VPC
+                // peering connection options to apply to the requester VPC when you create a
+                // VPC peering connection"), which the acceptance then grants the accepter
+                // side too ([`Self::accept_vpc_peering_connection`]).
+                peering_options: Some(VpcPeeringConnectionOptionsDescription {
+                    allow_multipath_resilience: Some(spec.requester_allow_multipath_resilience),
+                    multipath_resilience_mode: spec.requester_multipath_resilience_mode,
+                    ..vpc_peering_connection_default_options()
+                }),
                 ..VpcPeeringConnectionVpcInfo::default()
             }),
             accepter_vpc_info: Some(VpcPeeringConnectionVpcInfo {
@@ -746,6 +777,9 @@ impl ComAmazonawsEc2Amazonec2State {
                 .flatten()
                 .map(system_time_to_date_time),
             tags: Some(spec.tags),
+            // Derived from the two sides on every read
+            // ([`Self::vpc_peering_connection_view`]).
+            multipath_resilience_status: None,
         };
         self.add_stored_bytes(vpc_peering_connection_payload_bytes(
             view.tags.as_deref().unwrap_or_default(),
@@ -803,6 +837,33 @@ impl ComAmazonawsEc2Amazonec2State {
             ),
         });
         record.view.expiration_time = None;
+        // "It takes effect only when both the requester and the accepter allow it. ACCEPTING
+        // THE VPC PEERING CONNECTION REQUEST ALSO ALLOWS MULTIPATH RESILIENCE FOR THE
+        // ACCEPTER VPC" (`CreatePeeringConnectionOptionsRequest$AllowMultipathResilience`):
+        // the acceptance is what grants the accepter side what the requester asked for, so it
+        // is written onto that side HERE — where the acceptance happens — with the mode a
+        // side that allows it and names none takes
+        // ([`MULTIPATH_RESILIENCE_MODE_ALWAYS_ON`]). A side's owner may move its own flag
+        // afterwards ([`Self::set_vpc_peering_connection_options`]).
+        let requester_allows_multipath_resilience = record
+            .view
+            .requester_vpc_info
+            .as_ref()
+            .and_then(|info| info.peering_options.as_ref())
+            .and_then(|options| options.allow_multipath_resilience)
+            .unwrap_or(false);
+        if requester_allows_multipath_resilience {
+            if let Some(options) = record
+                .view
+                .accepter_vpc_info
+                .as_mut()
+                .and_then(|info| info.peering_options.as_mut())
+            {
+                options.allow_multipath_resilience = Some(true);
+                options.multipath_resilience_mode =
+                    Some(MULTIPATH_RESILIENCE_MODE_ALWAYS_ON.to_string());
+            }
+        }
         // The move the request was owed while it waited goes with the answer: a connection
         // that has been accepted is not on its way to being waited on.
         record.pending = None;
@@ -871,6 +932,30 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         if let Some(allowed) = asked.allow_egress_from_local_vpc_to_remote_classic_link {
             options.allow_egress_from_local_vpc_to_remote_classic_link = Some(allowed);
+        }
+        // "Specifies whether you allow multipath resilience for this side of the VPC peering
+        // connection" (`$AllowMultipathResilience`) and the mode that side then takes, which
+        // is reported "only when this side allows multipath resilience"
+        // (`$MultipathResilienceMode`): a side that stops allowing it carries no mode, and one
+        // that allows it with no mode named takes the documented default
+        // ([`MULTIPATH_RESILIENCE_MODE_ALWAYS_ON`]) — the same reading the create of a peering
+        // gives the same pair. Whether the pair may be asked for together is the caller's
+        // question, asked through the one reader of it
+        // ([`multipath_resilience_choice`]) before anything here is written.
+        if let Some(allowed) = asked.allow_multipath_resilience {
+            options.allow_multipath_resilience = Some(allowed);
+            if !allowed {
+                options.multipath_resilience_mode = None;
+            }
+        }
+        if let Some(mode) = asked.multipath_resilience_mode.clone() {
+            options.multipath_resilience_mode = Some(mode);
+        }
+        if options.allow_multipath_resilience == Some(true)
+            && options.multipath_resilience_mode.is_none()
+        {
+            options.multipath_resilience_mode =
+                Some(MULTIPATH_RESILIENCE_MODE_ALWAYS_ON.to_string());
         }
         Some(reported_peering_connection_options(options))
     }
@@ -978,6 +1063,27 @@ impl ComAmazonawsEc2Amazonec2State {
             .as_ref()
             .and_then(|status| status.code.as_deref())
             == Some(VPC_PEERING_CONNECTION_STATE_ACTIVE);
+        // "The multipath resilience status of the VPC peering connection"
+        // (`VpcPeeringConnection$MultipathResilienceStatus`) is defined by what the two SIDES
+        // allow — `enabled` for both, `pending` for one, `disabled` for neither — so it is
+        // derived from their stored options on every read rather than written beside them
+        // ([`multipath_resilience_status`]). Each side's own flag is that side's to set: the
+        // create states the requester's, the acceptance grants the accepter's
+        // ([`Self::accept_vpc_peering_connection`]), and
+        // [`Self::set_vpc_peering_connection_options`] is what moves either afterwards.
+        let side_allows = |info: &Option<VpcPeeringConnectionVpcInfo>| {
+            info.as_ref()
+                .and_then(|info| info.peering_options.as_ref())
+                .and_then(|options| options.allow_multipath_resilience)
+                .unwrap_or(false)
+        };
+        view.multipath_resilience_status = Some(
+            multipath_resilience_status(
+                side_allows(&view.requester_vpc_info),
+                side_allows(&view.accepter_vpc_info),
+            )
+            .to_string(),
+        );
         for (info, report_ranges) in [
             (view.requester_vpc_info.as_mut(), true),
             (view.accepter_vpc_info.as_mut(), active),

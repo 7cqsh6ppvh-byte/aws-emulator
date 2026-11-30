@@ -118,11 +118,27 @@ pub fn require_known_secondary_subnet<E>(
     Err(invalid_secondary_subnet_id_not_found(secondary_subnet_id))
 }
 
-/// The only secondary network type the model publishes: `SecondaryNetworkType`'s sole
-/// member — "The type of the secondary network (`rdma`)"
+/// The secondary network type whose networks carry IPv4 CIDR blocks: `SecondaryNetworkType`'s
+/// `rdma` member — "The type of the secondary network"
 /// (`DescribeSecondarySubnetsRequest$Filters`). The whole catalog is the generated
 /// [`crate::ops::types::SECONDARY_NETWORK_TYPE_VALUES`].
 pub const SECONDARY_NETWORK_TYPE_RDMA: &str = "rdma";
+
+/// The secondary network type that runs in one zone and is built out of virtual edge network
+/// gateways: `SecondaryNetworkType`'s `virtual-edge` member — "To create a virtual edge
+/// network, specify `virtual-edge`" (`CreateSecondaryNetworkRequest$NetworkType`). The whole
+/// catalog is the generated [`crate::ops::types::SECONDARY_NETWORK_TYPE_VALUES`].
+pub const SECONDARY_NETWORK_TYPE_VIRTUAL_EDGE: &str = "virtual-edge";
+
+/// The VLAN a `virtual-edge` secondary network's subnets use when the request names none:
+/// "Valid values are from 1 to 4094. The default is 1"
+/// (`CreateSecondaryNetworkRequest$DefaultNativeVlan`).
+pub const DEFAULT_NATIVE_VLAN: i32 = 1;
+
+/// The inclusive range a native VLAN ID may come from: "Valid values are from 1 to 4094"
+/// (`CreateSecondaryNetworkRequest$DefaultNativeVlan`) — the member publishes no `@range`, so
+/// the bound is held by the handler that reads it.
+pub const NATIVE_VLAN_RANGE: (i64, i64) = (1, 4_094);
 
 /// A secondary subnet that has been created: `SecondarySubnetState`'s `create-complete`
 /// member, the state a usable secondary subnet sits in. The whole catalog is the generated
@@ -267,6 +283,14 @@ impl ComAmazonawsEc2Amazonec2State {
             state: Some(spec.state),
             state_reason: spec.state_reason,
             tags: Some(spec.tags),
+            // "Information about the IPv6 CIDR blocks associated with the secondary subnet.
+            // This value is returned ONLY FOR SECONDARY SUBNETS IN `virtual-edge` SECONDARY
+            // NETWORKS" (`SecondarySubnet$Ipv6CidrBlockAssociations`), and such a block is
+            // taken by the create alone ("the IPv6 CIDR block for the secondary subnet …
+            // supported only for `virtual-edge` secondary networks",
+            // `CreateSecondarySubnetRequest$Ipv6CidrBlock`) — so a subnet this store holds
+            // has none until that create takes one.
+            ipv6_cidr_block_associations: None,
         };
         // `secondary_subnet_payload_bytes` is the ONE definition of this charge and
         // already carries the fixed per-record overhead, so the call site adds nothing to
@@ -621,6 +645,12 @@ impl ComAmazonawsEc2Amazonec2State {
             instance_owner_id: Some(::engine::emulator_account_id().to_string()),
             network_card_index: Some(attachment.network_card_index),
             status: Some(attachment.status),
+            // "The number of ENA queues for the secondary interface. This value is returned
+            // ONLY FOR SECONDARY INTERFACES IN `virtual-edge` SECONDARY NETWORKS"
+            // (`SecondaryInterfaceAttachment$EnaQueueCount`): a queue count is asked for
+            // where the interface is created, which no operation of this emulator does yet,
+            // so an attachment this store holds carries none.
+            ena_queue_count: None,
         });
         // "The status of the secondary interface (`available` | `in-use`)": an interface an
         // instance holds is `in-use`, one attached to nothing is `available`, and an
@@ -664,6 +694,12 @@ impl ComAmazonawsEc2Amazonec2State {
             status: Some(status.to_string()),
             attachment,
             tags: Some(spec.tags),
+            // The two members an interface reports "only for secondary interfaces in
+            // `virtual-edge` secondary networks" (`$Ipv6Addresses`, `$VlanMode`): both are
+            // asked for where such an interface is created, which no operation of this
+            // emulator does yet, so an interface this store holds carries neither.
+            ipv6_addresses: None,
+            vlan_mode: None,
         };
         // `secondary_interface_payload_bytes` is the ONE definition of this charge and
         // already carries the fixed per-record overhead, so the call site adds nothing to
@@ -2429,6 +2465,12 @@ impl ComAmazonawsEc2Amazonec2State {
             allocation_strategy: Some(spec.allocation_strategy.to_string()),
             instance_type_specifications: Some(reservations),
             tags: Some(spec.tags),
+            // "Reserved for internal use" (`$InstanceRequirements`, `$AvailabilityZone`,
+            // `$AvailabilityZoneId`): members the service documents no caller-facing
+            // meaning for, so a fleet this store holds reports none of them.
+            instance_requirements: None,
+            availability_zone: None,
+            availability_zone_id: None,
         };
         self.add_stored_bytes(tag_list_bytes(view.tags.as_deref().unwrap_or_default()));
         let stored = view.clone();

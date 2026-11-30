@@ -233,6 +233,10 @@ pub fn spot_fleet_launch_from_template(
         monitoring: data.monitoring.as_ref().map(|monitoring| {
             RunInstancesMonitoringEnabled {
                 enabled: monitoring.enabled.unwrap_or(false),
+                // "The IDs of the metric categories to associate with the instance"
+                // (`$MetricCategoryIds`): the version's own, carried into the launch the way
+                // every other member of its monitoring is.
+                metric_category_ids: monitoring.metric_category_ids.clone(),
             }
         }),
         placement: zone.map(|zone| SpotPlacement {

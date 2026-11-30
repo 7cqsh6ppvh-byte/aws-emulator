@@ -295,6 +295,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => state::OPTION_DISABLE.to_string(),
         };
 
+        // "Specifies whether you allow multipath resilience for the requester side of the
+        // transit gateway peering attachment. […] If you don't specify this parameter, the
+        // default is `false`" and "the multipath resilience mode. You can specify this
+        // parameter only if `AllowMultipathResilience` is `true`"
+        // (`CreateTransitGatewayPeeringAttachmentRequestOptions`): the request speaks for the
+        // REQUESTER end only, which is the end this call makes, and the pair is read through
+        // the one reader of it ([`crate::state::multipath_resilience_choice`]).
+        let (requester_allows_multipath_resilience, requester_multipath_resilience_mode) =
+            state::multipath_resilience_choice(
+                input
+                    .options
+                    .as_ref()
+                    .and_then(|options| options.allow_multipath_resilience),
+                input
+                    .options
+                    .as_ref()
+                    .and_then(|options| options.multipath_resilience_mode.as_deref()),
+                TRANSIT_GATEWAY_PEERING_ATTACHMENT_MULTIPATH_RESILIENCE_MODE_VALUES,
+                "Options",
+            )?;
+
         // "Attaches an AVAILABLE transit gateway": a peering is carried by both gateways, so
         // neither can take one while it is still being created or being modified — a refusal
         // for the STATE a resource is in, which EC2 answers with `IncorrectState`, and which
@@ -387,6 +408,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }),
             options: Some(TransitGatewayPeeringAttachmentOptions {
                 dynamic_routing: Some(dynamic_routing),
+                requester_allow_multipath_resilience: Some(
+                    requester_allows_multipath_resilience,
+                ),
+                requester_multipath_resilience_mode,
+                // "Indicates whether the ACCEPTER allows multipath resilience" and "the
+                // multipath resilience mode for the accepter. This value is present only
+                // when the accepter allows multipath resilience": the accepter speaks for
+                // its own end, and nothing has asked for it on an attachment this call has
+                // only just requested — so that end allows none and reports no mode.
+                accepter_allow_multipath_resilience: Some(false),
+                accepter_multipath_resilience_mode: None,
+                // Derived from the pair of ends, which is what the member's three values are
+                // defined by ([`crate::state::multipath_resilience_status`]).
+                multipath_resilience_status: Some(
+                    state::multipath_resilience_status(
+                        requester_allows_multipath_resilience,
+                        false,
+                    )
+                    .to_string(),
+                ),
             }),
             // The state and its status are set by the writer below, which is the only place
             // a peering attachment's state is chosen.

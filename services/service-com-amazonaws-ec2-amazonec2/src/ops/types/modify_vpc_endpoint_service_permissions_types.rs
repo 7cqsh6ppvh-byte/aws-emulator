@@ -18,6 +18,7 @@ pub struct ModifyVpcEndpointServicePermissionsInput {
     pub service_id: String,
     pub add_allowed_principals: Option<Vec<String>>,
     pub remove_allowed_principals: Option<Vec<String>>,
+    pub permission_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#ModifyVpcEndpointServicePermissionsResult")]
@@ -34,5 +35,6 @@ pub struct AddedPrincipal {
     pub principal: Option<String>,
     pub service_permission_id: Option<String>,
     pub service_id: Option<String>,
+    pub permission_type: Option<String>,
 }
 

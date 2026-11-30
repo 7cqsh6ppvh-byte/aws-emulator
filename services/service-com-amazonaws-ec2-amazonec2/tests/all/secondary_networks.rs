@@ -39,7 +39,7 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use ec2::ops::types::SECONDARY_NETWORK_TYPE_VALUES;
 use ec2::state::{
     MAX_CLIENT_TOKEN_CHARS, MAX_SECONDARY_NETWORK_IPV4_PREFIX, MIN_SECONDARY_NETWORK_IPV4_PREFIX,
-    SECONDARY_NETWORK_ID_PREFIX, TRANSITION_DELAY,
+    SECONDARY_NETWORK_ID_PREFIX, SECONDARY_NETWORK_TYPE_RDMA, TRANSITION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -309,9 +309,12 @@ async fn a_created_network_round_trips_through_describe_in_canonical_form() {
     ];
 
     for (requested, canonical) in cases {
-        // Every modelled network type, so the catalog is covered rather than one entry of
-        // it.
-        for network_type in SECONDARY_NETWORK_TYPE_VALUES {
+        // Every modelled network type whose networks CARRY an IPv4 CIDR block, which is the
+        // `rdma` one: "required for `rdma` secondary networks, and not supported for
+        // `virtual-edge` secondary networks" (`Ipv4CidrBlock`). The members a
+        // `virtual-edge` network carries instead are covered by
+        // [`super::secondary_network_types`].
+        for network_type in [SECONDARY_NETWORK_TYPE_RDMA] {
             let case = format!("{requested} as {network_type}");
             let router = emulator();
             let (status, body) = create_network(
@@ -333,7 +336,7 @@ async fn a_created_network_round_trips_through_describe_in_canonical_form() {
             let expected_members = [
                 ("secondaryNetworkArn", expected_arn.clone()),
                 ("ownerId", engine::emulator_account_id().to_string()),
-                ("type", (*network_type).to_string()),
+                ("type", network_type.to_string()),
                 ("cidrBlock", canonical.to_string()),
             ];
             for (member, value) in &expected_members {
@@ -1291,8 +1294,10 @@ fn delete_cases() -> Vec<DeleteCase> {
 #[tokio::test]
 async fn deleting_a_network_hands_it_to_the_clock_and_the_store_keeps_reporting_it() {
     for row in delete_cases() {
-        // Every modelled network type, so the catalog is covered rather than one entry.
-        for network_type in SECONDARY_NETWORK_TYPE_VALUES {
+        // The network type whose networks carry an IPv4 CIDR block, this suite's rows naming
+        // one; a `virtual-edge` network's own delete is covered by
+        // [`super::secondary_network_types`].
+        for network_type in [SECONDARY_NETWORK_TYPE_RDMA] {
             let case = format!(
                 "{} as {network_type} with {} tag(s), token {:?}",
                 row.cidr_block,

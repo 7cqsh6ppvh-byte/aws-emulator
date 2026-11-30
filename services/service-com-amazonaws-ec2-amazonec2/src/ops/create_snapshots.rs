@@ -487,6 +487,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     state: None,
                     progress: None,
                     completion_time: None,
+                    // "The additional KMS keys that are associated with the snapshot"
+                    // (`Snapshot$AssociatedKmsKeys`): additional keys are attached by
+                    // `AssociateKmsKeyId`, so a snapshot carries none when it is created.
+                    associated_kms_keys: None,
                 },
                 started_at,
             );

@@ -440,6 +440,15 @@ fn attachment_report(
         association: association(store, attachment_id),
         creation_time: record.view.creation_time(),
         tags: record.view.tags().cloned(),
+        // "The state of NAT gateway support for the attachment. ONLY THE OWNER OF THE
+        // TRANSIT GATEWAY receives this parameter" (`$NatGatewaySupport`): an attachment
+        // onto a gateway this store does not hold is reported to a reader that is not that
+        // owner, so it carries no state at all; one onto a gateway of this account has NAT
+        // gateway support off until
+        // `ModifyTransitGatewayAttachmentNatConfiguration` turns it on.
+        nat_gateway_support: transit_gateway_id
+            .and_then(|gateway_id| store.transit_gateways.get(gateway_id))
+            .map(|_| state::TRANSIT_GATEWAY_ATTACHMENT_NAT_GATEWAY_SUPPORT_DISABLED.to_string()),
     }
 }
 

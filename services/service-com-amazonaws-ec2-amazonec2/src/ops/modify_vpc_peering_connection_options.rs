@@ -239,12 +239,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // never leaves half of it applied.
         let caller_account_id = ::engine::emulator_account_id();
         for (side, options) in asked {
-            if options.is_none() {
+            let Some(asked_options) = options else {
                 continue;
-            }
+            };
             let info = store
                 .vpc_peering_connection_vpc_info(&input.vpc_peering_connection_id, side)
                 .unwrap_or_default();
+            // "The multipath resilience mode. You can specify this parameter only if
+            // `AllowMultipathResilience` is `true`"
+            // (`PeeringConnectionOptionsRequest$MultipathResilienceMode`), read against the
+            // flag this modify LEAVES the side with — the one it names, or the one the side
+            // already holds — through the one reader of that pair
+            // ([`crate::state::multipath_resilience_choice`]), which the create of a peering
+            // answers with too.
+            state::multipath_resilience_choice::<ModifyVpcPeeringConnectionOptionsErrorModeled>(
+                asked_options.allow_multipath_resilience.or_else(|| {
+                    info.peering_options
+                        .as_ref()
+                        .and_then(|held| held.allow_multipath_resilience)
+                }),
+                asked_options.multipath_resilience_mode.as_deref(),
+                MULTIPATH_RESILIENCE_MODE_VALUES,
+                side.request_member(),
+            )?;
             // "each Amazon Web Services account owner must initiate a separate request to
             // modify the peering connection options": the side's owner is the account the
             // connection records for it, and this emulator serves one account, so a side

@@ -25,6 +25,13 @@ pub struct DescribeCapacityBlockOfferingsInput {
     pub ultraserver_type: Option<String>,
     pub ultraserver_count: Option<i32>,
     pub all_availability_zones: Option<bool>,
+    pub instance_type_preferences: Option<Vec<CapacityBlockInstanceTypePreference>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#CapacityBlockInstanceTypePreference")]
+#[derive(Debug, Clone, Default)]
+pub struct CapacityBlockInstanceTypePreference {
+    pub instance_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#DescribeCapacityBlockOfferingsResult")]
@@ -50,6 +57,23 @@ pub struct CapacityBlockOffering {
     pub ultraserver_type: Option<String>,
     pub ultraserver_count: Option<i32>,
     pub capacity_block_duration_minutes: Option<i32>,
+    pub zone_type: Option<String>,
+    pub capacity_block_offering_segments: Option<Vec<CapacityBlockOfferingSegment>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#CapacityBlockOfferingSegment")]
+#[derive(Debug, Clone, Default)]
+pub struct CapacityBlockOfferingSegment {
+    pub instance_type: Option<String>,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub instance_count: Option<i32>,
+    pub start_date: Option<::aws_smithy_types::DateTime>,
+    pub end_date: Option<::aws_smithy_types::DateTime>,
+    pub capacity_block_duration_hours: Option<i32>,
+    pub capacity_block_duration_minutes: Option<i32>,
+    pub upfront_fee: Option<String>,
+    pub currency_code: Option<String>,
     pub zone_type: Option<String>,
 }
 

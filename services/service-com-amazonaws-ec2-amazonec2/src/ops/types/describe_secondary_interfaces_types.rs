@@ -46,6 +46,8 @@ pub struct SecondaryInterface {
     pub source_dest_check: Option<bool>,
     pub status: Option<String>,
     pub tags: Option<Vec<Tag>>,
+    pub ipv6_addresses: Option<Vec<SecondaryInterfaceIpv6Address>>,
+    pub vlan_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#SecondaryInterfaceAttachment")]
@@ -55,6 +57,7 @@ pub struct SecondaryInterfaceAttachment {
     pub attach_time: Option<::aws_smithy_types::DateTime>,
     pub delete_on_termination: Option<bool>,
     pub device_index: Option<i32>,
+    pub ena_queue_count: Option<i32>,
     pub instance_id: Option<String>,
     pub instance_owner_id: Option<String>,
     pub network_card_index: Option<i32>,
@@ -65,5 +68,11 @@ pub struct SecondaryInterfaceAttachment {
 #[derive(Debug, Clone, Default)]
 pub struct SecondaryInterfaceIpv4Address {
     pub private_ip_address: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#SecondaryInterfaceIpv6Address")]
+#[derive(Debug, Clone, Default)]
+pub struct SecondaryInterfaceIpv6Address {
+    pub ipv6_address: Option<String>,
 }
 
