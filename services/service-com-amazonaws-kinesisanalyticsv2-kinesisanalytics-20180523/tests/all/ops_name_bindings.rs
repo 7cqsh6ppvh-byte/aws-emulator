@@ -218,7 +218,7 @@ const DISPATCH_TABLE: [(&str, &str, &str, &str); 2] = [
         "DeleteApplicationOutput",
         r#"{"ApplicationName":"collision-case","CurrentApplicationVersionId":1,"OutputId":"out-1"}"#,
         "InvalidArgumentException",
-        "There are no outputs with OutputId out-1 that you would like to delete",
+        "There are no outputs associated with the application that you would like to delete",
     ),
     (
         "AddApplicationOutput",

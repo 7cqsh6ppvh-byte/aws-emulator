@@ -846,6 +846,14 @@ async fn delete_output(
     .await
 }
 
+/// The whole sentence this API answers a delete that names an output the application does
+/// not carry with. It is FIXED text with no variable part: the model states no message text
+/// for the error (`smithy_query(query="operation",operation="DeleteApplicationOutput")`), and
+/// what AWS returns for that class states a fact about the application's configuration — it
+/// quotes neither the requested `OutputId`, nor the application name, nor the version id.
+const NO_SUCH_OUTPUT: &str = "There are no outputs associated with the application that you \
+                              would like to delete";
+
 /// The `OutputDescriptions` an application's stored configuration reports, as a JSON value
 /// (`Null` when it holds none).
 fn stored_outputs(detail: &Value) -> Value {
@@ -1174,8 +1182,8 @@ async fn a_stale_application_version_is_refused_for_an_output_change() {
 }
 
 /// `DeleteApplicationOutput` naming an id the application's current configuration does not
-/// carry is refused with HTTP 400 `InvalidArgumentException` and the sentence AWS states for
-/// that class, naming the id the request sent, and stores nothing.
+/// carry is refused with HTTP 400 `InvalidArgumentException` and the FIXED sentence AWS
+/// states for that class — which quotes nothing from the request — and stores nothing.
 ///
 /// The rows span the `Id` space the model admits (len 1..50, `^[a-zA-Z0-9_.-]+$`) on an
 /// application that carries NO SQL configuration at all, and the same ids on a SQL
@@ -1217,10 +1225,7 @@ async fn deleting_an_output_the_application_does_not_carry_is_refused() {
             );
             assert_eq!(
                 error_message(&refused),
-                format!(
-                    "There are no outputs with OutputId {output_id} that you would like to \
-                     delete"
-                ),
+                NO_SUCH_OUTPUT,
                 "case {case:?}: expected the no-such-output sentence, got {refused}"
             );
             let described = describe(&router, application).await;
@@ -1237,6 +1242,76 @@ async fn deleting_an_output_the_application_does_not_carry_is_refused() {
                  {described}"
             );
         }
+    }
+}
+
+/// The no-such-output refusal is ONE constant sentence: the service states a fact about the
+/// application's configuration and quotes no part of the request in it, so two requests that
+/// name different ids, applications or versions are answered with the very same string.
+///
+/// The rows vary every value the request carries, and the assertions read the answered
+/// sentence for the request's values rather than only comparing it with the expected one: the
+/// `OutputId`s span the `Id` space the model admits (len 1..50, `^[a-zA-Z0-9_.-]+$`) and
+/// include the id a DIFFERENT application holds a destination under, the applications differ
+/// in name and in runtime family (one carrying no SQL configuration at all, one carrying a
+/// destination under another id), and they are addressed at different current versions.
+#[tokio::test]
+async fn the_no_such_output_refusal_quotes_nothing_from_the_request() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(Arc::clone(&engine));
+
+    // An application of another runtime family, which carries no SQL configuration at all…
+    let flink = "constant-refusal-flink-app";
+    create(&router, flink, "FLINK-1_20").await;
+    // …and a SQL-based one that does carry a destination, under an id only it holds.
+    let sql = "constant.refusal_sql-app";
+    sql_application(&engine, &router, sql, "SQL-1_0").await;
+    let (status, added) = add_output(&router, sql, 1, &output_destinations().remove(0).1).await;
+    assert_eq!(status, 200, "AddApplicationOutput got {status} {added}");
+    let elsewhere = output_ids(&added["OutputDescriptions"])
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("expected the stored OutputId, got {added}"));
+
+    let longest = "9".repeat(50);
+    let mut cases: Vec<(&str, i64, String)> = Vec::new();
+    for output_id in ["1", "1.1", "7", "ID-2_0.a", longest.as_str()] {
+        cases.push((flink, 1, output_id.to_string()));
+        cases.push((sql, 2, output_id.to_string()));
+    }
+    // The id the OTHER application holds its destination under: no output of this one, so the
+    // same refusal — and still not quoted back.
+    cases.push((flink, 1, elsewhere.clone()));
+
+    for (application, version, output_id) in cases {
+        let case = format!("{application}/{version}/{output_id}");
+        let (status, refused) = delete_output(&router, application, version, &output_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 for an unconfigured output, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidArgumentException",
+            "case {case:?}: expected InvalidArgumentException, got {refused}"
+        );
+        let message = error_message(&refused);
+        assert_eq!(
+            message, NO_SUCH_OUTPUT,
+            "case {case:?}: expected the one fixed no-such-output sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(&output_id),
+            "case {case:?}: the refusal must not quote the requested OutputId, got {message:?}"
+        );
+        assert!(
+            !message.contains(application),
+            "case {case:?}: the refusal must not quote the application name, got {message:?}"
+        );
+        assert!(
+            !message.contains(|character: char| character.is_ascii_digit()),
+            "case {case:?}: the refusal carries no id and no version, got {message:?}"
+        );
     }
 }
 

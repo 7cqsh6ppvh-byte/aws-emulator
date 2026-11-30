@@ -2010,19 +2010,22 @@ pub fn too_many_outputs_message(application: &str) -> String {
 }
 
 /// How this service words a delete that names an output configuration the application's
-/// current version does not carry: the `OutputId` the request named.
+/// current version does not carry: the WHOLE fixed sentence for that error class, which has
+/// no variable part — it quotes neither the requested `OutputId`, nor the application name,
+/// nor the version id, so every such refusal is one constant string.
 ///
 /// An output is addressed by the id the service assigned it, so this is what
 /// `DeleteApplicationOutput` answers for an id the stored configuration does not hold —
 /// including on an application that carries no SQL configuration at all, which is the
 /// answer the behavioural unit
 /// `kinesisanalyticsv2.add-application-output-kinesis-stream-on-flink-application-rejected`
-/// records for a delete on an application of another runtime family. The sentence is the
-/// recorded one, which ends without a full stop — as this service's other refusals about
-/// what an application cannot do do ([`ineligible_status_message`]).
-pub fn missing_output_message(output_id: &str) -> String {
-    format!("There are no outputs with OutputId {output_id} that you would like to delete")
-}
+/// records for a delete on an application of another runtime family. The fact the sentence
+/// states is about the application's configuration, which the request already names — the
+/// same way this service refuses a detach from an application monitored through no log
+/// stream at all. It ends without a full stop, as this service's other refusals about what
+/// an application cannot do do ([`ineligible_status_message`]).
+pub const MISSING_OUTPUT_MESSAGE: &str =
+    "There are no outputs associated with the application that you would like to delete";
 
 /// How this service words a SQL configuration offered to an application that runs no SQL.
 ///

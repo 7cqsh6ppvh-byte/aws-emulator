@@ -212,14 +212,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // id the application's current configuration does not carry names no configuration
         // to delete — which is the one refusal this operation has for it, whatever the
         // application's runtime: an application carrying no SQL configuration at all
-        // carries no output under that id either. Nothing is written and no version is
+        // carries no output under that id either. The refusal states that fact about the
+        // application's configuration and quotes nothing from the request, so it is one
+        // constant sentence for every such delete. Nothing is written and no version is
         // consumed for it (`crate::state::remove_output`).
         let Some((application_version_id, _remaining)) =
             store.remove_output(&name, &input.output_id, now)
         else {
             return Err(DeleteApplicationOutputErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
-                    message: Some(crate::state::missing_output_message(&input.output_id)),
+                    message: Some(crate::state::MISSING_OUTPUT_MESSAGE.to_string()),
                 },
             )
             .into());
