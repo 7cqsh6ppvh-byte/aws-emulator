@@ -37,7 +37,10 @@ const QUEUE: &str = "arn:aws:sqs:us-east-1:000000000000:grammar-queue";
 const HELD: &str = r#"{"kind":["alert"]}"#;
 
 /// Write `policy` as the subscription's `FilterPolicy`.
-async fn set_policy(sns: &Sns, subscription: &str, policy: &str) -> Answer {
+///
+/// `pub(crate)` so a sibling suite writing the same attribute drives the same request
+/// rather than building a second encoder.
+pub(crate) async fn set_policy(sns: &Sns, subscription: &str, policy: &str) -> Answer {
     sns.call(
         "SetSubscriptionAttributes",
         &[
@@ -50,7 +53,10 @@ async fn set_policy(sns: &Sns, subscription: &str, policy: &str) -> Answer {
 }
 
 /// The `FilterPolicy` the subscription reads back as.
-async fn stored_policy(sns: &Sns, subscription: &str) -> Option<String> {
+///
+/// `pub(crate)` so a sibling suite asserting that a refused write left the stored policy
+/// standing reads it back through the same call.
+pub(crate) async fn stored_policy(sns: &Sns, subscription: &str) -> Option<String> {
     attribute_map(
         &sns.call(
             "GetSubscriptionAttributes",
@@ -77,7 +83,10 @@ fn column_of(document: &str, node: &str) -> usize {
 /// `node` in `document`: its own reason, and the position in the policy it stopped at.
 /// The frame around it is the member the document arrived in
 /// ([`a_subscription_attribute_refusal_is_framed_by_the_member_it_arrived_in`]).
-fn reader_sentence(document: &str, reason: &str, node: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that asserts which faults DO carry the reader's
+/// position spells it the one way.
+pub(crate) fn reader_sentence(document: &str, reason: &str, node: &str) -> String {
     format!(
         "{reason}\n at [Source: (String)\"{document}\"; line: 1, column: {}]",
         column_of(document, node)
@@ -268,25 +277,19 @@ async fn a_subscription_attribute_refusal_is_framed_by_the_member_it_arrived_in(
         ),
         (
             // A prefix as long as the address names ONE host rather than a block, which
-            // the operand does not take — on either IP version.
+            // breaks the mask-bits rule rather than the grammar: the sentence is that
+            // rule alone, on either IP version, with the family's own width as its bound
+            // (`filter_policy_cidr_mask_bits`).
             "a condition whose block covers one IPv4 address alone",
             "FilterPolicy",
             r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
-            reader_sentence(
-                r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
-                "source: cidr takes an IPv4 or IPv6 CIDR block",
-                r#""10.0.0.1/32""#,
-            ),
+            "IPv4 mask bits must be < 32".to_string(),
         ),
         (
             "a condition whose block covers one IPv6 address alone",
             "FilterPolicy",
             r#"{"source":[{"cidr":"2001:db8::1/128"}]}"#,
-            reader_sentence(
-                r#"{"source":[{"cidr":"2001:db8::1/128"}]}"#,
-                "source: cidr takes an IPv4 or IPv6 CIDR block",
-                r#""2001:db8::1/128""#,
-            ),
+            "IPv6 mask bits must be < 128".to_string(),
         ),
         (
             "a policy one key past the published limit",

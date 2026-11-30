@@ -1101,9 +1101,13 @@ async fn a_filter_policy_is_refused_outside_the_grammar_and_the_published_limits
             "source: cidr takes an IPv4 or IPv6 CIDR block\n at [Source: (String)\"{\"source\":[{\"cidr\":\"10.0.0.0/33\"}]}\"; line: 1, column: 21]",
         ),
         (
+            // A block that READS as a block but covers one address alone breaks the
+            // mask-bits rule rather than the grammar, so it states that rule on its own:
+            // no property name and no position, there being no character the reader
+            // stopped on (`filter_policy_cidr_mask_bits`).
             "a condition whose block covers one address alone",
             r#"{"source":[{"cidr":"10.0.0.1/32"}]}"#,
-            "source: cidr takes an IPv4 or IPv6 CIDR block\n at [Source: (String)\"{\"source\":[{\"cidr\":\"10.0.0.1/32\"}]}\"; line: 1, column: 21]",
+            "IPv4 mask bits must be < 32",
         ),
     ];
     for (case, policy, reason) in other_faults {

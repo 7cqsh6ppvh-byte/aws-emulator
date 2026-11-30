@@ -239,13 +239,15 @@ pub const MAX_FILTER_POLICY_COMBINATIONS: usize = 150;
 /// of the service refused it.
 ///
 /// A GRAMMAR fault is the policy reader's own — it names the condition it could not read
-/// and where in the document that condition ends — and a LIMIT is the service's constraint
-/// on the policy as a whole. Each one's sentence stands as that layer words it, and the
-/// member the document arrived in frames it ([`super::AttributeMember`]), so which layer
-/// refused the document is read off the sentence and never off the frame.
+/// and where in the document that condition ends, bar a condition that reads but states a
+/// match the service does not make of it, whose own rule stands alone
+/// ([`mask_bits_reason`]) — and a LIMIT is the service's constraint on the policy as a
+/// whole. Each one's sentence stands as that layer words it, and the member the document
+/// arrived in frames it ([`super::AttributeMember`]), so which layer refused the document
+/// is read off the sentence and never off the frame.
 #[derive(Debug, Clone)]
 pub enum DocumentFault {
-    /// The reader could not make a policy of the document.
+    /// The reader would not make a policy of the document.
     Grammar(String),
     /// The policy is past one of the published filter-policy constraints.
     Limit(String),
@@ -625,13 +627,17 @@ fn argument_refusal(
         CIDR_OPERATOR => match argument.as_str() {
             // The block is read by the tree's IP-network parser — the same one the
             // matching compares an address with — so a condition this emulator could
-            // never match an address against is one it does not store. A block whose
-            // prefix covers the WHOLE address names one address rather than a network
-            // ([`names_a_network`]), which is not a block this operand takes either, so
-            // the two are the same condition and state the same sentence.
+            // never match an address against is one it does not store. An operand that
+            // is not an address with a mask at all is a fault in how the condition
+            // READS, so it states the reader's own sentence and the position it stopped
+            // at. An operand the parser DID read is a well-formed block, so a prefix
+            // covering the whole address is a fault in what the condition MEANS — it
+            // names one address rather than a network ([`names_a_network`]) — and states
+            // that rule alone ([`mask_bits_reason`]).
             Some(block) => match block.parse::<::ipnet::IpNet>() {
                 Ok(network) if names_a_network(&network) => None,
-                _ => bad("an IPv4 or IPv6 CIDR block"),
+                Ok(network) => Some(mask_bits_reason(&network)),
+                Err(_) => bad("an IPv4 or IPv6 CIDR block"),
             },
             None => bad("an IPv4 or IPv6 CIDR block"),
         },
@@ -724,10 +730,30 @@ fn argument_refusal(
 /// "Amazon SNS subscription filter policy"), so the prefix has to leave the block wider
 /// than a single address: a prefix as long as the address width (`/32` for IPv4, `/128` for
 /// IPv6) names one host, which is an equality rather than a network, and SNS takes no such
-/// operand. The width comes from the parsed network's own address family, so the rule holds
-/// for either IP version without naming either bound here.
+/// operand — it states the mask-bits rule for that family instead ([`mask_bits_reason`]).
+/// The width comes from the parsed network's own address family, so the rule holds for
+/// either IP version without naming either bound here.
 fn names_a_network(network: &::ipnet::IpNet) -> bool {
     network.prefix_len() < network.max_prefix_len()
+}
+
+/// The rule the service states for a `cidr` operand that READS as a CIDR block but whose
+/// mask covers the whole address: the mask bits have to stay below the width of the
+/// operand's own address family, which is the bound the sentence names.
+///
+/// This is a fault in what the condition MEANS rather than in how it reads, so the
+/// sentence stands on its own: it carries neither the property name a reader diagnostic
+/// prefixes nor a position in the document, there being no character the reader stopped
+/// on. Recorded behaviour: a `FilterPolicy` whose `cidr` operand carries an IPv4 prefix
+/// length of 32 is refused `400` / `InvalidParameter` with the reason `IPv4 mask bits
+/// must be < 32`. The family and the bound come from the parsed network, so an IPv6
+/// operand states its own width rather than an IPv4 one.
+fn mask_bits_reason(network: &::ipnet::IpNet) -> String {
+    let family = match network {
+        ::ipnet::IpNet::V4(_) => "IPv4",
+        ::ipnet::IpNet::V6(_) => "IPv6",
+    };
+    format!("{family} mask bits must be < {}", network.max_prefix_len())
 }
 
 /// How many COMBINATIONS of values this policy comes to: the product of the conditions
