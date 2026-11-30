@@ -122,6 +122,14 @@ fn eligible(
         contract_type: contract_type.map(str::to_string),
         associated: false,
         last_associated_at: None,
+        // The document id, the investment accounts and the restrictions are
+        // facts of the contract document, which `ListContracts` reports none of:
+        // this suite is about what the listing reports, so the rows record a
+        // contract with the document id its pages carry, one eligible
+        // investment account and no restriction.
+        contract_document_id: format!("doc-{contract_id}"),
+        investment_accounts: vec![caller_account_id().to_string()],
+        contract_restrictions: Vec::new(),
     }
 }
 

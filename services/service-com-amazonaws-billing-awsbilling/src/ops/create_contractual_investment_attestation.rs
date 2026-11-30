@@ -1,15 +1,59 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateContractualInvestmentAttestation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateContractualInvestmentAttestation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: the attestation this submits is computed from the investment
+//! TERMS the contract records
+//! ([`crate::state::ComAmazonawsBillingAwsbillingState::contractual_investments`])
+//! and persisted in
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::investment_attestations`],
+//! where a read of the contract's attestations reports it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateContractualInvestmentAttestation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this handler decides, in order, and what each decision is made from:
+//!
+//! * the contract. An ARN outside the caller's account is refused before any
+//!   existence lookup (the account boundary every ARN-addressed operation of
+//!   this service draws, [`crate::state::is_caller_account_arn`]); an ARN of
+//!   the caller's own account that no stored contract answers to is the modeled
+//!   404. A contract whose recorded restrictions block self-service
+//!   attestations refuses every submission, and the `contractDocumentId` the
+//!   request presents must be the one the contract document carries — "this
+//!   value confirms that you have access to the contract" — so a caller
+//!   without the document is refused with the modeled 403.
+//! * the investment. `investmentSummaryId` and `investmentId` must resolve to
+//!   an investment the contract awards, and only an `OUTCOME_BASED` one can be
+//!   attested at all: a `MILESTONE_BASED` investment "is automatically
+//!   triggered by Amazon Web Services, based on the time schedule in the
+//!   contract".
+//! * the attested value. An investment with no multiplier is attested as a
+//!   monetary amount ("this form is valid only when the investment has no
+//!   multiplier"); one WITH multipliers is attested as quantities, each in a
+//!   unit the contract defines a multiplier for, and the value is what those
+//!   multipliers work the quantities out to. Nothing of the value is taken
+//!   from the request alone.
+//! * the distribution. Every `investmentDistribution` must target one of the
+//!   contract's eligible investment accounts and the distributions must sum to
+//!   the attested value; a submission that names none allocates the whole
+//!   value to the contract's single eligible investment account, and is
+//!   refused when several are eligible.
+//! * idempotency. A `clientToken` a previous submission used answers with THAT
+//!   attestation and submits nothing further; the same token presented with a
+//!   different submission is the modeled 409.
+//! * the attestation window and the investment's caps. An outcome can be
+//!   attested only inside its recorded window, and the value an investment's
+//!   restrictions cap it at counts what has already been disbursed against it
+//!   and what the attestations still on their way to a disbursement claim.
+//!
+//! The attestation is stored `PENDING_C_LEVEL_APPROVAL`: "the executive
+//! receives a click-to-accept email to confirm the attestation", so what the
+//! record waits for is that approval, not the passing of time — no span of the
+//! clock is owed it, and nothing here moves it on. `isCancellable` is true
+//! while it waits, which is what makes `CancelContractualInvestmentAttestation`
+//! the only thing that can end it from this API.
+//!
+//! An investment is a term of a contract negotiated with Amazon Web Services
+//! outside this API, so a fresh emulator records none and every submission is
+//! refused until one is recorded — the same reason the contract store starts
+//! empty.
 //!
 //! ## Shape of an operation
 //!
@@ -143,6 +187,14 @@ impl From<CreateContractualInvestmentAttestationErrorModeled> for CreateContract
     }
 }
 
+/// The member a refusal about the attested value or its distribution names, as
+/// the modeled `ValidationExceptionField` reports it: both arrive inside
+/// `attestationDetails`.
+const ATTESTATION_DETAILS_FIELD: &str = "attestationDetails";
+
+/// The member a refusal about the attested investment names.
+const INVESTMENT_ID_FIELD: &str = "investmentId";
+
 /// The `CreateContractualInvestmentAttestation` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -179,18 +231,572 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateContractualInvestmentAttestation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateContractualInvestmentAttestationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Every modeled constraint (the ARN and identifier patterns, the
+        // `clientToken` pattern and length, the list bounds) is refused by the
+        // request boundary before this runs, so reaching here means the input
+        // satisfies all of them.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateContractualInvestmentAttestation"))
+        // ONE instant for the whole call: the same `now` decides whether the
+        // attestation window is open and dates the submission.
+        let now = std::time::SystemTime::now();
+
+        // The account boundary, drawn before any existence lookup, so the
+        // answer to a foreign-account ARN never depends on whether a contract
+        // exists there.
+        if !crate::state::is_caller_account_arn(&input.contract_arn) {
+            return Err(CreateContractualInvestmentAttestationErrorModeled::AccessDeniedException(
+                crate::state::cross_account_access_denied(
+                    Self::NAME,
+                    &input.contract_arn,
+                    &*self.engine,
+                    ctx,
+                ),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            unavailable_store("the private pricing contract store is unavailable")
+        })?;
+        let mut state = state.lock();
+
+        // The contract the attested investment belongs to. Taken by value: the
+        // record is read for its document id, restrictions and investment
+        // accounts, and the store is written further down.
+        let contract = state
+            .private_pricing_contracts
+            .get(&input.contract_arn)
+            .cloned()
+            .ok_or_else(|| {
+                CreateContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+                        resource_id: input.contract_arn.clone(),
+                        resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+                    },
+                )
+            })?;
+
+        // What the contract itself allows the caller to do, decided before the
+        // request's own values are looked at: a contract carrying the
+        // restriction admits no self-service attestation at all.
+        if contract.blocks_self_service_attestation() {
+            return Err(not_authorized(
+                &format!(
+                    "the contract restriction {} blocks self-service attestations on it",
+                    crate::state::CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED
+                ),
+                &input.contract_arn,
+                &*self.engine,
+                ctx,
+            ));
+        }
+        // "This value confirms that you have access to the contract": the id is
+        // the contract document's, so a submission presenting another one is
+        // refused — and the refusal echoes neither value, both being
+        // `@sensitive`.
+        if input.contract_document_id != contract.contract_document_id {
+            return Err(not_authorized(
+                "the contractDocumentId in the request does not match the contract document",
+                &input.contract_arn,
+                &*self.engine,
+                ctx,
+            ));
+        }
+
+        // The investment being attested, under the summary that is its parent.
+        let investment = state
+            .contractual_investment_summary(&input.contract_arn, &input.investment_summary_id)
+            .ok_or_else(|| {
+                resource_not_found(
+                    "investment summary",
+                    &input.investment_summary_id,
+                    crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
+                )
+            })?
+            .investment(&input.investment_id)
+            .cloned()
+            .ok_or_else(|| {
+                resource_not_found(
+                    "investment",
+                    &input.investment_id,
+                    crate::state::INVESTMENT_RESOURCE_TYPE,
+                )
+            })?;
+        // Only an outcome-based investment is claimed by an attestation; a
+        // milestone-based one is disbursed on the contract's own schedule.
+        let terms = investment.outcome_terms().ok_or_else(|| {
+            field_validation_failed(
+                INVESTMENT_ID_FIELD,
+                &format!(
+                    "Investment {} is {} and is disbursed on the schedule in the contract; only \
+                     {} investments can be attested.",
+                    investment.investment_id,
+                    investment.investment_type(),
+                    crate::state::INVESTMENT_TYPE_OUTCOME_BASED
+                ),
+            )
+        })?;
+
+        // The monetary value the submission claims, worked out from the
+        // investment's own terms, and how it is distributed across the
+        // contract's investment accounts. Both are rules about the request and
+        // the recorded terms, so they are decided before anything in the store
+        // is consulted about other submissions.
+        let attested_value_minor = attested_value_minor(
+            &input.attestation_details.attestation_value,
+            &investment,
+            terms,
+        )?;
+        let distributions = attested_distributions(
+            input.attestation_details.investment_distributions.as_deref(),
+            &contract,
+            &investment.currency_code,
+            attested_value_minor,
+        )?;
+        let additional_recipients: Vec<String> = input
+            .additional_recipients
+            .iter()
+            .flatten()
+            .map(|recipient| recipient.email.clone())
+            .collect();
+        let approver = crate::state::AttestationApprover {
+            name: input.approver_details.name.clone(),
+            title: input.approver_details.title.clone(),
+            email: input.approver_details.email.clone(),
+        };
+
+        // "If you retry a request that completed successfully using the same
+        // client token and parameters, the retry completes without performing
+        // any further actions": the token names the submission it first made,
+        // so a replay answers with that attestation. Decided BEFORE the window
+        // and the investment's caps are weighed, so a safe retry is never
+        // refused by the very attestation it already made.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(held) = state.attestation_of_client_token(token) {
+                let same_submission = held.contract_arn == input.contract_arn
+                    && held.investment_summary_id == input.investment_summary_id
+                    && held.investment_id == input.investment_id
+                    && held.currency_code == investment.currency_code
+                    && held.attested_value_minor == attested_value_minor
+                    && held.distributions == distributions
+                    && held.investment_disbursed_at
+                        == input.investment_disbursed_at.as_ref().map(disbursement_date)
+                    && held.approver == approver
+                    && held.additional_recipients == additional_recipients;
+                if !same_submission {
+                    return Err(
+                        CreateContractualInvestmentAttestationErrorModeled::ConflictException(
+                            ConflictException {
+                                message: "The clientToken in the request was already used to \
+                                          submit a different attestation."
+                                    .to_string(),
+                                resource_id: held.attestation_id.clone(),
+                                resource_type: crate::state::ATTESTATION_RESOURCE_TYPE.to_string(),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                return Ok(CreateContractualInvestmentAttestationOutput {
+                    attestation_id: held.attestation_id.clone(),
+                });
+            }
+        }
+
+        // "The time window … during which outcomes can be attested to."
+        if !terms.window_contains(now) {
+            return Err(outside_attestation_window(&investment.investment_id, terms));
+        }
+
+        // "A restriction that caps the value that can be disbursed for an
+        // investment. The cap applies for each attestation window." What the
+        // cap is measured against is the value already disbursed against the
+        // investment plus the value the attestations still on their way to a
+        // disbursement claim, so two submissions cannot each fit under a cap
+        // only one of them does.
+        if let Some(cap_minor) = terms.binding_cap_minor() {
+            let claimed_minor = terms.disbursed_value_minor.saturating_add(
+                state.attested_value_claimed_minor(
+                    &input.contract_arn,
+                    &input.investment_summary_id,
+                    &input.investment_id,
+                ),
+            );
+            let available_minor = cap_minor.saturating_sub(claimed_minor).max(0);
+            if attested_value_minor > available_minor {
+                return Err(
+                    CreateContractualInvestmentAttestationErrorModeled::ConflictException(
+                        ConflictException {
+                            message: format!(
+                                "The attested value of {} exceeds the {} still available under \
+                                 the {} cap on investment {} for this attestation window.",
+                                money_text(&investment.currency_code, attested_value_minor),
+                                money_text(&investment.currency_code, available_minor),
+                                money_text(&investment.currency_code, cap_minor),
+                                investment.investment_id
+                            ),
+                            resource_id: investment.investment_id.clone(),
+                            resource_type: crate::state::INVESTMENT_RESOURCE_TYPE.to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The store grows with every submission, so it carries an explicit
+        // ceiling; past it the request is refused rather than letting a
+        // caller's request rate size the process. Asked before an id is
+        // minted, so a refused submission advances nothing.
+        if !state.has_room_for_an_attestation() {
+            return Err(unavailable_store(&format!(
+                "this emulator stores at most {} investment attestations and already holds that \
+                 many",
+                crate::state::ContractualInvestmentAttestation::MAX_RESIDENT
+            )));
+        }
+
+        let attestation_id = state.mint_attestation_id();
+        let attestation = crate::state::ContractualInvestmentAttestation {
+            attestation_id: attestation_id.clone(),
+            contract_arn: input.contract_arn.clone(),
+            investment_summary_id: input.investment_summary_id.clone(),
+            investment_id: input.investment_id.clone(),
+            attested_at: now,
+            // Nothing has moved the record since it was submitted, so it was
+            // last updated when it was submitted.
+            updated_at: now,
+            // "This operation starts an asynchronous review and returns an
+            // attestationId while the attestation is pending": what the
+            // attestation waits for first is the executive's click-to-accept.
+            status: crate::state::ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL.to_string(),
+            investment_disbursed_at: input.investment_disbursed_at.as_ref().map(disbursement_date),
+            currency_code: investment.currency_code.clone(),
+            attested_value_minor,
+            distributions,
+            // Nothing has rejected the attestation, and the reasons are
+            // reported "only when attestationStatus is REJECTED".
+            rejection_reasons: Vec::new(),
+            approver,
+            additional_recipients,
+            client_token: input.client_token.clone(),
+        };
+        let stored = state.record_investment_attestation(attestation);
+        // The insert cannot report `false` here: it decides the same predicate
+        // the capacity guard above decided, under the same lock, so nothing can
+        // have filled the store in between.
+        debug_assert!(
+            stored,
+            "a store with room for an attestation must take the one this submission minted"
+        );
+
+        // The record of a state-changing call: which attestation was submitted,
+        // against which investment of which contract. Neither the contract
+        // document id nor the approver's details are recorded — both are
+        // `@sensitive`.
+        tracing::info!(
+            operation = Self::NAME,
+            account_id = %crate::state::caller_account_id(),
+            contract_arn = %input.contract_arn,
+            investment_summary_id = %input.investment_summary_id,
+            investment_id = %input.investment_id,
+            attestation_id = %attestation_id,
+            outcome = "submitted",
+            "submitted an investment attestation against a private pricing contract"
+        );
+
+        Ok(CreateContractualInvestmentAttestationOutput { attestation_id })
     }
+}
+
+/// The monetary value, in minor units of the investment's currency, that
+/// `value` claims under the investment's recorded terms.
+///
+/// The two forms of the modeled `AttestationValue` are not interchangeable:
+/// `attestationAmount` "is valid only when the investment has no multiplier",
+/// and `attestationQuantities` are "converted to a value using the investment's
+/// multipliers", so an investment with none has nothing to convert them with.
+/// Every amount is read on the scale this service holds money on, and a value
+/// finer than a minor unit is refused rather than rounded to one.
+fn attested_value_minor(
+    value: &AttestationValue,
+    investment: &crate::state::ContractualInvestment,
+    terms: &crate::state::OutcomeBasedTerms,
+) -> Result<i64, CreateContractualInvestmentAttestationError> {
+    let attested = match value {
+        AttestationValue::attestationAmount(amount) => {
+            if !terms.multipliers.is_empty() {
+                return Err(field_validation_failed(
+                    ATTESTATION_DETAILS_FIELD,
+                    &format!(
+                        "attestationAmount is valid only when the investment has no multiplier; \
+                         attest investment {} as the quantities its multipliers apply to.",
+                        investment.investment_id
+                    ),
+                ));
+            }
+            if amount.currency_code != investment.currency_code {
+                return Err(field_validation_failed(
+                    ATTESTATION_DETAILS_FIELD,
+                    &format!(
+                        "The attested amount is in {}, but investment {} is denominated in {}.",
+                        amount.currency_code, investment.investment_id, investment.currency_code
+                    ),
+                ));
+            }
+            readable_amount(&amount.currency_amount, "attested amount")?
+        }
+        AttestationValue::attestationQuantities(quantities) => {
+            if terms.multipliers.is_empty() {
+                return Err(field_validation_failed(
+                    ATTESTATION_DETAILS_FIELD,
+                    &format!(
+                        "Investment {} has no multiplier, so its value is attested as an \
+                         attestationAmount rather than as quantities.",
+                        investment.investment_id
+                    ),
+                ));
+            }
+            let mut total: i64 = 0;
+            for quantity in quantities {
+                let multiplier = terms.multiplier_for(&quantity.attestation_unit).ok_or_else(
+                    || {
+                        field_validation_failed(
+                            ATTESTATION_DETAILS_FIELD,
+                            &format!(
+                                "Investment {} has no multiplier for the attestation unit {}.",
+                                investment.investment_id, quantity.attestation_unit
+                            ),
+                        )
+                    },
+                )?;
+                let volume = readable_amount(&quantity.attestation_volume, "attestation volume")?;
+                total = total.saturating_add(multiplier.applied_to(volume));
+            }
+            total
+        }
+    };
+    if attested <= 0 {
+        return Err(field_validation_failed(
+            ATTESTATION_DETAILS_FIELD,
+            "The attested value must work out to more than zero.",
+        ));
+    }
+    Ok(attested)
+}
+
+/// How the attested value is distributed across the contract's investment
+/// accounts, from the distributions the submission named — or the one
+/// distribution it implies when it named none.
+///
+/// "The distribution of the resulting investment across the eligible investment
+/// accounts on the contract. If you omit this value, the full investment is
+/// allocated to the single eligible investment account on the contract. This
+/// value is required when multiple investment accounts are eligible. When you
+/// provide this value, the sum of all distributions must equal the resulting
+/// monetary investment value" — and each distribution's account "must be one of
+/// these accounts", the contract's eligible investment accounts.
+fn attested_distributions(
+    requested: Option<&[InvestmentDistribution]>,
+    contract: &crate::state::PrivatePricingContract,
+    currency_code: &str,
+    value_minor: i64,
+) -> Result<Vec<crate::state::AttestedDistribution>, CreateContractualInvestmentAttestationError> {
+    let Some(requested) = requested else {
+        let Some(only) = contract.single_investment_account() else {
+            return Err(field_validation_failed(
+                ATTESTATION_DETAILS_FIELD,
+                &format!(
+                    "investmentDistributions is required when multiple investment accounts are \
+                     eligible on contract {}.",
+                    contract.arn
+                ),
+            ));
+        };
+        return Ok(vec![crate::state::AttestedDistribution {
+            account_id: only.to_string(),
+            amount_minor: value_minor,
+        }]);
+    };
+
+    let mut distributions: Vec<crate::state::AttestedDistribution> =
+        Vec::with_capacity(requested.len());
+    let mut total: i64 = 0;
+    for distribution in requested {
+        if !contract.is_investment_account(&distribution.account_id) {
+            return Err(field_validation_failed(
+                ATTESTATION_DETAILS_FIELD,
+                &format!(
+                    "Account {} is not an eligible investment account on contract {}.",
+                    distribution.account_id, contract.arn
+                ),
+            ));
+        }
+        if distribution.investment_amount.currency_code != currency_code {
+            return Err(field_validation_failed(
+                ATTESTATION_DETAILS_FIELD,
+                &format!(
+                    "The investment distributed to account {} is in {}, but the investment is \
+                     denominated in {}.",
+                    distribution.account_id,
+                    distribution.investment_amount.currency_code,
+                    currency_code
+                ),
+            ));
+        }
+        let amount_minor = readable_amount(
+            &distribution.investment_amount.currency_amount,
+            "distributed investment amount",
+        )?;
+        total = total.saturating_add(amount_minor);
+        distributions.push(crate::state::AttestedDistribution {
+            account_id: distribution.account_id.clone(),
+            amount_minor,
+        });
+    }
+    if total != value_minor {
+        return Err(field_validation_failed(
+            ATTESTATION_DETAILS_FIELD,
+            &format!(
+                "The sum of investmentDistributions is {}, which must equal the attested \
+                 investment value of {}.",
+                money_text(currency_code, total),
+                money_text(currency_code, value_minor)
+            ),
+        ));
+    }
+    Ok(distributions)
+}
+
+/// `text` as the minor units it states, or the refusal of a value this service
+/// cannot compute money on: one with no digits, one finer than a minor unit, or
+/// one too large for the scale (see [`crate::state::amount_minor`]). `member`
+/// names what the value was, so the caller can tell which of the amounts in a
+/// submission was refused.
+fn readable_amount(
+    text: &str,
+    member: &str,
+) -> Result<i64, CreateContractualInvestmentAttestationError> {
+    crate::state::amount_minor(text).ok_or_else(|| {
+        field_validation_failed(
+            ATTESTATION_DETAILS_FIELD,
+            &format!(
+                "The {member} {text} must be a decimal value with at most two fraction digits."
+            ),
+        )
+    })
+}
+
+/// An amount in minor units as the refusal messages state it: the currency code
+/// followed by the decimal string the modeled money members carry.
+fn money_text(currency_code: &str, minor: i64) -> String {
+    format!("{currency_code} {}", crate::state::amount(minor))
+}
+
+/// The requested disbursement date as the store holds instants.
+///
+/// "The date on which the investment is disbursed to the investment accounts" —
+/// the submission's own value, reported back as submitted ("this … reflects the
+/// date you submitted with the attestation").
+fn disbursement_date(at: &::aws_smithy_types::DateTime) -> std::time::SystemTime {
+    crate::state::instant_from_millis(at.to_millis().unwrap_or_default())
+}
+
+/// The refusal of a submission outside the investment's attestation window,
+/// naming the window the recorded terms give it.
+fn outside_attestation_window(
+    investment_id: &str,
+    terms: &crate::state::OutcomeBasedTerms,
+) -> CreateContractualInvestmentAttestationError {
+    CreateContractualInvestmentAttestationErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "Investment {investment_id} can be attested only between {} and {}.",
+            instant_text(terms.attestation_window_start),
+            instant_text(terms.attestation_window_end)
+        ),
+        reason: crate::state::VALIDATION_REASON_OTHER.to_string(),
+        field_list: None,
+    })
+    .into()
+}
+
+/// An instant as a refusal states it: the RFC 3339 form the modeled
+/// `Timestamp` members carry on the wire.
+fn instant_text(at: std::time::SystemTime) -> String {
+    crate::state::timestamp(at)
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
+}
+
+/// The modeled 403 `AccessDeniedException` for a submission the contract does
+/// not admit from this caller, in the form this service's other access refusals
+/// take ([`crate::state::cross_account_access_denied`]): the principal the
+/// request authenticates as, the action it asked for, the resource it named and
+/// `because` the reason.
+fn not_authorized<Eng: Send + Sync + 'static>(
+    because: &str,
+    contract_arn: &str,
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> CreateContractualInvestmentAttestationError {
+    CreateContractualInvestmentAttestationErrorModeled::AccessDeniedException(
+        AccessDeniedException {
+            message: format!(
+                "User: {} is not authorized to perform: {}:CreateContractualInvestmentAttestation \
+                 on resource: {contract_arn} because {because}",
+                crate::state::caller_identity_arn(engine, ctx),
+                crate::state::BILLING_SERVICE_CODE
+            ),
+        },
+    )
+    .into()
+}
+
+/// The modeled 404 `ResourceNotFoundException` for an identifier the contract
+/// records nothing under, naming what kind of resource did not resolve in the
+/// sentence and which one in the error's own members.
+fn resource_not_found(
+    kind: &str,
+    resource_id: &str,
+    resource_type: &str,
+) -> CreateContractualInvestmentAttestationError {
+    CreateContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: format!("The specified {kind} in the request doesn't exist."),
+            resource_id: resource_id.to_string(),
+            resource_type: resource_type.to_string(),
+        },
+    )
+    .into()
+}
+
+/// Refuse the submission with the modeled 400 `ValidationException`, naming the
+/// member that failed and why, so a caller can fix the request from the error
+/// alone — the form this service's other field refusals take.
+fn field_validation_failed(
+    field: &str,
+    message: &str,
+) -> CreateContractualInvestmentAttestationError {
+    CreateContractualInvestmentAttestationErrorModeled::ValidationException(ValidationException {
+        message: message.to_string(),
+        reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: field.to_string(),
+            message: message.to_string(),
+        }]),
+    })
+    .into()
+}
+
+/// The modeled 500 `InternalServerException` for a store this process cannot
+/// reach or has no room in, so no attestation is reported for a submission
+/// nothing could persist.
+fn unavailable_store(message: &str) -> CreateContractualInvestmentAttestationError {
+    CreateContractualInvestmentAttestationErrorModeled::InternalServerException(
+        InternalServerException {
+            message: message.to_string(),
+        },
+    )
+    .into()
 }

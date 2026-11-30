@@ -37,6 +37,23 @@ pub const ASSOCIATION_STATUS_ASSOCIATED: &str = "ASSOCIATED";
 /// the contract is not associated with your account" (same doc).
 pub const ASSOCIATION_STATUS_NOT_ASSOCIATED: &str = "NOT_ASSOCIATED";
 
+/// The `resourceType` an error reports for a private pricing contract — the
+/// resource segment its own ARN carries (see [`contract_arn`]).
+pub const CONTRACT_RESOURCE_TYPE: &str = "contract";
+
+/// `ATTESTATION_SELF_SERVICE_BLOCKED`, the one `ContractRestriction` the model
+/// declares: "a restriction that limits the self-service actions you can take
+/// on a contract", and the action it blocks is submitting an attestation
+/// yourself. One of `CONTRACT_RESTRICTION_VALUES` in `crate::ops::types`.
+pub const CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED: &str =
+    "ATTESTATION_SELF_SERVICE_BLOCKED";
+
+/// The message the modeled `ResourceNotFoundException` documents for this
+/// service: "The specified ARN in the request doesn't exist." Fixed for the
+/// error class, so it names nothing of the request — which ARN did not resolve
+/// is reported by the error's own `resourceId` and `resourceType`.
+pub const ARN_NOT_FOUND_MESSAGE: &str = "The specified ARN in the request doesn't exist.";
+
 /// One private pricing contract, as the store holds it.
 ///
 /// `associationStatus` and `lastUpdatedAt` are NOT two independent fields: the
@@ -44,7 +61,7 @@ pub const ASSOCIATION_STATUS_NOT_ASSOCIATED: &str = "NOT_ASSOCIATED";
 /// ([`Self::associated`]) and the second the instant the account last took it
 /// ([`Self::last_associated_at`]), so a contract that was associated and then
 /// disassociated still reports when that association happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PrivatePricingContract {
     /// The contract's ARN, in the modeled
     /// `arn:aws[a-z-]*:billing::[0-9]{12}:contract/…` form — the key the
@@ -72,6 +89,44 @@ pub struct PrivatePricingContract {
     /// account has never associated; it survives a disassociation, since the
     /// association it dates did happen.
     pub last_associated_at: Option<SystemTime>,
+    /// The contract id printed on the contract document, as the modeled
+    /// `ContractDocumentId` carries it: "the contract ID from the contract
+    /// document, located in the top-right corner of the private pricing
+    /// contract pages". A caller submitting an attestation presents it, and
+    /// "this value confirms that you have access to the contract", so it is a
+    /// fact of the contract rather than of any request; `@sensitive`, so it is
+    /// never reported by a read or written to a log.
+    pub contract_document_id: String,
+    /// "The accounts that are eligible to receive investments under the private
+    /// pricing addendum" — the modeled
+    /// `PrivatePricingAddendum$investmentAccounts`, of which "an
+    /// `InvestmentDistribution` must target one".
+    pub investment_accounts: Vec<String>,
+    /// "The restrictions that limit the self-service actions you can take on
+    /// the private pricing addendum. An empty or absent value indicates that no
+    /// restrictions apply" — each one a `ContractRestriction` value, e.g.
+    /// [`CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED`].
+    pub contract_restrictions: Vec<String>,
+}
+
+impl std::fmt::Debug for PrivatePricingContract {
+    /// Renders every fact of the contract EXCEPT the id printed on its
+    /// document, which the model marks `@sensitive`: a derived `Debug` is how a
+    /// value nobody meant to disclose reaches a log, so the place it would take
+    /// carries [`super::REDACTED_VALUE`] instead.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivatePricingContract")
+            .field("arn", &self.arn)
+            .field("term_start", &self.term_start)
+            .field("term_end", &self.term_end)
+            .field("contract_type", &self.contract_type)
+            .field("associated", &self.associated)
+            .field("last_associated_at", &self.last_associated_at)
+            .field("contract_document_id", &super::REDACTED_VALUE)
+            .field("investment_accounts", &self.investment_accounts)
+            .field("contract_restrictions", &self.contract_restrictions)
+            .finish()
+    }
 }
 
 impl PrivatePricingContract {
@@ -91,6 +146,41 @@ impl PrivatePricingContract {
         } else {
             ASSOCIATION_STATUS_NOT_ASSOCIATED
         }
+    }
+
+    /// Whether the contract's restrictions block the self-service actions
+    /// [`CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED`] names, i.e.
+    /// whether an account may submit an attestation against this contract
+    /// itself.
+    pub fn blocks_self_service_attestation(&self) -> bool {
+        self.contract_restrictions
+            .iter()
+            .any(|restriction| restriction == CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED)
+    }
+
+    /// The one account eligible to receive an investment under this contract,
+    /// or `None` when the contract names no eligible investment account or
+    /// names several.
+    ///
+    /// It is the account a submission that names no distribution allocates the
+    /// whole investment to: "If you omit this value, the full investment is
+    /// allocated to the single eligible investment account on the contract.
+    /// This value is required when multiple investment accounts are eligible"
+    /// (the modeled `AttestationDetails$investmentDistributions` doc).
+    pub fn single_investment_account(&self) -> Option<&str> {
+        match self.investment_accounts.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether `account_id` is one of the accounts eligible to receive an
+    /// investment under this contract — the rule every distribution of an
+    /// attested investment is checked against.
+    pub fn is_investment_account(&self, account_id: &str) -> bool {
+        self.investment_accounts
+            .iter()
+            .any(|account| account == account_id)
     }
 }
 

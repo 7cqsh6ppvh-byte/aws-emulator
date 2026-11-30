@@ -825,15 +825,31 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
             "case {case:?}: expected the reason of a metric that was found, got {active:?}"
         );
 
-        // And then it holds the target at the count the algorithm computes.
+        // And then it holds the target at the count the algorithm computes, under
+        // the `ScalingLimited` reason the bound that held it carries.
+        //
+        // Both are polled for together: the count REACHES an upper bound one sync
+        // before the recommendation that overshoots it does — the sync that first
+        // reports the bound as the count is the one whose recommendation was still
+        // inside the bounds — so a read taken on the first answer carrying the
+        // count can legitimately still carry `DesiredWithinRange`. Waiting for the
+        // pair is waiting for the controller to settle, not relaxing what it must
+        // settle on.
+        let expected = match settles {
+            settles if settles == maximum && maximum > minimum => json!("TooManyReplicas"),
+            settles if settles == minimum && minimum > 1 => json!("TooFewReplicas"),
+            _ => json!("DesiredWithinRange"),
+        };
         let settled = autoscaler_until(
             &config,
             case,
             &name,
-            &format!("the autoscaler to settle at {settles} replicas"),
+            &format!("the autoscaler to settle at {settles} replicas under {expected}"),
             |read| {
                 read.body["status"]["desiredReplicas"] == json!(settles)
                     && read.body["status"]["currentReplicas"] == json!(settles)
+                    && condition(read, "ScalingLimited")
+                        .is_some_and(|limited| limited["reason"] == expected)
             },
         )
         .await;
@@ -856,11 +872,6 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
         }
         let limited = condition(&settled, "ScalingLimited")
             .unwrap_or_else(|| panic!("case {case:?}: expected conditions, got {settled:?}"));
-        let expected = match settles {
-            settles if settles == maximum && maximum > minimum => json!("TooManyReplicas"),
-            settles if settles == minimum && minimum > 1 => json!("TooFewReplicas"),
-            _ => json!("DesiredWithinRange"),
-        };
         assert_eq!(
             limited["reason"], expected,
             "case {case:?}: expected the bound that held the count, got {limited:?}"

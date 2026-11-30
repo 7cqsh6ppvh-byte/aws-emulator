@@ -61,6 +61,14 @@
 //! Support subscription contracts those same bills record —
 //! what `ListBusinessSupportSubscriptionHistory` reports — are read off them by
 //! the `support_subscriptions` module.
+//!
+//! [`ComAmazonawsBillingAwsbillingState::private_pricing_contracts`] holds the
+//! private pricing contracts the account is an eligible payer account of, and
+//! beside them [`ComAmazonawsBillingAwsbillingState::contractual_investments`]
+//! holds the investments those contracts award and
+//! [`ComAmazonawsBillingAwsbillingState::investment_attestations`] the
+//! attestations `CreateContractualInvestmentAttestation` submits to claim one —
+//! see the `private_pricing_contracts` and `contractual_investments` modules.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -158,6 +166,13 @@ pub use health::*;
 mod private_pricing_contracts;
 
 pub use private_pricing_contracts::*;
+
+/// The investments a private pricing contract awards and the attestations
+/// submitted to claim them, which `CreateContractualInvestmentAttestation`
+/// writes.
+mod contractual_investments;
+
+pub use contractual_investments::*;
 
 /// The page size every paginated read of this service holds its answer to.
 mod page_size;
@@ -922,6 +937,29 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// with Amazon Web Services outside this API, so no call of this service
     /// mints one — see the `private_pricing_contracts` module.
     pub private_pricing_contracts: BTreeMap<String, PrivatePricingContract>,
+    /// Every investment summary recorded for a private pricing contract, keyed
+    /// and ordered by [`ContractualInvestmentSummary::key`] (the contract's
+    /// ARN, then the summary id), so one contract's summaries are a contiguous
+    /// range. Bounded by [`ContractualInvestmentSummary::MAX_RESIDENT`].
+    ///
+    /// Empty on a fresh emulator: an investment is a TERM of a contract
+    /// negotiated with Amazon Web Services outside this API, so no call of this
+    /// service mints one — see the `contractual_investments` module.
+    pub contractual_investments: BTreeMap<String, ContractualInvestmentSummary>,
+    /// Every investment attestation submitted under a contract, keyed and
+    /// ordered by [`ContractualInvestmentAttestation::key`] (the contract's
+    /// ARN, then the attestation id), so one contract's attestations are a
+    /// contiguous range walked in ascending id order and a page boundary in it
+    /// is stable. Bounded by
+    /// [`ContractualInvestmentAttestation::MAX_RESIDENT`].
+    ///
+    /// Written by `CreateContractualInvestmentAttestation`: unlike the
+    /// investments it claims, an attestation IS minted through this API.
+    pub investment_attestations: BTreeMap<String, ContractualInvestmentAttestation>,
+    /// Source of the next `attestationId` [`Self::mint_attestation_id`] hands
+    /// out — the id the attestation a submission mints is stored under in
+    /// `investment_attestations`.
+    pub next_attestation_id: u64,
     /// The secret this store's `nextToken`s are authenticated under, drawn from
     /// the system's randomness when the store is created: it is what lets a
     /// paginated read tell a token it ISSUED from one a caller assembled (see
@@ -1014,6 +1052,13 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // AWS documents no contract every account holds by default, the
             // way it documents the PRIMARY billing view.
             private_pricing_contracts: BTreeMap::new(),
+            // An investment is a term of such a contract, so an account that
+            // holds no contract holds no investment either, and nothing has
+            // been attested against one.
+            contractual_investments: BTreeMap::new(),
+            investment_attestations: BTreeMap::new(),
+            // The first attestation minted is the first submission.
+            next_attestation_id: 1,
             // Fresh randomness per store: a token this store minted resumes a
             // walk, and one another store (another process, a restarted one)
             // minted does not.
