@@ -209,6 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(instance) = store.instance(&name) else {
                     return Err(not_found(&name));
                 };
+                // A GUI (Amazon DCV) session belongs to a Lightsail for
+                // Research virtual computer, so a computer that is not one has
+                // no session to report access details for: the refusal is the
+                // service's own, owned by
+                // `crate::state::lightsail_for_research_refusal` so every
+                // GUI-session operation words it identically.
+                if let Some(message) =
+                    crate::state::lightsail_for_research_refusal(instance, &name)
+                {
+                    return Err(invalid(message));
+                }
                 (instance.state, instance.due, instance.gui_session.clone())
             };
 
@@ -277,6 +288,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// This operation's 400 refusal for a request the model admits but the service
+/// cannot serve: the modelled `InvalidInputException`, whose message names the
+/// virtual computer and why it has no GUI session to report, carrying the
+/// discriminator the service is recorded reporting for that refusal — the
+/// exception's own name (`crate::scaffolded::invalid_input_rule`).
+fn invalid(message: String) -> CreateGUISessionAccessDetailsError {
+    CreateGUISessionAccessDetailsErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_rule(message),
+    )
+    .into()
 }
 
 /// No virtual computer of that name is stored: Lightsail's `DoesNotExist`

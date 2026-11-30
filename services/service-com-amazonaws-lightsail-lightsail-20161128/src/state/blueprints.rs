@@ -1038,6 +1038,28 @@ pub const PLATFORM_WINDOWS: &str = "WINDOWS";
 /// `GetBlueprints` report a blueprint `CreateInstances` cannot create from.
 pub const LFR_BLUEPRINTS: &[BlueprintSpec] = &[];
 
+/// The modelled `AppCategory` enum's one value
+/// (`crate::ops::types::APP_CATEGORY_VALUES`): the Lightsail for Research
+/// category, which `GetBlueprints` and `GetBundles` select their Research
+/// catalogs with and which a Research virtual computer's own record carries.
+pub const APP_CATEGORY_LFR: &str = "LfR";
+
+/// The app category of the blueprint `blueprint_id` is published under:
+/// [`APP_CATEGORY_LFR`] for a Lightsail for Research virtual-computer blueprint
+/// ([`LFR_BLUEPRINTS`]), and `None` for an instance blueprint, which carries no
+/// category ("This parameter only applies to Lightsail for Research resources",
+/// the modelled `Blueprint$appCategory`).
+///
+/// This is what a create stamps on the instance it stores
+/// ([`StoredInstance::app_category`]), so an instance's category is the category
+/// of the catalog it was created out of and nothing a request can assert.
+pub fn blueprint_app_category(blueprint_id: &str) -> Option<&'static str> {
+    LFR_BLUEPRINTS
+        .iter()
+        .any(|spec| spec.blueprint_id == blueprint_id)
+        .then_some(APP_CATEGORY_LFR)
+}
+
 /// How many blueprints one `GetBlueprints` page carries.
 ///
 /// CHOSEN: Lightsail publishes no page size for this operation, only that the

@@ -148,6 +148,28 @@ impl GuiSessionStop {
     }
 }
 
+/// The refusal a GUI-session call naming `resource_name` is answered with when
+/// the virtual computer it resolved to is not a Lightsail for Research resource,
+/// and `None` when it is one.
+///
+/// A GUI (Amazon DCV) session is part of a Lightsail for Research virtual
+/// computer — "This parameter only applies to Lightsail for Research resources"
+/// is what the modelled `appCategory` members say of the Research catalogs, and
+/// the session, its access details and its termination are the operations on such
+/// a computer's desktop — so a computer created from an instance blueprint has no
+/// session to start, report or terminate, whatever state it is in.
+///
+/// The one owner of that refusal, so `StartGUISession`,
+/// `CreateGUISessionAccessDetails` and `StopGUISession` word it identically, and
+/// it names the resource the request named.
+pub fn lightsail_for_research_refusal(
+    instance: &StoredInstance,
+    resource_name: &str,
+) -> Option<String> {
+    (!instance.is_lightsail_for_research())
+        .then(|| format!("{resource_name} isn't a Lightsail for Research resource."))
+}
+
 /// The GUI (Amazon DCV) session access this store has created for one virtual
 /// computer: the token its URLs are addressed by, and the instants that decide
 /// the session's status — when it finishes coming up, when its active window runs

@@ -45,7 +45,7 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
     STATE_TRANSITION_MILLIS,
 };
 
-use crate::gui_session_start::{start_session, stored_session};
+use crate::gui_session_start::{create_research_computer, start_session, stored_session};
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, wait_for_state, Emulator};
 
 /// The endpoint the suite pretends to have reached the emulator on. A session
@@ -320,13 +320,7 @@ async fn reports_one_pair_of_dcv_urls_for_the_session_a_computer_holds() {
 
     for row in ROWS {
         let case = row.case;
-        emulator
-            .ok_at(
-                Some(HOST),
-                Some(row.region),
-                "CreateInstances",
-                create_body(row, row.name),
-            )
+        create_research_computer(&emulator, row.region, create_body(row, row.name), row.name)
             .await;
         wait_for_state(&emulator, row.name, "running").await;
 
@@ -423,14 +417,7 @@ async fn reading_the_access_details_never_opens_the_session() {
         for reads in READ_COUNTS {
             let case = format!("{} ({reads} read(s) before any start)", row.case);
             let name = format!("{}-unopened-{reads}", row.name);
-            emulator
-                .ok_at(
-                    Some(HOST),
-                    Some(row.region),
-                    "CreateInstances",
-                    create_body(row, &name),
-                )
-                .await;
+            create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
             wait_for_state(&emulator, &name, "running").await;
 
             for read in 1..=*reads {
@@ -501,6 +488,7 @@ async fn a_request_naming_no_endpoint_announces_no_url() {
                 create_body(row, &name),
             )
             .await;
+        crate::gui_session_start::as_research_computer(&emulator, &name);
         wait_for_state(&emulator, &name, "running").await;
         start_session(&emulator, row.region, &name).await;
 
@@ -545,14 +533,7 @@ async fn reports_setting_up_instance_while_the_virtual_computer_comes_up() {
             let name = format!("{}-pending-{attempt}", row.name);
             // No wait: the computer is `pending` for as long as the clock owes
             // it `running`, which is the window this case is about.
-            emulator
-                .ok_at(
-                    Some(HOST),
-                    Some(row.region),
-                    "CreateInstances",
-                    create_body(row, &name),
-                )
-                .await;
+            create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
 
             let body = access_details(&emulator, Some(HOST), Some(row.region), &name).await;
             assert_modelled_status(case, &body);
@@ -589,14 +570,7 @@ async fn a_virtual_computer_that_is_not_running_has_no_session() {
     for row in ROWS {
         let case = row.case;
         let name = format!("{}-stopped", row.name);
-        emulator
-            .ok_at(
-                Some(HOST),
-                Some(row.region),
-                "CreateInstances",
-                create_body(row, &name),
-            )
-            .await;
+        create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
         wait_for_state(&emulator, &name, "running").await;
         start_session(&emulator, row.region, &name).await;
         let before = wait_until_session_started(&emulator, Some(HOST), Some(row.region), &name)
@@ -672,14 +646,7 @@ async fn a_stop_and_start_with_no_call_in_between_releases_the_session() {
     for row in ROWS {
         let case = row.case;
         let name = format!("{}-cycled", row.name);
-        emulator
-            .ok_at(
-                Some(HOST),
-                Some(row.region),
-                "CreateInstances",
-                create_body(row, &name),
-            )
-            .await;
+        create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
         wait_for_state(&emulator, &name, "running").await;
         start_session(&emulator, row.region, &name).await;
         let before = wait_until_session_started(&emulator, Some(HOST), Some(row.region), &name)

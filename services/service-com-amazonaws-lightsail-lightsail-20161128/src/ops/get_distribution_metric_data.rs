@@ -5,10 +5,11 @@
 //! delivery network (CDN) distribution the request names, over the window and at
 //! the granularity the request asks for.
 //!
-//! A reporting read: it refuses a request whose values cannot hold together,
-//! looks the distribution up, and reports the datapoints the store has for that
-//! metric — it writes nothing, so a later caller sees exactly what it would have
-//! seen had this call never happened.
+//! A reporting read: it refuses a request whose values cannot hold together and
+//! reports the datapoints the store has published under the name the request
+//! carries — none at all for a name nothing has published under — and it writes
+//! nothing, so a later caller sees exactly what it would have seen had this call
+//! never happened.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -321,12 +322,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let statistics = input.statistics;
         let period = i64::from(input.period);
         crate::state::with_state(&*self.engine, |store| {
-            // Metrics are reported for a distribution this account HOLDS: a name
-            // no distribution record answers to earns the service's
-            // `DoesNotExist` envelope, not an authoritative-looking empty series.
-            let Some(distribution) = store.distribution(&distribution_name) else {
-                return Err(not_found(&distribution_name));
-            };
             // The series is the store's, not this handler's: a resource's
             // telemetry is owned by `crate::state`, which cuts the requested
             // window into one datapoint per `period` window the distribution has
@@ -340,24 +335,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // caching network served, the bytes they moved, or the share of them
             // answered with an error status, and this emulator serves no viewer
             // request through a distribution.
-            let metric_data = crate::state::distribution_metric_series(
-                distribution,
-                crate::state::MetricRead {
-                    metric_name: &metric_name,
-                    unit: published_unit,
-                    period_seconds: period,
-                    start_ms,
-                    end_ms,
-                    now_ms: now,
-                    statistics: &statistics,
-                },
-            );
+            //
+            // Reading a distribution metric is a read of the SERIES published
+            // under the name the request carries, not an assertion that the name
+            // resolves: nothing has been published under a name this account
+            // holds no distribution under, so that read is answered with the
+            // empty series it is, exactly as a window the distribution published
+            // nothing in is. The refusal belongs to the calls that act ON the
+            // distribution record.
+            let series = store.distribution(&distribution_name).map(|distribution| {
+                crate::state::distribution_metric_series(
+                    distribution,
+                    crate::state::MetricRead {
+                        metric_name: &metric_name,
+                        unit: published_unit,
+                        period_seconds: period,
+                        start_ms,
+                        end_ms,
+                        now_ms: now,
+                        statistics: &statistics,
+                    },
+                )
+            });
             Ok(GetDistributionMetricDataOutput {
-                // "The name of the metric returned" — the metric whose series
-                // this answer is, which is the one the request named.
-                metric_name: Some(metric_name.clone()),
-                // "An array of objects that describe the metric data returned."
-                metric_data: Some(metric_data),
+                // "The name of the metric returned" — the metric this answer is
+                // the series OF, which is the one the request named. A name this
+                // account holds no distribution under has no series at all, so
+                // that answer returns no metric and names none: the member is
+                // absent rather than echoing a metric nothing was read for.
+                metric_name: series.is_some().then(|| metric_name.clone()),
+                // "An array of objects that describe the metric data returned" —
+                // the empty list where nothing was published in the requested
+                // window, and where nothing has been published under that name at
+                // all.
+                metric_data: Some(series.unwrap_or_default()),
             })
         })
         .ok_or_else(unavailable)?
@@ -385,16 +396,6 @@ fn epoch_millis(
 fn invalid(message: String) -> GetDistributionMetricDataError {
     GetDistributionMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
     .into()
-}
-
-/// No distribution of that name is stored: Lightsail's `DoesNotExist` rejection —
-/// HTTP 400, wire error `NotFoundException`, body `code` `DoesNotExist` and a
-/// message naming the resource type and the requested name.
-fn not_found(name: &str) -> GetDistributionMetricDataError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_DISTRIBUTION,
-        name,
-    )
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

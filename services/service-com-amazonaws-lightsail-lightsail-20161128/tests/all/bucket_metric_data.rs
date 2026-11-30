@@ -13,7 +13,9 @@
 //! bucket (including object versions)" — so each is MEASURED in the object store
 //! that serves the bucket's objects, reported as one datapoint placed in the
 //! period window the measurement falls in, filled only with the statistics the
-//! request named and carrying the metric's published unit. A window the
+//! request named and carrying the metric's published unit. Only `Average` can be
+//! named: it is the one statistic a bucket metric is published with, and the
+//! refusal every other statistic earns is `bucket_metric_statistics.rs`. A window the
 //! measurement does not fall in holds no datapoint; the call writes nothing a
 //! later caller can see; and a request that describes no series — an inverted
 //! window, no statistic, a unit the metric is not published in — or a name no
@@ -37,7 +39,11 @@ const TARGET_PREFIX: &str = "Lightsail_20161128";
 const ENDPOINT_HOST: &str = "127.0.0.1:9297";
 
 /// The bundle every bucket here is created on — the cheapest published plan.
-const BUNDLE_ID: &str = "small_1_0";
+///
+/// `pub(crate)` with the rest of this harness, so the sibling suite about the
+/// statistics a bucket metric is published with drives the same front door
+/// rather than standing up a second emulator of its own.
+pub(crate) const BUNDLE_ID: &str = "small_1_0";
 
 /// Every metric a bucket publishes, with the unit it is published in.
 ///
@@ -49,13 +55,13 @@ const BUNDLE_ID: &str = "small_1_0";
 /// exactly the entries the modelled `GetBucketMetricDataRequest$metricName`
 /// documentation lists, each with the "published unit" that entry states —
 /// `BucketSizeBytes` in `Bytes`, `NumberOfObjects` in `Count`.
-const PUBLISHED_METRICS: &[(&str, &str)] = &[("BucketSizeBytes", "Bytes"), ("NumberOfObjects", "Count")];
+pub(crate) const PUBLISHED_METRICS: &[(&str, &str)] = &[("BucketSizeBytes", "Bytes"), ("NumberOfObjects", "Count")];
 
 /// The bounds of the modelled `MetricPeriod` range (`@range(min: 60, max: 86400)`
 /// on `MetricPeriod`).
-const MIN_PERIOD: i64 = 60;
+pub(crate) const MIN_PERIOD: i64 = 60;
 /// See [`MIN_PERIOD`].
-const MAX_PERIOD: i64 = 86_400;
+pub(crate) const MAX_PERIOD: i64 = 86_400;
 
 /// The granularities a request may ask for: both published bounds of the modelled
 /// `MetricPeriod` range, the 86400 seconds the modelled `period` member calls the
@@ -68,15 +74,13 @@ const PERIODS: &[i64] = &[MIN_PERIOD, 300, 3_600, MAX_PERIOD];
 /// statistics a request may name.
 const EVERY_STATISTIC: &[&str] = &["Minimum", "Maximum", "Sum", "Average", "SampleCount"];
 
-/// Statistic sets a request may ask for, differing along the count, the members
-/// and the order: one statistic, several, every member of the enum, and the same
-/// set reversed.
-const STATISTIC_SETS: &[&[&str]] = &[
-    &["Maximum"],
-    &["Average", "SampleCount"],
-    &["Minimum", "Maximum", "Sum", "Average", "SampleCount"],
-    &["SampleCount", "Average", "Sum", "Maximum", "Minimum"],
-];
+/// Statistic sets a request may ask for and be SERVED.
+///
+/// A bucket metric is published with `Average` alone, so that is the only
+/// statistic a read of one can name (the refusal every other statistic earns is
+/// `bucket_metric_statistics.rs`). The rows differ along the count: one entry,
+/// and the same statistic named twice, which selects it no more than once.
+const STATISTIC_SETS: &[&[&str]] = &[&["Average"], &["Average", "Average"]];
 
 /// The body member `code` Lightsail sets on a rejection whose cause is that what
 /// the request names does not exist.
@@ -86,12 +90,12 @@ const DOES_NOT_EXIST: &str = "DoesNotExist";
 /// every service: the object store the Lightsail control plane provisions a bucket
 /// in is the store the S3 data plane serves, and the store these metrics are
 /// measured in.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // The suite signs nothing; routing is by `X-Amz-Target` (and by the
@@ -112,7 +116,7 @@ impl Emulator {
 
     /// Call a Lightsail `operation` in `region` with `body`, answering its HTTP
     /// status and parsed body.
-    async fn call(&self, region: &str, operation: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn call(&self, region: &str, operation: &str, body: Value) -> (u16, Value) {
         let request = ::http::Request::builder()
             .method("POST")
             .uri("/")
@@ -134,7 +138,7 @@ impl Emulator {
 
     /// Call a Lightsail `operation` in `region` and require `want_status`,
     /// answering the body.
-    async fn ok(&self, region: &str, operation: &str, body: Value, want_status: u16) -> Value {
+    pub(crate) async fn ok(&self, region: &str, operation: &str, body: Value, want_status: u16) -> Value {
         let (status, parsed) = self.call(region, operation, body).await;
         assert_eq!(
             status, want_status,
@@ -157,7 +161,7 @@ impl Emulator {
     }
 
     /// `PUT /<bucket>/<key>` — S3's `PutObject`, which answers 200.
-    async fn put_object(&self, bucket: &str, key: &str, body: &[u8]) {
+    pub(crate) async fn put_object(&self, bucket: &str, key: &str, body: &[u8]) {
         let status = self.object("PUT", &format!("/{bucket}/{key}"), body).await;
         assert_eq!(
             status, 200,
@@ -178,7 +182,7 @@ impl Emulator {
 
     /// Create the Lightsail bucket `name` in `region`, with object versioning
     /// enabled when `versioned`.
-    async fn create_bucket(&self, region: &str, name: &str, versioned: bool) {
+    pub(crate) async fn create_bucket(&self, region: &str, name: &str, versioned: bool) {
         self.ok(
             region,
             "CreateBucket",
@@ -194,7 +198,7 @@ impl Emulator {
 
     /// The stored bucket `name` in `region`, as `GetBuckets` reports it — the
     /// reader this suite round-trips the record through.
-    async fn read_bucket(&self, region: &str, name: &str) -> Value {
+    pub(crate) async fn read_bucket(&self, region: &str, name: &str) -> Value {
         let body = self
             .ok(region, "GetBuckets", json!({"bucketName": name}), 200)
             .await;
@@ -211,7 +215,7 @@ impl Emulator {
     }
 
     /// `GetBucketMetricData` with the [`request`] body `body`.
-    async fn metric_data(&self, region: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn metric_data(&self, region: &str, body: Value) -> (u16, Value) {
         self.call(region, "GetBucketMetricData", body).await
     }
 }
@@ -229,7 +233,7 @@ fn authorization(region: &str, service: &str) -> String {
 }
 
 /// One `GetBucketMetricData` request body.
-fn request(
+pub(crate) fn request(
     bucket_name: &str,
     metric_name: &str,
     unit: &str,
@@ -251,7 +255,7 @@ fn request(
 
 /// The wire error code of a failure body: awsJson carries it in `__type`, either
 /// bare or namespaced.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body["__type"]
         .as_str()
         .unwrap_or("<no __type>")
@@ -262,7 +266,7 @@ fn error_code(body: &Value) -> String {
 }
 
 /// The datapoints an answer carries, or a panic naming `case`.
-fn datapoints(case: &str, body: &Value) -> Vec<Value> {
+pub(crate) fn datapoints(case: &str, body: &Value) -> Vec<Value> {
     body["metricData"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case}: expected a metricData array, got {body:?}"))
@@ -270,7 +274,7 @@ fn datapoints(case: &str, body: &Value) -> Vec<Value> {
 }
 
 /// Now, in whole epoch seconds — the clock the handler measures against.
-fn now_secs() -> i64 {
+pub(crate) fn now_secs() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -655,7 +659,7 @@ async fn the_series_follows_what_the_bucket_holds() {
                         MAX_PERIOD,
                         taken_from - MAX_PERIOD,
                         taken_from + MAX_PERIOD,
-                        &["Maximum", "Average", "SampleCount"],
+                        &["Average"],
                     ),
                 )
                 .await;
@@ -671,7 +675,7 @@ async fn the_series_follows_what_the_bucket_holds() {
                 "case {case}: expected one measurement, got {data:?}"
             );
             assert_eq!(
-                data[0]["maximum"].as_f64(),
+                data[0]["average"].as_f64(),
                 Some(expected),
                 "case {case}: expected {expected}, got {:?}",
                 data[0]
@@ -714,7 +718,7 @@ async fn a_window_the_measurement_does_not_fall_in_carries_no_datapoint() {
                         MIN_PERIOD,
                         *start_time,
                         *end_time,
-                        &["Maximum"],
+                        &["Average"],
                     ),
                 )
                 .await;
@@ -765,7 +769,7 @@ async fn reading_metrics_changes_nothing_a_later_caller_sees() {
                         MAX_PERIOD,
                         taken_from - MAX_PERIOD,
                         taken_from + MAX_PERIOD,
-                        &["Maximum", "Sum"],
+                        &["Average"],
                     ),
                 )
                 .await;
@@ -804,13 +808,13 @@ async fn reading_metrics_changes_nothing_a_later_caller_sees() {
                 MAX_PERIOD,
                 taken_from - MAX_PERIOD,
                 taken_from + MAX_PERIOD,
-                &["Maximum"],
+                &["Average"],
             ),
         )
         .await;
     let data = datapoints("the contents after the reads", &body);
     assert_eq!(
-        data.first().and_then(|point| point["maximum"].as_f64()),
+        data.first().and_then(|point| point["average"].as_f64()),
         Some(1.0),
         "case the contents after the reads: expected the one object still there, got {data:?}"
     );
@@ -1139,7 +1143,7 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
                     period,
                     taken_from - MAX_PERIOD,
                     taken_from + MAX_PERIOD,
-                    &["Maximum"],
+                    &["Average"],
                 ),
                 200,
             )
@@ -1154,7 +1158,7 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
             &case,
             &data[0],
             6.0,
-            &["Maximum"],
+            &["Average"],
             "Bytes",
             period,
             taken_from,

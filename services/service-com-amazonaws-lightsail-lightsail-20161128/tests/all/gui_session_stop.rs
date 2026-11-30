@@ -38,7 +38,8 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::gui_session_start::{
-    access_details, create_body, logged_types_for, reported_token, start_session, stored_session,
+    access_details, create_body, create_research_computer, logged_types_for, reported_token,
+    start_session, stored_session,
     wait_until_operation_terminal, wait_until_session_started, Row, HOST, ROWS,
 };
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, wait_for_state, Emulator};
@@ -106,14 +107,7 @@ async fn stop_session(emulator: &Emulator, region: &str, name: &str) -> Value {
 /// Create the computer `name` of `row`, wait until it is serving, and start its
 /// GUI session, leaving it in `phase`.
 async fn computer_with_session(emulator: &Emulator, row: &Row, name: &str, phase: Phase) {
-    emulator
-        .ok_at(
-            Some(HOST),
-            Some(row.region),
-            "CreateInstances",
-            create_body(row, name),
-        )
-        .await;
+    create_research_computer(emulator, row.region, create_body(row, name), name).await;
     wait_for_state(emulator, name, "running").await;
     start_session(emulator, row.region, name).await;
     if matches!(phase, Phase::Up) {
@@ -371,14 +365,7 @@ async fn terminating_a_computer_that_holds_no_session_writes_nothing() {
                 "computer-stopped"
             };
             let name = format!("{}-{suffix}", row.name);
-            emulator
-                .ok_at(
-                    Some(HOST),
-                    Some(row.region),
-                    "CreateInstances",
-                    create_body(row, &name),
-                )
-                .await;
+            create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
             wait_for_state(&emulator, &name, "running").await;
             if suffix == "computer-stopped" {
                 // A session the clock releases when the computer stops serving:

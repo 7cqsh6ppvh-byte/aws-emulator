@@ -21,8 +21,9 @@
 //! nothing a later caller can see, a metric asked for in a unit it is not
 //! published in, a window whose end does not follow its start, or a request
 //! naming no statistic is refused with the modelled 400 `InvalidInputException`,
-//! a name no distribution record answers to earns the service's `DoesNotExist`
-//! envelope, and a request made in any other Region is refused with the
+//! a name no distribution record answers to is SERVED the empty series published
+//! under it and names no metric,
+//! and a request made in any other Region is refused with the
 //! documented Region restriction.
 
 use std::time::{Duration, Instant};
@@ -89,10 +90,6 @@ const STATISTIC_SETS: &[&[&str]] = &[
 /// The instant the windows in this suite start at, in epoch seconds — an
 /// arbitrary fixed point, so a case's window is the same on every run.
 const WINDOW_START: i64 = 1_760_000_000;
-
-/// The body member `code` Lightsail sets on a rejection whose cause is that what
-/// the request names does not exist.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
 
 /// The origin instance every distribution in this suite pulls from, and the
 /// blueprint, bundle and zone it is created from: the origin's own configuration
@@ -553,12 +550,12 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
     );
 }
 
-/// RULE: a name no distribution record answers to earns the service's
-/// `DoesNotExist` envelope: HTTP 400, the wire error `NotFoundException`, the body
-/// `code` `DoesNotExist`, and a message naming the resource type and the requested
-/// name.
+/// RULE: reading a distribution metric reports the series published under the
+/// name the request carries rather than asserting that the name resolves, so a
+/// name no distribution record answers to is SERVED: HTTP 200, `metricData` the
+/// empty list it is, and no `metricName`, because no metric was read.
 #[tokio::test]
-async fn a_name_no_distribution_answers_to_earns_the_does_not_exist_envelope() {
+async fn a_name_no_distribution_answers_to_is_served_an_empty_series() {
     let emulator = Emulator::new();
     origin(&emulator).await;
 
@@ -595,28 +592,22 @@ async fn a_name_no_distribution_answers_to_earns_the_does_not_exist_envelope() {
             )
             .await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected HTTP 400, got {status} {body:?}"
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} {body:?}"
         );
-        assert_eq!(
-            error_code(&body),
-            "NotFoundException",
-            "case {case}: expected the wire error NotFoundException, got {body:?}"
+        assert!(
+            metric_data(&case, &body).is_empty(),
+            "case {case}: nothing has published under that name, so the series is empty, \
+             got {body:?}"
         );
-        assert_eq!(
-            body["code"].as_str(),
-            Some(DOES_NOT_EXIST),
-            "case {case}: expected the body code {DOES_NOT_EXIST}, got {body:?}"
-        );
-        assert_eq!(
-            body["message"].as_str(),
-            Some(crate::instance_lifecycle::does_not_exist_message("Distribution", name).as_str()),
-            "case {case}: expected the resource-type/name message, got {body:?}"
+        assert!(
+            body.get("metricName").is_none_or(Value::is_null),
+            "case {case}: no metric was read, so none is named, got {body:?}"
         );
     }
 
-    // The one name that IS held is still answered, so these rows differ from it
-    // in nothing but being held.
+    // The one name that IS held is answered with the metric it is the series of,
+    // so these rows differ from it in nothing but being held.
     let served = emulator
         .ok(
             "GetDistributionMetricData",
@@ -634,6 +625,11 @@ async fn a_name_no_distribution_answers_to_earns_the_does_not_exist_envelope() {
     assert!(
         metric_data("the held distribution", &served).is_empty(),
         "case the held distribution: expected an empty series, got {served:?}"
+    );
+    assert_eq!(
+        served["metricName"].as_str(),
+        Some("Requests"),
+        "case the held distribution: expected the metric the series is of, got {served:?}"
     );
 }
 

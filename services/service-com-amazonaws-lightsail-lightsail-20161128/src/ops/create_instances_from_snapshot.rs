@@ -434,6 +434,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // by `CreateGUISessionAccessDetails` on the computer it runs
                     // on, not carried over from the snapshot.
                     gui_session: None,
+                    // The category follows the IMAGE the restored computer runs,
+                    // which is the snapshot's blueprint: restoring a Lightsail
+                    // for Research snapshot restores a Research virtual
+                    // computer, and restoring an instance snapshot restores an
+                    // instance, which carries no category.
+                    app_category: crate::state::blueprint_app_category(
+                        &snapshotted.blueprint_id,
+                    )
+                    .map(str::to_string),
                     // No member of `InstanceSnapshot` reports a metadata
                     // service configuration, so a restored instance's is the
                     // one Lightsail creates an instance with, exactly as a

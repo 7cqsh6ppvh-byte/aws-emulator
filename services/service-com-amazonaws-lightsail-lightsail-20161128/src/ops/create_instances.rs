@@ -347,6 +347,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // create one, and nothing has called either for an instance
                     // this call just created.
                     gui_session: None,
+                    // The category of the published catalog the blueprint this
+                    // computer is created from comes out of: a Lightsail for
+                    // Research blueprint makes a Research virtual computer, and
+                    // an instance blueprint makes an instance, which carries no
+                    // category.
+                    app_category: crate::state::blueprint_app_category(&input.blueprint_id)
+                        .map(str::to_string),
                     // The metadata service of a new instance is configured the
                     // way Lightsail creates one;
                     // `UpdateInstanceMetadataOptions` is what changes it.

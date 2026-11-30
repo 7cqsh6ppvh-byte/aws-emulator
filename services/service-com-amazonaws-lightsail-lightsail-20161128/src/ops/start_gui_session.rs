@@ -11,6 +11,9 @@
 //! A GUI session runs ON the virtual computer the request names, so what this
 //! call does depends on the state of the stored instance:
 //!
+//! * the computer is not a Lightsail for Research resource — it has no GUI
+//!   session to start at all, so the request is refused whatever state the
+//!   computer is in (`crate::state::lightsail_for_research_refusal`);
 //! * the computer holds a session that is still inside its active window — the
 //!   call is accepted and that session is left exactly as it is: the session is
 //!   the resource, so a second start neither mints a second one for one computer
@@ -199,6 +202,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(instance) = store.instance(&name) else {
                 return Err(not_found(&name));
             };
+            // A GUI (Amazon DCV) session belongs to a Lightsail for Research
+            // virtual computer, so a computer that is not one has no session to
+            // start however it is configured or whatever state it is in: the
+            // refusal is the service's own, owned by
+            // `crate::state::lightsail_for_research_refusal` so every
+            // GUI-session operation words it identically, and it comes before
+            // any write.
+            if let Some(message) = crate::state::lightsail_for_research_refusal(instance, &name) {
+                return Err(not_a_research_resource(message));
+            }
             let state = instance.state;
             let location = instance.location.clone();
             let live = instance
@@ -305,6 +318,17 @@ fn not_found(name: &str) -> StartGUISessionError {
 /// virtual computer and the state that stops a session being started on it.
 fn invalid(message: String) -> StartGUISessionError {
     StartGUISessionErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a GUI-session call on a virtual computer that is not a
+/// Lightsail for Research resource: the modelled `InvalidInputException`
+/// carrying the discriminator the service is recorded reporting for it, the
+/// exception's own name (`crate::scaffolded::invalid_input_rule`).
+fn not_a_research_resource(message: String) -> StartGUISessionError {
+    StartGUISessionErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        message,
+    ))
     .into()
 }
 

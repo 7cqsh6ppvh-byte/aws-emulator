@@ -45,6 +45,17 @@ pub struct StoredInstance {
     /// one exists. A session runs ON the instance, so it lives on the instance's
     /// own record: deleting the instance takes its session with it.
     pub gui_session: Option<StoredGuiSession>,
+    /// The app category of the blueprint this virtual computer was created
+    /// from: `Some(`[`APP_CATEGORY_LFR`]`)` for a Lightsail for Research
+    /// virtual-computer blueprint and `None` for an instance blueprint, which
+    /// carries no category at all ("This parameter only applies to Lightsail
+    /// for Research resources", the modelled `Blueprint$appCategory`).
+    ///
+    /// It is the record of WHICH published catalog the computer was created out
+    /// of ([`blueprint_app_category`]), so it is what decides whether the
+    /// operations that act on a Lightsail for Research virtual computer apply to
+    /// this one ([`StoredInstance::is_lightsail_for_research`]).
+    pub app_category: Option<String>,
     /// How this instance's metadata service is configured — what
     /// `UpdateInstanceMetadataOptions` sets and `Instance$metadataOptions`
     /// reports.
@@ -303,6 +314,18 @@ pub fn instance_health_status(state: Lifecycle) -> InstanceHealthStatus {
 pub const SYSTEM_DISK_PATH: &str = "/dev/xvda";
 
 impl StoredInstance {
+    /// Whether this virtual computer is a Lightsail for Research resource: a
+    /// computer created from a blueprint the Lightsail for Research catalog
+    /// publishes, which is what its stored [`StoredInstance::app_category`]
+    /// records.
+    ///
+    /// The one owner of that question, asked by every operation that acts on a
+    /// Lightsail for Research virtual computer, so they all decide it the same
+    /// way.
+    pub fn is_lightsail_for_research(&self) -> bool {
+        self.app_category.as_deref() == Some(APP_CATEGORY_LFR)
+    }
+
     /// This record as the modelled `Instance`.
     ///
     /// `attached_disks` are the block storage disks the store has attached to

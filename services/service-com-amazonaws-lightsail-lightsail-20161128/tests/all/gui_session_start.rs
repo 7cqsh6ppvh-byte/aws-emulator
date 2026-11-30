@@ -152,6 +152,46 @@ pub(crate) fn create_body(row: &Row, name: &str) -> Value {
     body
 }
 
+/// Create one virtual computer from `body` in `region` and record it as a
+/// Lightsail for Research resource, which is what the GUI-session operations
+/// apply to.
+///
+/// `pub(crate)` so every suite about a GUI session stands its computers up the
+/// same way.
+pub(crate) async fn create_research_computer(
+    emulator: &Emulator,
+    region: &str,
+    body: Value,
+    name: &str,
+) {
+    emulator
+        .ok_at(Some(HOST), Some(region), "CreateInstances", body)
+        .await;
+    as_research_computer(emulator, name);
+}
+
+/// Record the stored virtual computer `name` as a Lightsail for Research
+/// resource, through the same public state API a handler reads.
+///
+/// A GUI (Amazon DCV) session belongs to a Lightsail for Research virtual
+/// computer, and a computer's category is what `CreateInstances` stamps from the
+/// published catalog its blueprint comes out of
+/// (`crate::state::blueprint_app_category`). This service publishes no Lightsail
+/// for Research blueprint yet (`crate::state::LFR_BLUEPRINTS` is empty), so a
+/// suite about the SESSION records that category directly instead of creating
+/// from a Research blueprint — which is a case about the catalog, not about the
+/// session. The refusal a computer WITHOUT the category earns is
+/// `gui_session_research_gate.rs`.
+pub(crate) fn as_research_computer(emulator: &Emulator, name: &str) {
+    lightsail_state::with_state(emulator.engine(), |store| {
+        let instance = store
+            .instance_mut(name)
+            .unwrap_or_else(|| panic!("the fixture must have created the computer {name}"));
+        instance.app_category = Some(lightsail_state::APP_CATEGORY_LFR.to_string());
+    })
+    .expect("the suite's engine is the shared in-memory one");
+}
+
 /// Start the GUI session of `name` in `region`, requiring success.
 pub(crate) async fn start_session(emulator: &Emulator, region: &str, name: &str) -> Value {
     emulator
@@ -387,6 +427,7 @@ async fn starting_a_session_records_it_on_the_virtual_computer() {
                 create_body(row, row.name),
             )
             .await;
+        as_research_computer(&emulator, row.name);
         wait_for_state(&emulator, row.name, "running").await;
         assert!(
             stored_session(&emulator, row.name).is_none(),
@@ -448,14 +489,7 @@ async fn a_second_start_keeps_the_live_session_and_its_window() {
     for row in ROWS {
         let case = row.case;
         let name = format!("{}-again", row.name);
-        emulator
-            .ok_at(
-                Some(HOST),
-                Some(row.region),
-                "CreateInstances",
-                create_body(row, &name),
-            )
-            .await;
+        create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
         wait_for_state(&emulator, &name, "running").await;
 
         start_session(&emulator, row.region, &name).await;
@@ -515,14 +549,7 @@ async fn a_start_after_the_window_ran_out_resumes_the_session_under_a_new_token(
     for row in ROWS {
         let case = row.case;
         let name = format!("{}-expired", row.name);
-        emulator
-            .ok_at(
-                Some(HOST),
-                Some(row.region),
-                "CreateInstances",
-                create_body(row, &name),
-            )
-            .await;
+        create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
         wait_for_state(&emulator, &name, "running").await;
 
         start_session(&emulator, row.region, &name).await;
@@ -601,14 +628,7 @@ async fn a_session_started_while_the_computer_comes_up_comes_up_with_it() {
             let name = format!("{}-pending-{attempt}", row.name);
             // No wait: the computer is `pending` for as long as the clock owes it
             // `running`, which is the window this case is about.
-            emulator
-                .ok_at(
-                    Some(HOST),
-                    Some(row.region),
-                    "CreateInstances",
-                    create_body(row, &name),
-                )
-                .await;
+            create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
             let answered = start_session(&emulator, row.region, &name).await;
             assert_start_operation(case, &answered["operations"], &name, row.region, false);
 
@@ -665,14 +685,7 @@ async fn a_computer_that_is_not_running_cannot_host_a_session() {
     for row in ROWS {
         let case = row.case;
         let name = format!("{}-stopped", row.name);
-        emulator
-            .ok_at(
-                Some(HOST),
-                Some(row.region),
-                "CreateInstances",
-                create_body(row, &name),
-            )
-            .await;
+        create_research_computer(&emulator, row.region, create_body(row, &name), &name).await;
         wait_for_state(&emulator, &name, "running").await;
         emulator
             .ok_at(

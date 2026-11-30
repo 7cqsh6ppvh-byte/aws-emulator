@@ -74,9 +74,14 @@
 //!   address an alarm (`DeleteAlarm`, `TestAlarm`), whose recorded refusals carry that
 //!   sentence with the single-entry list.
 //!
-//! An input-validation refusal carries its own discriminator, [`INVALID_PARAMS_CODE`],
-//! which [`invalid_input`] puts in `code` — so every refusal this crate builds through
-//! that one owner carries it.
+//! An input-validation refusal carries its own discriminator, and Lightsail reports two
+//! of them: [`INVALID_PARAMS_CODE`], which [`invalid_input`] puts in `code`, and the
+//! modelled exception's own name ([`INVALID_INPUT_EXCEPTION_CODE`]), which
+//! [`invalid_input_rule`] puts there. Which one a refusal carries is the refusal's own
+//! recorded fact rather than a property of the operation answering it, so a handler
+//! builds each of its refusals through the owner that matches what the service answers
+//! for THAT refusal — and every refusal this crate builds goes through one of the two,
+//! so none can be served without the discriminator a client branches on.
 
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
@@ -253,6 +258,33 @@ pub const INVALID_PARAMS_CODE: &str = "InvalidParams";
 pub fn invalid_input(message: impl Into<String>) -> crate::ops::types::InvalidInputException {
     crate::ops::types::InvalidInputException {
         code: Some(INVALID_PARAMS_CODE.to_string()),
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
+/// The value Lightsail puts in the `code` member of an input refusal that reports the
+/// modelled exception's own name there rather than the sub-classification
+/// [`INVALID_PARAMS_CODE`].
+///
+/// Which of the two a refusal carries follows the REFUSAL, not the operation answering
+/// it. Recorded refusals carrying this one: a bucket metric read asking for a statistic
+/// the metric is not published with, and a GUI-session call naming a virtual computer
+/// that is not a Lightsail for Research resource. A recorded
+/// `CreateCloudFormationStack` naming something that is no Amazon EC2 instance type
+/// carries [`INVALID_PARAMS_CODE`], so a refusal keeps whichever discriminator the
+/// service is recorded answering it with.
+pub const INVALID_INPUT_EXCEPTION_CODE: &str = "InvalidInputException";
+
+/// The modelled `InvalidInputException` for a refusal whose discriminator is the
+/// exception's own name: `message`, and [`INVALID_INPUT_EXCEPTION_CODE`] in `code`.
+///
+/// The ONE owner of that pair, for the same reason [`invalid_input`] is the owner of
+/// the other: a body without `code` hands an SDK client, which branches on it, nothing
+/// to branch on.
+pub fn invalid_input_rule(message: impl Into<String>) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(INVALID_INPUT_EXCEPTION_CODE.to_string()),
         message: Some(message.into()),
         ..Default::default()
     }

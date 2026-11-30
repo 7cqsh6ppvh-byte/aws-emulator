@@ -164,6 +164,43 @@ pub fn bucket_metric_unit(metric_name: &str) -> Option<&'static str> {
         .map(|(_, unit)| *unit)
 }
 
+/// Every statistic a bucket metric is PUBLISHED with, so the only statistics a
+/// read of one can be answered for.
+///
+/// A bucket's two metrics are the daily storage metrics of the object store that
+/// serves the bucket — "These bucket metrics are reported once per day", the
+/// modelled `GetBucketMetricDataRequest$metricName` documentation — and the
+/// object store publishes its daily storage metrics (the size of a bucket's
+/// contents and the number of objects in it) with the `Average` statistic alone,
+/// which is why one daily observation has no spread of its own to report. The
+/// modelled `MetricStatisticList` admits every member of `MetricStatistic`, so
+/// this narrowing is the service's rule rather than a modelled constraint, and a
+/// read naming a statistic outside it is refused
+/// ([`unpublished_statistics_refusal`]).
+pub const BUCKET_METRIC_STATISTICS: &[&str] = &[STATISTIC_AVERAGE];
+
+/// The refusal message for a read whose `statistics` names a statistic the
+/// metric is not published with, and `None` when every statistic it names is
+/// published.
+///
+/// The message states the statistics the metric IS published with, so the caller
+/// is told the set it has to choose from rather than only that its own choice was
+/// rejected.
+pub fn unpublished_statistics_refusal(
+    statistics: &[String],
+    published: &[&str],
+) -> Option<String> {
+    statistics
+        .iter()
+        .any(|asked| !published.contains(&asked.as_str()))
+        .then(|| {
+            format!(
+                "Invalid statistics. Statistics can only be [{}].",
+                published.join(", ")
+            )
+        })
+}
+
 // The members of the modelled `MetricStatistic` enum, as a request names them in
 // `statistics` — each selecting one member OF a datapoint. They are the store's,
 // beside the series owner every metric read of this service shares.
@@ -312,6 +349,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Each entry of `statistics` names a statistic the series has to be
+        // answered FOR, so a read can only be served for the statistics the
+        // metric is published with ([`BUCKET_METRIC_STATISTICS`]). A read naming
+        // any other statistic names a series the metric does not publish, so it
+        // is refused rather than answered with datapoints that would imply the
+        // bucket publishes it.
+        if let Some(message) =
+            unpublished_statistics_refusal(&input.statistics, BUCKET_METRIC_STATISTICS)
+        {
+            return Err(unpublished_statistics(message));
+        }
+
         // Metrics are reported for a bucket this account HOLDS in the region the
         // request is made in: a name no bucket record of that region answers to
         // earns the service's `DoesNotExist` envelope, not an
@@ -450,6 +499,17 @@ fn epoch_millis(
 /// that is wrong and the rule it broke.
 fn invalid(message: String) -> GetBucketMetricDataError {
     GetBucketMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a read asking for a statistic the metric is not published with:
+/// the modelled `InvalidInputException` carrying the discriminator the service is
+/// recorded reporting for it, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn unpublished_statistics(message: String) -> GetBucketMetricDataError {
+    GetBucketMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        message,
+    ))
     .into()
 }
 
