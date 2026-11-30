@@ -37,6 +37,14 @@
 //! ever read it. The clock carries a record FORWARD and never back
 //! ([`carried_forward`]), so a record that has reached an outcome keeps it.
 //!
+//! Each status a level REACHES is also announced on the account's event bus — the run's own,
+//! one of its task executions' and one invocation's, each under its own `detail-type`
+//! ([`super::maintenance_window_events`]) — so a client watching a window's work sees the
+//! same progression a read of it reports. The walk here is pure computation under this
+//! store's lock, so what it does is record the status as OWED; the publication is made with
+//! no guard held, by whichever request next reports that surface
+//! ([`super::maintenance_window_dispatch::advance_maintenance_window_dispatches`]).
+//!
 //! What this module does NOT invent: the work a task would do on a node. A run records that
 //! its registered tasks were dispatched and what became of each dispatch. For the one task
 //! type whose `TaskArn` names an action this emulator PERFORMS — a `STEP_FUNCTIONS` task's
@@ -57,7 +65,10 @@ use super::maintenance_window_execution_tasks::MaintenanceWindowExecutionTaskRec
 use super::maintenance_window_executions::{
     MaintenanceWindowExecutionRecord, EXECUTION_STATUS_PENDING,
 };
-use super::maintenance_window_dispatch::{OwedStateMachineStart, TASK_TYPE_STEP_FUNCTIONS};
+use super::maintenance_window_dispatch::TASK_TYPE_AUTOMATION;
+use super::maintenance_window_events::{
+    WindowEvent, EXECUTION_STATE_CHANGE, INVOCATION_STATE_CHANGE, TASK_EXECUTION_STATE_CHANGE,
+};
 use super::maintenance_window_tasks::{MaintenanceWindowTaskRecord, WINDOW_TARGET_IDS_KEY};
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -111,6 +122,10 @@ pub const EXECUTION_STATUS_FAILED: &str = "FAILED";
 
 /// The status of one that ran out of the time it was allowed, from the same enum.
 pub const EXECUTION_STATUS_TIMED_OUT: &str = "TIMED_OUT";
+
+/// How the state-change event of an `AUTOMATION` task's invocation words the completion of
+/// the Automation execution it started ([`announced_invocation_status`]).
+pub const AUTOMATION_INVOCATION_COMPLETE: &str = "COMPLETE";
 
 /// The status of a run that a cancel has reached and that is still winding down: "stops a
 /// maintenance window execution that is already in progress and cancels any tasks in the
@@ -402,32 +417,45 @@ fn invocation_targets(task: &MaintenanceWindowTaskRecord) -> Vec<Option<String>>
     targets
 }
 
-/// What ONE dispatch of `task` has to PERFORM in the service the task's `TaskArn` names, or
-/// `None` for a task whose type names no action this emulator makes.
+/// What a level that reached `status` STATES as the detail explaining it: the detail of what it
+/// holds, where that explains a failure.
 ///
-/// A `STEP_FUNCTIONS` task's `TaskArn` is a state machine — "for STEP_FUNCTIONS tasks, the
-/// value is the state machine ARN" (`MaintenanceWindowTask$TaskArn`) — so dispatching it is a
-/// start of that state machine, carrying "the inputs for the STEP_FUNCTIONS task" and made as
-/// the role the task runs as ([`super::maintenance_window_dispatch`]). Recorded as OWED rather
-/// than made here: this walk is pure computation under the store's lock, and a call into
-/// another service is neither.
+/// "The details explaining the status. Not available for all status values"
+/// (`MaintenanceWindowExecution$StatusDetails`): a level that finished without a failure has
+/// nothing to explain, and one that failed because what it held failed explains itself with
+/// that — the sentence the service asked to perform the work answered, never one invented here.
+/// The FIRST such detail, because a level reports one sentence.
 #[must_use]
-fn owed_state_machine_start(
-    task: &MaintenanceWindowTaskRecord,
-) -> Option<OwedStateMachineStart> {
-    if task.task_type != TASK_TYPE_STEP_FUNCTIONS {
+fn held_detail(status: &str, held: Option<&[String]>) -> Option<String> {
+    if status == EXECUTION_STATUS_PENDING
+        || status == EXECUTION_STATUS_IN_PROGRESS
+        || status == EXECUTION_STATUS_SUCCESS
+    {
         return None;
     }
-    Some(OwedStateMachineStart {
-        state_machine_arn: task.task_arn.clone(),
-        service_role_arn: task.service_role_arn.clone(),
-        input: task
-            .task_invocation_parameters
-            .as_ref()
-            .and_then(|parameters| parameters.step_functions.as_ref())
-            .and_then(|step_functions| step_functions.input.clone()),
-        claimed_at: None,
-    })
+    held?.iter().find(|detail| !detail.is_empty()).cloned()
+}
+
+/// How the invocation of a task of `task_type` that reached `status` is ANNOUNCED.
+///
+/// The record itself carries a `MaintenanceWindowExecutionStatus`
+/// (`crate::ops::types::MAINTENANCE_WINDOW_EXECUTION_STATUS_VALUES`), which is the status every
+/// read of the invocation reports; the EVENT states the completion as the service that
+/// performed the work words it, and the two differ for one task type: an Automation execution
+/// that ran to the end is a COMPLETED one ([`AUTOMATION_INVOCATION_COMPLETE`]), where a command
+/// invocation that ran to the end is a successful one. RECORDED BEHAVIOUR of the invocation
+/// events a window's `AUTOMATION` and `RUN_COMMAND` tasks publish (corpus
+/// `simparity-behavioral-aws-v1`, units
+/// `events__ssm.maintenance-window-automation-task-invocation-events-report-complete` and
+/// `events__ssm.maintenance-window-run-command-invocation-events-report-success`). Every other
+/// status \u2014 one still running, one that failed, one a cancel stopped \u2014 is announced as the
+/// record holds it, for every task type.
+#[must_use]
+fn announced_invocation_status(task_type: &str, status: &str) -> String {
+    if task_type == TASK_TYPE_AUTOMATION && status == EXECUTION_STATUS_SUCCESS {
+        return AUTOMATION_INVOCATION_COMPLETE.to_string();
+    }
+    status.to_string()
 }
 
 impl ComAmazonawsSsmAmazonssmState {
@@ -539,6 +567,20 @@ impl ComAmazonawsSsmAmazonssmState {
                         self.maintenance_window_target(region, window_id, target_id)
                     })
                     .and_then(|target| target.owner_information.clone());
+                // What this dispatch has to PERFORM in the service the task's `TaskArn`
+                // names: the call that task TYPE owes, built from what the registration
+                // states and from the registered target this invocation is for
+                // ([`super::maintenance_window_task_calls`]). Recorded as OWED rather than
+                // made here — this walk is pure computation under the store's lock, and a
+                // call into another service is neither — so it is made by whichever request
+                // next reports the run.
+                let owed_start = self.owed_task_start(
+                    region,
+                    window_id,
+                    task,
+                    &invocation_id,
+                    window_target_id.as_deref(),
+                );
                 self.insert_maintenance_window_execution_task_invocation(
                     MaintenanceWindowExecutionTaskInvocationRecord {
                         region: region.to_string(),
@@ -558,11 +600,7 @@ impl ComAmazonawsSsmAmazonssmState {
                         ended_at: None,
                         owner_information,
                         window_target_id,
-                        // What this dispatch has to PERFORM in the service the task's
-                        // `TaskArn` names, for the one task type whose action this emulator
-                        // makes: owed from the dispatch instant on, and made by whichever
-                        // request next reports the run.
-                        owed_start: owed_state_machine_start(task),
+                        owed_start,
                     },
                 );
             }
@@ -627,6 +665,11 @@ impl ComAmazonawsSsmAmazonssmState {
             };
             let opened_at = run.started_at;
             let cancelled_at = run.cancelled_at;
+            let window_id = run.window_id.clone();
+            // Every status one of this run's levels REACHES in this pass, to be published once
+            // the walk is over and the lock released ([`super::maintenance_window_events`]):
+            // collected here because the walk holds this store mutably borrowed.
+            let mut reached_statuses: Vec<WindowEvent> = Vec::new();
 
             // Which priority group each of the run's task executions falls into, and so when
             // it was dispatched: the groups run one after another, highest priority first.
@@ -650,6 +693,7 @@ impl ComAmazonawsSsmAmazonssmState {
             // The invocations first: each one is a dispatch against one target, and nothing
             // below it reports anything.
             let mut invocation_statuses: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut invocation_details: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for ((held_region, held_run, task_execution_id, _), invocation) in self
                 .maintenance_window_execution_task_invocations
                 .iter_mut()
@@ -664,20 +708,50 @@ impl ComAmazonawsSsmAmazonssmState {
                     phases.invocations_end_at(group),
                     cancelled_at,
                 );
+                let stood_at = invocation.status.clone();
                 let reached = carried_forward(
                     &mut invocation.status,
                     &mut invocation.ended_at,
                     status,
                     ended_at,
                 );
+                if reached != stood_at {
+                    reached_statuses.push(WindowEvent {
+                        region: region.clone(),
+                        detail_type: INVOCATION_STATE_CHANGE,
+                        window_id: window_id.clone(),
+                        window_execution_id: Some(window_execution_id.clone()),
+                        task_execution_id: Some(task_execution_id.clone()),
+                        window_target_id: invocation.window_target_id.clone(),
+                        window_version: None,
+                        // How the service that PERFORMED the work words the completion it
+                        // reached ([`announced_invocation_status`]).
+                        status: announced_invocation_status(&invocation.task_type, &reached),
+                        start_time: Some(invocation.started_at),
+                        end_time: invocation.ended_at,
+                        owner_information: invocation.owner_information.clone(),
+                        at: invocation.ended_at.unwrap_or(now),
+                    });
+                }
                 invocation_statuses
                     .entry(task_execution_id.clone())
                     .or_default()
                     .push(reached);
+                // What EXPLAINS a failure is the invocation's own detail — the sentence the
+                // service that was asked to perform the work answered
+                // ([`super::maintenance_window_dispatch`]) — so the level above can state it
+                // too ([`held_detail`]).
+                if let Some(detail) = invocation.status_details.clone() {
+                    invocation_details
+                        .entry(task_execution_id.clone())
+                        .or_default()
+                        .push(detail);
+                }
             }
 
             // Then the task executions, each as good as the invocations it holds.
             let mut task_statuses: Vec<String> = Vec::new();
+            let mut task_details: Vec<String> = Vec::new();
             for ((held_region, held_run, task_execution_id), task) in
                 self.maintenance_window_execution_tasks.iter_mut()
             {
@@ -700,12 +774,39 @@ impl ComAmazonawsSsmAmazonssmState {
                 } else {
                     progress
                 };
-                task_statuses.push(carried_forward(
-                    &mut task.status,
-                    &mut task.ended_at,
-                    status,
-                    ended_at,
-                ));
+                let stood_at = task.status.clone();
+                let reached =
+                    carried_forward(&mut task.status, &mut task.ended_at, status, ended_at);
+                // "The details explaining the status"
+                // (`MaintenanceWindowExecutionTaskIdentity$StatusDetails`): a task execution is
+                // as good as the invocations it holds, so what explains its status is what
+                // explained theirs.
+                if task.status_details.is_none() {
+                    task.status_details = held_detail(
+                        &reached,
+                        invocation_details.get(task_execution_id).map(Vec::as_slice),
+                    );
+                }
+                if reached != stood_at {
+                    reached_statuses.push(WindowEvent {
+                        region: region.clone(),
+                        detail_type: TASK_EXECUTION_STATE_CHANGE,
+                        window_id: window_id.clone(),
+                        window_execution_id: Some(window_execution_id.clone()),
+                        task_execution_id: Some(task_execution_id.clone()),
+                        window_target_id: None,
+                        window_version: None,
+                        status: reached.clone(),
+                        start_time: Some(task.started_at),
+                        end_time: task.ended_at,
+                        owner_information: None,
+                        at: task.ended_at.unwrap_or(now),
+                    });
+                }
+                task_statuses.push(reached);
+                if let Some(detail) = task.status_details.clone() {
+                    task_details.push(detail);
+                }
             }
 
             // And the run itself, as good as the task executions it dispatched.
@@ -718,7 +819,36 @@ impl ComAmazonawsSsmAmazonssmState {
             } else {
                 progress
             };
-            carried_forward(&mut run.status, &mut run.ended_at, status, ended_at);
+            let stood_at = run.status.clone();
+            let reached = carried_forward(&mut run.status, &mut run.ended_at, status, ended_at);
+            // "The details explaining the status"
+            // (`MaintenanceWindowExecution$StatusDetails`): a run is as good as the task
+            // executions it dispatched, so what explains its status is what explained theirs.
+            if run.status_details.is_none() {
+                run.status_details = held_detail(&reached, Some(task_details.as_slice()));
+            }
+            if reached != stood_at {
+                reached_statuses.push(WindowEvent {
+                    region: region.clone(),
+                    detail_type: EXECUTION_STATE_CHANGE,
+                    window_id: window_id.clone(),
+                    window_execution_id: Some(window_execution_id.clone()),
+                    task_execution_id: None,
+                    window_target_id: None,
+                    window_version: None,
+                    status: reached,
+                    start_time: Some(run.started_at),
+                    end_time: run.ended_at,
+                    owner_information: None,
+                    at: run.ended_at.unwrap_or(now),
+                });
+            }
+            // The statuses this pass carried the run's levels to, owed to EventBridge now that
+            // the walk is over: a status a level reached is published once, by whichever
+            // request next reports that surface.
+            for event in reached_statuses {
+                self.owe_window_event(event);
+            }
         }
     }
 

@@ -87,7 +87,7 @@ pub struct MaintenanceWindowExecutionTaskInvocationRecord {
     /// owes none — because the call has been made, because a cancel of the run gave it up, or
     /// because the task's type names no call this emulator performs
     /// ([`super::maintenance_window_dispatch`]).
-    pub owed_start: Option<super::maintenance_window_dispatch::OwedStateMachineStart>,
+    pub owed_start: Option<super::maintenance_window_dispatch::OwedTaskStart>,
 }
 
 impl MaintenanceWindowExecutionTaskInvocationRecord {

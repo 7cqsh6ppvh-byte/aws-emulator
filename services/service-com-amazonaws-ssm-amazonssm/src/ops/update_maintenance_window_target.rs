@@ -21,6 +21,15 @@
 //! requires are required here too — the one reading of an omitted member every update of this
 //! service holds to ([`crate::state::replacing_update`]).
 //!
+//! ## The changed registration is announced on the account's event bus
+//!
+//! An update that wrote the target publishes that onto the account's default EventBridge bus,
+//! as `aws.ssm` / "Maintenance Window Target Registration Notification"
+//! ([`crate::state::maintenance_window_events`]), carrying the window, the target and the
+//! status a registration an update rewrote stands at — so a rule filtering those statuses
+//! tells a register, an update and a deregister apart. An update this operation refused wrote
+//! nothing and publishes nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -216,6 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // signed credential scope's — so both ids are resolved against that Region's
         // records.
         let region = crate::state::request_region(ctx.parts());
+        // The store is read and written under its lock, which this block holds for its own
+        // body alone: the guard is not `Send`, and the publication that follows is awaited.
+        let (output, announced) = {
         let mut store = state.lock();
         if store
             .maintenance_window(&region, &input.window_id)
@@ -281,7 +293,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: record.name.clone(),
             description: record.description.clone(),
         };
+        // The target's registration CHANGED, so Systems Manager publishes that onto the
+        // account's default event bus, carrying the status a registration an update rewrote
+        // stands at (`crate::state::maintenance_window_events`) — read off the record this
+        // update leaves behind, so an update this operation refused publishes nothing.
+        let announced = crate::state::maintenance_window_events::WindowEvent::target_registration(
+            &region,
+            &record.window_id,
+            &record.window_target_id,
+            crate::state::maintenance_window_events::TARGET_STATUS_UPDATED,
+            record.owner_information.clone(),
+            ::std::time::SystemTime::now(),
+        );
         store.insert_maintenance_window_target(record);
+        (output, announced)
+        };
+        // Published with the store's lock released — EventBridge delivers the event to every
+        // rule that matches it, and a target of one may call back into this service.
+        crate::state::maintenance_window_events::publish(ctx.callback(), &region, &[announced])
+            .await;
         Ok(output)
     }
 }

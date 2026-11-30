@@ -278,7 +278,7 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 /// requirement it broke, and nothing of what the caller sent.
 ///
 /// Recorded behaviour of this service, and recorded for every member and every constraint
-/// class of these eight:
+/// class of each of them:
 ///
 /// * `DescribeSessions` — fixture
 ///   `ssm-sshp-traj-session-manager-ssh-document-and-state-mistakes`, step `task#3` (a
@@ -317,6 +317,13 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   `Target` outside the expression the service publishes for that parameter, stated
 ///   `Value at 'target' …`), so the session START withholds the value the session reports
 ///   withhold too.
+/// * `CreateOpsItem` — unit
+///   `events__ssm.create-ops-item-priority-above-five-rejected-and-emits-no-create-event` (a
+///   `Priority` above the `@range` maximum its modelled type carries, stated
+///   `Value at 'priority' failed to satisfy constraint: Member must have value less than or
+///   equal to 5`), so the OpsItem OPEN withholds the value, over the numeric constraint class
+///   as the operations above withhold it over an enumerated type, an absent member and a
+///   length.
 /// * The nine MAINTENANCE WINDOW operations below, each recorded in corpus
 ///   `simparity-wire-aws-v1` and each over a member of its own: the window a
 ///   `CreateMaintenanceWindow` names (`ssm-maintenance-window-name-length-bounds` step
@@ -356,6 +363,7 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "DescribeAutomationStepExecutions",
     "DescribeMaintenanceWindowsForTarget",
     "StartSession",
+    "CreateOpsItem",
     "CreateMaintenanceWindow",
     "DeleteMaintenanceWindow",
     "DeregisterTaskFromMaintenanceWindow",

@@ -277,6 +277,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing has updated the window yet, so it was last written when it was
             // created.
             modified_date: now,
+            // One write has reached it, which is this create.
+            version: crate::state::maintenance_windows::FIRST_VERSION,
         };
 
         // "User-provided idempotency token": a retry of one create reports the window that

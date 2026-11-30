@@ -70,6 +70,12 @@ struct TaskSpec {
     priority: i64,
     /// `Targets` as the register states them, or `None` for a task registered with none.
     targets: Option<Value>,
+    /// "The parameters that the task should use during execution", or `None` for a task
+    /// registered with none: a dispatch of a `RUN_COMMAND` or an `AUTOMATION` task really
+    /// performs the work its `TaskArn` names, in Run Command and in Automation
+    /// (`crate::state::maintenance_window_task_calls`), so a task whose document declares a
+    /// parameter with no default states it here exactly as a client registering one does.
+    invocation_parameters: Option<Value>,
     /// How many invocations ONE dispatch of this task records.
     invocations: usize,
 }
@@ -121,6 +127,9 @@ async fn register_task(
         body["Targets"] = targets;
         body["MaxConcurrency"] = json!("1");
         body["MaxErrors"] = json!("1");
+    }
+    if let Some(parameters) = task.invocation_parameters.clone() {
+        body["TaskInvocationParameters"] = parameters;
     }
     let (status, registered) = call(router, "RegisterTaskWithMaintenanceWindow", &body).await;
     assert_eq!(
@@ -237,6 +246,38 @@ fn is_terminal(status: &str) -> bool {
     )
 }
 
+/// The runbook an `AUTOMATION` row's task names, created by [`given_runbook`]: a dispatch of
+/// such a task really starts the Automation execution the runbook declares, so the runbook has
+/// to be one Automation can run.
+const RUNBOOK: &str = "scheduled-run-runbook";
+
+/// Create [`RUNBOOK`]: one step that finishes at once, and no parameter without a default, so
+/// a window task naming it starts an execution the service admits.
+async fn given_runbook(router: &MultiServiceRouter, case: &str) {
+    let (status, created) = call(
+        router,
+        "CreateDocument",
+        &json!({
+            "Name": RUNBOOK,
+            "DocumentType": "Automation",
+            "Content": json!({
+                "schemaVersion": "0.3",
+                "mainSteps": [{
+                    "name": "settle",
+                    "action": "aws:sleep",
+                    "inputs": { "Duration": "PT0S" },
+                }],
+            })
+            .to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the runbook must be created first, got {status} {created}"
+    );
+}
+
 /// RULE: a window whose schedule names an occurrence the clock has reached opens ONE run per
 /// occurrence, dispatching every task registered with it; the run carries the task executions
 /// it dispatched, each of those the invocations it ran, and all three settle on a terminal
@@ -245,6 +286,7 @@ fn is_terminal(status: &str) -> bool {
 #[tokio::test]
 async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
     let (router, engine) = router_with_engine();
+    given_runbook(&router, "the scheduled-run rows").await;
 
     // (case, the schedule, how long the window has been scheduled for, its tasks)
     let rows: [(&str, String, Duration, Vec<TaskSpec>); 5] = [
@@ -257,6 +299,7 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 task_arn: "arn:aws:lambda:us-west-2:123456789012:function:patch-report",
                 priority: 1,
                 targets: None,
+                invocation_parameters: None,
                 invocations: 1,
             }],
         ),
@@ -269,16 +312,28 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                     task_type: "RUN_COMMAND",
                     task_arn: "AWS-RunShellScript",
                     priority: 10,
-                    targets: Some(
-                        json!([{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }]),
-                    ),
+                    // Node CRITERIA rather than node ids: a dispatch of this task really
+                    // sends the command its document names
+                    // (`crate::state::maintenance_window_task_calls`), and Run Command
+                    // refuses a send that NAMES a node this Region holds none of — criteria no
+                    // node meets are a command that reaches none, which is what a window task
+                    // registered ahead of its nodes does.
+                    targets: Some(json!([{ "Key": "tag:Patch Group", "Values": ["prod"] }])),
+                    // "The parameters for the RUN_COMMAND task execution": the document's
+                    // `commands` parameter carries no default, so the task states it.
+                    invocation_parameters: Some(json!({
+                        "RunCommand": { "Parameters": { "commands": ["echo scheduled"] } },
+                    })),
                     invocations: 1,
                 },
                 TaskSpec {
                     task_type: "AUTOMATION",
-                    task_arn: "AWS-RestartEC2Instance",
+                    // A runbook Automation can run, whose every parameter carries a default,
+                    // so the dispatch really starts the execution it names.
+                    task_arn: RUNBOOK,
                     priority: 1,
                     targets: None,
+                    invocation_parameters: None,
                     invocations: 1,
                 },
             ],
@@ -292,6 +347,7 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 task_arn: "arn:aws:lambda:us-west-2:123456789012:function:every-minute",
                 priority: 1,
                 targets: None,
+                invocation_parameters: None,
                 invocations: 1,
             }],
         ),
@@ -303,14 +359,15 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 // Not a `STEP_FUNCTIONS` task: dispatching one really starts the state
                 // machine its `TaskArn` names, through the Step Functions service
                 // (`crate::state::maintenance_window_dispatch`), and this suite mounts this
-                // service alone — so the task types here are the ones whose dispatch records a
-                // run without calling another service. The `STEP_FUNCTIONS` dispatch is driven
-                // across both services in
+                // service alone — so the task types here are the ones whose work this service
+                // performs itself or does not perform at all. The `STEP_FUNCTIONS` dispatch is
+                // driven across both services in
                 // `core/router/tests/all/ssm_maintenance_window_starts_its_state_machine.rs`.
                 task_type: "AUTOMATION",
-                task_arn: "AWS-RunPatchBaseline",
+                task_arn: RUNBOOK,
                 priority: 1,
                 targets: Some(json!([{ "Key": "tag:Patch Group", "Values": ["prod"] }])),
+                invocation_parameters: None,
                 invocations: 1,
             }],
         ),
@@ -326,6 +383,7 @@ async fn a_scheduled_window_opens_a_run_that_dispatches_its_tasks() {
                 task_arn: "AWS-UpdateSSMAgent",
                 priority: 1,
                 targets: None,
+                invocation_parameters: None,
                 invocations: 1,
             }],
         ),
@@ -641,6 +699,7 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
                     task_arn: "arn:aws:lambda:us-west-2:123456789012:function:never-run",
                     priority: 1,
                     targets: None,
+                    invocation_parameters: None,
                     invocations: 1,
                 },
             )
@@ -674,6 +733,7 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
             task_arn: "arn:aws:lambda:us-west-2:123456789012:function:disabled",
             priority: 1,
             targets: None,
+            invocation_parameters: None,
             invocations: 1,
         },
     )
@@ -727,6 +787,7 @@ async fn an_invocation_names_the_registered_target_it_ran_against() {
                 "Key": "WindowTargetIds",
                 "Values": [first.clone(), second.clone()],
             }])),
+            invocation_parameters: None,
             invocations: 2,
         },
     )
@@ -830,6 +891,7 @@ async fn a_cancel_stops_a_run_that_is_still_going() {
             task_arn: "arn:aws:lambda:us-west-2:123456789012:function:cancel-me",
             priority: 1,
             targets: None,
+            invocation_parameters: None,
             invocations: 1,
         },
     )
@@ -977,6 +1039,7 @@ async fn a_cancel_stops_a_run_that_is_still_going() {
             task_arn: "arn:aws:lambda:us-west-2:123456789012:function:finished",
             priority: 1,
             targets: None,
+            invocation_parameters: None,
             invocations: 1,
         },
     )
@@ -1080,6 +1143,7 @@ async fn the_tasks_of_a_run_are_dispatched_in_priority_order() {
                 task_arn,
                 priority,
                 targets: None,
+                invocation_parameters: None,
                 invocations: 1,
             },
         )
@@ -1176,6 +1240,7 @@ async fn reading_a_window_s_runs_leaves_them_where_they_were() {
             task_arn: "arn:aws:lambda:us-west-2:123456789012:function:stable",
             priority: 1,
             targets: None,
+            invocation_parameters: None,
             invocations: 1,
         },
     )

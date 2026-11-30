@@ -208,6 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // The store is read and written under its lock, which this block holds for its own
+        // body alone: the guard is not `Send`, and the publication that follows is awaited.
+        let announced = {
         let mut store = state.lock();
         // A delete that had settled by now was owed whether or not anybody called, so an
         // OpsItem it removed is gone before this edit resolves the id.
@@ -356,6 +359,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.last_modified_by = edited_by.clone();
         record.last_modified_time = now;
         let (version, status) = (record.version, record.status.clone());
+        // What this edit LEFT, which is what the event it publishes reports: read off the
+        // record the store is about to hold, so the event states the OpsItem a read of the
+        // same instant states.
+        let announced = crate::state::ops_item_bus_events::OpsItemChange::of(
+            crate::state::ops_item_bus_events::OPS_ITEM_UPDATE,
+            &record,
+            now,
+        );
 
         // Through the store's ONE write path, so an edit is held to the same bound a create
         // is; replacing a record the store already holds is not growth, so an edit is
@@ -383,6 +394,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &edited_by,
             now,
         );
+        announced
+        };
+
+        // The edit CHANGED an OpsItem, so OpsCenter publishes that onto the account's default
+        // event bus, with the store's lock released — EventBridge delivers the event to every
+        // rule that matches it, and a target of one may call back into this service. An edit
+        // this operation refused changed nothing and publishes nothing.
+        crate::state::ops_item_bus_events::publish(ctx.callback(), &region, &announced).await;
 
         Ok(UpdateOpsItemOutput {})
     }

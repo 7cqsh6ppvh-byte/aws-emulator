@@ -491,6 +491,21 @@ pub mod maintenance_window_runs;
 /// task runs as.
 pub mod maintenance_window_dispatch;
 
+/// The EventBridge events a maintenance window publishes: its own state changing, a target's
+/// registration changing, and each status a run of it reaches.
+pub mod maintenance_window_events;
+
+/// WHICH call one dispatch of a registered maintenance-window task owes the service its
+/// `TaskArn` names, and the request document it carries.
+pub mod maintenance_window_task_calls;
+
+/// What a parameter POLICY does when it comes due: the expiry that deletes the parameter, the
+/// notifications that do not, and the policy-action event each of them publishes.
+pub mod parameter_policies;
+
+/// The EventBridge events OpsCenter publishes when an OpsItem is created or updated.
+pub mod ops_item_bus_events;
+
 /// What an update that takes a `Replace` flag leaves behind: the one reading of an omitted
 /// member every such operation of this service holds to.
 pub mod replacing_update;
@@ -876,9 +891,10 @@ pub fn invalid_unit_message() -> String {
 /// The status a stored parameter policy is reported in: "Pending (the policy hasn't
 /// been enforced or applied yet)" (the `ParameterInlinePolicy$PolicyStatus` doc).
 ///
-/// `PutParameter` validates a policy document and persists it with the version; nothing
-/// here enforces an expiration or raises a notification, so a stored policy has not been
-/// applied and is reported as pending rather than as work nothing did.
+/// `PutParameter` validates a policy document and persists it with the version, and the
+/// policy ACTS at the instant its attributes state ([`parameter_policies`]) — so a policy a
+/// read reports is one that has not come due yet, which is what pending states. An expiration
+/// that HAS come due has removed the parameter, so nothing reports its policies at all.
 pub const POLICY_STATUS_PENDING: &str = "Pending";
 
 /// The policies a stored `Policies` document carries, as the modelled
@@ -2825,6 +2841,31 @@ pub struct ComAmazonawsSsmAmazonssmState {
         maintenance_window_execution_task_invocations::MaintenanceWindowExecutionTaskInvocationRecord,
     >,
 
+    /// The status changes of a RUN of a maintenance window that are OWED to EventBridge: a
+    /// level of a run is carried forward by the CLOCK, under this store's lock, and reaching
+    /// another service is not something that walk can do — so each status reached is recorded
+    /// here and published by whichever request next reports that surface
+    /// ([`maintenance_window_events`]). Bounded by
+    /// [`maintenance_window_events::MAX_OWED_WINDOW_EVENTS`].
+    pub owed_window_events: Vec<maintenance_window_events::WindowEvent>,
+
+    /// The parameter-policy actions this store has already PERFORMED, so one coming due acts
+    /// once however often the clock is materialised: one entry per
+    /// `(region, parameter name, policy type, the instant it came due)`
+    /// ([`parameter_policies`]).
+    pub performed_policy_actions: BTreeSet<(String, String, String, u64)>,
+
+    /// The policy actions that are OWED to EventBridge, for the same reason the window
+    /// events above are: the expiry is performed under this store's lock and the event it
+    /// publishes is not. Bounded by
+    /// [`parameter_policies::MAX_OWED_POLICY_ACTIONS`].
+    pub owed_policy_actions: Vec<parameter_policies::PolicyAction>,
+
+    /// How many parameter-policy announcements this process currently holds armed: a put arms
+    /// one task for the instants its policies come due at, and the count is what holds that to
+    /// [`parameter_policies::MAX_ARMED_POLICY_TASKS`] however many puts arrive.
+    pub armed_policy_tasks: usize,
+
     /// Every patch snapshot this endpoint has taken, keyed by
     /// `(region, node id, snapshot id)`: a snapshot is taken through one Region's endpoint,
     /// for one node, under the id the caller asked for it with — one maintenance-window task
@@ -2900,6 +2941,10 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             maintenance_window_executions: BTreeMap::new(),
             maintenance_window_execution_tasks: BTreeMap::new(),
             maintenance_window_execution_task_invocations: BTreeMap::new(),
+            owed_window_events: Vec::new(),
+            performed_policy_actions: BTreeSet::new(),
+            owed_policy_actions: Vec::new(),
+            armed_policy_tasks: 0,
             sessions: BTreeMap::new(),
             // One key per store, from the system's randomness: see `parameter_pagination`.
             page_token_key: parameter_pagination::PageTokenKey::new(),
@@ -2958,6 +3003,10 @@ impl ComAmazonawsSsmAmazonssmState {
         // has reached, and how far each run it has already opened has got
         // ([`Self::advance_maintenance_windows`]).
         self.advance_maintenance_windows(now);
+        // And so was what a parameter POLICY does at the instant it comes due: the expiry that
+        // deletes its parameter, and the notifications that only announce themselves
+        // ([`Self::materialize_parameter_policies`]).
+        self.materialize_parameter_policies(now);
     }
 
     /// The command `command_id` names in `region`, or `None` when that Region holds none.

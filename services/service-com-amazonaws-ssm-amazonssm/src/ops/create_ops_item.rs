@@ -256,6 +256,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // The store is read and written under its lock, which this block holds for its own
+        // body alone: the guard is not `Send`, and the publication that follows is awaited.
+        let (ops_item_id, ops_item_arn, announced) = {
         let mut store = state.lock();
         // A delete that had settled by now was owed whether or not anybody called, so an
         // OpsItem it removed does not collide with this create's dedup string.
@@ -334,12 +337,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             delete_due: None,
         };
         let (ops_item_id, ops_item_arn) = (record.ops_item_id.clone(), record.arn());
+        // What this create OPENED, which is what the event it publishes reports: read off the
+        // record the store is about to hold, so the event states the OpsItem a read of the
+        // same instant states and never a second, invented copy of it.
+        let announced = crate::state::ops_item_bus_events::OpsItemChange::of(
+            crate::state::ops_item_bus_events::OPS_ITEM_CREATE,
+            &record,
+            now,
+        );
         store.insert_ops_item(record).map_err(limit_exceeded)?;
 
         // Opening an OpsItem records no entry in its event trail: what
         // `ListOpsItemEvents` reports is the events OpsCenter itself recorded about an
         // OpsItem, and the trail of one just created holds none — so nothing is appended
         // here, and that listing reports an empty page until an event is recorded.
+        (ops_item_id, ops_item_arn, announced)
+        };
+
+        // The create OPENED an OpsItem, so OpsCenter publishes that onto the account's
+        // default event bus, with the store's lock released — EventBridge delivers the event
+        // to every rule that matches it, and a target of one may call back into this service.
+        // A create this operation refused opened nothing and publishes nothing.
+        crate::state::ops_item_bus_events::publish(ctx.callback(), &region, &announced).await;
 
         Ok(CreateOpsItemOutput {
             ops_item_id: Some(ops_item_id),

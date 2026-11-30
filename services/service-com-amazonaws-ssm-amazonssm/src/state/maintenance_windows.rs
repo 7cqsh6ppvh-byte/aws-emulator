@@ -73,6 +73,10 @@ pub const TAGGING_TYPE_MAINTENANCE_WINDOW: &str = "MaintenanceWindow";
 /// created window is enabled and only an update can disable it.
 pub const CREATED_ENABLED: bool = true;
 
+/// The version a window a create has just minted stands at: one write has reached it, which
+/// is the create itself ([`MaintenanceWindowRecord::version`]).
+pub const FIRST_VERSION: i64 = 1;
+
 /// How many maintenance windows this store holds at once, across every Region.
 ///
 /// This is the EMULATOR's own ceiling rather than a quota Systems Manager publishes: a
@@ -951,6 +955,14 @@ pub struct MaintenanceWindowRecord {
     /// When the window was last written. Equal to [`created_date`](Self::created_date)
     /// until something updates the window.
     pub modified_date: SystemTime,
+    /// Which VERSION of the window this record is: the count of writes to it, which a create
+    /// mints at [`FIRST_VERSION`] and every update of the window raises.
+    ///
+    /// Not a modelled member of any read — nothing in the model reports it — but it is what a
+    /// state-change event states a window's version as
+    /// ([`super::maintenance_window_events`]), so the version an event carries is the number
+    /// of writes that had reached the window rather than a value invented for the event.
+    pub version: i64,
 }
 
 impl MaintenanceWindowRecord {
@@ -1545,6 +1557,7 @@ mod tests {
             created_date: epoch(1_893_456_000),
             created_sequence: 1,
             modified_date: epoch(1_893_456_000),
+            version: FIRST_VERSION,
         }
     }
 

@@ -46,11 +46,12 @@
 //! comes due is an instant, a notification's period is measured in one of the documented
 //! units) and the sets they may form (an `ExpirationNotification` stands only
 //! beside the `Expiration` whose time it notifies about) and is persisted with the
-//! version, but no policy EFFECT is materialised: an `Expiration` whose timestamp has
-//! passed does not delete the parameter here, and no `ExpirationNotification` event is
-//! raised. Those are the parameter-policy behaviours, and nothing in this emulator
-//! fabricates an event for work that did not run — so an accepted policy means
-//! "recorded", not "acting".
+//! version. A policy that was accepted then ACTS at the instant its own attributes state
+//! ([`crate::state::parameter_policies`]): an `Expiration` whose timestamp the clock has
+//! reached deletes the parameter, and each policy that acts announces the action on the
+//! account's default event bus as a `Parameter Store Policy Action`. The action is the
+//! CLOCK's, so this put only ARMS it for the instant it is due at and nothing here reports
+//! an action that has not been performed.
 //!
 //! The document belongs to the PARAMETER, not to one request: "All existing policies are
 //! preserved until you send new policies or an empty policy" (the `Policies` doc), so an
@@ -409,9 +410,9 @@ fn attribute_text(value: &::serde_json::Value) -> String {
 /// can never fire.
 ///
 /// What each policy then DOES — deleting the parameter when an `Expiration` comes due,
-/// raising the notification events — is not implemented: those are the parameter-policy
-/// behaviours, not this operation's, and nothing here fabricates an event for work that
-/// did not run. The document is validated and persisted with the version.
+/// announcing each action that is performed — is the CLOCK's rather than this operation's
+/// ([`crate::state::parameter_policies`]): the document is validated and persisted with the
+/// version here, and acts from the instant its attributes state.
 fn policy_count(policies: Option<&str>) -> Result<usize, PolicyRejection> {
     let Some(policies) = policies.filter(|policies| !policies.trim().is_empty()) else {
         return Ok(0);
@@ -649,6 +650,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+        // A parameter POLICY that came due ACTED at that instant whether or not anybody
+        // called — an expiry removed its parameter, and every action announced itself — so
+        // what the clock owes Parameter Store is performed and announced before this put
+        // reads the store, with no guard held (`crate::state::parameter_policies`): a put of
+        // a name whose expiry has passed CREATES the parameter rather than being refused for
+        // one that is already gone.
+        crate::state::parameter_policies::advance_parameter_policies(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
         let now = ::std::time::SystemTime::now();
         // Who is writing this version. Resolved from the credential the request was
         // signed with, through the same reading `sts:GetCallerIdentity` answers from, so
@@ -1054,7 +1067,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     description,
                     allowed_pattern,
                     key_id,
-                    policies: stored_policies,
+                    policies: stored_policies.clone(),
                     last_modified_date: now,
                     // "ARN of the Amazon Web Services user who last changed the parameter":
                     // this put is that change, so the version records the principal it was
@@ -1113,6 +1126,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(change) = change {
             crate::state::parameter_events::publish(ctx.callback(), &region, &[change]).await;
         }
+        // And a policy this put stored ACTS at the instant it comes due, whether or not
+        // anybody reads the parameter again: the expiry that deletes it and the notifications
+        // that announce themselves are armed for those instants
+        // (`crate::state::parameter_policies`), performed from the store the same way a read
+        // of it performs them, and announced on the same bus.
+        crate::state::parameter_policies::arm_parameter_policies(
+            ::std::sync::Arc::clone(&self.engine),
+            ctx.callback(),
+            &region,
+            stored_policies.as_deref(),
+            now,
+        );
 
         Ok(PutParameterOutput {
             version,

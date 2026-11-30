@@ -22,6 +22,15 @@
 //! same `ClientToken` reports the target that register already minted rather than minting a
 //! second one.
 //!
+//! ## A registration is announced on the account's event bus
+//!
+//! A register that really minted a target publishes that onto the account's default
+//! EventBridge bus, as `aws.ssm` / "Maintenance Window Target Registration Notification"
+//! ([`crate::state::maintenance_window_events`]), carrying the window, the target's minted id
+//! and the status a registration a register made stands at — so a rule scoped to that status
+//! reaches its targets. A register this operation refused, and a retry that minted nothing,
+//! publish nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -200,6 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scope's — so the window id is resolved against that Region's records.
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // The store is read and written under its lock, which this block holds for its own
+        // body alone: the guard is not `Send`, and the publication that follows is awaited.
+        let (window_target_id, announced) = {
         let mut store = state.lock();
 
         let mut record = MaintenanceWindowTargetRecord {
@@ -281,7 +293,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // minter of that form.
         record.window_target_id = crate::state::new_uuid();
         let window_target_id = record.window_target_id.clone();
+        // What a registration event states about this target, read off the record the
+        // register is about to store: the window it belongs to, the id this call minted and
+        // the "user-provided value that will be included in any Amazon CloudWatch Events
+        // events that are raised while running tasks for these targets"
+        // (`MaintenanceWindowTarget$OwnerInformation`).
+        let announced = crate::state::maintenance_window_events::WindowEvent::target_registration(
+            &region,
+            &record.window_id,
+            &window_target_id,
+            crate::state::maintenance_window_events::TARGET_STATUS_REGISTERED,
+            record.owner_information.clone(),
+            now,
+        );
         store.insert_maintenance_window_target(record);
+        (window_target_id, announced)
+        };
+        // Published with the store's lock released — EventBridge delivers the event to every
+        // rule that matches it, and a target of one may call back into this service.
+        crate::state::maintenance_window_events::publish(ctx.callback(), &region, &[announced])
+            .await;
 
         // "The ID of the target definition in this maintenance window": the id this call
         // minted, which is the key the target is now held under.

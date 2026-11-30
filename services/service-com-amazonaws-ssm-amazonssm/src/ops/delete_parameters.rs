@@ -190,6 +190,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A parameter lives in the Region its endpoint names, which is the signed
         // credential scope's — never a Region the request body chose.
         let region = crate::state::request_region(ctx.parts());
+        // A parameter POLICY that came due ACTED at that instant whether or not anybody
+        // called — an expiry removed its parameter, and every action announced itself — so
+        // what the clock owes Parameter Store is performed and announced before this request
+        // reads the store, with no guard held (`crate::state::parameter_policies`).
+        crate::state::parameter_policies::advance_parameter_policies(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
 
         let now = ::std::time::SystemTime::now();
         let mut deleted_parameters: Vec<String> = Vec::new();

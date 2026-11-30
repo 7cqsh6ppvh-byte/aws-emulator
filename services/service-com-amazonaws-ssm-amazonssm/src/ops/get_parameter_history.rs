@@ -268,6 +268,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region therefore comes from the signed credential scope, never from the request
         // body.
         let region = request_region(ctx.parts());
+        // A parameter POLICY that came due ACTED at that instant whether or not anybody
+        // called — an expiry removed its parameter, and every action announced itself — so
+        // what the clock owes Parameter Store is performed and announced before this request
+        // reads the store, with no guard held (`crate::state::parameter_policies`).
+        crate::state::parameter_policies::advance_parameter_policies(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
         if !query.names_this_endpoint(&region) {
             return Err(not_found().into());
         }

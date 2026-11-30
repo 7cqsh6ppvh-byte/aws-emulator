@@ -380,6 +380,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // wrote, and yields it in ascending canonical-name order, which is what makes the
         // resume cursor total.
         let region = request_region(ctx.parts());
+        // A parameter POLICY that came due ACTED at that instant whether or not anybody
+        // called — an expiry removed its parameter, and every action announced itself — so
+        // what the clock owes Parameter Store is performed and announced before this request
+        // reads the store, with no guard held (`crate::state::parameter_policies`).
+        crate::state::parameter_policies::advance_parameter_policies(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+        )
+        .await;
         // AWS's own published parameters are read by ADDRESSING the hierarchy AWS owns: no
         // parameter of this account can live in it (`PutParameter` refuses such a name) and
         // AWS publishes nothing in the account's own hierarchy, so a listing confined to

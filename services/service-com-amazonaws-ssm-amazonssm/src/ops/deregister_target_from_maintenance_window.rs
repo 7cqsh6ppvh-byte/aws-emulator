@@ -26,6 +26,14 @@
 //! gives `Safe` no default, so an absent flag is read the safe way and only a request that
 //! explicitly states `Safe=false` removes a referenced target.
 //!
+//! ## A deregistration is announced on the account's event bus
+//!
+//! A deregister that really removed a target publishes that onto the account's default
+//! EventBridge bus, as `aws.ssm` / "Maintenance Window Target Registration Notification"
+//! ([`crate::state::maintenance_window_events`]), carrying the window, the target and the
+//! status a registration a deregister removed stands at. A call that found the target already
+//! gone removed nothing, and a refused one removed nothing either, so neither publishes.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -183,6 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A window and its targets live in the Region the endpoint names, which is the
         // signed credential scope's.
         let region = crate::state::request_region(ctx.parts());
+        // The store is read and written under its lock, which this block holds for its own
+        // body alone: the guard is not `Send`, and the publication that follows is awaited.
+        let announced = {
         let mut store = state.lock();
         if store
             .maintenance_window(&region, &input.window_id)
@@ -244,7 +255,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        let removed_owner_information = store
+            .maintenance_window_target(&region, &input.window_id, &input.window_target_id)
+            .and_then(|target| target.owner_information.clone());
         store.remove_maintenance_window_target(&region, &input.window_id, &input.window_target_id);
+        // The target's registration CHANGED, so Systems Manager publishes that onto the
+        // account's default event bus, carrying the status a registration a deregister removed
+        // stands at (`crate::state::maintenance_window_events`). Only a deregister that really
+        // removed a target reaches here: one that found none returned above, and a refused one
+        // removed nothing.
+        crate::state::maintenance_window_events::WindowEvent::target_registration(
+            &region,
+            &input.window_id,
+            &input.window_target_id,
+            crate::state::maintenance_window_events::TARGET_STATUS_DEREGISTERED,
+            removed_owner_information,
+            ::std::time::SystemTime::now(),
+        )
+        };
+        // Published with the store's lock released — EventBridge delivers the event to every
+        // rule that matches it, and a target of one may call back into this service.
+        crate::state::maintenance_window_events::publish(ctx.callback(), &region, &[announced])
+            .await;
 
         // "The ID of the maintenance window the target was removed from" and "the ID of the
         // removed target definition": the request's own ids, now that the removal has

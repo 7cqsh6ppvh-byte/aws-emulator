@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a dispatched maintenance-window task PERFORMS in the service its `TaskArn` names:
-//! the `STEP_FUNCTIONS` task starting the state machine it was registered to run.
+//! What a dispatched maintenance-window task PERFORMS in the service its `TaskArn` names, and
+//! the statuses a run of a window announces.
 //!
-//! "The ARN of the task to run" is an ARN of ANOTHER service for every task type a window
-//! takes, and a `STEP_FUNCTIONS` task's is a state machine: "For STEP_FUNCTIONS tasks, the
-//! value is the state machine ARN" (`MaintenanceWindowTask$TaskArn`). So a run of the window
-//! that dispatched such a task owes that service one call — `states:StartExecution` on the
-//! state machine, carrying "the inputs for the STEP_FUNCTIONS task"
-//! (`MaintenanceWindowStepFunctionsParameters$Input`) — and the invocation reports what that
-//! service minted for it: "the ID of the action performed in the service that actually
-//! handled the task invocation" (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`).
+//! "The ARN of the task to run" names work in ANOTHER surface for every task type a window
+//! takes — "for RUN_COMMAND and AUTOMATION task types, the value is the SSM document name or
+//! ARN … for STEP_FUNCTIONS tasks, the value is the state machine ARN"
+//! (`MaintenanceWindowTask$TaskArn`) — so a run of the window that dispatched such a task owes
+//! that surface one call, and the invocation reports what it minted for it: "the ID of the
+//! action performed in the service that actually handled the task invocation"
+//! (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`). WHICH call each type owes,
+//! and the document it carries, is [`super::maintenance_window_task_calls`]'s; this module
+//! MAKES it and records what it came to.
 //!
 //! # Who the call is made as
 //!
@@ -21,17 +22,17 @@
 //! workspace's one mint of such a session
 //! ([`::service_com_amazonaws_lambda_awsgirapiservice::state::execution::function_sdk_access`]) —
 //! so the service that SERVES it judges it against the policies in force on that role, and a
-//! role whose policies do not allow the start cannot make it. Nothing about the decision is
-//! taken here: a window whose service role carries a policy allowing the action starts the
-//! state machine, and one whose role does not is answered that service's own refusal, which
-//! the invocation then reports as its failure.
+//! role whose policies do not allow the call cannot make it. Nothing about the decision is
+//! taken here: a window whose service role carries a policy allowing the action has it
+//! performed, and one whose role does not is answered that service's own refusal, which the
+//! invocation then reports as its failure.
 //!
 //! WHERE the call goes is the seam's own answer and never the stored `TaskArn`'s: it is
 //! dispatched through the framework's in-process callback into THIS emulator's own router
 //! ([`::service_com_amazonaws_lambda_awsgirapiservice::state::execution::aws_api`]), so no
 //! socket is opened, no host is resolved and nothing leaves this process — the ARN decides
-//! which state machine of this emulator is started and nothing about where the request is
-//! sent.
+//! which state machine, document or runbook of this emulator the work is done on and nothing
+//! about where the request is sent.
 //!
 //! # When the call happens
 //!
@@ -39,19 +40,24 @@
 //! reached ([`super::maintenance_window_runs`]) — a run dispatches its tasks when it opens, so
 //! the call was owed to the run from then on, whoever calls next. The walk that materialises a
 //! run is pure computation under this store's lock, so a call cannot be made there: the run
-//! records the call as OWED on the invocation ([`OwedStateMachineStart`]) and this module
+//! records the call as OWED on the invocation ([`OwedTaskStart`]) and this module
 //! performs it, with no guard held, for whichever request next reports that surface
 //! ([`advance_maintenance_window_dispatches`]) — including the very request whose read opened
 //! the run. What ONE request performs is bounded both ways — at most [`MAX_STARTS_PER_CALL`]
 //! calls, and only while it has [`STARTS_CALL_CEILING`] left — so a request's cost does not
 //! grow with what the Region holds; the rest stay owed for the next one. A call one request
 //! TOOK is not taken by another until that request has recorded it or its claim has lapsed
-//! ([`START_CLAIM_LEASE`]), so one dispatch starts one execution.
+//! ([`START_CLAIM_LEASE`]), so one dispatch performs one piece of work.
 //!
 //! A dispatch a cancel of the run reached never ran at all — "cancels any tasks in the window
 //! that haven't already starting running"
 //! (`smithy_query(query="doc",shape="CancelMaintenanceWindowExecution")`) — so the call it
 //! owed is given up rather than made.
+//!
+//! The same seam PUBLISHES what the clock carried this Region's runs to
+//! ([`super::maintenance_window_events`]): the walk that carries a run forward holds this
+//! store's lock and records each status reached as owed, and this is the one place every
+//! operation that reports a run drains it from.
 //!
 //! Nothing here is synthesised. The id an invocation reports is the one the serving service
 //! answered, and a call that was not made leaves the invocation reporting the failure it was
@@ -59,7 +65,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use ::serde_json::{Map, Value};
+use ::serde_json::Value;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
     aws_api::Refusal, function_sdk_access,
 };
@@ -74,26 +80,49 @@ use super::ComAmazonawsSsmAmazonssmState;
 /// (`crate::ops::types::MAINTENANCE_WINDOW_TASK_TYPE_VALUES`).
 pub const TASK_TYPE_STEP_FUNCTIONS: &str = "STEP_FUNCTIONS";
 
+/// The `MaintenanceWindowTaskType` whose dispatch sends a command to the nodes the task
+/// targets, from the same modelled enum.
+pub const TASK_TYPE_RUN_COMMAND: &str = "RUN_COMMAND";
+
+/// The `MaintenanceWindowTaskType` whose dispatch starts an Automation execution of the
+/// runbook the task names, from the same modelled enum.
+pub const TASK_TYPE_AUTOMATION: &str = "AUTOMATION";
+
 /// The service token the seam reaches AWS Step Functions by, which is the name an AWS SDK
 /// client of that service is built under.
-const STEP_FUNCTIONS_SERVICE: &str = "stepfunctions";
+pub const STEP_FUNCTIONS_SERVICE: &str = "stepfunctions";
+
+/// The same for Systems Manager itself, which is the service a `RUN_COMMAND` and an
+/// `AUTOMATION` task's work is performed in: "for RUN_COMMAND and AUTOMATION task types, the
+/// value is the SSM document name or ARN" (`MaintenanceWindowTask$TaskArn`), and a document
+/// is run by Run Command and Automation — this service's own operations.
+pub const SSM_SERVICE: &str = "ssm";
 
 /// The operation a dispatched `STEP_FUNCTIONS` task performs on the state machine it names.
-const START_EXECUTION_OPERATION: &str = "StartExecution";
+pub const START_EXECUTION_OPERATION: &str = "StartExecution";
 
-/// The input member `StartExecution` names the state machine in, as that service's model
-/// spells it.
-const STATE_MACHINE_ARN_MEMBER: &str = "stateMachineArn";
+/// The operation a dispatched `RUN_COMMAND` task performs: "runs commands on one or more
+/// managed nodes" (`smithy_query(query="doc",shape="SendCommand")`).
+pub const SEND_COMMAND_OPERATION: &str = "SendCommand";
 
-/// The input member it carries the execution's input document in, same spelling.
-const INPUT_MEMBER: &str = "input";
+/// The operation a dispatched `AUTOMATION` task performs: "initiates execution of an
+/// Automation runbook" (`smithy_query(query="doc",shape="StartAutomationExecution")`).
+pub const START_AUTOMATION_OPERATION: &str = "StartAutomationExecution";
 
-/// The input member it names the execution in, same spelling.
-const NAME_MEMBER: &str = "name";
-
-/// The output member it answers the started execution's ARN in, same spelling — the id this
+/// Where in a served `StartExecution`'s answer the started execution's ARN is — the id this
 /// service then reports as the invocation's `ExecutionId`.
-const EXECUTION_ARN_MEMBER: &str = "executionArn";
+pub const EXECUTION_ARN_PATH: &[&str] = &["executionArn"];
+
+/// Where in a served `SendCommand`'s answer the command's id is: "the request as it was
+/// received by Systems Manager" carries it (`SendCommandResult$Command`), and "a unique
+/// identifier for this command" is what the invocation then reports as the id of the action
+/// performed in the service that handled it.
+pub const COMMAND_ID_PATH: &[&str] = &["Command", "CommandId"];
+
+/// Where in a served `StartAutomationExecution`'s answer the execution's id is: "the unique
+/// ID of a newly scheduled automation execution"
+/// (`StartAutomationExecutionResult$AutomationExecutionId`).
+pub const AUTOMATION_EXECUTION_ID_PATH: &[&str] = &["AutomationExecutionId"];
 
 /// The name the session of a window task's service role is opened under.
 ///
@@ -136,20 +165,31 @@ pub const START_CLAIM_LEASE: Duration = Duration::from_secs(120);
 /// length of `MaintenanceWindowExecutionStatusDetails` (`length 0..250`).
 const MAX_STATUS_DETAILS: usize = 250;
 
-/// The call one dispatched `STEP_FUNCTIONS` invocation still owes Step Functions.
+/// The call one dispatched invocation still owes the service its task's `TaskArn` names.
 ///
 /// Held on the invocation the run recorded, so the owed call travels with the record it
 /// belongs to and is dropped with it; the whole of what making the call needs is here,
-/// because it is copied out from under the store lock and made with no guard held.
+/// because it is copied out from under the store lock and made with no guard held. WHICH call
+/// it is comes from the task's type — a state machine to start, a command to send, an
+/// Automation execution to start ([`super::maintenance_window_runs`] builds it) — so this
+/// module performs a dispatch of any of them the one way, and a task type whose work nothing
+/// in this emulator performs owes no call at all.
 #[derive(Debug, Clone)]
-pub struct OwedStateMachineStart {
-    /// "The ARN of the task to run", which for this task type is the state machine's.
-    pub state_machine_arn: String,
+pub struct OwedTaskStart {
+    /// The service token the call is made to ([`SSM_SERVICE`] and its sibling).
+    pub service: &'static str,
+    /// The operation it performs there ([`SEND_COMMAND_OPERATION`] and its siblings).
+    pub operation: &'static str,
+    /// The request document, built from what the task was REGISTERED with.
+    pub body: String,
+    /// Where in the answer the id the invocation reports stands ([`COMMAND_ID_PATH`] and its
+    /// siblings): "the ID of the action performed in the service that actually handled the
+    /// task invocation"
+    /// (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`) is that service's to
+    /// mint, so it is read out of what that service answered.
+    pub id_path: &'static [&'static str],
     /// The role the task runs as, whose session the call is signed with.
     pub service_role_arn: String,
-    /// "The inputs for the STEP_FUNCTIONS task", or `None` where the registration stated
-    /// none.
-    pub input: Option<String>,
     /// When a request TOOK this call, so two requests do not make it twice; `None` for one
     /// nothing has taken.
     pub claimed_at: Option<SystemTime>,
@@ -168,15 +208,15 @@ pub struct ClaimedStart {
     /// The invocation itself, which is what reports what the call came to.
     pub invocation_id: String,
     /// The call to make.
-    pub owed: OwedStateMachineStart,
+    pub owed: OwedTaskStart,
 }
 
 /// What one owed call came to.
 #[derive(Debug, Clone)]
 pub enum StartOutcome {
-    /// Step Functions admitted the execution and answered its ARN.
+    /// The serving service admitted the work and answered the id it minted for it.
     Started(String),
-    /// It refused the start, or the call reached it and came back a failure: this is the
+    /// It refused the call, or the call reached it and came back a failure: this is the
     /// sentence the invocation reports.
     Refused(String),
     /// Nothing was established about the call — it was not made at all. The dispatch stays
@@ -302,9 +342,10 @@ fn bounded_detail(why: &str) -> String {
     why.chars().take(MAX_STATUS_DETAILS).collect()
 }
 
-/// Perform what `region`'s maintenance-window dispatches are owed at this instant: each
-/// `STEP_FUNCTIONS` task the clock has dispatched starting the state machine it names,
-/// bounded by [`MAX_STARTS_PER_CALL`] and [`STARTS_CALL_CEILING`].
+/// Perform what `region`'s maintenance-window dispatches are owed at this instant — each task
+/// the clock has dispatched making the call its type owes the service its `TaskArn` names,
+/// bounded by [`MAX_STARTS_PER_CALL`] and [`STARTS_CALL_CEILING`] — and publish the statuses
+/// the clock has carried this Region's runs to.
 ///
 /// Called by every operation that reports a run of a maintenance window, BEFORE it reads the
 /// store, with no guard held — the lock is taken to claim a call and again to record what it
@@ -320,7 +361,7 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
     let began = Instant::now();
     for _ in 0..MAX_STARTS_PER_CALL {
         if began.elapsed() >= STARTS_CALL_CEILING {
-            return;
+            break;
         }
         let claimed = {
             let now = SystemTime::now();
@@ -331,33 +372,43 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
             store.claim_maintenance_window_start(region, now)
         };
         let Some(claimed) = claimed else {
-            return;
+            break;
         };
-        let outcome = start_state_machine(engine, ctx, region, &claimed).await;
+        let outcome = perform_start(engine, ctx, region, &claimed).await;
         // What this request did to the run, as the one record of a dispatch having been
-        // performed: the ids and the task type, all of them this store's own, and nothing of
+        // performed: the ids and the call made, all of them this store's own, and nothing of
         // the input or the answer.
         ::tracing::debug!(
             region = %claimed.region,
             window_execution = %claimed.window_execution_id,
             invocation = %claimed.invocation_id,
+            operation = %claimed.owed.operation,
             outcome = match &outcome {
                 StartOutcome::Started(_) => "started",
                 StartOutcome::Refused(_) => "refused",
                 StartOutcome::NotMade => "stays owed",
             },
-            "a maintenance window task's state machine start was performed"
+            "a maintenance window task's dispatch was performed"
         );
         let now = SystemTime::now();
         state
             .lock()
             .record_maintenance_window_start(&claimed, outcome, now);
     }
+    // The statuses the clock carried this Region's runs to while the calls above were made are
+    // owed to EventBridge ([`super::maintenance_window_events`]), published here with no guard
+    // of this store held: every operation that reports a run comes through this seam, so one
+    // place drains what the walk recorded.
+    let owed = {
+        let mut store = state.lock();
+        store.materialize_due(SystemTime::now());
+        store.take_owed_window_events(region)
+    };
+    super::maintenance_window_events::publish(ctx.callback(), region, &owed).await;
 }
 
-/// Start the state machine `claimed` names, as the role the task runs as, and answer what the
-/// call came to.
-async fn start_state_machine<Eng: Send + Sync + 'static>(
+/// Make the call `claimed` owes, as the role the task runs as, and answer what it came to.
+async fn perform_start<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -372,47 +423,23 @@ async fn start_state_machine<Eng: Send + Sync + 'static>(
     ) else {
         return StartOutcome::NotMade;
     };
-    let mut parameters = Map::new();
-    parameters.insert(
-        STATE_MACHINE_ARN_MEMBER.to_string(),
-        Value::String(claimed.owed.state_machine_arn.clone()),
-    );
-    // "The inputs for the STEP_FUNCTIONS task": the document the execution is started with,
-    // exactly as the registration stated it. A task that stated none starts an execution
-    // carrying none, which is the input Step Functions' own default supplies.
-    if let Some(input) = &claimed.owed.input {
-        parameters.insert(INPUT_MEMBER.to_string(), Value::String(input.clone()));
-    }
-    // The execution is named for the INVOCATION it was started for, which is what makes one
-    // dispatch start one execution: "the name must be unique for your Amazon Web Services
-    // account, Region, and state machine for 90 days" (`StartExecution$name`), so a repeat of
-    // this very call — a claim that lapsed while the first attempt was in flight — is answered
-    // with the execution it already started rather than starting a second one. The task's own
-    // `Name` is not that name: it names the TASK and is the same for every run of the window,
-    // so naming the execution after it would make the second run of a window a repeat of the
-    // first rather than a run of its own.
-    parameters.insert(
-        NAME_MEMBER.to_string(),
-        Value::String(claimed.invocation_id.clone()),
-    );
-    let body = Value::Object(parameters).to_string();
+    let owed = &claimed.owed;
     match access
         .call_within(
-            STEP_FUNCTIONS_SERVICE,
-            START_EXECUTION_OPERATION,
+            owed.service,
+            owed.operation,
             region,
-            &body,
+            &owed.body,
             START_CEILING,
         )
         .await
     {
-        Ok(answer) if (200..300).contains(&answer.status) => started(&answer.body),
+        Ok(answer) if (200..300).contains(&answer.status) => {
+            started(owed.operation, owed.id_path, &answer.body)
+        }
         // What the serving service answered, worded by this crate's ONE rendering of a relayed
         // refusal ([`aws_api_step::client_error`]): its own code and its own message.
-        Ok(answer) => StartOutcome::Refused(aws_api_step::client_error(
-            START_EXECUTION_OPERATION,
-            &answer,
-        )),
+        Ok(answer) => StartOutcome::Refused(aws_api_step::client_error(owed.operation, &answer)),
         // A call that could not be made at all establishes nothing about the dispatch, so it
         // stays owed rather than failing the invocation for a call nothing served.
         Err(Refusal::TimedOut | Refusal::NotMade(_)) => StartOutcome::NotMade,
@@ -421,23 +448,30 @@ async fn start_state_machine<Eng: Send + Sync + 'static>(
         // this dispatch rather than a transient one, so the invocation reports it, in the same
         // crate's one wording of a call that was not made.
         Err(refused) => StartOutcome::Refused(format!(
-            "{START_EXECUTION_OPERATION} could not be called: {}",
+            "{} could not be called: {}",
+            owed.operation,
             aws_api_step::not_made(&refused, START_CEILING)
         )),
     }
 }
 
-/// The execution a served `StartExecution` admitted, read off the document it answered.
+/// The id a served call minted for the work it admitted, read at `id_path` of the document it
+/// answered.
 ///
-/// An answer carrying no `executionArn` is not an execution this service can report, so the
+/// An answer carrying no id there is not work this service can report the id of, so the
 /// dispatch reports that rather than an id nothing minted.
-fn started(body: &str) -> StartOutcome {
+fn started(operation: &str, id_path: &[&str], body: &str) -> StartOutcome {
     let document: Value = ::serde_json::from_str(body).unwrap_or(Value::Null);
-    match document.get(EXECUTION_ARN_MEMBER).and_then(Value::as_str) {
-        Some(execution_arn) => StartOutcome::Started(execution_arn.to_string()),
-        None => StartOutcome::Refused(format!(
-            "{START_EXECUTION_OPERATION} answered no {EXECUTION_ARN_MEMBER}"
-        )),
+    let mut at = &document;
+    for member in id_path {
+        at = match at.get(*member) {
+            Some(held) => held,
+            None => &Value::Null,
+        };
+    }
+    match at.as_str() {
+        Some(id) => StartOutcome::Started(id.to_string()),
+        None => StartOutcome::Refused(format!("{operation} answered no {}", id_path.join("."))),
     }
 }
 
@@ -501,11 +535,13 @@ mod tests {
             ended_at: None,
             owner_information: None,
             window_target_id: None,
-            owed_start: Some(OwedStateMachineStart {
-                state_machine_arn: "arn:aws:states:us-west-2:123456789012:stateMachine:ssm-probe"
+            owed_start: Some(OwedTaskStart {
+                service: STEP_FUNCTIONS_SERVICE,
+                operation: START_EXECUTION_OPERATION,
+                body: r#"{"stateMachineArn":"arn:aws:states:us-west-2:123456789012:stateMachine:ssm-probe","input":"{}"}"#
                     .to_string(),
+                id_path: EXECUTION_ARN_PATH,
                 service_role_arn: "arn:aws:iam::123456789012:role/window".to_string(),
-                input: Some("{}".to_string()),
                 claimed_at: None,
             }),
         }
@@ -683,31 +719,82 @@ mod tests {
         }
     }
 
-    /// RULE: the id an invocation reports is the one the ANSWER carried, and an answer carrying
-    /// none reports no id at all. The rows differ along what the answer holds.
+    /// One row of [`the_reported_id_is_the_one_the_answer_carried`]: the case, the operation
+    /// called, where its answer carries the id, the body it answered and the id reported.
+    type AnsweredIdRow = (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static str,
+        Option<&'static str>,
+    );
+
+    /// RULE: the id an invocation reports is the one the ANSWER carried, at the place in that
+    /// answer the called operation states it, and an answer carrying none reports no id at all.
+    /// The rows differ along the operation called, where its answer carries the id and what the
+    /// answer holds.
     #[test]
     fn the_reported_id_is_the_one_the_answer_carried() {
-        // (case, the body the start answered, the id reported)
-        let rows: [(&str, &str, Option<&str>); 4] = [
+        // (case, the operation, where its answer carries the id, the body answered, the id
+        //  reported)
+        let rows: [AnsweredIdRow; 7] = [
             (
                 "an admitted execution",
+                START_EXECUTION_OPERATION,
+                EXECUTION_ARN_PATH,
                 r#"{"executionArn":"arn:aws:states:us-west-2:123456789012:execution:m:r",
                    "startDate":1.0}"#,
                 Some("arn:aws:states:us-west-2:123456789012:execution:m:r"),
             ),
             (
                 "another execution of another machine",
+                START_EXECUTION_OPERATION,
+                EXECUTION_ARN_PATH,
                 r#"{"executionArn":"arn:aws:states:eu-central-1:123456789012:execution:n:s"}"#,
                 Some("arn:aws:states:eu-central-1:123456789012:execution:n:s"),
             ),
-            ("a document naming no execution", "{}", None),
-            ("an answer that is no document", "", None),
+            (
+                "a command, whose id the answer nests",
+                SEND_COMMAND_OPERATION,
+                COMMAND_ID_PATH,
+                r#"{"Command":{"CommandId":"11111111-2222-3333-4444-555555555555",
+                   "Status":"Pending"}}"#,
+                Some("11111111-2222-3333-4444-555555555555"),
+            ),
+            (
+                "a command whose answer nests no id",
+                SEND_COMMAND_OPERATION,
+                COMMAND_ID_PATH,
+                r#"{"Command":{"Status":"Pending"}}"#,
+                None,
+            ),
+            (
+                "an automation execution",
+                START_AUTOMATION_OPERATION,
+                AUTOMATION_EXECUTION_ID_PATH,
+                r#"{"AutomationExecutionId":"66666666-7777-8888-9999-aaaaaaaaaaaa"}"#,
+                Some("66666666-7777-8888-9999-aaaaaaaaaaaa"),
+            ),
+            (
+                "a document naming no execution",
+                START_EXECUTION_OPERATION,
+                EXECUTION_ARN_PATH,
+                "{}",
+                None,
+            ),
+            (
+                "an answer that is no document",
+                START_EXECUTION_OPERATION,
+                EXECUTION_ARN_PATH,
+                "",
+                None,
+            ),
         ];
 
-        for (case, body, reported) in rows {
-            let outcome = started(body);
+        for (case, operation, id_path, body, reported) in rows {
+            let outcome = started(operation, id_path, body);
             let id = match &outcome {
-                StartOutcome::Started(execution_arn) => Some(execution_arn.as_str()),
+                StartOutcome::Started(minted) => Some(minted.as_str()),
                 _ => None,
             };
             assert_eq!(

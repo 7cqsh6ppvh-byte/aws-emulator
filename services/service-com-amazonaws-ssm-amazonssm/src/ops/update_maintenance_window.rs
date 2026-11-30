@@ -28,6 +28,16 @@
 //! update WOULD leave behind — a window that could never open cannot be updated into
 //! existence either, and such a request writes nothing.
 //!
+//! ## The state the window now stands in is announced
+//!
+//! Systems Manager is an event source as well as a control plane a client reads: an update
+//! that wrote the window publishes the state it now stands in — enabled or disabled — onto
+//! the account's default EventBridge bus, as `aws.ssm` / "Maintenance Window State-change
+//! Notification" ([`crate::state::maintenance_window_events`]), carrying the window's id, the
+//! version this write left it at and that status. So a rule scoped to the disabled status
+//! reaches its targets when a window is turned off, and an update this operation REFUSED
+//! writes nothing and publishes nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -263,6 +273,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // other's.
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // The store is read and written under its lock, which this block holds for its own
+        // body alone: the guard is not `Send`, and the publication that follows is awaited.
+        let (output, announced) = {
         let mut store = state.lock();
         let Some(mut record) = store.maintenance_window(&region, &input.window_id).cloned() else {
             return Err(UpdateMaintenanceWindowErrorModeled::DoesNotExistException(
@@ -317,6 +330,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stated for it is the enabled window it mints ([`CREATED_ENABLED`]).
         record.enabled = updated_member(input.enabled, record.enabled, CREATED_ENABLED, replace);
         record.modified_date = now;
+        // This update is a write of the window, so the window it leaves behind is one version
+        // further on ([`crate::state::maintenance_windows::MaintenanceWindowRecord::version`]),
+        // which is the version the state-change event below states.
+        record.version = record.version.saturating_add(1);
 
         // The schedule, its zone and the cutoff taken against the duration are the rules
         // every WRITE of a window is held to, decided on the window this update would leave
@@ -355,7 +372,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             allow_unassociated_targets: record.allow_unassociated_targets,
             enabled: record.enabled,
         };
+        // What the window's STATE now is, read off the record this update leaves behind: a
+        // maintenance window is an event source as well as a record, so a write of it
+        // publishes the state the window now stands in onto the account's default event bus
+        // (`crate::state::maintenance_window_events`) — which is what a rule scoped to the
+        // enabled or the disabled status delivers to its targets.
+        let announced = crate::state::maintenance_window_events::WindowEvent::window_state(
+            &region,
+            &record.window_id,
+            record.version,
+            record.enabled,
+            now,
+        );
         store.insert_maintenance_window(record);
+        (output, announced)
+        };
+        // Published with the store's lock released — EventBridge delivers the event to every
+        // rule that matches it, and a target of one may call back into this service.
+        crate::state::maintenance_window_events::publish(
+            ctx.callback(),
+            &region,
+            &[announced],
+        )
+        .await;
         Ok(output)
     }
 }
