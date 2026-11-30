@@ -418,10 +418,7 @@ fn pin_encryption_key(
     leg: Leg,
 ) -> Result<(), TranslatePinDataError> {
     if key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
-        return Err(invalid(format!(
-            "KeyUsage {} is not valid for this operation.",
-            key.key_usage
-        )));
+        return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
     }
     if !leg.held_by(key) {
         return Err(invalid(crate::state::missing_mode(

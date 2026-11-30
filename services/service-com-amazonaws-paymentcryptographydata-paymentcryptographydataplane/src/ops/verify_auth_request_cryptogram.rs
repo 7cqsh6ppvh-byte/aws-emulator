@@ -217,10 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this call performs under it. Judged ahead of the modes-of-use gate for the
         // reason the sibling `GenerateAuthRequestCryptogram` states.
         if key.key_usage != crate::state::KEY_USAGE_EMV_APP_CRYPTOGRAMS {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                key.key_usage
-            )));
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         if !key.modes.derive_key() {
             return Err(invalid(format!(
@@ -229,11 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let Ok(transaction_data) = hex::decode(&input.transaction_data) else {
-            return Err(invalid(
-                "TransactionData must be an even number of hexadecimal characters.".to_string(),
-            ));
-        };
+        // The same rule the generating half applies to the data it computes over: a
+        // whole number of cipher blocks, judged before anything is derived.
+        let transaction_data = crate::state::crypto::emv::transaction_data(&input.transaction_data)
+            .map_err(cryptogram_refusal)?;
         let session_key = crate::state::crypto::emv::session_key(
             &input.major_key_derivation_mode,
             &key.key_algorithm,

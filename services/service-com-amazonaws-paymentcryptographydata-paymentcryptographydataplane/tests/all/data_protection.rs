@@ -1606,10 +1606,10 @@ async fn every_session_key_scheme_generates_a_cryptogram_its_verify_accepts() {
             )
             .await;
             for mode in &modes {
-                // The transaction data's own length is free (`TransactionDataType`,
-                // length 2..1024), so a short, a block-sized and a multi-block value
-                // each have to compute.
-                for bytes in [1usize, 8, 24] {
+                // The transaction data is a whole number of the cipher's eight-byte
+                // blocks, so one block, two blocks and three blocks each have to
+                // compute (`TransactionDataType`, length 2..1024).
+                for bytes in [8usize, 16, 24] {
                     let transaction_data = hex_data(bytes);
                     for (scheme, attributes) in session_key_schemes(pan) {
                         let case =
@@ -1781,20 +1781,20 @@ async fn each_derivation_is_its_own_computation() {
         &generate_cryptogram_body(&key.arn, "EMV_OPTION_A", &attributes, &transaction_data),
     )
     .await;
-    let longer = ok_data(
+    let other = ok_data(
         &router,
         GENERATE_CRYPTOGRAM_URI,
         &generate_cryptogram_body(
             &key.arn,
             "EMV_OPTION_A",
             &attributes,
-            &format!("{transaction_data}FF"),
+            &format!("F{}", &transaction_data[1..]),
         ),
     )
     .await;
     assert_ne!(
         string(&first, "AuthRequestCryptogram"),
-        string(&longer, "AuthRequestCryptogram"),
+        string(&other, "AuthRequestCryptogram"),
         "the transaction data must change the cryptogram"
     );
 }
@@ -1874,7 +1874,7 @@ async fn a_cryptogram_that_the_transaction_did_not_produce_is_refused() {
             &key.arn,
             "EMV_OPTION_A",
             attributes,
-            hex_data(9),
+            hex_data(16),
             cryptogram.clone(),
         ),
         (
@@ -4418,8 +4418,10 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
             carried: block.clone(),
             status: 400,
             code: "ValidationException",
+            // The refusal names the KEY whose usage this operation does not accept.
             message: format!(
-                "KeyUsage {USAGE_VISA_PIN_VERIFICATION} is not valid for this operation."
+                "KeyUsage of the input key {} is invalid for the operation.",
+                pvk.arn
             ),
         },
         TranslationRefusal {
@@ -4431,7 +4433,8 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
             status: 400,
             code: "ValidationException",
             message: format!(
-                "KeyUsage {USAGE_VISA_PIN_VERIFICATION} is not valid for this operation."
+                "KeyUsage of the input key {} is invalid for the operation.",
+                pvk.arn
             ),
         },
         TranslationRefusal {

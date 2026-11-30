@@ -253,9 +253,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let encryption_key = crate::state::resolve_key(&*self.engine, &input.encryption_key_identifier)
             .map_err(refused)?;
         if encryption_key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                encryption_key.key_usage
+            return Err(invalid(crate::state::invalid_key_usage(
+                &encryption_key.key_arn,
             )));
         }
         if !encryption_key.modes.encrypt() {
@@ -280,9 +279,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => crate::state::KEY_USAGE_IBM3624_PIN_VERIFICATION,
         };
         if generation_key.key_usage != required_usage {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                generation_key.key_usage
+            return Err(invalid(crate::state::invalid_key_usage(
+                &generation_key.key_arn,
             )));
         }
         // What this operation does with the generation key is GENERATE pin data, which

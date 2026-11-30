@@ -222,10 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key =
             crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
         if key.key_usage != crate::state::KEY_USAGE_CARD_VERIFICATION {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                key.key_usage
-            )));
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         // "The KeyModesOfUse should be set to Generate and Verify for a CVK encryption
         // key" (`GenerateCardValidationData`'s documentation); this half of the pair

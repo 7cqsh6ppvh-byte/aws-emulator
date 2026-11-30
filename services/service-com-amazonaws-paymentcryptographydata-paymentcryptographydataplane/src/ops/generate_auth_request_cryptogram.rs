@@ -13,7 +13,10 @@
 //! This slice serves every modelled `SessionKeyDerivation` scheme and both modelled
 //! `MajorKeyDerivationMode` options, under an issuer master key of either Triple DES
 //! algorithm; a key whose algorithm names no Triple DES cipher derives no EMV key, so
-//! it is refused rather than run under a derivation it has no definition for.
+//! it is refused rather than run under a derivation it has no definition for. The
+//! cryptogram is computed over a whole number of the cipher's blocks, so transaction
+//! data carrying part of a block is refused rather than padded out or truncated into
+//! one.
 //!
 //! ## Shape of an operation
 //!
@@ -206,10 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the refusal says, ahead of the modes-of-use gate a caller could widen and
         // still be handed back a key that derives no EMV session key.
         if key.key_usage != crate::state::KEY_USAGE_EMV_APP_CRYPTOGRAMS {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                key.key_usage
-            )));
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         // "The KeyModesOfUse should be set to DeriveKey for the IMK-AC encryption key"
         // (this operation's own documentation), which is what this call does with that
@@ -221,11 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let Ok(transaction_data) = hex::decode(&input.transaction_data) else {
-            return Err(invalid(
-                "TransactionData must be an even number of hexadecimal characters.".to_string(),
-            ));
-        };
+        // The data a cryptogram is computed over is a whole number of cipher blocks,
+        // which is judged before anything is derived under the key.
+        let transaction_data = crate::state::crypto::emv::transaction_data(&input.transaction_data)
+            .map_err(cryptogram_refusal)?;
         let session_key = crate::state::crypto::emv::session_key(
             &input.major_key_derivation_mode,
             &key.key_algorithm,

@@ -223,10 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Generate is the mode it requires, and `VerifyCardValidationData` requires
         // Verify.
         if key.key_usage != crate::state::KEY_USAGE_CARD_VERIFICATION {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                key.key_usage
-            )));
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         if !key.modes.generate() {
             return Err(invalid(format!(

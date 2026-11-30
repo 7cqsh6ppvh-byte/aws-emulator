@@ -256,9 +256,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::resolve_key(&*self.engine, &input.encryption_key_identifier)
                 .map_err(refused)?;
         if encryption_key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                encryption_key.key_usage
+            return Err(invalid(crate::state::invalid_key_usage(
+                &encryption_key.key_arn,
             )));
         }
         if !encryption_key.modes.decrypt() {
@@ -282,9 +281,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         if verification_key.key_usage != required_usage {
-            return Err(invalid(format!(
-                "KeyUsage {} is not valid for this operation.",
-                verification_key.key_usage
+            return Err(invalid(crate::state::invalid_key_usage(
+                &verification_key.key_arn,
             )));
         }
         // What this operation does with that key is VERIFY pin data, which is the mode

@@ -88,6 +88,10 @@ const CRYPTOGRAM_BYTES: usize = DERIVATION_BLOCK_BYTES;
 /// the MAC it chains.
 const DERIVATION_BLOCK_BYTES: usize = 8;
 
+/// How many hexadecimal characters one block of transaction data carries: the block the
+/// cryptogram's MAC chains, two characters to the byte.
+const TRANSACTION_DATA_BLOCK_CHARACTERS: usize = DERIVATION_BLOCK_BYTES * 2;
+
 /// How many bytes the modelled `AuthResponseCode` carries (`HexLengthEquals4`).
 const AUTH_RESPONSE_CODE_BYTES: usize = 2;
 
@@ -190,6 +194,26 @@ pub fn auth_request_cryptogram(
     transaction_data: &[u8],
 ) -> Result<Vec<u8>, CryptogramRefusal> {
     emv_mac(session_key, transaction_data)
+}
+
+/// The transaction data an EMV application cryptogram is computed over, as bytes.
+///
+/// `value` is the request's `TransactionData` — hexadecimal by the model's own
+/// `@pattern`. Beyond that, the data a cryptogram is computed over is a whole number of
+/// the cipher's blocks: a value carrying part of one is neither padded out to a block
+/// nor truncated to one, it is refused, stating the length every value has to be a
+/// multiple of in the unit the caller sent its own in — hexadecimal characters.
+pub fn transaction_data(value: &str) -> Result<Vec<u8>, CryptogramRefusal> {
+    if !value
+        .len()
+        .is_multiple_of(TRANSACTION_DATA_BLOCK_CHARACTERS)
+    {
+        return Err(CryptogramRefusal::Invalid(format!(
+            "TransactionData should be of length multiple of \
+             {TRANSACTION_DATA_BLOCK_CHARACTERS}."
+        )));
+    }
+    decoded("TransactionData", value)
 }
 
 /// The Authorization Response Cryptogram for a verified request cryptogram, by the

@@ -188,6 +188,19 @@ pub fn missing_mode(key_arn: &str, mode: &str) -> String {
     format!("The KeyModesOfUse of key {key_arn} do not include {mode}.")
 }
 
+/// How this service states that a key cannot be used because of the `KeyUsage` it
+/// carries: the KEY that was named, since what a caller has to change is which key it
+/// addressed and not the usage the one it named was created with.
+///
+/// One sentence for every operation here, so the refusal a caller reads does not depend
+/// on which operation — or which of a call's several keys — judged the usage, and it
+/// states the CANONICAL key ARN [`resolve_key`] answered, which is the key an alias
+/// resolved to rather than the identifier the request happened to spell.
+#[must_use]
+pub fn invalid_key_usage(key_arn: &str) -> String {
+    format!("KeyUsage of the input key {key_arn} is invalid for the operation.")
+}
+
 /// The name of the mode of use an operation that ENCRYPTS data needs, as the control
 /// plane's `KeyModesOfUse` spells it.
 pub const MODE_ENCRYPT: &str = "Encrypt";

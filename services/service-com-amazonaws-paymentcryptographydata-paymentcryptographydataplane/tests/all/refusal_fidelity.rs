@@ -6,8 +6,8 @@
 //! CONTROL plane mounted on the same engine so the keys these cases use are the ones
 //! `CreateKey` minted and stored.
 //!
-//! Five rules are under test, each over a table that spans the class it generalises over
-//! rather than the one request a recording happened to carry:
+//! Seven rules are under test, each over a table that spans the class it generalises
+//! over rather than the one request a recording happened to carry:
 //!
 //! 1. A request that breaks a rule the MODEL declares is the modelled
 //!    `ValidationException` (HTTP 400): one envelope sentence counting the violations,
@@ -26,6 +26,13 @@
 //! 5. A symmetric encrypt or decrypt whose data is not a whole number of cipher blocks is
 //!    refused with the one sentence that names the required length in the unit the caller
 //!    sent its value in — hex characters — and nothing of the key.
+//! 6. A key whose `KeyUsage` the operation does not accept is refused naming the KEY —
+//!    the canonical key ARN it resolved to, whichever identifier form the request spelled
+//!    — and not the usage value that key carries; one sentence for every operation here
+//!    and every key of a call.
+//! 7. An EMV authorization cryptogram is computed over a whole number of the cipher's
+//!    blocks, so transaction data carrying part of a block is refused with the one
+//!    sentence stating the multiple, in hex characters, that every value has to be.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1104,6 +1111,382 @@ async fn data_that_is_a_whole_number_of_blocks_is_served() {
                 "case {case}: a whole number of blocks must be served, got {answer:?}"
             );
         }
+    }
+}
+
+/// The `KeyUsage` values the cases below create keys under, beside the ones above, from
+/// the control plane's modelled `KeyUsage`: the EMV issuer master key for application
+/// cryptograms, the PIN encryption key, and the Visa PIN verification key.
+const USAGE_EMV_APP_CRYPTOGRAMS: &str = "TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS";
+const USAGE_PIN_ENCRYPTION: &str = "TR31_P0_PIN_ENCRYPTION_KEY";
+const USAGE_VISA_PIN_VERIFICATION: &str = "TR31_V2_VISA_PIN_VERIFICATION_KEY";
+
+/// The account number the cases below work with, within `PrimaryAccountNumberType`.
+const CARD: &str = "4111111111111111";
+
+/// A bare alias naming the card verification key, in the form the modelled
+/// `KeyArnOrKeyAliasType` admits.
+const CARD_VERIFICATION_ALIAS: &str = "alias/refusal-fidelity-cvk";
+
+/// A bare alias naming the issuer master key.
+const ISSUER_MASTER_KEY_ALIAS: &str = "alias/refusal-fidelity-imk";
+
+/// The one sentence this service refuses a key whose `KeyUsage` the operation does not
+/// accept with, over the key the refusal names.
+fn invalid_key_usage(key_arn: &str) -> String {
+    format!("KeyUsage of the input key {key_arn} is invalid for the operation.")
+}
+
+/// Bind `alias` to `key_arn` through the control plane's own `CreateAlias`, so a request
+/// below can name that key by either form.
+async fn create_alias(router: &MultiServiceRouter, alias: &str, key_arn: &str) {
+    let answer = control(
+        router,
+        "CreateAlias",
+        &json!({"AliasName": alias, "KeyArn": key_arn}),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "CreateAlias {alias}: expected 200, got {answer:?}"
+    );
+}
+
+/// A hexadecimal value of exactly `characters` characters.
+///
+/// Counted in CHARACTERS rather than bytes, since `TransactionDataType`'s own
+/// `@pattern` is `^[0-9a-fA-F]+$` — which admits an odd number of them — so a case can
+/// submit a value no pairwise pattern would allow.
+fn hex_chars(characters: usize) -> String {
+    (0..characters)
+        .map(|index| {
+            char::from_digit(((index as u32) * 7 + 3) % 16, 16).expect("a hexadecimal digit")
+        })
+        .collect()
+}
+
+/// The `SessionKeyDerivationAttributes` the cryptogram cases derive under: the EMV
+/// common scheme, whose modelled members are the card and the transaction counter.
+fn session_key_attributes() -> Value {
+    json!({"EmvCommon": {
+        "PrimaryAccountNumber": CARD,
+        "PanSequenceNumber": "01",
+        "ApplicationTransactionCounter": "006D",
+    }})
+}
+
+/// A `GenerateAuthRequestCryptogram` body, and a `VerifyAuthRequestCryptogram` body for
+/// the same transaction: the two operations that compute over `TransactionData`.
+fn cryptogram_bodies(key_identifier: &str, transaction_data: &str) -> Vec<(&'static str, Value)> {
+    let generate = json!({
+        "KeyIdentifier": key_identifier,
+        "MajorKeyDerivationMode": "EMV_OPTION_A",
+        "SessionKeyDerivationAttributes": session_key_attributes(),
+        "TransactionData": transaction_data,
+    });
+    let mut verify = generate.clone();
+    if let Value::Object(target) = &mut verify {
+        // `AuthRequestCryptogramType` is exactly sixteen hexadecimal characters; which
+        // value it carries cannot matter to a request refused before any comparison.
+        target.insert(
+            "AuthRequestCryptogram".to_string(),
+            json!("00112233445566FF"),
+        );
+    }
+    vec![
+        ("GenerateAuthRequestCryptogram", generate),
+        ("VerifyAuthRequestCryptogram", verify),
+    ]
+}
+
+#[tokio::test]
+async fn a_key_of_a_usage_an_operation_does_not_accept_names_that_key() {
+    let router = emulator();
+    // Every key carries NO restriction on its modes of use, so the only gate a request
+    // below can meet is the key-usage one under test.
+    let unrestricted = json!({"NoRestrictions": true});
+    let cvk = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_CARD_VERIFICATION,
+        unrestricted.clone(),
+    )
+    .await;
+    let imk = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_EMV_APP_CRYPTOGRAMS,
+        unrestricted.clone(),
+    )
+    .await;
+    let pek = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_PIN_ENCRYPTION,
+        unrestricted.clone(),
+    )
+    .await;
+    let pvk = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_VISA_PIN_VERIFICATION,
+        unrestricted.clone(),
+    )
+    .await;
+    create_alias(&router, CARD_VERIFICATION_ALIAS, &cvk.arn).await;
+    create_alias(&router, ISSUER_MASTER_KEY_ALIAS, &imk.arn).await;
+
+    let attributes = session_key_attributes();
+    let pin_block = hex_chars(16);
+    // Both identifier forms the modelled `KeyArnOrKeyAliasType` admits for the offending
+    // key: the key ARN itself, and a bare alias bound to that key. Either way the refusal
+    // states the CANONICAL key ARN, which is what tells an operator which key an alias
+    // resolved to.
+    for (form, by_cvk, by_imk) in [
+        ("its key ARN", cvk.arn.as_str(), imk.arn.as_str()),
+        (
+            "an alias bound to it",
+            CARD_VERIFICATION_ALIAS,
+            ISSUER_MASTER_KEY_ALIAS,
+        ),
+    ] {
+        // One row per place this service judges a key's own `KeyUsage`: the member under
+        // test names a key of a usage that member does not accept, and every OTHER key of
+        // the call carries the usage its own member requires, so the row reaches the gate
+        // it is about. The last column is the key the refusal has to name.
+        let rows: Vec<(&str, &str, Value, &str)> = vec![
+            (
+                "GenerateAuthRequestCryptogram with a card verification key",
+                "/cryptogram/generate",
+                json!({
+                    "KeyIdentifier": by_cvk,
+                    "MajorKeyDerivationMode": "EMV_OPTION_A",
+                    "SessionKeyDerivationAttributes": &attributes,
+                    "TransactionData": hex_chars(16),
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "VerifyAuthRequestCryptogram with a card verification key",
+                "/cryptogram/verify",
+                json!({
+                    "KeyIdentifier": by_cvk,
+                    "MajorKeyDerivationMode": "EMV_OPTION_A",
+                    "SessionKeyDerivationAttributes": &attributes,
+                    "TransactionData": hex_chars(16),
+                    "AuthRequestCryptogram": "00112233445566FF",
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "GenerateCardValidationData with an issuer master key",
+                "/cardvalidationdata/generate",
+                json!({
+                    "KeyIdentifier": by_imk,
+                    "PrimaryAccountNumber": CARD,
+                    "GenerationAttributes": {"CardVerificationValue2": {"CardExpiryDate": "0123"}},
+                }),
+                imk.arn.as_str(),
+            ),
+            (
+                "VerifyCardValidationData with an issuer master key",
+                "/cardvalidationdata/verify",
+                json!({
+                    "KeyIdentifier": by_imk,
+                    "PrimaryAccountNumber": CARD,
+                    "ValidationData": "123",
+                    "VerificationAttributes": {"CardVerificationValue2": {"CardExpiryDate": "0123"}},
+                }),
+                imk.arn.as_str(),
+            ),
+            (
+                "GeneratePinData whose encryption key is a card verification key",
+                "/pindata/generate",
+                json!({
+                    "GenerationKeyIdentifier": pvk.arn,
+                    "EncryptionKeyIdentifier": by_cvk,
+                    "GenerationAttributes": {"VisaPin": {"PinVerificationKeyIndex": 1}},
+                    "PinBlockFormat": "ISO_FORMAT_0",
+                    "PrimaryAccountNumber": CARD,
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "GeneratePinData whose generation key is a card verification key",
+                "/pindata/generate",
+                json!({
+                    "GenerationKeyIdentifier": by_cvk,
+                    "EncryptionKeyIdentifier": pek.arn,
+                    "GenerationAttributes": {"VisaPin": {"PinVerificationKeyIndex": 1}},
+                    "PinBlockFormat": "ISO_FORMAT_0",
+                    "PrimaryAccountNumber": CARD,
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "VerifyPinData whose encryption key is a card verification key",
+                "/pindata/verify",
+                json!({
+                    "VerificationKeyIdentifier": pvk.arn,
+                    "EncryptionKeyIdentifier": by_cvk,
+                    "VerificationAttributes": {
+                        "VisaPin": {"PinVerificationKeyIndex": 1, "VerificationValue": "1234"},
+                    },
+                    "PinBlockFormat": "ISO_FORMAT_0",
+                    "PrimaryAccountNumber": CARD,
+                    "EncryptedPinBlock": &pin_block,
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "VerifyPinData whose verification key is a card verification key",
+                "/pindata/verify",
+                json!({
+                    "VerificationKeyIdentifier": by_cvk,
+                    "EncryptionKeyIdentifier": pek.arn,
+                    "VerificationAttributes": {
+                        "VisaPin": {"PinVerificationKeyIndex": 1, "VerificationValue": "1234"},
+                    },
+                    "PinBlockFormat": "ISO_FORMAT_0",
+                    "PrimaryAccountNumber": CARD,
+                    "EncryptedPinBlock": &pin_block,
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "TranslatePinData whose incoming key is a card verification key",
+                "/pindata/translate",
+                json!({
+                    "IncomingKeyIdentifier": by_cvk,
+                    "OutgoingKeyIdentifier": pek.arn,
+                    "IncomingTranslationAttributes": {"IsoFormat0": {"PrimaryAccountNumber": CARD}},
+                    "OutgoingTranslationAttributes": {"IsoFormat0": {"PrimaryAccountNumber": CARD}},
+                    "EncryptedPinBlock": &pin_block,
+                }),
+                cvk.arn.as_str(),
+            ),
+            (
+                "TranslatePinData whose outgoing key is a card verification key",
+                "/pindata/translate",
+                json!({
+                    "IncomingKeyIdentifier": pek.arn,
+                    "OutgoingKeyIdentifier": by_cvk,
+                    "IncomingTranslationAttributes": {"IsoFormat0": {"PrimaryAccountNumber": CARD}},
+                    "OutgoingTranslationAttributes": {"IsoFormat0": {"PrimaryAccountNumber": CARD}},
+                    "EncryptedPinBlock": &pin_block,
+                }),
+                cvk.arn.as_str(),
+            ),
+        ];
+        for (operation, uri, body, expected_key) in rows {
+            let case = format!("{operation}, named by {form}");
+            let answer = data_json(&router, uri, &body).await;
+            assert_eq!(
+                (answer.status, answer.code(), answer.error_type.as_str()),
+                (400, "ValidationException", "ValidationException"),
+                "case {case}: expected a 400 ValidationException announced in the \
+                 error-type header, got {answer:?}"
+            );
+            assert_eq!(
+                answer.message(),
+                invalid_key_usage(expected_key),
+                "case {case}: the refusal must name the resolved key, got {answer:?}"
+            );
+            assert!(
+                !answer.message().contains(USAGE_CARD_VERIFICATION)
+                    && !answer.message().contains(USAGE_EMV_APP_CRYPTOGRAMS),
+                "case {case}: the refusal must name the key rather than the usage value \
+                 it carries, got {answer:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transaction_data_that_is_not_a_whole_number_of_blocks_states_the_multiple() {
+    let router = emulator();
+    let key = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_EMV_APP_CRYPTOGRAMS,
+        json!({"DeriveKey": true}),
+    )
+    .await;
+    // The sentence is fixed text: it names the multiple every value has to be, in the
+    // unit the caller sent its own in — hexadecimal characters — and nothing of the
+    // request.
+    let expected = "TransactionData should be of length multiple of 16.";
+    // Lengths in HEX CHARACTERS that satisfy every modelled constraint on
+    // `TransactionData` (@length 2..1024, @pattern ^[0-9a-fA-F]+$, which admits an odd
+    // length) and are not a whole number of the cipher's eight-byte blocks: the
+    // published minimum, one character and one byte short of a block, one of each over
+    // it, one over two blocks, and the longest misaligned value the member admits.
+    for characters in [2usize, 15, 14, 17, 18, 34, 1023] {
+        let transaction_data = hex_chars(characters);
+        for (operation, body) in cryptogram_bodies(&key.arn, &transaction_data) {
+            let case = format!("{operation} with {characters} hexadecimal characters");
+            let uri = if operation == "GenerateAuthRequestCryptogram" {
+                "/cryptogram/generate"
+            } else {
+                "/cryptogram/verify"
+            };
+            let answer = data_json(&router, uri, &body).await;
+            assert_eq!(
+                (answer.status, answer.code(), answer.error_type.as_str()),
+                (400, "ValidationException", "ValidationException"),
+                "case {case}: expected a 400 ValidationException announced in the \
+                 error-type header, got {answer:?}"
+            );
+            assert_eq!(
+                answer.message(),
+                expected,
+                "case {case}: expected the block-alignment refusal, got {answer:?}"
+            );
+            assert!(
+                !answer.message().contains(&transaction_data),
+                "case {case}: the refusal must not echo the transaction data, \
+                 got {answer:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transaction_data_of_whole_blocks_is_served() {
+    let router = emulator();
+    let key = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_EMV_APP_CRYPTOGRAMS,
+        json!({"DeriveKey": true}),
+    )
+    .await;
+    // The complement of the rule above: one block, two blocks and the longest value
+    // `TransactionDataType` admits — which is itself a whole number of blocks — each
+    // compute a cryptogram the verifying half then accepts, so the guard refuses exactly
+    // what it is for.
+    for characters in [16usize, 32, 1024] {
+        let case = format!("{characters} hexadecimal characters");
+        let transaction_data = hex_chars(characters);
+        let bodies = cryptogram_bodies(&key.arn, &transaction_data);
+        let generated = data_json(&router, "/cryptogram/generate", &bodies[0].1).await;
+        assert_eq!(
+            generated.status, 200,
+            "case {case}: a whole number of blocks must be served, got {generated:?}"
+        );
+        let cryptogram = generated.body["AuthRequestCryptogram"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: no AuthRequestCryptogram: {generated:?}"))
+            .to_string();
+        let mut verify = bodies[1].1.clone();
+        if let Value::Object(target) = &mut verify {
+            target.insert("AuthRequestCryptogram".to_string(), json!(cryptogram));
+        }
+        let verified = data_json(&router, "/cryptogram/verify", &verify).await;
+        assert_eq!(
+            verified.status, 200,
+            "case {case}: the cryptogram just generated must verify, got {verified:?}"
+        );
     }
 }
 
