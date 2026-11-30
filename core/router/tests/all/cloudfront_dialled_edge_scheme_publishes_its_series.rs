@@ -348,61 +348,119 @@ fn rows() -> [Row; 4] {
     ]
 }
 
-/// One viewer request made by DIALLING the address the published name `domain` resolves to,
-/// over `scheme`, with no credential of any kind — a stock client fetching the name the
-/// distribution published.
+/// What one dialled viewer request came back with, before a suite reads the members it cares
+/// about off it: the status, every header under its lowercased name, and the entity.
 ///
-/// The client is TOLD where that name resolves (`address`, the port this emulator opened for
-/// the distribution, on the loopback interface its listeners are bound on) rather than asked to
-/// look it up, which is the one thing a test cannot ask of the host it runs on; the URL, the
-/// TLS handshake and the request all carry the published name.
+/// `pub(crate)`, with [`dial_as_a_viewer`], so every suite whose viewer dials a published
+/// address reads the whole answer through one vocabulary.
+#[derive(Debug)]
+pub(crate) struct Dialled {
+    pub(crate) status: u16,
+    headers: BTreeMap<String, String>,
+    pub(crate) body: String,
+}
+
+impl Dialled {
+    /// A response header's value, by its lowercased name, or the empty string.
+    pub(crate) fn header(&self, name: &str) -> String {
+        self.headers.get(name).cloned().unwrap_or_default()
+    }
+}
+
+/// One viewer request made by DIALLING the address the published name `domain` resolves to,
+/// over `scheme`, with no credential of any kind — a stock client addressing the name the
+/// distribution published, carrying `body` as a JSON entity when the caller sends one.
+///
+/// The client is TOLD where that name resolves (`address`, the `host:port` this emulator opened
+/// for the distribution, whose port it dials on the loopback interface its listeners are bound
+/// on) rather than asked to look it up, which is the one thing a test cannot ask of the host it
+/// runs on; the URL, the TLS handshake and the request all carry the published name. No redirect
+/// is followed, so what a caller reads is the answer the address itself gave.
+///
+/// Over the encrypted half, the ONLY trust anchor is the one certificate this emulator's
+/// listeners present: an address serving anything else is a failed handshake rather than an
+/// accepted one.
 ///
 /// The exchange runs on a blocking thread, so the listener it addresses — a task of this same
-/// runtime — is served while the call waits for the answer. The client verifies no certificate,
-/// which is what a client of a local emulator does for an address it signed itself. It is built
-/// and dropped INSIDE that blocking thread: a blocking client owns a runtime of its own, and
-/// dropping one from an asynchronous context panics, so it cannot be hoisted out of here.
-pub(crate) async fn dial(
+/// runtime — is served while the call waits for the answer. The client is built and dropped
+/// INSIDE that blocking thread: a blocking client owns a runtime of its own, and dropping one
+/// from an asynchronous context panics, so it cannot be hoisted out of here.
+///
+/// `pub(crate)` so the suites that carry a viewer request to a published address — over either
+/// scheme, with either method — have one definition of that client between them.
+pub(crate) async fn dial_as_a_viewer(
     case: &str,
     scheme: &str,
     address: &str,
     domain: &str,
-    key: &str,
-) -> Served {
-    let url = format!("{scheme}://{domain}/{key}");
+    method: &str,
+    path: &str,
+    body: &str,
+) -> Dialled {
+    let url = format!("{scheme}://{domain}{path}");
     let named = case.to_string();
     let dialled = url.clone();
-    let port = address
+    let (verb, entity) = (method.to_string(), body.to_string());
+    let opened = address
         .parse::<::std::net::SocketAddr>()
-        .unwrap_or_else(|error| panic!("case {case:?}: {address} is no address: {error}"))
-        .port();
-    let resolved = ::std::net::SocketAddr::from((::std::net::Ipv4Addr::LOCALHOST, port));
-    let host = domain.to_string();
+        .unwrap_or_else(|error| panic!("case {case:?}: {address} is no address: {error}"));
+    let resolved = ::std::net::SocketAddr::from((::std::net::Ipv4Addr::LOCALHOST, opened.port()));
+    // The name the URL addresses, without the port the published value carries: what the client
+    // is told where to resolve, taken off the address it was given.
+    let host = opened.ip().to_string();
     ::tokio::task::spawn_blocking(move || {
+        let anchor = ::emulator_server::TlsCertificateAuthority::for_this_process().pem();
+        let trusted = ::reqwest::Certificate::from_pem(anchor.as_bytes()).unwrap_or_else(|error| {
+            panic!("case {named:?}: this emulator's certificate must load as an anchor: {error}")
+        });
         let client = ::reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
+            .add_root_certificate(trusted)
             .resolve(&host, resolved)
+            .redirect(::reqwest::redirect::Policy::none())
             .timeout(DIAL_DEADLINE)
             .build()
             .expect("a client");
-        let answered = client.get(&dialled).send().unwrap_or_else(|error| {
+        let sending = ::reqwest::Method::from_bytes(verb.as_bytes())
+            .unwrap_or_else(|error| panic!("case {named:?}: {verb:?} is no method: {error}"));
+        let mut request = client.request(sending, &dialled);
+        if !entity.is_empty() {
+            request = request.header("content-type", "application/json").body(entity);
+        }
+        let answered = request.send().unwrap_or_else(|error| {
             panic!("case {named:?}: the published name {dialled} answered nothing: {error}")
         });
         let status = answered.status().as_u16();
-        let x_cache = answered
+        let headers = answered
             .headers()
-            .get("x-cache")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        Served {
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    value.to_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        Dialled {
             status,
-            x_cache,
+            headers,
             body: answered.text().unwrap_or_default(),
         }
     })
     .await
     .unwrap_or_else(|error| panic!("case {case:?}: the dial of {url} did not finish: {error}"))
+}
+
+/// The read this suite's rows make, and the one every sibling suite that counts the same series
+/// makes: a `GET` of `key` at the published address, folded into the vocabulary the series are
+/// counted in ([`Served`]).
+pub(crate) async fn dial(case: &str, scheme: &str, address: &str, domain: &str, key: &str) -> Served {
+    let answered =
+        dial_as_a_viewer(case, scheme, address, domain, "GET", &format!("/{key}"), "").await;
+    Served {
+        status: answered.status,
+        x_cache: answered.header("x-cache"),
+        body: answered.body,
+    }
 }
 
 /// `CreateMonitoringSubscription` with the flag that buys the additional series, and the

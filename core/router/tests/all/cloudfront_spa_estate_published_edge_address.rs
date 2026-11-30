@@ -26,6 +26,11 @@
 //! way, and `cloudfront_dialled_edge_address_over_a_private_s3_origin` dials the address over
 //! an S3 origin alone.
 //!
+//! The estate's setup is `pub(crate)`, so
+//! [`crate::cloudfront_spa_estate_over_an_encrypted_viewer_connection`] — which carries the same
+//! viewer requests to the same published address over an ENCRYPTED connection — stands this one
+//! estate up rather than copying it.
+//!
 //! The rows differ along what the rule generalises over: which cache behaviour the viewer path
 //! matches (the default one and the path-pattern one), the kind of origin behind it (an S3
 //! bucket and a deployed REST stage), the viewer's method (a read and a write), the path form
@@ -87,16 +92,16 @@ const API_ORIGIN: &str = "api-origin";
 /// `DefaultRootObject`, and the nested asset beside it.
 const SHELL_BUCKET: &str = "spa-edge-shell";
 const ROOT_OBJECT: &str = "index.html";
-const SHELL_BODY: &str = "<!doctype html><title>spa shell</title>";
-const ASSET_KEY: &str = "static/app/main.js";
-const ASSET_BODY: &str = "export const mounted = true;\n";
+pub(crate) const SHELL_BODY: &str = "<!doctype html><title>spa shell</title>";
+pub(crate) const ASSET_KEY: &str = "static/app/main.js";
+pub(crate) const ASSET_BODY: &str = "export const mounted = true;\n";
 
 /// The stage the api is deployed to, which is also the api origin's `OriginPath`, and the
 /// resource paths of its two methods under the distribution's api behaviour.
 const STAGE: &str = "live";
-const API_PREFIX: &str = "api";
-const GRANTED_PATH: &str = "items";
-const UNGRANTED_PATH: &str = "ungranted";
+pub(crate) const API_PREFIX: &str = "api";
+pub(crate) const GRANTED_PATH: &str = "items";
+pub(crate) const UNGRANTED_PATH: &str = "ungranted";
 
 /// The stack the estate's functions and table are provisioned by.
 const STACK: &str = "spa-edge-estate";
@@ -106,11 +111,11 @@ const FUNCTION_TIMEOUT: u64 = 30;
 
 /// The status and body API Gateway answers a request whose integration it cannot perform with
 /// — a proxy integration at a function that grants it no `lambda:InvokeFunction`.
-const CONFIGURATION_ERROR_STATUS: u16 = 500;
-const CONFIGURATION_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
+pub(crate) const CONFIGURATION_ERROR_STATUS: u16 = 500;
+pub(crate) const CONFIGURATION_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
 
 /// What the edge reports as the outcome of an answer the ORIGIN produced for this request.
-const MISS: &str = "Miss from cloudfront";
+pub(crate) const MISS: &str = "Miss from cloudfront";
 
 /// How long a clock-owed transition is given to settle, and how often it is read while
 /// waiting. GENEROUS: what is waited for is the CONDITION each service reports, polled until it
@@ -152,7 +157,7 @@ def handler(event, context):
 /// Request authentication is off: a setup call carries a credential scope (which is what routes
 /// it and what names the Region) without a computed signature, and the VIEWER carries no
 /// credential at all, as a client of a distribution sends none.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(false);
@@ -169,19 +174,19 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// What one in-process call answered.
-struct Answer {
-    status: u16,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     body: Bytes,
 }
 
 impl Answer {
     /// The body as text.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 
     /// The body as JSON, `Null` when it is neither JSON nor present.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
@@ -301,7 +306,11 @@ async fn apigw(
 }
 
 /// One Amazon DynamoDB call over its `awsJson1_0` wire.
-async fn dynamodb(router: &MultiServiceRouter, operation: &str, body: Value) -> Answer {
+pub(crate) async fn dynamodb(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> Answer {
     dispatch(
         router,
         "POST",
@@ -449,7 +458,7 @@ async fn awaited_table(router: &MultiServiceRouter, table: &str) {
 
 /// The stack's functions and table: `(granted function arn, ungranted function arn, table)`,
 /// each read back from the service that owns it once it reports itself ready.
-async fn provisioned_estate(router: &MultiServiceRouter) -> (String, String, String) {
+pub(crate) async fn provisioned_estate(router: &MultiServiceRouter) -> (String, String, String) {
     let body = template();
     let created = cloudformation(
         router,
@@ -521,7 +530,7 @@ async fn provisioned_estate(router: &MultiServiceRouter) -> (String, String, Str
 /// The deployed REST api the distribution's api behaviour fronts: `POST /api/items` on the
 /// function the gateway may invoke and `POST /api/ungranted` on the one it may not, deployed to
 /// [`STAGE`]. Answers the api's id.
-async fn deployed_api(
+pub(crate) async fn deployed_api(
     router: &MultiServiceRouter,
     granted_arn: &str,
     ungranted_arn: &str,
@@ -603,7 +612,7 @@ async fn deployed_api(
 }
 
 /// The bucket the shell is served from, holding the root object and the nested asset.
-async fn shell_bucket(router: &MultiServiceRouter) {
+pub(crate) async fn shell_bucket(router: &MultiServiceRouter) {
     let created = s3(router, "PUT", &format!("/{SHELL_BUCKET}"), &[], Bytes::new()).await;
     assert_eq!(
         created.status, 200,
@@ -632,7 +641,7 @@ async fn shell_bucket(router: &MultiServiceRouter) {
 /// The bucket policy that lets the distribution's own origin request read the shell: the grant
 /// to the CloudFront service principal scoped by `AWS:SourceArn` to this distribution, which is
 /// why it is written only once the distribution exists.
-async fn grant_shell_reads(router: &MultiServiceRouter, distribution_arn: &str) {
+pub(crate) async fn grant_shell_reads(router: &MultiServiceRouter, distribution_arn: &str) {
     let document = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -663,7 +672,7 @@ async fn grant_shell_reads(router: &MultiServiceRouter, distribution_arn: &str) 
 }
 
 /// `cloudfront:CreateOriginAccessControl` for the shell bucket, signing every origin request.
-async fn origin_access_control(router: &MultiServiceRouter) -> String {
+pub(crate) async fn origin_access_control(router: &MultiServiceRouter) -> String {
     let body = format!(
         "<OriginAccessControlConfig \
          xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
@@ -701,7 +710,7 @@ async fn origin_access_control(router: &MultiServiceRouter) -> String {
 ///
 /// Member order is the model's own
 /// (`smithy_query(query="shape",shape="DistributionConfig,CacheBehavior")`).
-async fn create_distribution(
+pub(crate) async fn create_distribution(
     router: &MultiServiceRouter,
     control: &str,
     api: &str,
@@ -777,7 +786,7 @@ async fn create_distribution(
 /// Look again at `GetDistribution` until CloudFront first reports the distribution [`DEPLOYED`]
 /// — a configuration that has not reached the edge locations serves no viewer — answering the
 /// `DomainName` that read reports.
-async fn awaited_deployment(router: &MultiServiceRouter, id: &str) -> String {
+pub(crate) async fn awaited_deployment(router: &MultiServiceRouter, id: &str) -> String {
     let giving_up_at = Instant::now() + SETTLES_WITHIN;
     loop {
         let read = cloudfront(
