@@ -17,7 +17,9 @@
 
 use serde_json::{json, Value};
 
-use super::emulator::{error_code, service_linked_role_suffix, Emulator, ACCOUNT, REGION};
+use super::emulator::{
+    error_code, resource_id_for, service_linked_role_suffix, Emulator, ACCOUNT, REGION,
+};
 
 /// The DynamoDB tables this suite's `dynamodb` rows register a scalable target on.
 ///
@@ -1401,4 +1403,311 @@ async fn delete_and_deregister_are_observable_and_refuse_a_second_time() {
         json!([]),
         "case \"re-register\": expected a re-registered target to carry no policies, got {body:?}"
     );
+}
+
+/// How long ONE row of the same-bounds catalog is given to answer every call it makes.
+///
+/// `RegisterScalableTarget` is a synchronous call and `DescribeScalableTargets` a read, so
+/// each answer is owed before the request returns and a whole row costs milliseconds. The
+/// ceiling is generous by orders of magnitude on purpose: nothing in the row waits for the
+/// clock, so it is reached only by a call that does not answer AT ALL, which is what it is
+/// here to name.
+const SAME_BOUNDS_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How many times a row re-issues the identical registration after the first one.
+///
+/// More than one, because an idempotent apply is repeated for as long as the desired state
+/// stays the desired state: a second re-apply has to answer exactly as the first did.
+const SAME_BOUNDS_REAPPLIES: usize = 3;
+
+/// One row of the same-bounds catalog: the dimension the target scales, and the single value
+/// both of its capacity bounds carry.
+struct SameBoundsRow {
+    case: &'static str,
+    dimension: &'static str,
+    capacity: i64,
+}
+
+/// The same-bounds catalog.
+///
+/// The dimensions are values of the model's own `ScalableDimension` enum (rendered into
+/// `src/ops/types/shared_types.rs` as `SCALABLE_DIMENSION_VALUES`), and each row's resource
+/// id is the form that dimension's resource type documents
+/// ([`super::emulator::resource_id_for`]). The rows differ in what the rule is parameterised
+/// by — the namespace, the resource type inside one namespace, the scaling property, the
+/// value the window is collapsed at, and whether this emulator holds the service that owns
+/// the resource at all — so a namespace that was special-cased rather than parameterised
+/// shows up as one row behaving unlike the others. The first two are the legs the issue
+/// cited.
+const SAME_BOUNDS_CATALOG: &[SameBoundsRow] = &[
+    SameBoundsRow {
+        case: "an ECS service's task count",
+        dimension: "ecs:service:DesiredCount",
+        capacity: 2,
+    },
+    SameBoundsRow {
+        case: "a DynamoDB table's read capacity",
+        dimension: "dynamodb:table:ReadCapacityUnits",
+        capacity: 4,
+    },
+    SameBoundsRow {
+        case: "the write half of the same table",
+        dimension: "dynamodb:table:WriteCapacityUnits",
+        capacity: 1,
+    },
+    SameBoundsRow {
+        case: "a global secondary index of the same namespace",
+        dimension: "dynamodb:index:ReadCapacityUnits",
+        capacity: 3,
+    },
+    SameBoundsRow {
+        case: "a window collapsed at zero",
+        dimension: "ecs:service:DesiredCount",
+        capacity: 0,
+    },
+    SameBoundsRow {
+        case: "an Aurora DB cluster's replica count",
+        dimension: "rds:cluster:ReadReplicaCount",
+        capacity: 2,
+    },
+    SameBoundsRow {
+        case: "a WorkSpaces pool's user sessions",
+        dimension: "workspaces:workspacespool:DesiredUserSessions",
+        capacity: 5,
+    },
+];
+
+/// Re-registering a target with `MinCapacity == MaxCapacity` equal to the bounds it already
+/// carries ANSWERS, with HTTP 200 and the same ARN, and changes nothing — in every service
+/// namespace alike.
+///
+/// `RegisterScalableTarget` is synchronous and an upsert on the (namespace, resource id,
+/// dimension) identity, so an apply that asks for the window already registered is a
+/// complete no-op that still answers, and `DescribeScalableTargets` reports the target
+/// straight afterwards. The namespace only selects the resource-id and dimension grammar
+/// and the service the resource is resolved in: it never selects a different code path, so
+/// every row of the catalog answers the same way.
+#[tokio::test]
+async fn a_same_bounds_re_registration_answers_identically_in_every_namespace() {
+    for row in SAME_BOUNDS_CATALOG {
+        let case = row.case;
+        let emulator = Emulator::empty();
+        let namespace = namespace_of(row.dimension, case);
+        let resource_id = resource_id_for(row.dimension);
+        // The resource the target scales, where this emulator holds the service that owns
+        // it: a scalable target is a capacity dimension OF a resource.
+        emulator
+            .given_resource(namespace, &resource_id, row.capacity)
+            .await;
+
+        let identity = json!({
+            "ServiceNamespace": namespace,
+            "ResourceId": resource_id,
+            "ScalableDimension": row.dimension,
+        });
+        let mut registration = identity.clone();
+        registration["MinCapacity"] = json!(row.capacity);
+        registration["MaxCapacity"] = json!(row.capacity);
+
+        let sequence = async {
+            let mut first_answer: Option<Value> = None;
+            for apply in 0..=SAME_BOUNDS_REAPPLIES {
+                let (status, body) = emulator
+                    .call("RegisterScalableTarget", registration.clone())
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected apply {apply} of the same bounds to answer 200, \
+                     got {status} {body:?}"
+                );
+                let arn = body["ScalableTargetARN"].clone();
+                assert!(
+                    arn.as_str().is_some_and(|arn| !arn.is_empty()),
+                    "case {case:?}: expected apply {apply} to answer a ScalableTargetARN, got \
+                     {body:?}"
+                );
+
+                // The registration reads back, through the describe a reconciliation loop
+                // confirms it with, right after the call that made it.
+                let target = only_target(&emulator, namespace, case).await;
+                for (member, want) in [
+                    ("ServiceNamespace", json!(namespace)),
+                    ("ResourceId", identity["ResourceId"].clone()),
+                    ("ScalableDimension", json!(row.dimension)),
+                    ("MinCapacity", json!(row.capacity)),
+                    ("MaxCapacity", json!(row.capacity)),
+                    ("ScalableTargetARN", arn.clone()),
+                ] {
+                    assert_eq!(
+                        target[member], want,
+                        "case {case:?}: expected apply {apply} to report {member} {want:?}, got \
+                         {target:?}"
+                    );
+                }
+
+                // Nothing about the target changes across the re-applies: the whole reported
+                // target — its ARN, its creation time and its suspended state included — is
+                // the one the first registration left behind.
+                match &first_answer {
+                    None => first_answer = Some(target),
+                    Some(first) => assert_eq!(
+                        &target, first,
+                        "case {case:?}: expected apply {apply} to leave the target as it was, \
+                         got {target:?}"
+                    ),
+                }
+            }
+        };
+
+        tokio::time::timeout(SAME_BOUNDS_BUDGET, sequence)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "case {case:?}: expected every same-bounds apply and read to answer; a \
+                     registration that never returns parks here instead"
+                )
+            });
+    }
+}
+
+/// The ordered dimension pairs ONE emulator serves both legs of.
+///
+/// A scenario that exercises the rule across two namespaces does both legs against the same
+/// endpoint, in some order, so the pairs differ in which namespace goes first and in which
+/// namespaces are paired at all: a namespace handled by a path of its own would show up as a
+/// leg whose answer depends on what the other leg did before it.
+const SAME_BOUNDS_PAIRS: &[(&str, &str)] = &[
+    (
+        "ecs:service:DesiredCount",
+        "dynamodb:table:ReadCapacityUnits",
+    ),
+    (
+        "dynamodb:table:ReadCapacityUnits",
+        "ecs:service:DesiredCount",
+    ),
+    (
+        "dynamodb:index:WriteCapacityUnits",
+        "workspaces:workspacespool:DesiredUserSessions",
+    ),
+];
+
+/// The namespace a scalable dimension belongs to: its first segment, since a dimension
+/// "consists of the service namespace, resource type, and scaling property".
+fn namespace_of<'a>(dimension: &'a str, case: &str) -> &'a str {
+    dimension
+        .split(':')
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: expected {dimension} to name a namespace"))
+}
+
+/// Apply `capacity` as both bounds of the target `dimension` names, and answer the
+/// `ScalableTargetARN` the call reported.
+async fn same_bounds_apply(
+    emulator: &Emulator,
+    dimension: &str,
+    namespace: &str,
+    capacity: i64,
+    case: &str,
+) -> Value {
+    let (status, body) = emulator
+        .call(
+            "RegisterScalableTarget",
+            json!({
+                "ServiceNamespace": namespace,
+                "ResourceId": resource_id_for(dimension),
+                "ScalableDimension": dimension,
+                "MinCapacity": capacity,
+                "MaxCapacity": capacity,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the {dimension} leg to answer 200, got {status} {body:?}"
+    );
+    body["ScalableTargetARN"].clone()
+}
+
+/// Two namespaces' same-bounds applies are served by ONE endpoint, in either order, each
+/// leaving the other's target exactly as it was.
+///
+/// The namespace is a parameter of the registration — it names the resource's owning service
+/// and the resource-id grammar — not a branch into a path of its own, so neither leg of a
+/// two-namespace scenario depends on the other having run, or on the order they ran in.
+#[tokio::test]
+async fn one_emulator_serves_the_same_bounds_apply_of_two_namespaces() {
+    /// The window both legs collapse at. Above every documented capacity floor, so no leg is
+    /// refused for the value it registers.
+    const CAPACITY: i64 = 3;
+
+    for (first, second) in SAME_BOUNDS_PAIRS {
+        let case = format!("{first} then {second}");
+        let case = case.as_str();
+        let emulator = Emulator::empty();
+        // Each leg beside the namespace its dimension belongs to, resolved ONCE here so a
+        // malformed catalog row names itself rather than reaching a describe as an empty
+        // namespace.
+        let legs: Vec<(&str, &str)> = [*first, *second]
+            .into_iter()
+            .map(|dimension| (dimension, namespace_of(dimension, case)))
+            .collect();
+        for (dimension, namespace) in &legs {
+            emulator
+                .given_resource(namespace, &resource_id_for(dimension), CAPACITY)
+                .await;
+        }
+
+        let sequence = async {
+            let mut registered: Vec<(&str, &str, Value, Value)> = Vec::with_capacity(legs.len());
+            for (dimension, namespace) in &legs {
+                let arn =
+                    same_bounds_apply(&emulator, dimension, namespace, CAPACITY, case).await;
+                let target = only_target(&emulator, namespace, case).await;
+                assert_eq!(
+                    target["ScalableTargetARN"], arn,
+                    "case {case:?}: expected the {dimension} leg to read back the ARN it \
+                     minted, got {target:?}"
+                );
+                registered.push((dimension, namespace, arn, target));
+            }
+
+            // The identical apply again, in the same order: each leg answers as it did the
+            // first time, and both targets are left exactly as they were.
+            for (dimension, namespace, arn, _) in &registered {
+                let reapplied =
+                    same_bounds_apply(&emulator, dimension, namespace, CAPACITY, case).await;
+                assert_eq!(
+                    &reapplied, arn,
+                    "case {case:?}: expected the {dimension} re-apply to answer the same ARN, \
+                     got {reapplied:?}"
+                );
+            }
+            for (dimension, namespace, _, target) in &registered {
+                let reported = only_target(&emulator, namespace, case).await;
+                assert_eq!(
+                    &reported, target,
+                    "case {case:?}: expected the {dimension} target to be untouched by both \
+                     re-applies, got {reported:?}"
+                );
+                assert_eq!(
+                    (
+                        reported["MinCapacity"].as_i64(),
+                        reported["MaxCapacity"].as_i64()
+                    ),
+                    (Some(CAPACITY), Some(CAPACITY)),
+                    "case {case:?}: expected the {dimension} window to stay collapsed at \
+                     {CAPACITY}, got {reported:?}"
+                );
+            }
+        };
+
+        tokio::time::timeout(SAME_BOUNDS_BUDGET, sequence)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "case {case:?}: expected both legs to answer; a registration that never \
+                     returns parks here instead"
+                )
+            });
+    }
 }
