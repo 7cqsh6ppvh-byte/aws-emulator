@@ -177,6 +177,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/backup/service/2018-11-15/backup-2018-11-15.json"
     },
     {
+      "shape_id": "com.amazonaws.backupexternal#BackupExternal",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/a1da0bc9d6861a87acff780146319b8a05e48b59/models/backup-external/service/2026-01-01/backup-external-2026-01-01.json"
+    },
+    {
       "shape_id": "com.amazonaws.backupgateway#BackupOnPremises_v20210101",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/backup-gateway/service/2021-01-01/backup-gateway-2021-01-01.json"
     },

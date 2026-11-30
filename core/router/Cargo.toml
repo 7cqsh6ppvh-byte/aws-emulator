@@ -55,6 +55,7 @@ service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 service-com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice = { workspace = true }
 service-com-amazonaws-b2bi-b2bi = { workspace = true }
 service-com-amazonaws-backup-cryocontrollerusermanager = { workspace = true }
+service-com-amazonaws-backupexternal-backupexternal = { workspace = true }
 service-com-amazonaws-backupgateway-backuponpremises-v20210101 = { workspace = true }
 service-com-amazonaws-backupsearch-cryobackupsearchservice = { workspace = true }
 service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }

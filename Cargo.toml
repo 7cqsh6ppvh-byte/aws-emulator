@@ -44,6 +44,7 @@ members = [
     "services/service-com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice",
     "services/service-com-amazonaws-b2bi-b2bi",
     "services/service-com-amazonaws-backup-cryocontrollerusermanager",
+    "services/service-com-amazonaws-backupexternal-backupexternal",
     "services/service-com-amazonaws-backupgateway-backuponpremises-v20210101",
     "services/service-com-amazonaws-backupsearch-cryobackupsearchservice",
     "services/service-com-amazonaws-batch-awsbatchv20160810",
@@ -527,6 +528,7 @@ service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { path = "services/se
 service-com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice = { path = "services/service-com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice" }
 service-com-amazonaws-b2bi-b2bi = { path = "services/service-com-amazonaws-b2bi-b2bi" }
 service-com-amazonaws-backup-cryocontrollerusermanager = { path = "services/service-com-amazonaws-backup-cryocontrollerusermanager" }
+service-com-amazonaws-backupexternal-backupexternal = { path = "services/service-com-amazonaws-backupexternal-backupexternal" }
 service-com-amazonaws-backupgateway-backuponpremises-v20210101 = { path = "services/service-com-amazonaws-backupgateway-backuponpremises-v20210101" }
 service-com-amazonaws-backupsearch-cryobackupsearchservice = { path = "services/service-com-amazonaws-backupsearch-cryobackupsearchservice" }
 service-com-amazonaws-batch-awsbatchv20160810 = { path = "services/service-com-amazonaws-batch-awsbatchv20160810" }
