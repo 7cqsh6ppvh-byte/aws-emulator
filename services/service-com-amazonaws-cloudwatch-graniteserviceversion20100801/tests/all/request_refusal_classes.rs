@@ -561,7 +561,8 @@ async fn a_dashboard_field_outside_its_rule_names_the_field_and_the_rule() {
             "GetDashboard",
             json!({"DashboardName": "my dashboard".repeat(40)}),
             "The value for field DashboardName contains invalid characters. It can only \
-             contain alphanumerics, dash (-) and underscore (_).\n"
+             contain alphanumerics, dash (-) and underscore (_).\nThe value for field \
+             DashboardName is too long. It must have length less than or equal to 255.\n"
                 .to_string(),
         ),
     ];

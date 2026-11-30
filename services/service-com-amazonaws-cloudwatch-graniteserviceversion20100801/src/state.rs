@@ -2603,13 +2603,15 @@ pub const MIN_DASHBOARD_NAME_LEN: usize = 1;
 /// refuses it through this one rule. `field` is the member the value arrived in, so the
 /// refusal names the field the caller got wrong.
 pub fn dashboard_name_error(field: &str, value: &str) -> Option<String> {
+    let mut violations = String::new();
     if value.chars().count() < MIN_DASHBOARD_NAME_LEN {
-        return Some(format!(
+        violations.push_str(&format!(
             "The value for field {field} is too short. It must have length greater than or \
              equal to {MIN_DASHBOARD_NAME_LEN}.\n"
         ));
     }
-    dashboard_field_error(field, value)
+    violations.push_str(&dashboard_field_error(field, value).unwrap_or_default());
+    (!violations.is_empty()).then_some(violations)
 }
 
 /// Why `value` is not a dashboard name PREFIX, or `None` when it is one.
@@ -2652,25 +2654,29 @@ pub fn field_element_floor_message(field: &str, floor: usize) -> String {
 /// length less than or equal to `<max>`.", each closed by a newline, so every field holding a
 /// dashboard name reports its rule the same way.
 ///
-/// The CHARACTERS are judged first: what a value is built from is what makes it a name at all,
-/// so a value outside the set is told about that whether or not it is also longer than a name
-/// may be.
+/// EVERY rule the value broke is reported, as one sentence each: a field refusal is the whole
+/// answer about that field, so a caller repairing what it names is not refused again for a
+/// violation the same call already knew about. The newline each sentence ends with is what
+/// separates them, and they are stated in one order — the CHARACTERS first, since what a value is
+/// built from is what makes it a name at all, and then the length it may not exceed.
 fn dashboard_field_error(field: &str, value: &str) -> Option<String> {
+    let mut violations = String::new();
     let admitted = value
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
     if !admitted {
-        return Some(format!(
+        violations.push_str(&format!(
             "The value for field {field} contains invalid characters. It can only contain \
              alphanumerics, dash (-) and underscore (_).\n"
         ));
     }
-    (value.chars().count() > MAX_DASHBOARD_NAME_LEN).then(|| {
-        format!(
+    if value.chars().count() > MAX_DASHBOARD_NAME_LEN {
+        violations.push_str(&format!(
             "The value for field {field} is too long. It must have length less than or equal \
              to {MAX_DASHBOARD_NAME_LEN}.\n"
-        )
-    })
+        ));
+    }
+    (!violations.is_empty()).then_some(violations)
 }
 
 /// How many dashboards one `ListDashboards` page holds: "ListDashboards returns up to 1000
@@ -3255,16 +3261,37 @@ pub fn datapoint_cap_exceeded(requested: f64, cap: f64) -> String {
     )
 }
 
-/// How CloudWatch states that an alarm quota is full, which is the modelled fault's own
-/// sentence: "The quota for alarms for this customer has already been reached."
-/// (`LimitExceededFault`) — wholly fixed text, naming neither the quota it is nor the value
-/// that reached it, so every alarm quota reports the same sentence under the same code.
-pub const ALARM_QUOTA_REACHED: &str =
-    "The quota for alarms for this customer has already been reached.";
+/// How CloudWatch states that an alarm quota is full: the quota's own VALUE and the class of
+/// alarm it counts, which is what a caller holding the refusal needs to tell WHICH quota it
+/// reached.
+///
+/// The modelled fault describes the error shape — "The quota for alarms for this customer has
+/// already been reached." (`LimitExceededFault`) — and a shape's documentation is not the
+/// sentence the service puts on the wire. One code answers every alarm quota this service holds,
+/// so the sentence is what separates them: it names the ceiling that was hit and the alarms that
+/// ceiling counts, and a caller reads from it which class to prune or which limit to raise.
+///
+/// `quota` is the ceiling's published value and `alarms` the class it counts, both taken from the
+/// quota that refused the write rather than from fixed text.
+#[must_use]
+pub fn alarm_quota_message(quota: usize, alarms: &str) -> String {
+    format!("The maximum limit of {quota} {alarms} would be exceeded.")
+}
 
-/// CloudWatch's published alarm quota: 5,000 alarms per Region per account — which is also
-/// what `LimitExceededFault` ("The quota for alarms for this customer has already been
-/// reached") reports on `PutMetricAlarm`.
+/// The alarms the account-wide alarm quota counts ([`MAX_ALARMS`]), as its refusal names them:
+/// every kind of alarm ([`ComAmazonawsCloudwatchGraniteserviceversion20100801State::alarm_count`]).
+pub const ALARMS_QUOTA_CLASS: &str = "alarms";
+
+/// The alarms the Metrics Insights alarm quota counts ([`MAX_METRICS_INSIGHTS_ALARMS`]), as its
+/// refusal names them.
+pub const METRICS_INSIGHTS_ALARMS_QUOTA_CLASS: &str = "metrics insights alarms";
+
+/// The alarms a composite-alarm quota counts, as its refusal names them.
+pub const COMPOSITE_ALARMS_QUOTA_CLASS: &str = "composite alarms";
+
+/// CloudWatch's published alarm quota: 5,000 alarms per Region per account, counted over every
+/// kind of alarm — the ceiling a write past it reports under `LimitExceededFault`
+/// ([`alarm_quota_message`] with [`ALARMS_QUOTA_CLASS`]).
 pub const MAX_ALARMS: usize = 5_000;
 
 /// CloudWatch's published quota for the alarms that watch a Metrics Insights QUERY: 200 per
@@ -3272,9 +3299,10 @@ pub const MAX_ALARMS: usize = 5_000;
 /// ([`MAX_ALARMS`]), because each such alarm re-runs a query over the metric catalogue every
 /// time it is evaluated rather than reading one stored series.
 ///
-/// Reaching it is the same CLASS and the same sentence as reaching the alarm quota
-/// ([`ALARM_QUOTA_REACHED`], the modelled fault's own text): both say a quota for this
-/// account's alarms is full.
+/// Reaching it is the same CLASS as reaching the alarm quota, and its own sentence
+/// ([`alarm_quota_message`]): the refusal names this ceiling and the alarms it counts
+/// ([`METRICS_INSIGHTS_ALARMS_QUOTA_CLASS`]), so a caller can tell it from the alarm quota as a
+/// whole.
 pub const MAX_METRICS_INSIGHTS_ALARMS: usize = 200;
 
 /// Whether any query of `queries` states a Metrics Insights query as its expression.
@@ -4104,9 +4132,8 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
 
     /// How many alarms this store holds, counting every kind.
     ///
-    /// "The quota for alarms for this customer has already been reached."
-    /// (`LimitExceededFault`) \u2014 CloudWatch's alarm quota is per Region per account over every
-    /// kind of alarm, so the count every writer checks against [`MAX_ALARMS`] is this one.
+    /// CloudWatch's alarm quota is per Region per account over every kind of alarm, so the count
+    /// every writer checks against [`MAX_ALARMS`] is this one.
     pub fn alarm_count(&self) -> usize {
         self.alarms.len() + self.composite_alarms.len() + self.log_alarms.len()
     }

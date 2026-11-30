@@ -160,6 +160,15 @@ async fn the_metrics_insights_alarm_quota_counts_only_the_alarms_it_is_a_quota_o
         (400, "LimitExceededFault"),
         "the Metrics Insights alarm past the quota is refused, got {status} with {body}"
     );
+    // The sentence names WHICH quota was reached and its value: one code answers every alarm
+    // quota this service holds, so the message is what tells a caller which class to prune.
+    let message = error_message(&body);
+    let expected =
+        format!("The maximum limit of {METRICS_INSIGHTS_ALARM_QUOTA} metrics insights alarms would be exceeded.");
+    assert_eq!(
+        message, expected,
+        "expected the quota sentence naming this ceiling, got {message:?}"
+    );
 
     // Replacing an alarm the quota already counts adds none; and an alarm of the other kind is
     // still created, because this quota does not count it.

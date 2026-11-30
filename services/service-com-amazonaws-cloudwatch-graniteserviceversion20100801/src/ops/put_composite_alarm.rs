@@ -453,13 +453,15 @@ fn write_composite_alarm(
         .map(|stored| stored.alarm.clone());
     let is_update = previous.is_some();
 
-    // "The quota for alarms for this customer has already been reached." — CloudWatch's
-    // published quota is 5,000 alarms per Region per account, counted over every kind of
-    // alarm. Replacing an alarm that already exists adds none, so it is never refused.
+    // CloudWatch's published quota is 5,000 alarms per Region per account, counted over every
+    // kind of alarm. Replacing an alarm that already exists adds none, so it is never refused.
     if !is_update && store.alarm_count() >= crate::state::MAX_ALARMS {
         return Err(PutCompositeAlarmErrorModeled::LimitExceededFault(
             LimitExceededFault {
-                message: Some(crate::state::ALARM_QUOTA_REACHED.to_string()),
+                message: Some(crate::state::alarm_quota_message(
+                    crate::state::MAX_ALARMS,
+                    crate::state::ALARMS_QUOTA_CLASS,
+                )),
             },
         )
         .into());
@@ -467,13 +469,15 @@ fn write_composite_alarm(
     // A composite alarm counts against the quota for alarms of ITS kind as well
     // ([`MAX_COMPOSITE_ALARMS`]), which is the one a caller creating nothing but composite
     // alarms reaches first. Counted over the composite alarms alone, and only for a create:
-    // rewriting one adds none. The class and the sentence are the alarm quota's
-    // ([`crate::state::ALARM_QUOTA_REACHED`], the modelled fault's own text): both say a quota
-    // for this account's alarms is full.
+    // rewriting one adds none. The class is the alarm quota's, and the sentence names THIS
+    // ceiling and the alarms it counts ([`crate::state::alarm_quota_message`]).
     if !is_update && store.composite_alarms.len() >= MAX_COMPOSITE_ALARMS {
         return Err(PutCompositeAlarmErrorModeled::LimitExceededFault(
             LimitExceededFault {
-                message: Some(crate::state::ALARM_QUOTA_REACHED.to_string()),
+                message: Some(crate::state::alarm_quota_message(
+                    MAX_COMPOSITE_ALARMS,
+                    crate::state::COMPOSITE_ALARMS_QUOTA_CLASS,
+                )),
             },
         )
         .into());

@@ -60,6 +60,9 @@ enum NameVerdict {
     TooShort,
     /// Holds a character the documented set does not list.
     BadCharacters,
+    /// Holds a character the set does not list AND runs past the length bound: a field refusal
+    /// reports every rule the value broke.
+    BadCharactersAndTooLong,
 }
 
 impl NameVerdict {
@@ -74,6 +77,9 @@ impl NameVerdict {
                  equal to 1.\n"
             )),
             Self::BadCharacters => Some(Self::outside_the_set(field)),
+            Self::BadCharactersAndTooLong => {
+                Some(Self::outside_the_set(field) + &Self::over_the_cap(field))
+            }
         }
     }
 
@@ -150,9 +156,9 @@ fn name_cases() -> Vec<(&'static str, String, NameVerdict)> {
             NameVerdict::BadCharacters,
         ),
         (
-            "256 non-ASCII characters, judged by what they are before how many",
+            "256 non-ASCII characters, breaking the character set and the length at once",
             "ü".repeat(MAX_NAME_LEN + 1),
-            NameVerdict::BadCharacters,
+            NameVerdict::BadCharactersAndTooLong,
         ),
     ]
 }

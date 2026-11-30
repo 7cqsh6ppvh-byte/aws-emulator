@@ -637,7 +637,11 @@ fn configuration_refusal(input: &PutMetricAlarmInput) -> Option<String> {
             }
         }
     }
-    unresolvable_metrics(input).or_else(|| anomaly_band_refusal(input))
+    // HOW the alarm states the threshold it grades against is judged before the array that
+    // states the series it grades: the two members stating a threshold and the operator that
+    // reads it are one block, and a request whose threshold has no single source is refused by
+    // it whatever its array resolves to.
+    threshold_form_refusal(input).or_else(|| unresolvable_metrics(input))
 }
 
 /// The request member an anomaly-band alarm states its threshold with, as a refusal names it.
@@ -646,8 +650,22 @@ const THRESHOLD_METRIC_ID: &str = "ThresholdMetricId";
 /// The request member a static-threshold alarm states its threshold with.
 const THRESHOLD: &str = "Threshold";
 
-/// The refusal of an alarm that states TWO thresholds for one comparison, or `None` when it
-/// states one the evaluation can grade against.
+/// How CloudWatch refuses a comparison that tests a range while the request names no band for
+/// it to test against.
+///
+/// A fixed sentence: what is wrong is that the member is absent, so there is no value to echo.
+const RANGE_WITHOUT_BAND_REFUSAL: &str =
+    "ComparisonOperators for ranges require ThresholdMetricId to be set";
+
+/// How it refuses a `ThresholdMetricId` that designates no query of the request's own array.
+///
+/// Fixed text as well, naming the member rather than the id it carried: what has to change is
+/// that the array holds the query the threshold comes from.
+const UNDESIGNATED_BAND_REFUSAL: &str =
+    "Metrics list must contain exactly one metric matching the ThresholdMetricId parameter";
+
+/// The refusal of an alarm whose THRESHOLD has no single source the evaluation can grade
+/// against, or `None` when it has one.
 ///
 /// An alarm grades its watched series against exactly ONE threshold, and there are two kinds:
 /// a number (`Threshold`) and the pair of bounds an anomaly detection band computes, named by
@@ -655,14 +673,50 @@ const THRESHOLD: &str = "Threshold";
 /// this value match the ID of the `ANOMALY_DETECTION_BAND` function."
 /// (`PutMetricAlarmInput$ThresholdMetricId`) — and `Threshold` "is required for alarms based on
 /// static thresholds, but should not be used for alarms based on anomaly detection models"
-/// (`PutMetricAlarmInput$Threshold`). So a request carrying both names no single threshold to
-/// compare against, which is a relation between two members that the boundary walk cannot see.
+/// (`PutMetricAlarmInput$Threshold`). The `ComparisonOperator` reads one of those two kinds:
+/// "The values `LessThanLowerOrGreaterThanUpperThreshold`, `LessThanLowerThreshold`, and
+/// `GreaterThanUpperThreshold` are used only for alarms based on anomaly detection models."
+/// (`PutMetricAlarmInput$ComparisonOperator`) — the ones this service reads against a band
+/// ([`crate::state::alarm_evaluation::compares_against_a_band`]).
+///
+/// So three ways a request states no single threshold, each a relation BETWEEN members that the
+/// boundary walk cannot see:
+///
+/// * both kinds at once, which names two thresholds for one comparison;
+/// * a band the request's own `Metrics` array does not hold the query of, so the designated
+///   bounds are computed by nothing — "make this value match the ID of the
+///   `ANOMALY_DETECTION_BAND` function" names a query of THIS request, and the ids of an array
+///   are unique within it, so the array has to hold exactly one query of that id;
+/// * a range comparison with no band at all, which leaves a comparison that reads a pair of
+///   bounds nothing to read.
 ///
 /// Checked whichever form states the series the alarm watches, since the rule speaks about the
 /// threshold rather than the series.
-fn anomaly_band_refusal(input: &PutMetricAlarmInput) -> Option<String> {
-    (input.threshold_metric_id.is_some() && input.threshold.is_some())
-        .then(|| format!("{THRESHOLD} and {THRESHOLD_METRIC_ID} cannot both be set"))
+fn threshold_form_refusal(input: &PutMetricAlarmInput) -> Option<String> {
+    if input.threshold_metric_id.is_some() && input.threshold.is_some() {
+        return Some(format!(
+            "{THRESHOLD} and {THRESHOLD_METRIC_ID} cannot both be set"
+        ));
+    }
+    if let Some(designated) = input.threshold_metric_id.as_deref() {
+        let designating = input
+            .metrics
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|query| query.id == designated)
+            .count();
+        if designating != 1 {
+            return Some(UNDESIGNATED_BAND_REFUSAL.to_string());
+        }
+    } else if input
+        .comparison_operator
+        .as_deref()
+        .is_some_and(crate::state::alarm_evaluation::compares_against_a_band)
+    {
+        return Some(RANGE_WITHOUT_BAND_REFUSAL.to_string());
+    }
+    None
 }
 
 /// The operation a refusal of this alarm write names, as the model declares it.
@@ -1133,22 +1187,25 @@ fn write_alarm(
         )
     });
     let is_update = existing.is_some();
-    // "The quota for alarms for this customer has already been reached." — CloudWatch's
-    // published quota is 5,000 alarms per Region per account, which is also this
+    // CloudWatch's published quota is 5,000 alarms per Region per account, which is also this
     // in-memory store's capacity bound. Replacing an alarm that already exists does not
     // add one, so it is never refused here.
     if !is_update && store.alarm_count() >= crate::state::MAX_ALARMS {
         return Err(PutMetricAlarmErrorModeled::LimitExceededFault(LimitExceededFault {
-            message: Some(crate::state::ALARM_QUOTA_REACHED.to_string()),
+            message: Some(crate::state::alarm_quota_message(
+                crate::state::MAX_ALARMS,
+                crate::state::ALARMS_QUOTA_CLASS,
+            )),
         })
         .into());
     }
     // An alarm that watches a Metrics Insights QUERY counts against that kind's own published
     // ceiling as well ([`crate::state::MAX_METRICS_INSIGHTS_ALARMS`]). Counted over the alarms
     // of that kind alone, and only when this call ADDS one: a write that replaces an Insights
-    // alarm with another leaves the count where it was. The class and the sentence are the
-    // alarm quota's ([`crate::state::ALARM_QUOTA_REACHED`], the modelled fault's own text):
-    // both say a quota for this account's alarms is full.
+    // alarm with another leaves the count where it was. The class is the alarm quota's, and the
+    // sentence names THIS ceiling and the alarms it counts
+    // ([`crate::state::alarm_quota_message`]), which is what tells it from the alarm quota as a
+    // whole.
     if watches_a_metrics_insights_query(input)
         && !store
             .alarms
@@ -1159,7 +1216,10 @@ fn write_alarm(
         && store.metrics_insights_alarm_count() >= crate::state::MAX_METRICS_INSIGHTS_ALARMS
     {
         return Err(PutMetricAlarmErrorModeled::LimitExceededFault(LimitExceededFault {
-            message: Some(crate::state::ALARM_QUOTA_REACHED.to_string()),
+            message: Some(crate::state::alarm_quota_message(
+                crate::state::MAX_METRICS_INSIGHTS_ALARMS,
+                crate::state::METRICS_INSIGHTS_ALARMS_QUOTA_CLASS,
+            )),
         })
         .into());
     }

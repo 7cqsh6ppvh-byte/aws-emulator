@@ -96,15 +96,35 @@ fn retrieval_query() -> Value {
 
 /// One query-array alarm: `queries` as its `Metrics`, and `threshold_metric_id` as the query
 /// its watched result is compared against when the row designates one.
+///
+/// A row that designates no band is a STATIC-threshold alarm instead, so it carries a number
+/// and one of the comparison operators that reads a number: the three range operators "are used
+/// only for alarms based on anomaly detection models"
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="ComparisonOperator")`), so a
+/// request carrying one without a band names no threshold at all.
 fn math_alarm(name: &str, queries: Value, threshold_metric_id: Option<&str>) -> Value {
     let mut request = json!({
         "AlarmName": name,
         "EvaluationPeriods": 1,
-        "ComparisonOperator": "LessThanLowerOrGreaterThanUpperThreshold",
         "Metrics": queries,
     });
-    if let (Some(id), Value::Object(members)) = (threshold_metric_id, &mut request) {
-        members.insert("ThresholdMetricId".to_string(), Value::from(id));
+    if let Value::Object(members) = &mut request {
+        match threshold_metric_id {
+            Some(id) => {
+                members.insert("ThresholdMetricId".to_string(), Value::from(id));
+                members.insert(
+                    "ComparisonOperator".to_string(),
+                    Value::from("LessThanLowerOrGreaterThanUpperThreshold"),
+                );
+            }
+            None => {
+                members.insert("Threshold".to_string(), Value::from(10.0));
+                members.insert(
+                    "ComparisonOperator".to_string(),
+                    Value::from("GreaterThanThreshold"),
+                );
+            }
+        }
     }
     request
 }

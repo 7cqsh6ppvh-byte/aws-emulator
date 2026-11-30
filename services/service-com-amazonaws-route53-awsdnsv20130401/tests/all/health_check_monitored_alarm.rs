@@ -322,17 +322,31 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // CloudWatch compares an anomaly-detection alarm by an operator
-            // `ComparisonOperator` does not carry, so this alarm's evaluation
-            // cannot be described either.
+            // `ComparisonOperator` does not carry, and such an alarm is
+            // thresholded by the band a query of its own `Metrics` array computes
+            // rather than by a number, so this alarm's evaluation cannot be
+            // described either.
             case: "an alarm compared by an operator this API does not carry",
             alarm: Some(json!({
-                "Namespace": "MyApp",
-                "MetricName": "Faults",
-                "Statistic": "SampleCount",
-                "Period": 60,
                 "EvaluationPeriods": 1,
-                "Threshold": 1.0,
                 "ComparisonOperator": "LessThanLowerOrGreaterThanUpperThreshold",
+                "ThresholdMetricId": "ad1",
+                "Metrics": [
+                    {
+                        "Id": "m1",
+                        "ReturnData": true,
+                        "MetricStat": {
+                            "Metric": {"Namespace": "MyApp", "MetricName": "Faults"},
+                            "Period": 60,
+                            "Stat": "SampleCount",
+                        },
+                    },
+                    {
+                        "Id": "ad1",
+                        "Expression": "ANOMALY_DETECTION_BAND(m1, 2)",
+                        "ReturnData": true,
+                    },
+                ],
             })),
             config: None,
             expected: None,

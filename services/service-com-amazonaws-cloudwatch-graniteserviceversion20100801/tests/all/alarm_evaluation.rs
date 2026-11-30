@@ -486,19 +486,11 @@ async fn an_alarms_state_is_evaluated_from_the_datapoints_it_watches() {
             vec![datum(42.0, 0.0)],
             "INSUFFICIENT_DATA",
         ),
-        (
-            // An anomaly-detection band is compared against a model this emulator does not
-            // compute, so the alarm keeps the state its creation left it in rather than
-            // being answered with a state nothing evaluated.
-            "an anomaly-detection band comparison",
-            json!({
-                "ComparisonOperator": "GreaterThanUpperThreshold",
-                "Threshold": Value::Null,
-                "ThresholdMetricId": "ad1",
-            }),
-            vec![datum(42.0, 0.0)],
-            "INSUFFICIENT_DATA",
-        ),
+        // An anomaly-detection band is not a row of this table: the three range comparison
+        // operators read the band a `ThresholdMetricId` designates, and that id has to name a
+        // query of the alarm's own `Metrics` array, so such an alarm cannot be written in the
+        // single-metric form every row here patches. What such an alarm grades is asserted in
+        // the band-evaluation suite, over the array form.
     ];
 
     // Every row's alarm watches its own series (its `DomainName` dimension is its own name),

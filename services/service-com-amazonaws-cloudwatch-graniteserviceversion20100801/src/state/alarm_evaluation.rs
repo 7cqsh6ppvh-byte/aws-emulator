@@ -2440,6 +2440,17 @@ enum BandBound {
     Either,
 }
 
+/// Whether `comparison` grades a datapoint against an anomaly-detection BAND rather than
+/// against a number: "The values `LessThanLowerOrGreaterThanUpperThreshold`,
+/// `LessThanLowerThreshold`, and `GreaterThanUpperThreshold` are used only for alarms based on
+/// anomaly detection models." (`PutMetricAlarmInput$ComparisonOperator`)
+///
+/// The one place that decides it ([`band_bound_of`]), so the operators an alarm WRITE requires a
+/// band for and the operators this evaluation reads one for cannot drift apart.
+pub fn compares_against_a_band(comparison: &str) -> bool {
+    band_bound_of(comparison).is_some()
+}
+
 /// The band bound one `ComparisonOperator` compares against, or `None` for the operators that
 /// compare against a static threshold ([`comparison_of`]).
 fn band_bound_of(comparison: &str) -> Option<BandBound> {

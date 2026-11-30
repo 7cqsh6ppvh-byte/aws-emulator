@@ -226,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 DescribeAnomalyDetectorsErrorModeled::InvalidNextToken(InvalidNextToken {
-                    message: Some("NextToken is not a token this service issued".into()),
+                    message: Some(rejected_page_token_message(token)),
                 })
             })?),
         };
@@ -299,6 +299,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// How this listing states a token it cannot resume from: the token the request sent and the
+/// account the listing was evaluated under, closed by a period.
+///
+/// "The next token specified is invalid." (`InvalidNextToken`) is the class; the sentence is this
+/// operation's own. Each paginated read of this service has its own fixed text for the class —
+/// the alarm reads quote the token ([`crate::state::invalid_next_token_message`]), the
+/// Contributor Insights reads answer a coded sentence
+/// ([`crate::state::insight_rule_records::invalid_page_token_message`]) and the metric-stream
+/// listing a bare one (`crate::ops::list_metric_streams`) — so this one is worded here, beside
+/// the read that answers it.
+///
+/// Both values come from the call: the rejected token as the request spelled it, and the account
+/// the request was signed for (`emulator_server::emulator_account_id`), which is the scope the
+/// token was weighed in.
+fn rejected_page_token_message(token: &str) -> String {
+    format!(
+        "nextToken = {token}, accountId = {}.",
+        ::emulator_server::emulator_account_id()
+    )
 }
 
 /// The identifier a stored model is ordered and paged by, which every model this store holds

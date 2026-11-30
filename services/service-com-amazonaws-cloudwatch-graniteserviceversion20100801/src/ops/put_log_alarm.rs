@@ -375,13 +375,16 @@ fn write_alarm(
         .map(|stored| stored.alarm.clone());
     let is_update = previous.is_some();
 
-    // "The quota for alarms for this customer has already been reached."
-    // (`LimitExceededFault`) — CloudWatch's published quota is 5,000 alarms per Region per
-    // account, counted over every kind of alarm. Replacing an alarm that already exists
+    // CloudWatch's published quota is 5,000 alarms per Region per account, counted over every
+    // kind of alarm, and the refusal names that ceiling and the alarms it counts
+    // ([`crate::state::alarm_quota_message`]). Replacing an alarm that already exists
     // adds none, so it is never refused.
     if !is_update && store.alarm_count() >= crate::state::MAX_ALARMS {
         return Err(PutLogAlarmErrorModeled::LimitExceededFault(LimitExceededFault {
-            message: Some(crate::state::ALARM_QUOTA_REACHED.to_string()),
+            message: Some(crate::state::alarm_quota_message(
+                crate::state::MAX_ALARMS,
+                crate::state::ALARMS_QUOTA_CLASS,
+            )),
         })
         .into());
     }
