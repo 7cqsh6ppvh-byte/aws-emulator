@@ -10,8 +10,9 @@
 //! what the last accepted update left. A request that asks for the setting the
 //! zone already holds changes nothing and is refused as invalid input, as is
 //! turning the feature on for a zone it does not apply to; an id that names no
-//! zone is a not-found, and a zone nobody configured reports the OFF status — the
-//! state it is in — rather than no status at all.
+//! zone is a not-found, and a zone nobody configured the feature on reports NO
+//! status for it — there is no setting of it to report yet — even though the same
+//! zone is implicitly off, which is what makes a disable against it a refusal.
 //!
 //! One zone and one setting are ONE row of that class, so the tables below span
 //! it: zones differing in label count, in public/private and in their position
@@ -24,24 +25,57 @@
 //! the sibling hosted-zone suites use, so what is asserted is the HTTP/restXml
 //! behaviour a Route 53 client sees.
 
+use std::time::{Duration, Instant};
+
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
     ACCELERATED_RECOVERY_DISABLED, ACCELERATED_RECOVERY_DISABLING, ACCELERATED_RECOVERY_ENABLED,
-    ACCELERATED_RECOVERY_ENABLING, ACCELERATED_RECOVERY_PROPAGATION,
+    ACCELERATED_RECOVERY_ENABLING,
 };
 
 use crate::hosted_zone_records::{call, create_zone_ok, router, Reply};
 use crate::vpc_associations::create_private_zone;
 
-/// Long enough for an accepted features update to have settled: the emulator's
-/// own propagation span plus a margin.
+/// How long a test keeps looking for an accepted features update to have settled
+/// before it gives up. Generous: the service's own propagation span is far
+/// shorter, and the wait is for the CONDITION rather than for a span, so a
+/// loaded host only looks more often.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one look at a settling zone waits before the next.
+const SETTLE_POLL: Duration = Duration::from_millis(25);
+
+/// Look at `zone_id` until `GetHostedZone` reports `want` for its
+/// `AcceleratedRecoveryStatus`, or [`SETTLE_DEADLINE`] passes, and hand back what
+/// the last read reported with that read's body for the message.
 ///
-/// Waited out with a BLOCKING sleep, because this crate's tokio does not enable
-/// the `time` feature and the harness deliberately takes no dependency of its
-/// own; each test owns its runtime, so nothing else is waiting on it.
-fn wait_until_settled() {
-    std::thread::sleep(ACCELERATED_RECOVERY_PROPAGATION + std::time::Duration::from_millis(200));
+/// `pub(crate)` so the sibling suite that reads the same member waits on the SAME
+/// deadline rather than growing a second copy of this loop.
+pub(crate) async fn poll_until_status(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+    want: &str,
+) -> (Option<String>, String) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = get_zone(router, zone_id).await;
+        let status = reported_status(&read).map(str::to_string);
+        if status.as_deref() == Some(want) || Instant::now() >= deadline {
+            return (status, read.body);
+        }
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+}
+
+/// Wait for `zone_id` to report `want`, asserting that it gets there.
+async fn wait_until_settled(router: &MultiServiceRouter, zone_id: &str, want: &str) {
+    let (status, body) = poll_until_status(router, zone_id, want).await;
+    assert_eq!(
+        status.as_deref(),
+        Some(want),
+        "zone {zone_id}: expected the zone to reach {want}, got {status:?} with body {body}"
+    );
 }
 
 /// An `UpdateHostedZoneFeatures` request. `None` sends NO
@@ -133,16 +167,16 @@ async fn drive_to(router: &MultiServiceRouter, zone_id: &str, start: Start) {
         Start::NeverConfigured => {}
         Start::Enabled => {
             assert_served("reaching ENABLED", &update_features(router, zone_id, Some(true)).await);
-            wait_until_settled();
+            wait_until_settled(router, zone_id, ACCELERATED_RECOVERY_ENABLED).await;
         }
         Start::Disabled => {
             assert_served("reaching ENABLED", &update_features(router, zone_id, Some(true)).await);
-            wait_until_settled();
+            wait_until_settled(router, zone_id, ACCELERATED_RECOVERY_ENABLED).await;
             assert_served(
                 "reaching DISABLED",
                 &update_features(router, zone_id, Some(false)).await,
             );
-            wait_until_settled();
+            wait_until_settled(router, zone_id, ACCELERATED_RECOVERY_DISABLED).await;
         }
     }
 }
@@ -168,15 +202,14 @@ async fn a_features_update_persists_and_every_hosted_zone_read_reports_it() {
     let mut ids = Vec::new();
     for (case, name) in zones {
         let id = create_zone_ok(&router, name, &format!("features-persist-{case}")).await;
-        // A zone nobody has configured is in the OFF state, which is what a read
-        // reports for it: the status is the state the zone is in, not a record of
-        // whether anything wrote it.
+        // A zone nobody has configured holds no setting of the feature, so a read
+        // reports no status for it: the status reports the setting an accepted
+        // update left, not the posture the zone implicitly has.
         let fresh = get_zone(&router, &id).await;
-        assert_eq!(
-            reported_status(&fresh),
-            Some(ACCELERATED_RECOVERY_DISABLED),
-            "case {case:?}: a zone whose features were never updated reports \
-             {ACCELERATED_RECOVERY_DISABLED}, got {:?} with body {}",
+        assert!(
+            reported_status(&fresh).is_none(),
+            "case {case:?}: a zone whose features were never updated must report no \
+             accelerated-recovery status, got {:?} with body {}",
             reported_status(&fresh),
             fresh.body
         );
@@ -204,24 +237,21 @@ async fn a_features_update_persists_and_every_hosted_zone_read_reports_it() {
         );
     }
 
-    wait_until_settled();
     for (case, id) in &ids {
-        let settled = get_zone(&router, id).await;
+        let (settled, body) = poll_until_status(&router, id, ACCELERATED_RECOVERY_ENABLED).await;
         assert_eq!(
-            reported_status(&settled),
+            settled.as_deref(),
             Some(ACCELERATED_RECOVERY_ENABLED),
-            "case {case:?}: the zone must reach {ACCELERATED_RECOVERY_ENABLED}, got {:?} with body {}",
-            reported_status(&settled),
-            settled.body
+            "case {case:?}: the zone must reach {ACCELERATED_RECOVERY_ENABLED}, got {settled:?} \
+             with body {body}"
         );
         // A read is a report: reading it again reports the same thing.
         let again = get_zone(&router, id).await;
         assert_eq!(
-            reported_status(&again),
-            reported_status(&settled),
-            "case {case:?}: reading the zone must not change what a later read sees, got {:?} \
+            reported_status(&again).map(str::to_string),
+            settled,
+            "case {case:?}: reading the zone must not change what a later read sees, got {settled:?} \
              then {:?}",
-            reported_status(&settled),
             reported_status(&again)
         );
     }
@@ -251,16 +281,13 @@ async fn a_features_update_persists_and_every_hosted_zone_read_reports_it() {
             moving.body
         );
     }
-    wait_until_settled();
     for (case, id) in &ids {
-        let settled = get_zone(&router, id).await;
+        let (settled, body) = poll_until_status(&router, id, ACCELERATED_RECOVERY_DISABLED).await;
         assert_eq!(
-            reported_status(&settled),
+            settled.as_deref(),
             Some(ACCELERATED_RECOVERY_DISABLED),
-            "case {case:?}: the zone must reach {ACCELERATED_RECOVERY_DISABLED}, got {:?} with \
-             body {}",
-            reported_status(&settled),
-            settled.body
+            "case {case:?}: the zone must reach {ACCELERATED_RECOVERY_DISABLED}, got {settled:?} \
+             with body {body}"
         );
     }
 }
@@ -443,12 +470,13 @@ async fn an_update_for_an_id_that_names_no_zone_is_a_not_found() {
         );
     }
 
-    // The real zone is untouched by any of that.
+    // The real zone is untouched by any of that: nothing configured the feature on
+    // it, so it still reports no status for it.
     let read = get_zone(&router, &real).await;
-    assert_eq!(
-        reported_status(&read),
-        Some(ACCELERATED_RECOVERY_DISABLED),
-        "the untouched zone must still report the off status, got {:?} with body {}",
+    assert!(
+        reported_status(&read).is_none(),
+        "the untouched zone must still report no accelerated-recovery status, got {:?} with \
+         body {}",
         reported_status(&read),
         read.body
     );
