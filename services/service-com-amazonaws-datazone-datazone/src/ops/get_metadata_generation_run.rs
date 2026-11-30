@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetMetadataGenerationRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetMetadataGenerationRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetMetadataGenerationRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE metadata generation run of a live domain from the stored record — its
+//! target, its types, who started it and where it has got to — so the status a reader
+//! sees is the status the clock has already brought the run to
+//! ([`crate::state::settle_metadata_generation_runs`]) and nothing else.
+//!
+//! A REPORTING operation: the only write it makes is settling what the clock already
+//! owed at this instant, which was owed whether or not anybody called.
+//!
+//! `type` is a query parameter rather than part of the run's identity, so it SELECTS
+//! among the types the run carries: a type the addressed run does not generate names no
+//! run this store holds, and is answered as the run being unfindable.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +174,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetMetadataGenerationRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetMetadataGenerationRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetMetadataGenerationRun"))
+        use crate::state::{now_ms, ResourceKind};
+        let _ = ctx;
+
+        // `type` targets an enum SHAPE, whose member set the request walk does not
+        // check, so the members the model declares are checked here rather than taken.
+        if let Some(named) = input.r#type.as_deref() {
+            if !METADATA_GENERATION_RUN_TYPE_VALUES.contains(&named) {
+                return Err(GetMetadataGenerationRunErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "type must be one of {}",
+                            METADATA_GENERATION_RUN_TYPE_VALUES.join(", ")
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetMetadataGenerationRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the request is
+        // denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetMetadataGenerationRunErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        let run = domain
+            .metadata_generation_runs
+            .get(&input.identifier)
+            // A run that does not generate the type the request selected is not the run
+            // the request addresses, which is reported the same way a run the domain
+            // does not hold is.
+            .filter(|run| {
+                input
+                    .r#type
+                    .as_deref()
+                    .is_none_or(|named| run.types.iter().any(|carried| carried == named))
+            })
+            .ok_or_else(|| {
+                GetMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::MetadataGenerationRun.not_found_message(),
+                    },
+                )
+            })?;
+
+        Ok(GetMetadataGenerationRunOutput {
+            domain_id: run.domain_id.clone(),
+            id: run.id.clone(),
+            target: Some(run.target()),
+            status: Some(run.status.clone()),
+            // The deprecated singular member, which names a type only when the run has
+            // exactly one ([`crate::state::MetadataGenerationRun::reported_type`]).
+            r#type: run.reported_type(),
+            types: Some(run.types.clone()),
+            created_at: Some(run.created_at()),
+            created_by: Some(run.created_by.clone()),
+            owning_project_id: run.owning_project_id.clone(),
+            // Derived from the run as it stands, so a stat cannot disagree with the
+            // status beside it.
+            type_stats: Some(run.type_stats()),
+        })
     }
 }

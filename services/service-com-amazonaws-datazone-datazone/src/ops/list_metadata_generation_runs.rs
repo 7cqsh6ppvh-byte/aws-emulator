@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMetadataGenerationRuns
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMetadataGenerationRuns`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMetadataGenerationRuns::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the metadata generation runs of one live domain from the stored records, one
+//! page at a time: every run the domain holds, narrowed by the `status`, `type` and
+//! `targetIdentifier` the request filters on.
+//!
+//! A REPORTING operation: the only write it makes is settling what the clock already owed
+//! at this instant, which was owed whether or not anybody called — so a run whose next
+//! status has come due is listed in it ([`crate::state::settle_metadata_generation_runs`]).
+//!
+//! Each row is the one view every operation reporting a run renders it with
+//! ([`crate::state::MetadataGenerationRun::item`]), so a listing and
+//! `GetMetadataGenerationRun` cannot describe one run differently.
 //!
 //! ## Shape of an operation
 //!
@@ -161,6 +164,18 @@ impl<Eng> ListMetadataGenerationRuns<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`, smithy_query operation="ListMetadataGenerationRuns"). A request
+/// naming no `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListMetadataGenerationRuns<Eng>
 {
@@ -178,18 +193,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMetadataGenerationRuns` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMetadataGenerationRunsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMetadataGenerationRuns"))
+        use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
+        let _ = ctx;
+
+        // `status` and `type` target enum SHAPES, whose member sets the request walk does
+        // not check, so the members the model declares are checked here rather than taken:
+        // a filter no run can satisfy is bad input, and this operation models
+        // `ValidationException` for exactly that.
+        for (member, named, known) in [
+            (
+                "status",
+                input.status.as_deref(),
+                METADATA_GENERATION_RUN_STATUS_VALUES,
+            ),
+            (
+                "type",
+                input.r#type.as_deref(),
+                METADATA_GENERATION_RUN_TYPE_VALUES,
+            ),
+        ] {
+            if let Some(named) = named {
+                if !known.contains(&named) {
+                    return Err(
+                        ListMetadataGenerationRunsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: format!(
+                                    "{member} must be one of {}",
+                                    known.join(", ")
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListMetadataGenerationRunsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is
+        // denied before any pagination token is decoded or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                ListMetadataGenerationRunsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled
+        // length, so it is refused HERE — by the handler, after authorization — and not by
+        // the validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListMetadataGenerationRunsErrorModeled::ValidationException(ValidationException {
+                    message: "nextToken is not a token this service issued".to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListMetadataGenerationRunsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+
+        // The runs the request asks for, in the one order the store holds them: by their
+        // own identifier, which a run is minted with in increasing order, so a page's
+        // token (which carries that identifier) resumes exactly after the run this page
+        // ended on however the stored map has changed.
+        let matching: Vec<&crate::state::MetadataGenerationRun> = domain
+            .metadata_generation_runs
+            .values()
+            .filter(|run| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|status| run.status == status)
+            })
+            .filter(|run| {
+                input
+                    .r#type
+                    .as_deref()
+                    .is_none_or(|named| run.types.iter().any(|carried| carried == named))
+            })
+            .filter(|run| {
+                input
+                    .target_identifier
+                    .as_deref()
+                    .is_none_or(|target| run.target_id == target)
+            })
+            .filter(|run| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| run.id.as_str() > after)
+            })
+            .collect();
+
+        let items: Vec<MetadataGenerationRunItem> = matching
+            .iter()
+            .take(page_size)
+            .map(|run| run.item())
+            .collect();
+        // A token only when a run is left over, and it names the run this page ended on,
+        // so the next call resumes exactly after it.
+        let next_token = matching
+            .get(page_size)
+            .and(matching.get(page_size - 1))
+            .map(|run| encode_page_token(&run.id));
+
+        Ok(ListMetadataGenerationRunsOutput { items: Some(items), next_token })
     }
 }

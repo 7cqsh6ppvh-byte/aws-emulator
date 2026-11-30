@@ -66,6 +66,13 @@ pub use requesters::*;
 mod asset_ownership;
 pub use asset_ownership::*;
 
+/// Metadata generation runs: the record a run of business-metadata generation over one
+/// asset keeps, and the statuses the clock owes it. A concern of its own, so it lives in
+/// its own module beside this one; everything it declares is re-exported here, so a
+/// handler reaches it as `crate::state::…` like the rest of the store.
+mod metadata_generation_runs;
+pub use metadata_generation_runs::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`CREATING` -> `AVAILABLE`, `DELETING` -> gone).
 ///
@@ -376,6 +383,12 @@ pub struct Domain {
     /// the identifier `GetSubscriptionTarget` addresses one by — so they go with the
     /// domain when it is deleted.
     pub subscription_targets: BTreeMap<String, SubscriptionTarget>,
+    /// The metadata generation runs started in this domain, keyed by their
+    /// `MetadataGenerationRunIdentifier` — the identifier `GetMetadataGenerationRun` and
+    /// `CancelMetadataGenerationRun` address one by. A `BTreeMap` so every listing
+    /// iterates in one stable order and a pagination token can resume from a key.
+    /// Bounded by [`MAX_METADATA_GENERATION_RUNS_PER_DOMAIN`].
+    pub metadata_generation_runs: BTreeMap<String, MetadataGenerationRun>,
 }
 
 impl Domain {
@@ -2606,6 +2619,7 @@ pub enum IdempotentResource {
     GlossaryTerm,
     Asset,
     SubscriptionRequest,
+    MetadataGenerationRun,
 }
 
 /// The key one remembered `@idempotencyToken` is filed under.
@@ -2678,6 +2692,17 @@ impl IdempotencyKey {
     pub fn subscription_request(domain_id: &str, token: &str) -> Self {
         Self {
             kind: IdempotentResource::SubscriptionRequest,
+            domain_id: domain_id.to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// The key a `StartMetadataGenerationRun` token is filed under, scoped the same way:
+    /// a run is started IN a domain, so the same token in another domain starts that
+    /// domain's own run and leaves this record alone.
+    pub fn metadata_generation_run(domain_id: &str, token: &str) -> Self {
+        Self {
+            kind: IdempotentResource::MetadataGenerationRun,
             domain_id: domain_id.to_string(),
             token: token.to_string(),
         }
@@ -2784,6 +2809,22 @@ impl ComAmazonawsDatazoneDatazoneState {
             .get(&record.resource_id)
     }
 
+    /// The metadata generation run a `clientToken` already started in `domain_id`, if it
+    /// is still stored. Scoped to the domain the same way a glossary token is.
+    pub fn idempotent_metadata_generation_run(
+        &self,
+        domain_id: &str,
+        token: &str,
+    ) -> Option<&MetadataGenerationRun> {
+        let record = self
+            .idempotency
+            .get(&IdempotencyKey::metadata_generation_run(domain_id, token))?;
+        self.domains
+            .get(domain_id)?
+            .metadata_generation_runs
+            .get(&record.resource_id)
+    }
+
     /// Whether a remembered token still resolves to something this store holds. One
     /// lookup per level, because the key carries the owning domain.
     fn record_resolves(&self, key: &IdempotencyKey, record: &IdempotencyRecord) -> bool {
@@ -2809,6 +2850,13 @@ impl ComAmazonawsDatazoneDatazoneState {
                 self.domains.get(&key.domain_id).is_some_and(|domain| {
                     domain
                         .subscription_requests
+                        .contains_key(&record.resource_id)
+                })
+            }
+            IdempotentResource::MetadataGenerationRun => {
+                self.domains.get(&key.domain_id).is_some_and(|domain| {
+                    domain
+                        .metadata_generation_runs
                         .contains_key(&record.resource_id)
                 })
             }
@@ -2995,6 +3043,9 @@ impl ComAmazonawsDatazoneDatazoneState {
                 }
             }
             settle_asset_ownership(domain, now);
+            // The generation a `StartMetadataGenerationRun` accepted has moved on: the
+            // run is generating, or has finished ([`settle_metadata_generation_runs`]).
+            settle_metadata_generation_runs(domain, now);
         }
         // A token naming a domain that has just disappeared can never be replayed
         // into anything, so it is released with the domain.
@@ -3508,6 +3559,7 @@ pub enum ResourceKind {
     GroupProfile,
     SubscriptionRequest,
     Subscription,
+    MetadataGenerationRun,
 }
 
 impl ResourceKind {
@@ -3530,6 +3582,7 @@ impl ResourceKind {
             Self::GroupProfile => "Group profile",
             Self::SubscriptionRequest => "Subscription request",
             Self::Subscription => "Subscription",
+            Self::MetadataGenerationRun => "Metadata generation run",
         }
     }
 

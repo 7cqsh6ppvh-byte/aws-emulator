@@ -359,6 +359,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subscription_requests: std::collections::BTreeMap::new(),
             subscriptions: std::collections::BTreeMap::new(),
             subscription_targets: std::collections::BTreeMap::new(),
+            // A metadata generation run is started by `StartMetadataGenerationRun`; a
+            // freshly created domain has had none.
+            metadata_generation_runs: std::collections::BTreeMap::new(),
             id: id.clone(),
         };
         // The `rootDomainUnitId` this response reports names a unit that exists from

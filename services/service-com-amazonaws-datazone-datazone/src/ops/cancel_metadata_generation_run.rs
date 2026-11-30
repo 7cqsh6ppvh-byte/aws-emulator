@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelMetadataGenerationRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelMetadataGenerationRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelMetadataGenerationRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops ONE metadata generation run of a live domain: the stored run moves to the status
+//! a canceled run reports and owes the clock nothing further, so the next
+//! `GetMetadataGenerationRun` reports it canceled and the generation never finishes.
+//!
+//! The prerequisites the model states are what this handler decides by: "The run must
+//! exist and be in a cancelable status (e.g., SUBMITTED, IN_PROGRESS)" and "Runs in
+//! SUCCEEDED status cannot be cancelled" (smithy_query query="doc"
+//! shape="CancelMetadataGenerationRun") — so a run the domain does not hold is a
+//! not-found, and a run that has already finished is refused against the status it is in
+//! ([`crate::state::metadata_generation_run_not_cancelable_message`]). A run that is
+//! ALREADY canceled is where the cancel asks it to be, so a repeat of the call answers the
+//! same success as the first one rather than a refusal.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +153,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelMetadataGenerationRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelMetadataGenerationRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelMetadataGenerationRun"))
+        use crate::state::{
+            metadata_generation_run_not_cancelable_message, now_ms, ResourceKind,
+            DOMAIN_STATUS_DELETING,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CancelMetadataGenerationRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                CancelMetadataGenerationRunErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The cancel WRITES the run, so the domain is resolved for writing — with the
+        // same liveness notion every read applies: a domain on its way out holds no run
+        // to cancel.
+        let domain = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .ok_or_else(|| {
+                CancelMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+        let run = domain
+            .metadata_generation_runs
+            .get_mut(&input.identifier)
+            .ok_or_else(|| {
+                CancelMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::MetadataGenerationRun.not_found_message(),
+                    },
+                )
+            })?;
+        // A run that is already canceled is where this call asks it to be, so the repeat
+        // changes nothing and answers the same success.
+        if run.canceled() {
+            return Ok(CancelMetadataGenerationRunOutput {});
+        }
+        // A run that has reached any other terminal status has already done the work the
+        // cancel would have stopped, so there is no cancel to serve: the service refuses
+        // the request against the status the run is in.
+        if !run.cancelable() {
+            let refusal = metadata_generation_run_not_cancelable_message(&run.status);
+            return Err(
+                CancelMetadataGenerationRunErrorModeled::ValidationException(
+                    ValidationException { message: refusal },
+                )
+                .into(),
+            );
+        }
+        run.cancel();
+        Ok(CancelMetadataGenerationRunOutput {})
     }
 }

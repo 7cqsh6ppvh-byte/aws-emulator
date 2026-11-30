@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartMetadataGenerationRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartMetadataGenerationRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartMetadataGenerationRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records a metadata generation run over ONE catalog asset of a live domain, so
+//! `GetMetadataGenerationRun` answers from the stored record and
+//! `CancelMetadataGenerationRun` decides from it.
+//!
+//! The prerequisites the model states are what this handler admits a request by: "Asset
+//! must be created and belong to the specified domain and project", "Asset type must be
+//! supported for metadata generation (e.g., Amazon Web Services Glue table)" and "Valid
+//! values for --type: BUSINESS_DESCRIPTIONS, BUSINESS_NAMES,
+//! BUSINESS_GLOSSARY_ASSOCIATIONS" (smithy_query query="doc"
+//! shape="StartMetadataGenerationRun") — so an asset the domain does not hold is a
+//! not-found, and an asset of a type DataZone does not generate metadata for
+//! ([`crate::state::generates_metadata_for`]), one owned by another project, or a request
+//! that names no usable type is a validation refusal.
+//!
+//! A run is ASYNCHRONOUS: the call answers the status the service accepted it in, and the
+//! statuses that follow are owed to the clock
+//! ([`crate::state::settle_metadata_generation_runs`]), never slept for here.
 //!
 //! ## Shape of an operation
 //!
@@ -185,18 +194,249 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartMetadataGenerationRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartMetadataGenerationRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartMetadataGenerationRun"))
+        use crate::state::{
+            accepted_run, caller_user_id, generates_metadata_for, metadata_generation_run_types,
+            metadata_generation_target_not_owned_message,
+            metadata_generation_target_revision_message, now_ms, IdempotencyKey, ResourceKind,
+            DOMAIN_STATUS_AVAILABLE, MAX_METADATA_GENERATION_RUNS_PER_DOMAIN,
+            METADATA_GENERATION_RUN_SETTLE_MS, UNSUPPORTED_METADATA_GENERATION_TYPE_MESSAGE,
+        };
+        let _ = ctx;
+
+        // `target.type` targets an enum SHAPE, whose member set the request walk does not
+        // check, so the one member the model declares is checked here rather than taken:
+        // a target this service has nothing of is bad input, and this operation models
+        // `ValidationException` for exactly that.
+        if !METADATA_GENERATION_TARGET_TYPE_VALUES.contains(&input.target.r#type.as_str()) {
+            return Err(StartMetadataGenerationRunErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "target.type must be one of {}",
+                        METADATA_GENERATION_TARGET_TYPE_VALUES.join(", ")
+                    ),
+                },
+            )
+            .into());
+        }
+        // The types the run generates, by the rule `metadata_generation_run_types`
+        // states: answered before anything is looked up, since it is a question about
+        // the request alone.
+        let types = metadata_generation_run_types(input.r#type.as_deref(), input.types.as_deref())
+            .map_err(|message| {
+                StartMetadataGenerationRunErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+            })?;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartMetadataGenerationRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup — including the idempotency
+        // replay below — rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(StartMetadataGenerationRunErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The `@idempotencyToken`: a repeat of the SAME request answers with the run the
+        // first one started, so a retry never leaves two runs behind.
+        if let Some(existing) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.idempotent_metadata_generation_run(&input.domain_identifier, token))
+        {
+            return Ok(run_output(existing));
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; the status it carries is what decides whether it can take a run.
+        let domain = store.domains.get(&input.domain_identifier).ok_or_else(|| {
+            StartMetadataGenerationRunErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                },
+            )
+        })?;
+        // A domain still being created, or already being deleted, cannot take a run: the
+        // request conflicts with the domain's current state.
+        if domain.status != DOMAIN_STATUS_AVAILABLE {
+            return Err(StartMetadataGenerationRunErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "Domain {} is {}, so it cannot accept a metadata generation run",
+                        input.domain_identifier, domain.status
+                    ),
+                },
+            )
+            .into());
+        }
+        // The run is owned by a project IN that domain; a project that is not there
+        // cannot own anything.
+        if !domain
+            .projects
+            .contains_key(&input.owning_project_identifier)
+        {
+            return Err(
+                StartMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Project.not_found_message(),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "Asset must be created and belong to the specified domain and project": an
+        // asset the domain does not hold cannot be generated for at all, which is the
+        // not-found every operation addressing an asset answers.
+        let asset = domain.assets.get(&input.target.identifier).ok_or_else(|| {
+            StartMetadataGenerationRunErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Asset.not_found_message(),
+                },
+            )
+        })?;
+        // The other half of that prerequisite: the asset the run names has to be the
+        // specified project's, which is a fact about the stored asset rather than about
+        // whether it exists.
+        if asset.owning_project_id != input.owning_project_identifier {
+            return Err(StartMetadataGenerationRunErrorModeled::ValidationException(
+                ValidationException {
+                    message: metadata_generation_target_not_owned_message(
+                        &asset.id,
+                        &input.owning_project_identifier,
+                    ),
+                },
+            )
+            .into());
+        }
+        // "The revision of the asset for which metadata was generated" (smithy_query
+        // shape="MetadataGenerationRunTarget" member="revision"): a pinned revision has
+        // to be one the asset has a record of, or the run would name a revision nothing
+        // can be read at.
+        if let Some(revision) = input.target.revision.as_deref() {
+            if asset.revision(revision).is_none() {
+                return Err(StartMetadataGenerationRunErrorModeled::ValidationException(
+                    ValidationException {
+                        message: metadata_generation_target_revision_message(revision, &asset.id),
+                    },
+                )
+                .into());
+            }
+        }
+        // "Asset type must be supported for metadata generation": the rule is
+        // `generates_metadata_for`, read off the asset's own stored type.
+        if !generates_metadata_for(&asset.type_identifier) {
+            return Err(StartMetadataGenerationRunErrorModeled::ValidationException(
+                ValidationException {
+                    message: UNSUPPORTED_METADATA_GENERATION_TYPE_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a start loop cannot grow the emulator's heap without
+        // limit; the refusal is an error the operation already models.
+        if domain.metadata_generation_runs.len() >= MAX_METADATA_GENERATION_RUNS_PER_DOMAIN {
+            return Err(
+                StartMetadataGenerationRunErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most {MAX_METADATA_GENERATION_RUNS_PER_DOMAIN} metadata generation runs in one domain"
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = store.mint_id(now);
+        let run = accepted_run(
+            id.clone(),
+            input.domain_identifier.clone(),
+            input.owning_project_identifier,
+            &input.target,
+            types,
+            caller_user_id(),
+            input.client_token.clone(),
+            now,
+            now + METADATA_GENERATION_RUN_SETTLE_MS,
+        );
+
+        // The domain was proved present above, but the lookup is answered rather than
+        // assumed: the response is built from the record that was actually inserted, so
+        // a 200 can never report a run this call did not persist.
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(
+                StartMetadataGenerationRunErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!(
+                            "Domain {} is no longer in the DataZone store",
+                            input.domain_identifier
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // `mint_id` never repeats within one process, so this slot is vacant; were it
+        // ever not, inserting would silently replace a stored run, so that is refused
+        // loudly instead.
+        if domain.metadata_generation_runs.contains_key(&id) {
+            return Err(
+                StartMetadataGenerationRunErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!("the minted metadata generation run id {id} is already in use"),
+                    },
+                )
+                .into(),
+            );
+        }
+        domain.metadata_generation_runs.insert(id.clone(), run);
+        let output = run_output(&domain.metadata_generation_runs[&id]);
+        // Recorded AFTER the run is stored: the bound this applies releases a token whose
+        // run is not in the store.
+        if let Some(token) = input.client_token {
+            store.record_idempotency(
+                IdempotencyKey::metadata_generation_run(&input.domain_identifier, &token),
+                id,
+                now,
+            );
+        }
+        Ok(output)
+    }
+}
+
+/// The stored run, as this operation reports it.
+///
+/// Every member is read off the stored record, so the response a retry gets (through the
+/// idempotency token) is the response the first call got, and it describes the same run
+/// `GetMetadataGenerationRun` reports.
+fn run_output(
+    run: &crate::state::MetadataGenerationRun,
+) -> StartMetadataGenerationRunOutput {
+    StartMetadataGenerationRunOutput {
+        domain_id: run.domain_id.clone(),
+        id: run.id.clone(),
+        status: Some(run.status.clone()),
+        // The deprecated singular member, which names a type only when the run has
+        // exactly one ([`crate::state::MetadataGenerationRun::reported_type`]).
+        r#type: run.reported_type(),
+        types: Some(run.types.clone()),
+        created_at: Some(run.created_at()),
+        created_by: Some(run.created_by.clone()),
+        owning_project_id: Some(run.owning_project_id.clone()),
     }
 }
