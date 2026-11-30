@@ -410,7 +410,7 @@ fn refusal_rows(present_key: &str) -> Vec<Refused> {
                 member("StackPolicyBody", &permissive_policy()),
                 member("StackPolicyURL", &virtual_hosted(present_key)),
             ],
-            message: "You cannot specify both StackPolicyBody and StackPolicyURL".to_string(),
+            message: "You cannot specify both StackPolicyURL and StackPolicyBody".to_string(),
         },
     ]
 }

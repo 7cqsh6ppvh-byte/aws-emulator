@@ -120,9 +120,17 @@ pub async fn fetch<Eng: Send + Sync + 'static>(
     .await
 }
 
-/// `Err(message)` for a request that submits a stack policy BOTH ways: "You can specify
-/// either the StackPolicyBody or the StackPolicyURL parameter, but not both" — the rule every
+/// `Err(message)` for a request that submits a stack policy BOTH ways — "you can specify
+/// either the StackPolicyBody or the StackPolicyURL parameter, but not both", the rule every
 /// operation that takes a policy is held to, worded once for the pair of members it is about.
+///
+/// The refusal CloudFormation words for it is not that documentation sentence but
+/// `You cannot specify both <the reference member> and <the inline member>`: the member that
+/// carried the REFERENCE is named first and the one that carried the document inline second,
+/// and the sentence carries no trailing full stop. Nothing of the request's own values is in
+/// it — the two member names are all that varies — so the pair an update overrides its policy
+/// with is refused in the same words as the pair it leaves on the stack, and the order the
+/// REQUEST states the two members in changes nothing.
 pub fn one_policy_source(
     body_member: &str,
     url_member: &str,
@@ -131,7 +139,7 @@ pub fn one_policy_source(
 ) -> Result<(), String> {
     if body.is_some() && url.is_some() {
         return Err(format!(
-            "You cannot specify both {body_member} and {url_member}"
+            "You cannot specify both {url_member} and {body_member}"
         ));
     }
     Ok(())
