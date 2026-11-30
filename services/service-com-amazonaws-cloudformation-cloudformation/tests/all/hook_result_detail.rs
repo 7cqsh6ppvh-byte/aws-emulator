@@ -26,9 +26,9 @@ use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_cloudformation_cloudformation::state::change_set_hooks::target_type as hook_target_type;
 use service_com_amazonaws_cloudformation_cloudformation::state::hook_results::{
-    annotation_severity_level, annotation_status, failure_mode, hook_status, invocation_point,
-    target_action, target_type, StoredAnnotation, StoredHookResult, StoredHookTarget,
-    MAX_ANNOTATIONS_PER_RESULT,
+    annotation_severity_level, annotation_status, failure_mode, hook_category, hook_status,
+    invocation_point, target_action, target_type, StoredAnnotation, StoredHookResult,
+    StoredHookTarget, MAX_ANNOTATIONS_PER_RESULT,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::registry::{
     registry_type, type_arn,
@@ -117,6 +117,12 @@ struct Row {
 }
 
 /// A record with every optional member unset, so a row states only what it fills in.
+///
+/// Its Hook is one the account activated or registered, which is the `CUSTOM` category:
+/// "Results from all other Hooks, including Amazon Web Services published Hooks that you
+/// activate." The detailed read reports no category of its own — `HookCategory` is a
+/// `HookResultSummary` member, held to in `hook_result_invocations.rs` and
+/// `hook_result_categories.rs` — so no row here varies it.
 #[allow(clippy::too_many_arguments)]
 fn record(
     index: usize,
@@ -132,6 +138,7 @@ fn record(
         type_name,
         type_arn(region, registry_type::HOOK, type_name),
         VERSION_ID,
+        hook_category::CUSTOM,
         status,
         target_type,
         target_id,

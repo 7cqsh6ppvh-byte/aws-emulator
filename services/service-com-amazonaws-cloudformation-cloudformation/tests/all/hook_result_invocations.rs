@@ -10,11 +10,13 @@
 //! `TargetId` with `TargetType` — in invocation order, one bounded page at a time;
 //! withholding the two members the model makes conditional on the target form, answering
 //! the empty list for a filter that selects none of them, and refusing any other
-//! combination of those members.**
+//! combination of those members.** The `HookCategory` forms of the same rule are in
+//! `hook_result_categories.rs`.
 //!
 //! The table below is one row per supported parameter combination, over seeded records
 //! spanning two Hooks, every `HookStatus`, three target types (one of them not a filterable
-//! one) and two Regions, so a row's expected ids distinguish each filter from every other.
+//! one), both `HookCategory` values and two Regions, so a row's expected ids distinguish
+//! each filter from every other.
 //!
 //! The store's WRITER is a Hook INVOCATION, which nothing in this emulator performs: a
 //! Hook's verdict comes from running its own handler, and none of those can run here (see
@@ -26,7 +28,7 @@
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_cloudformation_cloudformation::state::hook_results::{
-    failure_mode, hook_status, invocation_point, target_type, StoredHookResult,
+    failure_mode, hook_category, hook_status, invocation_point, target_type, StoredHookResult,
     MAX_HOOK_RESULTS,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::registry::{
@@ -87,6 +89,7 @@ fn seeded_results() -> Vec<StoredHookResult> {
         HOOK_A,
         type_arn(REGION, registry_type::HOOK, HOOK_A),
         VERSION_ID,
+        hook_category::CUSTOM,
         hook_status::COMPLETE_SUCCEEDED,
         target_type::CHANGE_SET,
         change_set_arn("first-change-set"),
@@ -101,6 +104,7 @@ fn seeded_results() -> Vec<StoredHookResult> {
         HOOK_A,
         type_arn(REGION, registry_type::HOOK, HOOK_A),
         VERSION_ID,
+        hook_category::CUSTOM,
         hook_status::COMPLETE_FAILED,
         target_type::CHANGE_SET,
         change_set_arn("first-change-set"),
@@ -115,6 +119,7 @@ fn seeded_results() -> Vec<StoredHookResult> {
         HOOK_B,
         type_arn(REGION, registry_type::HOOK, HOOK_B),
         VERSION_ID,
+        hook_category::MANAGED,
         hook_status::IN_PROGRESS,
         target_type::CHANGE_SET,
         change_set_arn("second-change-set"),
@@ -128,6 +133,7 @@ fn seeded_results() -> Vec<StoredHookResult> {
         HOOK_A,
         type_arn(REGION, registry_type::HOOK, HOOK_A),
         VERSION_ID,
+        hook_category::CUSTOM,
         hook_status::FAILED,
         target_type::CLOUD_CONTROL,
         CLOUD_CONTROL_TOKEN,
@@ -143,6 +149,7 @@ fn seeded_results() -> Vec<StoredHookResult> {
         HOOK_B,
         type_arn(REGION, registry_type::HOOK, HOOK_B),
         VERSION_ID,
+        hook_category::MANAGED,
         hook_status::COMPLETE_SUCCEEDED,
         target_type::STACK,
         stack_arn("hooked"),
@@ -156,6 +163,7 @@ fn seeded_results() -> Vec<StoredHookResult> {
         HOOK_A,
         type_arn(OTHER_REGION, registry_type::HOOK, HOOK_A),
         VERSION_ID,
+        hook_category::CUSTOM,
         hook_status::COMPLETE_SUCCEEDED,
         target_type::CHANGE_SET,
         change_set_arn("first-change-set"),
@@ -338,6 +346,7 @@ async fn one_summary_carries_every_member_the_record_holds() {
         ("TypeVersionId", VERSION_ID.to_string()),
         ("TypeArn", hook_a.clone()),
         ("Status", hook_status::COMPLETE_FAILED.to_string()),
+        ("HookCategory", hook_category::CUSTOM.to_string()),
         (
             "HookStatusReason",
             "The target did not satisfy the Hook".to_string(),
@@ -534,8 +543,9 @@ async fn a_combination_of_members_the_operation_does_not_support_is_refused() {
     let hook_a = type_arn(REGION, registry_type::HOOK, HOOK_A);
     let first_change_set = change_set_arn("first-change-set");
 
-    // Only four combinations are supported: none, `TypeArn`, `TypeArn` with `Status`, and
-    // `TargetId` with `TargetType` — where the target type must be a filterable one.
+    // Only these combinations are supported: none, `TypeArn`, `TypeArn` with `Status`,
+    // `TargetId` with `TargetType` — where the target type must be a filterable one — and
+    // the two `HookCategory` forms, which `hook_result_categories.rs` holds the service to.
     let cases: Vec<(&str, Vec<(String, String)>)> = vec![
         (
             "Status without TypeArn",
@@ -608,6 +618,7 @@ async fn the_invocation_results_are_read_back_one_bounded_page_at_a_time() {
                 HOOK_A,
                 type_arn(REGION, registry_type::HOOK, HOOK_A),
                 VERSION_ID,
+                hook_category::CUSTOM,
                 hook_status::COMPLETE_SUCCEEDED,
                 target_type::CHANGE_SET,
                 change_set_arn("paged-change-set"),
@@ -697,6 +708,7 @@ async fn the_store_keeps_at_most_the_retention_bound_of_invocation_results() {
                 HOOK_A,
                 type_arn(REGION, registry_type::HOOK, HOOK_A),
                 VERSION_ID,
+                hook_category::CUSTOM,
                 hook_status::COMPLETE_SUCCEEDED,
                 target_type::CHANGE_SET,
                 change_set_arn("bounded-change-set"),

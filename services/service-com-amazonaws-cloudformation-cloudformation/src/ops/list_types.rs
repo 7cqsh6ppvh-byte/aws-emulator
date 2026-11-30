@@ -88,7 +88,10 @@
 //! * `Filters` (TypeFilters) — Filter criteria to use in determining which extensions to
 //!   return. Filters must be compatible with Visibility to return valid results. For example,
 //!   specifying AWS_TYPES for Category and PRIVATE for Visibility returns an empty list of
-//!   types, but specifying PUBLIC for Visibility returns the desired list.
+//!   types, but specifying PUBLIC for Visibility returns the desired list. Its `Category`
+//!   (Category, one of: ACTIVATED | AWS_MANAGED | AWS_TYPES | REGISTERED | THIRD_PARTY) is
+//!   the category of extensions to return, where AWS_MANAGED is the Hooks managed by Amazon,
+//!   used with Type set to HOOK and Visibility set to PUBLIC.
 //! * `MaxResults` (MaxResults, range 1..100) — The maximum number of results to be returned
 //!   with a single call. If the number of available results exceeds this maximum, the
 //!   response includes a NextToken value that you can assign to the NextToken request
@@ -135,7 +138,7 @@ use crate::state::registry::{self, StoredExtension, StoredTypeVersion};
 
 /// The model's `Category` enum, "the category of extensions to return"
 /// (`smithy_query(query="shape", shape="Category")`: `REGISTERED | ACTIVATED |
-/// THIRD_PARTY | AWS_TYPES`).
+/// THIRD_PARTY | AWS_TYPES | AWS_MANAGED`).
 mod category {
     /// "Private extensions that have been registered for this account and Region."
     pub const REGISTERED: &str = "REGISTERED";
@@ -147,6 +150,9 @@ mod category {
     pub const THIRD_PARTY: &str = "THIRD_PARTY";
     /// "Extensions available for use from Amazon."
     pub const AWS_TYPES: &str = "AWS_TYPES";
+    /// "Hooks managed by Amazon. Use with `Type` set to `HOOK` and `Visibility` set to
+    /// `PUBLIC`."
+    pub const AWS_MANAGED: &str = "AWS_MANAGED";
 }
 
 /// What the request narrows the listing to.
@@ -259,12 +265,38 @@ fn in_category(extension: &StoredExtension, category: &str) -> bool {
         category::THIRD_PARTY => extension.is_private() || extension.publisher_id.is_some(),
         // "Extensions available for use from Amazon": the public ones no third party
         // published.
-        category::AWS_TYPES => !extension.is_private() && extension.publisher_id.is_none(),
-        // The member is a modelled enum, so the boundary validator has already refused
-        // anything outside the four values; a value this build does not know narrows to
-        // nothing rather than widening the listing.
+        category::AWS_TYPES => from_amazon(extension),
+        // "Hooks managed by Amazon. Use with `Type` set to `HOOK` and `Visibility` set to
+        // `PUBLIC`": the Hooks among the extensions that come from Amazon, so the KIND is
+        // all this category adds to [`category::AWS_TYPES`] — one rule for "from Amazon",
+        // read by both, so the two cannot disagree about which records are Amazon's.
+        //
+        // A Hook an account ACTIVATES from the public registry is not one of them even where
+        // Amazon published it: it belongs to the publisher that published it, and the model
+        // says as much about its invocations — "`MANAGED`: results from Hooks managed by
+        // Amazon Web Services. `CUSTOM`: results from all other Hooks, including Amazon Web
+        // Services published Hooks that you activate" (`ListHookResultsInput$HookCategory`).
+        //
+        // The pair the member's own documentation names is the caller's to give: a record of
+        // another kind, or one in the account's own scope, is admitted by neither category,
+        // the way the model's `AWS_TYPES`-under-`PRIVATE` example narrows the listing to
+        // nothing rather than being refused.
+        category::AWS_MANAGED => {
+            extension.type_kind == registry::registry_type::HOOK && from_amazon(extension)
+        }
+        // Every value the model's enum admits is matched above, and the boundary validator
+        // refuses anything outside it before the handler runs, so no request reaches this
+        // arm; a value this build does not know narrows to nothing rather than widening the
+        // listing.
         _ => false,
     }
+}
+
+/// Whether this record is one of "the extensions available for use from Amazon": a public
+/// record that no publisher published, since "extensions provided by Amazon Web Services are
+/// not assigned a publisher ID".
+fn from_amazon(extension: &StoredExtension) -> bool {
+    !extension.is_private() && extension.publisher_id.is_none()
 }
 
 /// One registry record, at the version a summary reports, as the modelled `TypeSummary`.

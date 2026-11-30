@@ -19,6 +19,7 @@ pub struct ListHookResultsInput {
     pub type_arn: Option<String>,
     pub status: Option<String>,
     pub next_token: Option<String>,
+    pub hook_category: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudformation#ListHookResultsOutput")]
@@ -46,5 +47,6 @@ pub struct HookResultSummary {
     pub target_id: Option<String>,
     pub type_arn: Option<String>,
     pub hook_execution_target: Option<String>,
+    pub hook_category: Option<String>,
 }
 

@@ -47,10 +47,19 @@
 //! the following parameter combinations: No parameters: Returns all Hook invocation
 //! summaries. TypeArn only: Returns summaries for a specific Hook. TypeArn and Status:
 //! Returns summaries for a specific Hook filtered by status. TargetId and TargetType:
-//! Returns summaries for a specific Hook invocation target.
+//! Returns summaries for a specific Hook invocation target. HookCategory only: Returns
+//! summaries for the specified category. HookCategory, TargetId, and TargetType set to
+//! CHANGE_SET: Returns summaries for the specified category and change set. A response can
+//! contain no results and a NextToken. Continue calling with NextToken until no token is
+//! returned.
 //!
 //! ## Input
 //!
+//! * `HookCategory` (HookCategory, one of: CUSTOM | MANAGED) — Filters results by Hook
+//!   category. Can be used alone or with a CHANGE_SET target. Can't be used with TypeArn or
+//!   Status. Valid values are: MANAGED: Results from Hooks managed by Amazon Web Services.
+//!   CUSTOM: Results from all other Hooks, including Amazon Web Services published Hooks
+//!   that you activate.
 //! * `NextToken` (NextToken, len 1..1024) — The token for the next set of items to return.
 //!   (You received this token from a previous call.)
 //! * `Status` (HookStatus, one of: HOOK_COMPLETE_FAILED | HOOK_COMPLETE_SUCCEEDED |
@@ -79,7 +88,8 @@
 //!
 //! * `HookResults` (HookResultSummaries) — A list of HookResultSummary structures that
 //!   provides the status and Hook status reason for each Hook invocation for the specified
-//!   target.
+//!   target. Each summary carries `HookCategory` (HookCategory, one of: CUSTOM | MANAGED) —
+//!   The category of the Hook, either MANAGED or CUSTOM.
 //! * `NextToken` (NextToken, len 1..1024) — Pagination token, null or empty if no more
 //!   results.
 //! * `TargetId` (HookResultId, len 1..1600, pattern
@@ -97,12 +107,18 @@
 use super::types::*;
 use crate::state::hook_results::{invalid_target_type, StoredHookResult, FILTERABLE_TARGET_TYPES};
 
+/// The one target type `HookCategory` may be combined with: "`HookCategory`, `TargetId`,
+/// and `TargetType` set to `CHANGE_SET`", and `HookCategory` itself "can be used alone or
+/// with a `CHANGE_SET` target".
+const CATEGORY_FILTERABLE_TARGET_TYPE: &str = crate::state::hook_results::target_type::CHANGE_SET;
+
 /// WHICH invocation results the request selects: "This operation supports the following
 /// parameter combinations: No parameters … `TypeArn` only … `TypeArn` and `Status` …
-/// `TargetId` and `TargetType`."
+/// `TargetId` and `TargetType` … `HookCategory` only … `HookCategory`, `TargetId`, and
+/// `TargetType` set to `CHANGE_SET`."
 ///
 /// Any other combination is refused rather than served by ignoring a member, which is what
-/// makes this an enum: a request that cannot be read as exactly one of these three is not a
+/// makes this an enum: a request that cannot be read as exactly one of these forms is not a
 /// request this operation supports.
 #[derive(Debug)]
 enum Selection {
@@ -115,11 +131,15 @@ enum Selection {
         status: Option<String>,
     },
     /// "`TargetId` and `TargetType`: Returns summaries for a specific Hook invocation
-    /// target."
+    /// target", and with `HookCategory` — which "can be used alone or with a `CHANGE_SET`
+    /// target" — "summaries for the specified category and change set".
     Target {
         target_type: String,
         target_id: String,
+        hook_category: Option<String>,
     },
+    /// "`HookCategory` only: Returns summaries for the specified category."
+    Category { hook_category: String },
 }
 
 impl Selection {
@@ -131,6 +151,15 @@ impl Selection {
         let target_id = input.target_id.as_deref();
         let type_arn = input.type_arn.as_deref();
         let status = input.status.as_deref();
+        let hook_category = input.hook_category.as_deref();
+
+        // `HookCategory`: "Can't be used with `TypeArn` or `Status`", whatever else the
+        // request names — so this is read before either of the two forms those belong to.
+        if hook_category.is_some() && (type_arn.is_some() || status.is_some()) {
+            return Err(
+                "HookCategory cannot be used in combination with TypeArn or Status".to_string(),
+            );
+        }
 
         if target_type.is_some() || target_id.is_some() {
             // "Required when TargetType is specified and cannot be used otherwise" /
@@ -155,22 +184,37 @@ impl Selection {
             if !FILTERABLE_TARGET_TYPES.contains(&target_type) {
                 return Err(invalid_target_type(target_type));
             }
+            // `HookCategory` "can be used alone or with a `CHANGE_SET` target", and the
+            // combination the operation documents is "`HookCategory`, `TargetId`, and
+            // `TargetType` set to `CHANGE_SET`": the category narrows a change set's
+            // invocations and no other target's.
+            if hook_category.is_some() && target_type != CATEGORY_FILTERABLE_TARGET_TYPE {
+                return Err(format!(
+                    "HookCategory can only be used in combination with a \
+                     {CATEGORY_FILTERABLE_TARGET_TYPE} target"
+                ));
+            }
             return Ok(Self::Target {
                 target_type: target_type.to_string(),
                 target_id: target_id.to_string(),
+                hook_category: hook_category.map(str::to_string),
             });
         }
 
-        match (type_arn, status) {
-            (Some(type_arn), status) => Ok(Self::Hook {
+        match (type_arn, status, hook_category) {
+            (Some(type_arn), status, _) => Ok(Self::Hook {
                 type_arn: type_arn.to_string(),
                 status: status.map(str::to_string),
             }),
             // `Status`: "Can only be used in combination with TypeArn."
-            (None, Some(_)) => {
+            (None, Some(_), _) => {
                 Err("Status can only be used in combination with TypeArn".to_string())
             }
-            (None, None) => Ok(Self::All),
+            // "`HookCategory` only: Returns summaries for the specified category."
+            (None, None, Some(hook_category)) => Ok(Self::Category {
+                hook_category: hook_category.to_string(),
+            }),
+            (None, None, None) => Ok(Self::All),
         }
     }
 
@@ -185,7 +229,14 @@ impl Selection {
             Self::Target {
                 target_type,
                 target_id,
-            } => result.matches_target(target_type, target_id),
+                hook_category,
+            } => {
+                result.matches_target(target_type, target_id)
+                    && hook_category
+                        .as_ref()
+                        .is_none_or(|category| result.matches_hook_category(category))
+            }
+            Self::Category { hook_category } => result.matches_hook_category(hook_category),
         }
     }
 
@@ -228,6 +279,10 @@ fn hook_result_summary(stored: &StoredHookResult, target_filtered: bool) -> Hook
         hook_execution_target: (!target_filtered)
             .then(|| stored.hook_execution_target.clone())
             .flatten(),
+        // "The category of the Hook, either `MANAGED` or `CUSTOM`": the model makes this
+        // member conditional on nothing, so every summary reports the category of the Hook
+        // whose invocation it is, whichever filter selected the record.
+        hook_category: Some(stored.hook_category.clone()),
     }
 }
 
@@ -355,8 +410,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Selection::Target {
                 target_type,
                 target_id,
+                ..
             } => (Some(target_type), Some(target_id)),
-            Selection::All | Selection::Hook { .. } => (None, None),
+            Selection::All | Selection::Hook { .. } | Selection::Category { .. } => (None, None),
         };
 
         Ok(ListHookResultsOutput {

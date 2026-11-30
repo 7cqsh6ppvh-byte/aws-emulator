@@ -5,8 +5,9 @@
 //!
 //! A Hook invocation result is a record of its own, not part of a stack: `ListHookResults`
 //! "returns summaries of invoked Hooks" for the whole account and Region, filtered by the
-//! Hook (`TypeArn`, optionally with `Status`) or by the invocation TARGET (`TargetId` with
-//! `TargetType`), and `GetHookResult` "retrieves detailed information and remediation
+//! Hook (`TypeArn`, optionally with `Status`), by the invocation TARGET (`TargetId` with
+//! `TargetType`) or by the Hook's CATEGORY (`HookCategory`, alone or with a change-set
+//! target), and `GetHookResult` "retrieves detailed information and remediation
 //! guidance for a Hook invocation result" — ONE record, addressed by its
 //! `HookResultId`. Everything either read reports therefore lives on one
 //! [`StoredHookResult`], so a read computes its answer from the record rather than from the
@@ -96,6 +97,19 @@ pub mod invocation_point {
 pub mod failure_mode {
     pub const FAIL: &str = "FAIL";
     pub const WARN: &str = "WARN";
+}
+
+/// The model's `HookCategory` enum, "the category of the Hook"
+/// (`smithy_query(query="shape", shape="HookCategory")`): "MANAGED: Results from Hooks
+/// managed by Amazon Web Services. CUSTOM: Results from all other Hooks, including Amazon
+/// Web Services published Hooks that you activate" (`ListHookResultsInput$HookCategory`).
+///
+/// So the category is a property of the HOOK, not of the invocation: a Hook this account
+/// activated or registered — including one Amazon Web Services published for accounts to
+/// activate — is `CUSTOM`, and one Amazon Web Services itself manages is `MANAGED`.
+pub mod hook_category {
+    pub const MANAGED: &str = "MANAGED";
+    pub const CUSTOM: &str = "CUSTOM";
 }
 
 /// The model's `HookTargetAction` enum: "the action that invoked the Hook"
@@ -223,6 +237,11 @@ pub struct StoredHookResult {
     pub type_arn: String,
     /// `TypeVersionId`: "the version of the Hook that was invoked".
     pub type_version_id: String,
+    /// `HookCategory`: "the category of the Hook, either `MANAGED` or `CUSTOM`"
+    /// ([`hook_category`]), which is also what `HookCategory` filters on. A property of
+    /// the Hook that was invoked, so it is recorded with the invocation rather than
+    /// guessed by a read.
+    pub hook_category: String,
     /// `TypeConfigurationVersionId`: "the version of the Hook configuration".
     pub type_configuration_version_id: Option<String>,
     /// `Status`: [`hook_status`].
@@ -262,6 +281,7 @@ impl StoredHookResult {
         type_name: impl Into<String>,
         type_arn: impl Into<String>,
         type_version_id: impl Into<String>,
+        hook_category: impl Into<String>,
         status: impl Into<String>,
         target_type: impl Into<String>,
         target_id: impl Into<String>,
@@ -275,6 +295,7 @@ impl StoredHookResult {
             type_name: type_name.into(),
             type_arn: type_arn.into(),
             type_version_id: type_version_id.into(),
+            hook_category: hook_category.into(),
             type_configuration_version_id: None,
             status: status.into(),
             hook_status_reason: None,
@@ -305,5 +326,11 @@ impl StoredHookResult {
     /// "a specific Hook invocation target".
     pub fn matches_target(&self, target_type: &str, target_id: &str) -> bool {
         self.target_type == target_type && self.target_id == target_id
+    }
+
+    /// Whether this record is one the `HookCategory` filter selects: "Filters results by
+    /// Hook category" ([`hook_category`]).
+    pub fn matches_hook_category(&self, hook_category: &str) -> bool {
+        self.hook_category == hook_category
     }
 }

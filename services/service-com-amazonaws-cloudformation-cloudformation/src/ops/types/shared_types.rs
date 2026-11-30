@@ -407,7 +407,7 @@ pub const CAPABILITY_VALUES: &[&str] = &["CAPABILITY_AUTO_EXPAND", "CAPABILITY_I
 
 
 /// The values `Category` accepts on the wire.
-pub const CATEGORY_VALUES: &[&str] = &["ACTIVATED", "AWS_TYPES", "REGISTERED", "THIRD_PARTY"];
+pub const CATEGORY_VALUES: &[&str] = &["ACTIVATED", "AWS_MANAGED", "AWS_TYPES", "REGISTERED", "THIRD_PARTY"];
 
 
 /// The values `ChangeAction` accepts on the wire.
@@ -496,6 +496,10 @@ pub const GENERATED_TEMPLATE_UPDATE_REPLACE_POLICY_VALUES: &[&str] = &["DELETE",
 
 /// The values `HandlerErrorCode` accepts on the wire.
 pub const HANDLER_ERROR_CODE_VALUES: &[&str] = &["AccessDenied", "AlreadyExists", "GeneralServiceException", "HandlerInternalFailure", "InternalFailure", "InvalidCredentials", "InvalidRequest", "InvalidTypeConfiguration", "NetworkFailure", "NonCompliant", "NotFound", "NotStabilized", "NotUpdatable", "ResourceConflict", "ServiceInternalError", "ServiceLimitExceeded", "Throttling", "Unknown", "UnsupportedTarget"];
+
+
+/// The values `HookCategory` accepts on the wire.
+pub const HOOK_CATEGORY_VALUES: &[&str] = &["CUSTOM", "MANAGED"];
 
 
 /// The values `HookFailureMode` accepts on the wire.
