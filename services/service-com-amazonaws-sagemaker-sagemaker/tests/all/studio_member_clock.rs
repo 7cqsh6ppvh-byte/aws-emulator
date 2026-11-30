@@ -43,8 +43,12 @@ use crate::studio_user_profiles::{
 };
 
 /// Which member of a domain a row of the settle table creates.
+///
+/// Shared with this crate's other Studio suites (`crate::studio_member_clock::Member`): the
+/// principal a Studio app hangs off is one of these two, so the suite that walks the whole
+/// app lifecycle names the owner kind with this enum rather than keeping a second copy of it.
 #[derive(Clone, Copy)]
-enum Member {
+pub(crate) enum Member {
     /// `CreateUserProfile` / `DescribeUserProfile`, keyed by `UserProfileName`.
     UserProfile,
     /// `CreateSpace` / `DescribeSpace`, keyed by `SpaceName`.
@@ -53,7 +57,7 @@ enum Member {
 
 impl Member {
     /// The member the request names the resource by.
-    fn name_member(self) -> &'static str {
+    pub(crate) fn name_member(self) -> &'static str {
         match self {
             Self::UserProfile => "UserProfileName",
             Self::Space => "SpaceName",
@@ -61,7 +65,7 @@ impl Member {
     }
 
     /// The operation that creates it.
-    fn create(self) -> &'static str {
+    pub(crate) fn create(self) -> &'static str {
         match self {
             Self::UserProfile => "CreateUserProfile",
             Self::Space => "CreateSpace",
@@ -69,7 +73,7 @@ impl Member {
     }
 
     /// The operation that reads it back.
-    fn describe(self) -> &'static str {
+    pub(crate) fn describe(self) -> &'static str {
         match self {
             Self::UserProfile => "DescribeUserProfile",
             Self::Space => "DescribeSpace",
@@ -95,7 +99,7 @@ impl Member {
 
     /// The `Status` value the member settles on: the `InService` member of
     /// `UserProfileStatus` and of `SpaceStatus`.
-    fn settled(self) -> &'static str {
+    pub(crate) fn settled(self) -> &'static str {
         match self {
             Self::UserProfile => USER_PROFILE_STATUS_IN_SERVICE,
             Self::Space => SPACE_STATUS_IN_SERVICE,
@@ -115,10 +119,21 @@ impl Member {
     /// a window of its own: a space's is — the Studio landing a space publishes serves
     /// nothing while the space is not `InService` and reports that status instead — and a
     /// user profile's is not.
-    fn window_is_weighed(self) -> bool {
+    pub(crate) fn window_is_weighed(self) -> bool {
         match self {
             Self::UserProfile => false,
             Self::Space => true,
+        }
+    }
+
+    /// `ListApps`'s member that filters a listing to the apps this kind of member owns.
+    ///
+    /// Each of the two excludes the other, because an app has exactly one owner
+    /// (`crate::state::APP_SEARCH_OWNER_EXCLUSIVE`).
+    pub(crate) fn list_filter(self) -> &'static str {
+        match self {
+            Self::UserProfile => "UserProfileNameEquals",
+            Self::Space => "SpaceNameEquals",
         }
     }
 }
@@ -138,12 +153,18 @@ struct MemberRow {
 }
 
 /// The ARN the member `name` of `domain_id` resolves to in `region`.
-fn member_arn(region: &str, kind: &str, domain_id: &str, name: &str) -> String {
+pub(crate) fn member_arn(region: &str, kind: &str, domain_id: &str, name: &str) -> String {
     format!("arn:aws:sagemaker:{region}:{ACCOUNT}:{kind}/{domain_id}/{name}")
 }
 
 /// Call `target` in `region` and require a 200, returning the parsed output.
-async fn ok_in(emulator: &Emulator, case: &str, region: &str, target: &str, body: &Value) -> Value {
+pub(crate) async fn ok_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    target: &str,
+    body: &Value,
+) -> Value {
     let (status, parsed) = emulator.call_in(region, target, body).await;
     assert_eq!(
         status, 200,
