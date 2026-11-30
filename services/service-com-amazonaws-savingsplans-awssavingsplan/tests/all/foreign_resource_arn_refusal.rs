@@ -5,11 +5,13 @@
 //! service is a 400 `ValidationException` whose message names the ARN the
 //! caller sent, identically on every one of those operations.
 //!
-//! The pattern `SavingsPlanArn` declares pins the partition to the literal
-//! `aws`, the region, the account and the `savingsplan/<uuid>` resource, but
-//! leaves the service field as `[a-z]+` (letters only — a namespace carrying a
-//! digit never reaches a handler) — so the one thing left for a handler to
-//! refuse is an ARN whose service namespace is another all-letter one.
+//! The pattern `SavingsPlanArn` declares pins the shape of the partition, the
+//! region, the account and the `savingsplan/<uuid>` resource, but leaves the
+//! service field as `[a-z]+` (letters only — a namespace carrying a digit never
+//! reaches a handler) — so the one thing left for a handler to refuse is an ARN
+//! whose service namespace is another all-letter one. Which partitions the
+//! shape admits is [`crate::arn_partition_family`]'s subject; these rows hold
+//! the partition fixed and vary the namespace.
 //! `ListTagsForResource`, `TagResource` and `UntagResource` each used to carry
 //! their own copy of that refusal; the rows below drive the shared path through
 //! all three and assert they answer with the same status, the same code and the
@@ -49,8 +51,8 @@ fn request(operation: &str, resource_arn: &str) -> Value {
 }
 
 /// An ARN that satisfies the model's pattern, assembled field by field so a row
-/// can vary one field at a time. The partition is fixed, since `SavingsPlanArn`
-/// pins it to the literal `aws`.
+/// can vary one field at a time. The partition is held at the commercial one,
+/// since the partition is not what this rule looks at.
 fn arn(service: &str, region: &str, account: &str, resource_id: &str) -> String {
     format!("arn:aws:{service}:{region}:{account}:savingsplan/{resource_id}")
 }

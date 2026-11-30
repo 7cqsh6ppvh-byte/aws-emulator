@@ -12,6 +12,14 @@
 //! the service accepts is a malformed input parameter, so it answers with
 //! `ValidationException` (400). Either way the stored tags are unchanged.
 //!
+//! The `resourceArn` is held to the Savings Plan ARN class the wire admits, whose
+//! partition field is `aws` optionally continued by a partition name, where the
+//! published snapshot pins it to the bare `aws`: this operation's input is declared
+//! from this crate's overlay model (see `smithy-model/LOCAL-ADDITIONS.md` and
+//! `super::types::tag_resource_types`), and the expression a refusal advertises
+//! follows that declaration. So a plan ARN in any AWS partition reaches this handler
+//! and is answered from the store, as it is on every operation carrying the member.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

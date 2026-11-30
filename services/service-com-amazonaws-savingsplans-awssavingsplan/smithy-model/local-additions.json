@@ -1,0 +1,139 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.savingsplans#SavingsPlanArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^arn:aws([-a-z]*)?:[a-z]+:([a-z]{2}-[a-z]+-\\d{1}|):(\\d{12}):savingsplan\\/([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+      }
+    },
+    "com.amazonaws.savingsplans#SavingsPlanArnList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.savingsplans#SavingsPlanArn" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 100 }
+      }
+    },
+    "com.amazonaws.savingsplans#TagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "resourceArn": {
+          "target": "com.amazonaws.savingsplans#SavingsPlanArn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "tags": {
+          "target": "com.amazonaws.savingsplans#TagMap",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.savingsplans#UntagResourceRequest": {
+      "type": "structure",
+      "members": {
+        "resourceArn": {
+          "target": "com.amazonaws.savingsplans#SavingsPlanArn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "tagKeys": {
+          "target": "com.amazonaws.savingsplans#TagKeyList",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.savingsplans#ListTagsForResourceRequest": {
+      "type": "structure",
+      "members": {
+        "resourceArn": {
+          "target": "com.amazonaws.savingsplans#SavingsPlanArn",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.savingsplans#DescribeSavingsPlansRequest": {
+      "type": "structure",
+      "members": {
+        "savingsPlanArns": { "target": "com.amazonaws.savingsplans#SavingsPlanArnList" },
+        "savingsPlanIds": { "target": "com.amazonaws.savingsplans#SavingsPlanIdList" },
+        "nextToken": { "target": "com.amazonaws.savingsplans#PaginationToken" },
+        "maxResults": { "target": "com.amazonaws.savingsplans#MaxResults" },
+        "states": { "target": "com.amazonaws.savingsplans#SavingsPlanStateList" },
+        "filters": { "target": "com.amazonaws.savingsplans#SavingsPlanFilterList" }
+      }
+    },
+    "com.amazonaws.savingsplans#TagMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.savingsplans#TagKey" },
+      "value": { "target": "com.amazonaws.savingsplans#TagValue" }
+    },
+    "com.amazonaws.savingsplans#TagKeyList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.savingsplans#TagKey" }
+    },
+    "com.amazonaws.savingsplans#TagKey": { "type": "string" },
+    "com.amazonaws.savingsplans#TagValue": { "type": "string" },
+    "com.amazonaws.savingsplans#SavingsPlanIdList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.savingsplans#SavingsPlanId" }
+    },
+    "com.amazonaws.savingsplans#SavingsPlanId": { "type": "string" },
+    "com.amazonaws.savingsplans#PaginationToken": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": "^[A-Za-z0-9/=\\+]+$"
+      }
+    },
+    "com.amazonaws.savingsplans#MaxResults": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": { "min": 1, "max": 1000 }
+      }
+    },
+    "com.amazonaws.savingsplans#SavingsPlanStateList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.savingsplans#SavingsPlanState" }
+    },
+    "com.amazonaws.savingsplans#SavingsPlanState": {
+      "type": "enum",
+      "members": {
+        "payment_pending": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "payment-pending" }
+        },
+        "payment_failed": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "payment-failed" }
+        },
+        "active": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "active" }
+        },
+        "retired": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "retired" }
+        },
+        "queued": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "queued" }
+        },
+        "queued_deleted": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "queued-deleted" }
+        },
+        "pending_return": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "pending-return" }
+        },
+        "returned": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "returned" }
+        }
+      }
+    },
+    "com.amazonaws.savingsplans#SavingsPlanFilterList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.savingsplans#SavingsPlanFilter" }
+    },
+    "com.amazonaws.savingsplans#SavingsPlanFilter": { "type": "structure", "members": {} }
+  }
+}

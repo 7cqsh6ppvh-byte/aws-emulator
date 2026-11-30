@@ -786,19 +786,22 @@ pub fn savings_plan_arn(savings_plan_id: &str) -> String {
     )
 }
 
-/// The partition field every ARN of ours carries, as the model's
-/// `SavingsPlanArn` pattern spells it: the literal `arn:aws:` prefix, with no
-/// alternative for a suffixed partition.
-const ARN_PARTITION: &str = "aws";
+/// The stem every partition field of an AWS ARN starts with, which the ARNs
+/// this service mints carry on their own.
+const ARN_PARTITION_STEM: &str = "aws";
 
-/// Whether an ARN's partition field is the one a Savings Plan ARN carries.
+/// Whether an ARN's partition field names an AWS partition.
 ///
-/// The `SavingsPlanArn` pattern anchors the partition as the literal `aws`, so
-/// this mirrors that group rather than guessing a wider family: an ARN in some
-/// other partition is not a well-formed value of the shape at all, and the
-/// boundary validator refuses it before any handler runs.
+/// The `SavingsPlanArn` pattern spells the partition `aws([-a-z]*)?`: the stem
+/// `aws`, optionally continued by a partition name made of lower-case letters
+/// and hyphens (`aws-us-gov`, `aws-cn`, `aws-iso-b`, …). This mirrors that
+/// group, so the partitions this check accepts and the ones the shape admits
+/// are the same set: a plan ARN in any AWS partition is looked for in the store
+/// (a 404 when nothing holds it) rather than refused for its partition.
 fn is_aws_partition(field: &str) -> bool {
-    field == ARN_PARTITION
+    field
+        .strip_prefix(ARN_PARTITION_STEM)
+        .is_some_and(|name| name.bytes().all(|byte| byte == b'-' || byte.is_ascii_lowercase()))
 }
 
 /// The Savings Plan id inside a `SavingsPlanArn`, or `None` when the ARN names

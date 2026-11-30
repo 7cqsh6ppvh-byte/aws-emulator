@@ -11,10 +11,11 @@
 //! list. A value the shape admits reaches the handler, so what answers is the
 //! store (nothing held, so nothing found) rather than the validator.
 //!
-//! The expression pins the partition field to the literal `aws` and leaves the
-//! region alternative, the account id and the uuid version/variant groups open,
-//! so the rows below span exactly those: an ARN in a suffixed partition
-//! (`aws-cn`, `aws-us-gov`, `aws-iso-b`) is not a value of this shape at all.
+//! The expression admits the partition `aws` and every `-`-suffixed partition
+//! name beside it, and leaves the region alternative, the account id and the
+//! uuid version/variant groups open, so the rows below span exactly those: an
+//! ARN in a suffixed partition (`aws-cn`, `aws-us-gov`, `aws-iso-b`) IS a value
+//! of this shape, while a partition outside that family is not.
 //!
 //! Everything goes through the same `MultiServiceRouter` the emulator boots,
 //! reusing the harness in [`crate::savings_plans_lifecycle`].
@@ -26,10 +27,10 @@ use crate::tagging_error_paths::SAVINGS_PLAN_ARN_PATTERN;
 
 /// (case, value, whether the shape admits it) — the class the shape describes,
 /// spanned along each group of its expression: the fields it leaves open
-/// (region present or absent, any 12-digit account, every uuid version `1-5`
-/// and variant `8-b`) and each way a value can fall outside it, the partition
-/// field included.
-const ARNS: [(&str, &str, bool); 19] = [
+/// (the `aws([-a-z]*)?` partition family, region present or absent, any 12-digit
+/// account, every uuid version `1-5` and variant `8-b`) and each way a value can
+/// fall outside it, the partition field included.
+const ARNS: [(&str, &str, bool); 21] = [
     // Admitted: the open groups, varied.
     (
         "no region",
@@ -72,21 +73,31 @@ const ARNS: [(&str, &str, bool); 19] = [
     (
         "the China partition",
         "arn:aws-cn:savingsplans:cn-north-1:000000000000:savingsplan/11111111-1111-1111-8111-111111111111",
-        false,
+        true,
     ),
     (
         "the GovCloud partition",
         "arn:aws-us-gov:savingsplans::123456789012:savingsplan/11111111-1111-1111-8111-111111111111",
-        false,
+        true,
     ),
     (
         "an isolated partition",
         "arn:aws-iso-b:savingsplans:eu-west-1:999999999999:savingsplan/11111111-1111-1111-8111-111111111111",
-        false,
+        true,
     ),
     (
         "an upper-case partition",
         "arn:AWS:savingsplans::000000000000:savingsplan/11111111-1111-1111-8111-111111111111",
+        false,
+    ),
+    (
+        "a partition outside the aws family",
+        "arn:azure:savingsplans::000000000000:savingsplan/11111111-1111-1111-8111-111111111111",
+        false,
+    ),
+    (
+        "a partition name carrying a digit",
+        "arn:aws-gov1:savingsplans::000000000000:savingsplan/11111111-1111-1111-8111-111111111111",
         false,
     ),
     (

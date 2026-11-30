@@ -14,10 +14,10 @@
 //!   `ResourceNotFoundException` whose message names the ARN the caller sent:
 //!   `Resource with resourceArn: <arn> doesn't exist`.
 //!
-//! The ARN pattern anchors the partition as the literal `aws`, so an `aws-cn` /
-//! `aws-us-gov` / `aws-iso-*` plan ARN is not a well-formed value of the shape
-//! at all: it is refused at the boundary (a 400) rather than looked for in the
-//! store (a 404).
+//! The ARN pattern admits the `aws` partition and every `-`-suffixed partition
+//! name beside it, so an `aws-cn` / `aws-us-gov` / `aws-iso-*` plan ARN IS a
+//! well-formed value of the shape: it gets past the boundary and is looked for
+//! in the store (a 404 when nothing holds it) rather than refused (a 400).
 //!
 //! Everything goes through the same `MultiServiceRouter` the emulator boots,
 //! reusing the harness in [`crate::savings_plans_lifecycle`].
@@ -32,10 +32,10 @@ use crate::savings_plans_lifecycle::{text, Emulator, ONE_YEAR};
 /// `pub(crate)` so the sibling suites of this test target quote ONE copy of the
 /// model's expression rather than each repeating it.
 ///
-/// Source: `smithy_query(query="shape",shape="SavingsPlanArn",
-/// model_path="services/service-com-amazonaws-savingsplans-awssavingsplan/\
-/// smithy-model/com-amazonaws-savingsplans-awssavingsplan.json")`.
-pub(crate) const SAVINGS_PLAN_ARN_PATTERN: &str = r"^arn:aws:[a-z]+:([a-z]{2}-[a-z]+-\d{1}|):(\d{12}):savingsplan\/([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$";
+/// Source: the `SavingsPlanArn` declaration in `smithy-model/local-additions.json`,
+/// this crate's overlay model (see `smithy-model/LOCAL-ADDITIONS.md`), which is what
+/// the four inputs carrying such an ARN are declared from.
+pub(crate) const SAVINGS_PLAN_ARN_PATTERN: &str = r"^arn:aws([-a-z]*)?:[a-z]+:([a-z]{2}-[a-z]+-\d{1}|):(\d{12}):savingsplan\/([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$";
 
 /// The expression `PaginationToken` declares, from the same model query — a
 /// second `@pattern` member, on a different operation, to show the rule is not
@@ -66,10 +66,10 @@ async fn a_refused_resource_arn_is_named_from_the_request_object_inwards() {
     let emulator = Emulator::new();
 
     // (case, resourceArn) — one row per way an ARN can miss the pattern: not an
-    // ARN at all, absent partition/account/region shape, a partition other than
-    // the literal `aws` the pattern pins, and each UUID field the pattern
+    // ARN at all, absent partition/account/region shape, a partition outside the
+    // `aws([-a-z]*)?` family the pattern spells, and each UUID field the pattern
     // constrains (`[1-5]` version, `[89ab]` variant).
-    let refused: [(&str, &str); 11] = [
+    let refused: [(&str, &str); 10] = [
         ("not an ARN at all", "not-an-arn"),
         ("empty", ""),
         (
@@ -81,16 +81,12 @@ async fn a_refused_resource_arn_is_named_from_the_request_object_inwards() {
             "arn:AWS:savingsplans::000000000000:savingsplan/11111111-1111-1111-8111-111111111111",
         ),
         (
-            "the China partition",
-            "arn:aws-cn:savingsplans::000000000000:savingsplan/33333333-3333-3333-a333-333333333333",
+            "a partition outside the aws family",
+            "arn:azure:savingsplans::000000000000:savingsplan/33333333-3333-3333-a333-333333333333",
         ),
         (
-            "the GovCloud partition",
-            "arn:aws-us-gov:savingsplans::123456789012:savingsplan/44444444-4444-4444-b444-444444444444",
-        ),
-        (
-            "an isolated partition, with a region",
-            "arn:aws-iso-b:savingsplans:eu-west-1:999999999999:savingsplan/55555555-5555-5555-8555-555555555555",
+            "a partition carrying a digit",
+            "arn:aws-gov1:savingsplans::123456789012:savingsplan/44444444-4444-4444-b444-444444444444",
         ),
         (
             "an account id that is not 12 digits",
@@ -282,9 +278,10 @@ async fn an_unknown_plan_is_reported_with_the_arn_the_caller_sent() {
     let emulator = Emulator::new();
 
     // (case, resourceArn) — the fields `SavingsPlanArn` leaves a caller free to
-    // vary, spanned: the region alternative `([a-z]{2}-[a-z]+-\d{1}|)`, the
-    // account id, and the `[1-5]` version and `[89ab]` variant of the uuid.
-    let unknown: [(&str, &str); 5] = [
+    // vary, spanned: the partition group `aws([-a-z]*)?`, the region alternative
+    // `([a-z]{2}-[a-z]+-\d{1}|)`, the account id, and the `[1-5]` version and
+    // `[89ab]` variant of the uuid.
+    let unknown: [(&str, &str); 8] = [
         (
             "no region",
             "arn:aws:savingsplans::000000000000:savingsplan/11111111-1111-1111-8111-111111111111",
@@ -304,6 +301,18 @@ async fn an_unknown_plan_is_reported_with_the_arn_the_caller_sent() {
         (
             "a long region name",
             "arn:aws:savingsplans:ap-southeast-1:000000000000:savingsplan/55555555-5555-1555-8555-555555555555",
+        ),
+        (
+            "the China partition",
+            "arn:aws-cn:savingsplans:cn-north-1:000000000000:savingsplan/66666666-6666-2666-9666-666666666666",
+        ),
+        (
+            "the GovCloud partition",
+            "arn:aws-us-gov:savingsplans::123456789012:savingsplan/77777777-7777-3777-a777-777777777777",
+        ),
+        (
+            "an isolated partition, with a region",
+            "arn:aws-iso-b:savingsplans:eu-west-1:999999999999:savingsplan/88888888-8888-4888-b888-888888888888",
         ),
     ];
 

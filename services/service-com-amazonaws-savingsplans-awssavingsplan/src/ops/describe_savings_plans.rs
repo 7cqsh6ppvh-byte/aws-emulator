@@ -6,6 +6,14 @@
 //! [`crate::state`], narrowed by the id, ARN, state and attribute filters the
 //! request carries and paged by `maxResults`/`nextToken`.
 //!
+//! Each `savingsPlanArns` element is held to the Savings Plan ARN class the wire
+//! admits, whose partition field is `aws` optionally continued by a partition name,
+//! where the published snapshot pins it to the bare `aws`: this operation's input is
+//! declared from this crate's overlay model (see `smithy-model/LOCAL-ADDITIONS.md`
+//! and `super::types::describe_savings_plans_types`), and the expression a refusal
+//! advertises follows that declaration. Everything else about the input — the list's
+//! length bound, the token and the page size — is the snapshot's own.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
