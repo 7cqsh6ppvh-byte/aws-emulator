@@ -11763,6 +11763,7 @@ dependencies = [
 name = "service-com-amazonaws-backupgateway-backuponpremises-v20210101"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",

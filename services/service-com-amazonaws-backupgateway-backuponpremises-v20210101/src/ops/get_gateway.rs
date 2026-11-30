@@ -170,17 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // two different ways. This operation resolves exactly one resource type, so
             // the resource that is missing is the GATEWAY it was asked for, whatever the
             // ARN's resource type reads.
-            let missing = crate::state::MissingResource::Gateway;
-            let error = GetGatewayErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.gateway_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(crate::state::MissingResource::Gateway.refusal(
+                &input.gateway_arn,
+                GetGatewayErrorModeled::ResourceNotFoundException,
+            ));
         };
 
         Ok(GetGatewayOutput {

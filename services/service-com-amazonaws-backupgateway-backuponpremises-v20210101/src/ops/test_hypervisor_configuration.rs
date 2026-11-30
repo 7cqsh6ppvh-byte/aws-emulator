@@ -239,18 +239,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `HypervisorNotFound` (`crate::state::MissingResource`), the one place that
             // status and that code are chosen together — whichever member named the
             // hypervisor that is missing. The sentence that case states names no value, so
-            // the host the caller sent is not echoed back.
-            let missing = crate::state::MissingResource::Hypervisor;
-            let error = TestHypervisorConfigurationErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(crate::state::HYPERVISOR_NOT_FOUND_MESSAGE.to_string()),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            // the host the caller named the hypervisor by is not echoed back.
+            return Err(crate::state::MissingResource::Hypervisor.refusal(
+                &input.host,
+                TestHypervisorConfigurationErrorModeled::ResourceNotFoundException,
+            ));
         }
 
         // The gateway exists and this service holds a configuration for the host, so the

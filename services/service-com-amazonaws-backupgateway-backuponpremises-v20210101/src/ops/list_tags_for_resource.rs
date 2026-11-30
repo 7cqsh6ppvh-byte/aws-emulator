@@ -174,17 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None
         };
         let Some((resource_arn, tags)) = resolved else {
-            let missing = crate::state::MissingResource::for_arn(&input.resource_arn);
-            let error = ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.resource_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(crate::state::MissingResource::for_arn(&input.resource_arn).refusal(
+                &input.resource_arn,
+                ListTagsForResourceErrorModeled::ResourceNotFoundException,
+            ));
         };
 
         // The persisted tags, including any the create or import call carried. An

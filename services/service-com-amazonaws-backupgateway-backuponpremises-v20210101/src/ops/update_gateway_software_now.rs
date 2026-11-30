@@ -179,17 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // operation that resolves such an ARN answers the condition alike. This
             // operation resolves exactly one resource type, so what is missing is the
             // GATEWAY it was asked for, whatever resource type the ARN spells.
-            let missing = crate::state::MissingResource::Gateway;
-            let error = UpdateGatewaySoftwareNowErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.gateway_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(crate::state::MissingResource::Gateway.refusal(
+                &input.gateway_arn,
+                UpdateGatewaySoftwareNowErrorModeled::ResourceNotFoundException,
+            ));
         };
 
         // The ARN answered is the stored record's own, not the string the request spelled.

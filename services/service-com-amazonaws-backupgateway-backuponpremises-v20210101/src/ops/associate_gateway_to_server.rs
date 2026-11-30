@@ -128,22 +128,18 @@ impl From<AssociateGatewayToServerErrorModeled> for AssociateGatewayToServerErro
 /// operation's error channel carries it.
 ///
 /// All three parts — the status, the `ErrorCode` naming WHICH resource was not found, and
-/// the sentence — are read off [`crate::state::MissingResource`], the one place this
-/// service chooses that refusal, so this operation cannot word the condition differently
-/// from the ones that resolve the same ARNs on their own.
+/// the sentence — are read off [`crate::state::MissingResource`] and put together by
+/// [`crate::state::MissingResource::refusal`], the one place this service chooses that
+/// refusal, so this operation cannot word the condition differently from the ones that
+/// resolve the same ARNs on their own.
 fn missing_resource(
     missing: crate::state::MissingResource,
     arn: &str,
 ) -> AssociateGatewayToServerError {
-    let error =
-        AssociateGatewayToServerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-            error_code: missing.error_code().map(str::to_string),
-            message: Some(missing.message(arn)),
-        });
-    match missing.status_override() {
-        Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-        None => error.into(),
-    }
+    missing.refusal(
+        arn,
+        AssociateGatewayToServerErrorModeled::ResourceNotFoundException,
+    )
 }
 
 /// The `AssociateGatewayToServer` operation.

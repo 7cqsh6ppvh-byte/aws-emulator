@@ -166,7 +166,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
     BandwidthRateLimitInterval, Gateway, GatewayDetails, Hypervisor, HypervisorDetails,
-    MaintenanceStartTime, Tag, VirtualMachine, VirtualMachineDetails,
+    MaintenanceStartTime, ResourceNotFoundException, Tag, VirtualMachine, VirtualMachineDetails,
 };
 
 /// The modelled mapping shape a stored property mapping is kept as, re-exported so the
@@ -3319,7 +3319,8 @@ pub enum DisassociationRefusal {
 /// deliberately, and `tests/all/missing_resource_refusal_is_one_answer.rs` pins it.
 /// All three parts of a refusal — the status, the code and the sentence ([`Self::message`])
 /// — are read off this one value, so they cannot be chosen apart, and no handler composes a
-/// sentence of its own for an ARN it could not resolve.
+/// sentence of its own for an ARN it could not resolve. [`Self::refusal`] puts the three
+/// together into the modelled error, so a handler names the condition and never the answer.
 ///
 /// A sentence AWS states for one of these kinds carries NO part of the request: the ARN a
 /// caller sent is a request value, not a part of the template, so only the arm for a
@@ -3411,6 +3412,35 @@ impl MissingResource {
             | Self::Gateway
             | Self::VirtualMachine => Some(400),
             Self::Other => None,
+        }
+    }
+
+    /// The whole refusal, in the error channel of whichever operation resolved the ARN.
+    ///
+    /// The one place the three parts are put together: the modelled
+    /// `ResourceNotFoundException` carrying [`Self::error_code`] and [`Self::message`],
+    /// answered at [`Self::status_override`] where this service states one and at the
+    /// status the error shape declares otherwise. Every operation that cannot resolve a
+    /// resource calls this instead of composing the branch itself, so no single handler can
+    /// drift away from the answer the rest of the service gives for the same condition.
+    ///
+    /// `into_modeled` is the caller's own `ResourceNotFoundException` variant — each
+    /// operation has its own generated error enum, which is the only part of the refusal
+    /// that is per operation. `named` is what the request named the missing resource by (an
+    /// ARN, or the host of a hypervisor named by host); it reaches the sentence only on the
+    /// [`Self::Other`] arm, the one that words the condition around the value asked for.
+    pub fn refusal<E>(
+        self,
+        named: &str,
+        into_modeled: impl FnOnce(ResourceNotFoundException) -> E,
+    ) -> crate::scaffolded::Scaffolded<E> {
+        let error = into_modeled(ResourceNotFoundException {
+            error_code: self.error_code().map(str::to_string),
+            message: Some(self.message(named)),
+        });
+        match self.status_override() {
+            Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
+            None => crate::scaffolded::Scaffolded::Modeled(error),
         }
     }
 }

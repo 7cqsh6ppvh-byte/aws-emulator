@@ -194,19 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `GatewayArn`, so what is missing is the GATEWAY whatever resource type the
             // ARN spells.
             Err(crate::state::DisassociationRefusal::NoSuchGateway) => {
-                let missing = crate::state::MissingResource::Gateway;
-                let error = DisassociateGatewayFromServerErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        error_code: missing.error_code().map(str::to_string),
-                        message: Some(missing.message(&input.gateway_arn)),
-                    },
-                );
-                return Err(match missing.status_override() {
-                    Some(status) => {
-                        crate::scaffolded::Scaffolded::modeled_with_status(error, status)
-                    }
-                    None => error.into(),
-                });
+                return Err(crate::state::MissingResource::Gateway.refusal(
+                    &input.gateway_arn,
+                    DisassociateGatewayFromServerErrorModeled::ResourceNotFoundException,
+                ));
             }
             // Nothing to disassociate: the server this operation names is the one the
             // gateway's stored link points at, and there is none.

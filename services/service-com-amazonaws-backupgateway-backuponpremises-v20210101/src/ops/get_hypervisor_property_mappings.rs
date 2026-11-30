@@ -189,16 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // One place chooses the status and the `ErrorCode` together
             // (`crate::state::MissingResource`), so every operation of this service
             // refuses a resource it holds no record for the same way.
-            let error = GetHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.hypervisor_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(missing.refusal(
+                &input.hypervisor_arn,
+                GetHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException,
+            ));
         }
 
         // Every member comes off the record the store holds: the ARN is the store's own

@@ -171,17 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None
         };
         let Some(removed) = removed else {
-            let missing = crate::state::MissingResource::Hypervisor;
-            let error = DeleteHypervisorErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.hypervisor_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(crate::state::MissingResource::Hypervisor.refusal(
+                &input.hypervisor_arn,
+                DeleteHypervisorErrorModeled::ResourceNotFoundException,
+            ));
         };
 
         Ok(DeleteHypervisorOutput {

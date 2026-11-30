@@ -206,17 +206,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None
         };
         let Some(merged) = written else {
-            let missing = crate::state::MissingResource::for_arn(&input.resource_arn);
-            let error = TagResourceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.resource_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(crate::state::MissingResource::for_arn(&input.resource_arn).refusal(
+                &input.resource_arn,
+                TagResourceErrorModeled::ResourceNotFoundException,
+            ));
         };
         // The one tag rule left that is NOT a fact of the request: the per-resource tag
         // ceiling, which can only be judged against the tags the resource already carries.

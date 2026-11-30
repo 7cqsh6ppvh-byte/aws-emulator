@@ -181,17 +181,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // any of this service's resources in one member and so have to tell them
             // apart. Here the resource that is missing is the virtual machine the caller
             // asked for, whatever type the ARN happens to spell.
-            let missing = crate::state::MissingResource::VirtualMachine;
-            let error = GetVirtualMachineErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    error_code: missing.error_code().map(str::to_string),
-                    message: Some(missing.message(&input.resource_arn)),
-                },
-            );
-            return Err(match missing.status_override() {
-                Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-                None => error.into(),
-            });
+            return Err(crate::state::MissingResource::VirtualMachine.refusal(
+                &input.resource_arn,
+                GetVirtualMachineErrorModeled::ResourceNotFoundException,
+            ));
         };
 
         // Every member comes out of the stored record, through the same helper the

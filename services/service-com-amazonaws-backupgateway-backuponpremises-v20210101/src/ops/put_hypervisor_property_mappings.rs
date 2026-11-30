@@ -155,22 +155,15 @@ impl From<PutHypervisorPropertyMappingsErrorModeled> for PutHypervisorPropertyMa
 
 /// The refusal for a `HypervisorArn` this store holds no hypervisor under: the status, the
 /// `ErrorCode` and the sentence this service answers that ONE condition with wherever it
-/// resolves a hypervisor ([`crate::state::MissingResource`]).
+/// resolves a hypervisor ([`crate::state::MissingResource::refusal`]).
 ///
-/// Stated once and returned from every place this operation can reach the condition, so the
+/// Named once and returned from every place this operation can reach the condition, so the
 /// answer cannot depend on which lookup noticed it.
 fn hypervisor_not_found(hypervisor_arn: &str) -> PutHypervisorPropertyMappingsError {
-    let missing = crate::state::MissingResource::Hypervisor;
-    let error = PutHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            error_code: missing.error_code().map(str::to_string),
-            message: Some(missing.message(hypervisor_arn)),
-        },
-    );
-    match missing.status_override() {
-        Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-        None => error.into(),
-    }
+    crate::state::MissingResource::Hypervisor.refusal(
+        hypervisor_arn,
+        PutHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException,
+    )
 }
 
 /// The `PutHypervisorPropertyMappings` operation.
