@@ -62,3 +62,41 @@ Cause 4: AssertionError: expected the call to be refused; it succeeded: None - R
 2. Deploy a CloudFormation template declaring AWS::CloudWatch::Alarm on an ECS service; after the stack completes call DescribeAlarms with the declared alarm name - nothing is returned (Cause 2).
 3. Deploy a CloudFormation template declaring AWS::ECS::Cluster + AWS::ECS::TaskDefinition + AWS::ECS::Service; after completion call ecs ListTasks(cluster, serviceName) - ServiceNotFoundException "Service not found." (Cause 3).
 4. Create an IAM role whose trust policy names states.amazonaws.com, register a FARGATE task definition with it as executionRoleArn, then RunTask - the call returns 200 with a task instead of ClientException (Cause 4).
+
+## Resolution
+
+All four causes are served by the current tree, and a replay of this issue's recorded units
+reports seven of its nine keys `fixed`:
+
+* Cause 1 — the task lifecycle is driven by the stored due instants
+  (`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/store.rs`,
+  `advance_clock`), each container's program is performed and the status it ends with is that
+  container's `exitCode` (`src/state/container_runtime.rs`), and every status a task moves into is
+  published once onto the account's default event bus as `source` `aws.ecs` / `detail-type`
+  `ECS Task State Change` by `src/state/task_events.rs`, whose clock pump publishes without a
+  further Amazon ECS call.
+* Cause 2 and cause 3 — the CloudFormation resource providers create the alarm in CloudWatch's own
+  state and the cluster/task definition/service in Amazon ECS's own state, so `DescribeAlarms` and
+  `ListTasks` answer for what a completed stack declared.
+* Cause 4 — `RunTask` resolves the revision's `executionRoleArn` against IAM and refuses a role whose
+  trust policy does not admit the Amazon ECS task principal with `ClientException`
+  (`src/state/execution_role_trust.rs`), placing nothing.
+
+`core/router/tests/all/ecs_registry_backed_task_run_is_watched_through_eventbridge.rs` pins cause 1's
+rule over the estate this report reproduces it in — an image held in this account's own Amazon ECR
+repository, the task execution role the agent retrieves that registry's authentication as, a task
+role, and `awslogs` delivery into a CloudWatch Logs group — over a table of launch types, network
+modes and program exit statuses.
+
+REMAINING DIVERGENCE: the recorded units `cloudwatch__ecr__ecs.ecs-task-state-change-emits-eventbridge-event`
+and `cloudwatch__ecr__ecs.ecs-task-state-change-without-matching-rule-pattern-not-delivered` still end
+"Check timed out after 60.0s" — the replay harness's per-check cap, not a divergence on any call. In
+both, the frame the timeout is taken at sits inside `sqs.receive_message` in a loop that does not
+return early (a collect-everything loop, and the absence leg of the not-delivered differential), so
+the check spends its whole budget there however promptly the events arrive; the sibling check of the
+same suite that waits on the same publication with an early-exit poll
+(`ecs-task-stopped-reason-published-to-eventbridge`) passes. The same shape is recorded for this
+suite's `ecr-scan-finding-without-rule-target-not-delivered` in
+`20261029T174654Z-cloudwatch-ecr-ecs-an-ecr-image-push-and.md`. Extending the published teardown walk
+with the `STOPPING`/`DEPROVISIONING` stages of the task lifecycle was tried and changed neither unit,
+so neither is gated on those statuses.

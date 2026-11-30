@@ -1,0 +1,996 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The WHOLE run of an Amazon ECS task launched from this account's own Amazon ECR registry,
+//! watched without calling Amazon ECS again.
+//!
+//! The RULE under test: **every status a placed task moves into is published once onto the
+//! account's default EventBridge bus as `source` `aws.ecs` / `detail-type` `ECS Task State
+//! Change`, naming the task in `resources` and carrying in `detail` the task Amazon ECS holds
+//! at that instant — the cluster it runs in, the revision it runs, the group it belongs to,
+//! the `lastStatus` it moved into and, for the terminal one, the `stopCode`, the
+//! `stoppedReason` and the `exitCode` its container's program ended with. So a rule whose
+//! `EventPattern` matches that CONTENT delivers those envelopes to its Amazon SQS target with
+//! no further Amazon ECS call, a rule of the same identity whose pattern the task's events
+//! cannot satisfy receives none of them, and `DescribeTasks` afterwards reports exactly the
+//! task the terminal envelope reported.**
+//!
+//! Sources: `smithy_query(query="operation", operation="RunTask,DescribeTasks")` for the task
+//! projection an event's `detail` is read off (`taskArn`, `clusterArn`, `taskDefinitionArn`,
+//! `group`, `lastStatus`, `stopCode`, `stoppedReason`, `containers[].exitCode`),
+//! `smithy_query(query="shape", shape="TaskStopCode")` for the stop code a task whose
+//! essential container exited carries, and `smithy_query(query="shape",
+//! shape="PutEventsRequestEntry")` for the envelope members a publication fills.
+//!
+//! What it adds over `all/ecs_task_run_to_stop_events_reach_their_sqs_target.rs`, which pins
+//! the same publication for a task of a PUBLIC image with no role and no log delivery: the
+//! ESTATE a client actually launches with — the image held in this account's own Amazon ECR
+//! repository, the task execution role the agent retrieves that registry's authentication as,
+//! the task role the container holds, and the `awslogs` delivery the revision configures — and
+//! a negative rule narrowed by the task's `group` rather than by its cluster. Six services have
+//! to agree for the rule to hold, which is why this suite lives beside the router: IAM owns the
+//! roles, Amazon ECR the repository and its image, CloudWatch Logs the group the driver
+//! delivers into, Amazon ECS the task, EventBridge the routing and Amazon SQS what arrived.
+//!
+//! The rows differ along what the rule generalises over: the launch type and network mode the
+//! task was placed with — a Fargate task given its own elastic network interface in a public
+//! subnet against a task sharing its host's networking — and the status its container's program
+//! ends with, since the exit status is part of the task the terminal envelope carries.
+//!
+//! Every wait below looks again for the CONDITION it is waiting on until a generous deadline
+//! passes, so a loaded machine polls more often instead of failing.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+// The ONE percent-encoder this test crate keeps for awsQuery suites (`all/query_wire.rs`:
+// "Nothing new should write another one — call this module").
+use crate::query_wire::form_encode;
+
+/// The Region every request below is signed for, and so the Region of every ARN minted for
+/// them.
+const REGION: &str = "us-west-2";
+
+/// The account this emulator serves, which every ARN below carries.
+const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
+
+/// The cluster every task below runs in, and the one container every revision declares.
+const CLUSTER: &str = "registryruns";
+const CONTAINER: &str = "app";
+
+/// The group the revision's `awslogs` configuration delivers into, created through CloudWatch
+/// Logs before any task is launched, and the `awslogs-stream-prefix` it names.
+const LOG_GROUP: &str = "/emulator/ecs/registry-runs";
+const STREAM_PREFIX: &str = "run";
+
+/// What every container's program writes before it ends, so the delivery its driver made is
+/// recognisable in the stream.
+const SENTINEL: &str = "run-observed";
+
+/// The tag pushed into every repository below.
+const TAG: &str = "v1";
+
+/// A Docker image manifest V2 schema 2 referencing no blob: what is under test is the RUN of a
+/// task of this registry's image, not which blobs an image is built from.
+const MANIFEST: &str = concat!(
+    r#"{"schemaVersion":2,"#,
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+);
+
+/// The `source` and `detail-type` Amazon ECS publishes a task's state changes under, spelled
+/// out here rather than imported from the service crate, so a wrong constant in the
+/// implementation cannot make this suite pass.
+const EVENT_SOURCE: &str = "aws.ecs";
+const TASK_STATE_CHANGE: &str = "ECS Task State Change";
+
+/// The bus an Amazon Web Services service's own events go to: "events generated by Amazon Web
+/// Services services go to your account's default event bus".
+const DEFAULT_BUS: &str = "default";
+
+/// The service principal EventBridge delivers to an SQS target as, which is what the target
+/// queue's own resource policy admits ("for Amazon SQS queues, EventBridge relies on
+/// resource-based policies").
+const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
+
+/// The service principal a task's roles are assumed by: "the Amazon ECS container agent ...
+/// make Amazon Web Services API calls on your behalf" is done as `ecs-tasks.amazonaws.com`,
+/// which is the principal such a role's trust policy names.
+const TASKS_PRINCIPAL: &str = "ecs-tasks.amazonaws.com";
+
+/// The statuses of a whole run this suite asserts on. Source:
+/// `smithy_query(query="operation", operation="DescribeTasks")` for `Task$lastStatus`.
+const RUNNING: &str = "RUNNING";
+const STOPPED: &str = "STOPPED";
+
+/// `Task$stopCode` of a task whose essential container exited
+/// (`smithy_query(query="shape", shape="TaskStopCode")` -> EssentialContainerExited,
+/// InfrastructureHealth, ServiceSchedulerInitiated, SpotInterruption, TaskFailedToStart,
+/// TerminationNotice, UserInitiated).
+const ESSENTIAL_CONTAINER_EXITED: &str = "EssentialContainerExited";
+
+/// The network a Fargate row's task is placed in. The ids are fixed, because the requests and
+/// the records have to name the same ones, so they are written into the account's Amazon EC2
+/// records rather than minted ([`crate::ec2_network`]).
+const VPC: &str = "vpc-0ec50000000000002";
+const SUBNET: &str = "subnet-0ec50000000000002";
+
+/// The security group a Fargate placement names beside its subnet. Nothing resolves it — what
+/// a row is about is the run — so one value does.
+const SECURITY_GROUP: &str = "sg-0ec50000000000002";
+
+/// The container instance the EC2 row's task is placed on: "The EC2 launch type runs your tasks
+/// on Amazon EC2 instances registered to your cluster."
+const CAPACITY_INSTANCE: &str = "i-0c0ffee0c0ffee0c2";
+
+/// The `X-Amz-Target` prefixes of the three awsJson services below.
+const ECS_TARGET_PREFIX: &str = "AmazonEC2ContainerServiceV20141113";
+const ECR_TARGET_PREFIX: &str = "AmazonEC2ContainerRegistry_V20150921";
+const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
+
+/// How long a wait looks for the condition it is waiting on, and how often it looks. Generous
+/// on purpose, by well over an order of magnitude over the spans themselves: the deadline is
+/// only here so a failure is a failure rather than a hang.
+const POLL_BUDGET: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long the rule that cannot match is given to receive something before it is read, after
+/// the matching rule has had its whole run delivered: whatever was going to arrive would have.
+const QUIET_STRETCH: Duration = Duration::from_secs(2);
+
+/// Amazon ECS, Amazon ECR, IAM, CloudWatch Logs, EventBridge and Amazon SQS over ONE shared
+/// engine, mounted the way the production router mounts them, with the network the Fargate rows
+/// place into in the account's Amazon EC2 records.
+fn emulator() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    crate::ec2_network::register_network(&engine, VPC, &[SUBNET], &format!("{REGION}a"));
+    crate::ec2_network::register_internet_route(&engine, VPC);
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_ecs_amazonec2containerservicev20141113::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
+    );
+    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+        engine,
+    ));
+    router
+}
+
+/// One awsJson call, answered with its status and parsed body.
+async fn json_call(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    target: &str,
+    version: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+        .header("content-type", format!("application/x-amz-json-{version}"))
+        .header("x-amz-target", target)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}\
+                 /aws4_request, SignedHeaders=host;x-amz-target, Signature=00"
+            ),
+        )
+        .body(Bytes::from(
+            serde_json::to_vec(body).expect("the request body serializes"),
+        ))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = response.into_body();
+    let parsed: Value = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&payload)
+            .unwrap_or_else(|_| json!({ "unparsed": String::from_utf8_lossy(&payload) }))
+    };
+    (status, parsed)
+}
+
+/// One call to `signing_name` that must succeed, answered with its body.
+async fn call(
+    router: &MultiServiceRouter,
+    case: &str,
+    signing_name: &str,
+    prefix: &str,
+    version: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    let target = format!("{prefix}.{operation}");
+    let (status, parsed) = json_call(router, signing_name, &target, version, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from {signing_name} {operation}, got {status} with {parsed}"
+    );
+    parsed
+}
+
+/// One Amazon ECS call that must succeed.
+async fn ecs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    call(
+        router,
+        case,
+        "ecs",
+        ECS_TARGET_PREFIX,
+        "1.1",
+        operation,
+        body,
+    )
+    .await
+}
+
+/// One Amazon ECR call that must succeed: the repository and its image are created through that
+/// service's OWN API.
+async fn ecr(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    call(
+        router,
+        case,
+        "ecr",
+        ECR_TARGET_PREFIX,
+        "1.1",
+        operation,
+        body,
+    )
+    .await
+}
+
+/// One CloudWatch Logs call that must succeed.
+async fn logs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    call(
+        router,
+        case,
+        "logs",
+        LOGS_TARGET_PREFIX,
+        "1.1",
+        operation,
+        body,
+    )
+    .await
+}
+
+/// One EventBridge call that must succeed.
+async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    call(router, case, "events", "AWSEvents", "1.1", operation, body).await
+}
+
+/// One Amazon SQS call that must succeed.
+async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    call(
+        router,
+        case,
+        "sqs",
+        "AmazonSQS",
+        "1.0",
+        operation,
+        body,
+    )
+    .await
+}
+
+/// One awsQuery call to IAM that must succeed: the roles a launch resolves are created through
+/// IAM's own API.
+async fn iam(router: &MultiServiceRouter, case: &str, action: &str, params: &[(&str, String)]) {
+    let mut body = format!("Action={action}&Version=2010-05-08");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(&form_encode(name));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "iam.amazonaws.com")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from IAM {action}, got {status} with {text}"
+    );
+}
+
+/// A string member at `pointer`, or a panic naming the case and what came back.
+fn member(case: &str, body: &Value, pointer: &str) -> String {
+    body.pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected {pointer} in {body}"))
+        .to_string()
+}
+
+/// The ARN of the role `name` in the account this emulator serves.
+fn role_arn(name: &str) -> String {
+    format!("arn:aws:iam::{ACCOUNT}:role/{name}")
+}
+
+/// The ARN of the cluster `name` in this account and Region.
+fn cluster_arn(name: &str) -> String {
+    format!("arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/{name}")
+}
+
+/// An image reference naming `path` in this account's registry, in the Region every request is
+/// signed for: `<account>.dkr.ecr.<region>.amazonaws.com/<path>` (Amazon ECR User Guide, the
+/// registry URI a pull uses).
+fn image(path: &str) -> String {
+    format!("{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/{path}")
+}
+
+/// Create the IAM role `name`, trusted by Amazon ECS's task principal and carrying
+/// `statements` as its one inline policy, and answer its ARN.
+async fn task_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    statements: Value,
+) -> String {
+    let trust = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": TASKS_PRINCIPAL },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    iam(
+        router,
+        case,
+        "CreateRole",
+        &[
+            ("RoleName", name.to_string()),
+            ("AssumeRolePolicyDocument", trust),
+        ],
+    )
+    .await;
+    let document = json!({ "Version": "2012-10-17", "Statement": statements }).to_string();
+    iam(
+        router,
+        case,
+        "PutRolePolicy",
+        &[
+            ("RoleName", name.to_string()),
+            ("PolicyName", "launch".to_string()),
+            ("PolicyDocument", document),
+        ],
+    )
+    .await;
+    role_arn(name)
+}
+
+/// An SQS queue called `name`, created through Amazon SQS itself and admitting EventBridge's
+/// own service principal; answers its url and the ARN a rule names it by.
+async fn queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
+    let created = sqs(router, case, "CreateQueue", &json!({ "QueueName": name })).await;
+    let url = member(case, &created, "/QueueUrl");
+    let attributes = sqs(
+        router,
+        case,
+        "GetQueueAttributes",
+        &json!({ "QueueUrl": &url, "AttributeNames": ["QueueArn"] }),
+    )
+    .await;
+    let arn = member(case, &attributes, "/Attributes/QueueArn");
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Sid": "AllowEventBridge",
+            "Effect": "Allow",
+            "Principal": { "Service": EVENTS_PRINCIPAL },
+            "Action": "sqs:SendMessage",
+            "Resource": arn,
+        }],
+    })
+    .to_string();
+    sqs(
+        router,
+        case,
+        "SetQueueAttributes",
+        &json!({ "QueueUrl": &url, "Attributes": { "Policy": policy } }),
+    )
+    .await;
+    (url, arn)
+}
+
+/// An ENABLED rule called `name` on the default bus carrying `pattern`, with the queue
+/// `queue_arn` as its one target.
+async fn rule(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    pattern: &Value,
+    queue_arn: &str,
+) {
+    events(
+        router,
+        case,
+        "PutRule",
+        &json!({
+            "Name": name,
+            "EventBusName": DEFAULT_BUS,
+            "EventPattern": pattern.to_string(),
+            "State": "ENABLED",
+        }),
+    )
+    .await;
+    let targeted = events(
+        router,
+        case,
+        "PutTargets",
+        &json!({
+            "Rule": name,
+            "EventBusName": DEFAULT_BUS,
+            "Targets": [{ "Id": "sqs-target", "Arn": queue_arn }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        targeted["FailedEntryCount"],
+        json!(0),
+        "case {case:?}: every target must be accepted, got {targeted}"
+    );
+}
+
+/// Everything waiting in the queue at `url` right now, each message DELETED as it is taken,
+/// the way a consumer of a queue reads it: "the message remains in the queue" until the
+/// consumer deletes it (`DeleteMessage`), so a reader that never deleted would be handed what
+/// it already has again.
+async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+    let received = sqs(
+        router,
+        case,
+        "ReceiveMessage",
+        &json!({ "QueueUrl": url, "MaxNumberOfMessages": 10 }),
+    )
+    .await;
+    let messages = received["Messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut envelopes: Vec<Value> = Vec::new();
+    for message in &messages {
+        let raw = message["Body"].as_str().unwrap_or_default();
+        envelopes.push(serde_json::from_str::<Value>(raw).unwrap_or_else(|error| {
+            panic!("case {case:?}: expected an event body in the message, got {raw:?} ({error})")
+        }));
+        let handle = member(case, message, "/ReceiptHandle");
+        sqs(
+            router,
+            case,
+            "DeleteMessage",
+            &json!({ "QueueUrl": url, "ReceiptHandle": handle }),
+        )
+        .await;
+    }
+    envelopes
+}
+
+/// Read the queue at `url` until everything taken from it so far satisfies `arrived`, or
+/// [`POLL_BUDGET`] passes; answers everything that did arrive.
+///
+/// Nothing in this loop calls Amazon ECS, which is the point: a client watching a task through
+/// EventBridge makes no further call to the service that publishes.
+async fn collect_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    arrived: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let deadline = Instant::now() + POLL_BUDGET;
+    let mut collected: Vec<Value> = Vec::new();
+    loop {
+        collected.extend(drain(router, case, url).await);
+        if arrived(&collected) || Instant::now() >= deadline {
+            return collected;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The envelopes about `task_arn` reporting `status`.
+fn reporting<'a>(collected: &'a [Value], task_arn: &str, status: &str) -> Vec<&'a Value> {
+    collected
+        .iter()
+        .filter(|envelope| {
+            envelope["detail"]["taskArn"] == json!(task_arn)
+                && envelope["detail"]["lastStatus"] == json!(status)
+        })
+        .collect()
+}
+
+/// The statuses the collected envelopes about `task_arn` report, in the order they arrived —
+/// what an assertion about a missing envelope names.
+fn statuses(collected: &[Value], task_arn: &str) -> Vec<String> {
+    collected
+        .iter()
+        .filter(|envelope| envelope["detail"]["taskArn"] == json!(task_arn))
+        .filter_map(|envelope| envelope["detail"]["lastStatus"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The `stoppedReason` Amazon ECS words for a task whose essential container exited
+/// ("Essential container in task exited", Stopped tasks error codes, Amazon ECS Developer
+/// Guide), spelled out here rather than imported from the service crate so a wrong wording in
+/// the implementation cannot make this suite pass.
+const ESSENTIAL_CONTAINER_EXITED_REASON: &str = "Essential container in task exited";
+
+/// The instants a whole run passes through, in that order. Source:
+/// `smithy_query(query="operation", operation="DescribeTasks")` for `Task$startedAt`,
+/// `Task$executionStoppedAt` and `Task$stoppedAt`.
+const RUN_INSTANTS: [&str; 3] = ["startedAt", "executionStoppedAt", "stoppedAt"];
+
+/// The second a timestamp of an envelope's `detail` names.
+///
+/// An event body carries an instant as RFC 3339 text in UTC, which is the one form every
+/// consumer reads it with, so a value that is not one is itself a failure.
+fn envelope_instant(case: &str, envelope: &Value, name: &str) -> i64 {
+    let text = member(case, envelope, &format!("/detail/{name}"));
+    ::aws_smithy_types::DateTime::from_str(&text, ::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: expected an RFC 3339 UTC instant in {name}, got {text:?} ({error})"
+            )
+        })
+        .secs()
+}
+
+/// One row: a launch of this suite's cluster from this account's own registry.
+struct Row {
+    case: &'static str,
+    /// The task-definition family and the repository the row registers, which also name its
+    /// queues and rules.
+    name: &'static str,
+    /// `RunTask$launchType` the placement names.
+    launch_type: &'static str,
+    /// `RegisterTaskDefinition$networkMode` the revision is registered in.
+    network_mode: &'static str,
+    /// The status the container's program ends with, which is the `exitCode` the terminal
+    /// envelope carries.
+    exit_status: i64,
+}
+
+/// The table spans the rule: the launch type and network mode the task was placed with, and the
+/// status its container's program ends with.
+const ROWS: &[Row] = &[
+    Row {
+        case: "a Fargate task in a public subnet whose program succeeds",
+        name: "fargateok",
+        launch_type: "FARGATE",
+        network_mode: "awsvpc",
+        exit_status: 0,
+    },
+    Row {
+        case: "a Fargate task in a public subnet whose program fails",
+        name: "fargatefail",
+        launch_type: "FARGATE",
+        network_mode: "awsvpc",
+        exit_status: 7,
+    },
+    Row {
+        case: "an EC2 task sharing its host's networking",
+        name: "ec2shared",
+        launch_type: "EC2",
+        network_mode: "bridge",
+        exit_status: 3,
+    },
+];
+
+/// The pattern of a rule scoped to the task state changes of THIS cluster reporting `status`.
+fn task_events_reporting(status: &str) -> Value {
+    json!({
+        "source": [EVENT_SOURCE],
+        "detail-type": [TASK_STATE_CHANGE],
+        "detail": {
+            "clusterArn": [cluster_arn(CLUSTER)],
+            "lastStatus": [status],
+        },
+    })
+}
+
+/// RULE: the whole run of a task launched from this account's registry — with an execution
+/// role, a task role and `awslogs` delivery — reaches the Amazon SQS targets of the rules whose
+/// patterns match it, a rule of the same identity narrowed to another task group receives none
+/// of it, the control plane reports the task the terminal envelope reported, and the group the
+/// driver delivered into holds what the program wrote.
+#[tokio::test]
+async fn a_registry_backed_runs_whole_story_reaches_the_rules_that_match_it() {
+    for row in ROWS {
+        let case = row.case;
+        // A fresh emulator per row, so one row's tasks, rules and policies cannot decide
+        // another's.
+        let router = emulator();
+
+        ecs(&router, case, "CreateCluster", &json!({ "clusterName": CLUSTER })).await;
+        if row.launch_type == "EC2" {
+            ecs(
+                &router,
+                case,
+                "RegisterContainerInstance",
+                &json!({
+                    "cluster": CLUSTER,
+                    "instanceIdentityDocument": json!({
+                        "accountId": ACCOUNT,
+                        "instanceId": CAPACITY_INSTANCE,
+                        "region": REGION,
+                        "instanceType": "m5.large",
+                        "availabilityZone": format!("{REGION}a"),
+                    }).to_string(),
+                    // Base64 text beside the document; nothing here signs anything, and what a
+                    // signature is OF cannot be checked without the key that produced it.
+                    "instanceIdentityDocumentSignature": "ZXhhbXBsZQ".repeat(35),
+                }),
+            )
+            .await;
+        }
+        logs(
+            &router,
+            case,
+            "CreateLogGroup",
+            &json!({ "logGroupName": LOG_GROUP }),
+        )
+        .await;
+
+        // The image the task runs, held in this account's OWN registry.
+        ecr(
+            &router,
+            case,
+            "CreateRepository",
+            &json!({ "repositoryName": row.name }),
+        )
+        .await;
+        ecr(
+            &router,
+            case,
+            "PutImage",
+            &json!({
+                "repositoryName": row.name,
+                "imageManifest": MANIFEST,
+                "imageTag": TAG,
+            }),
+        )
+        .await;
+
+        // The execution role the agent retrieves the registry's authentication and opens the
+        // log stream as, and the task role the container itself holds.
+        let execution_role = task_role(
+            &router,
+            case,
+            &format!("{}-execution", row.name),
+            json!([{
+                "Effect": "Allow",
+                "Action": [
+                    "ecr:GetAuthorizationToken",
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer",
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents",
+                ],
+                "Resource": "*",
+            }]),
+        )
+        .await;
+        let container_role = task_role(
+            &router,
+            case,
+            &format!("{}-task", row.name),
+            json!([{ "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*" }]),
+        )
+        .await;
+
+        let mut definition = json!({
+            "family": row.name,
+            "networkMode": row.network_mode,
+            "executionRoleArn": execution_role,
+            "taskRoleArn": container_role,
+            "containerDefinitions": [{
+                "name": CONTAINER,
+                "image": image(&format!("{}:{TAG}", row.name)),
+                "memory": 128,
+                "essential": true,
+                // A program that WRITES and then ENDS: the line is what the driver delivers,
+                // and the status is the `exitCode` the stop reports.
+                "command": [
+                    "/bin/sh",
+                    "-c",
+                    format!("echo {SENTINEL} && exit {}", row.exit_status),
+                ],
+                "logConfiguration": {
+                    "logDriver": "awslogs",
+                    "options": {
+                        "awslogs-group": LOG_GROUP,
+                        "awslogs-region": REGION,
+                        "awslogs-stream-prefix": STREAM_PREFIX,
+                    },
+                },
+            }],
+        });
+        if row.launch_type == "FARGATE" {
+            definition["requiresCompatibilities"] = json!(["FARGATE"]);
+            // A Fargate revision states the task size its tasks take; these are the smallest
+            // documented pair (`RegisterTaskDefinition$cpu`: "256 (.25 vCPU) - Available memory
+            // values: 512 (0.5 GB)").
+            definition["cpu"] = json!("256");
+            definition["memory"] = json!("512");
+        }
+        let registered = ecs(&router, case, "RegisterTaskDefinition", &definition).await;
+        let definition_arn = member(case, &registered, "/taskDefinition/taskDefinitionArn");
+
+        // The three rules: the start of the run, its end, and — of the same identity, narrowed
+        // to a group this cluster holds no task of — one nothing this row publishes can match.
+        let (running_url, running_arn) = queue(&router, case, &format!("{}-running", row.name)).await;
+        let (stopped_url, stopped_arn) = queue(&router, case, &format!("{}-stopped", row.name)).await;
+        let (other_url, other_arn) = queue(&router, case, &format!("{}-other", row.name)).await;
+        rule(
+            &router,
+            case,
+            "run-started",
+            &task_events_reporting(RUNNING),
+            &running_arn,
+        )
+        .await;
+        rule(
+            &router,
+            case,
+            "run-ended",
+            &task_events_reporting(STOPPED),
+            &stopped_arn,
+        )
+        .await;
+        rule(
+            &router,
+            case,
+            "another-groups-run",
+            &json!({
+                "source": [EVENT_SOURCE],
+                "detail-type": [TASK_STATE_CHANGE],
+                "detail": {
+                    "clusterArn": [cluster_arn(CLUSTER)],
+                    "group": ["family:nothing-of-this-kind"],
+                },
+            }),
+            &other_arn,
+        )
+        .await;
+
+        let mut placement = json!({
+            "cluster": CLUSTER,
+            "taskDefinition": row.name,
+            "launchType": row.launch_type,
+            "count": 1,
+        });
+        if row.network_mode == "awsvpc" {
+            placement["networkConfiguration"] = json!({
+                "awsvpcConfiguration": {
+                    "subnets": [SUBNET],
+                    "securityGroups": [SECURITY_GROUP],
+                    "assignPublicIp": "ENABLED",
+                }
+            });
+        }
+        let placed = ecs(&router, case, "RunTask", &placement).await;
+        assert_eq!(
+            placed["failures"],
+            json!([]),
+            "case {case:?}: expected the placement to be made, got {placed}"
+        );
+        let task_arn = member(case, &placed["tasks"][0], "/taskArn");
+
+        // From here only the QUEUES are read: the whole run has to arrive without anybody
+        // calling Amazon ECS again.
+        let watched = task_arn.clone();
+        let started = collect_until(&router, case, &running_url, move |collected| {
+            !reporting(collected, &watched, RUNNING).is_empty()
+        })
+        .await;
+        assert_eq!(
+            reporting(&started, &task_arn, RUNNING).len(),
+            1,
+            "case {case:?}: expected exactly one {RUNNING} envelope for {task_arn}, got {:?}",
+            statuses(&started, &task_arn)
+        );
+        let watched = task_arn.clone();
+        let ended = collect_until(&router, case, &stopped_url, move |collected| {
+            !reporting(collected, &watched, STOPPED).is_empty()
+        })
+        .await;
+        let terminal = reporting(&ended, &task_arn, STOPPED);
+        assert_eq!(
+            terminal.len(),
+            1,
+            "case {case:?}: expected exactly one {STOPPED} envelope for {task_arn}, got {:?}",
+            statuses(&ended, &task_arn)
+        );
+        let terminal = terminal[0];
+
+        // One quiet stretch, then the rule that cannot match is read: anything it was going to
+        // receive would have arrived by now.
+        tokio::time::sleep(QUIET_STRETCH).await;
+        let unrelated = drain(&router, case, &other_url).await;
+        assert!(
+            unrelated.is_empty(),
+            "case {case:?}: the rule narrowed to another task group must receive nothing, got \
+             {unrelated:?}"
+        );
+
+        // Every envelope is an Amazon ECS task state change of THIS task, naming the revision
+        // it runs and the group it belongs to.
+        for envelope in started.iter().chain(ended.iter()) {
+            assert_eq!(
+                envelope["source"],
+                json!(EVENT_SOURCE),
+                "case {case:?}: expected source {EVENT_SOURCE}, got {envelope}"
+            );
+            assert_eq!(
+                envelope["detail-type"],
+                json!(TASK_STATE_CHANGE),
+                "case {case:?}: expected detail-type {TASK_STATE_CHANGE}, got {envelope}"
+            );
+            assert_eq!(
+                envelope["resources"],
+                json!([task_arn]),
+                "case {case:?}: expected the task's ARN in resources, got {envelope}"
+            );
+            assert_eq!(
+                envelope["detail"]["taskDefinitionArn"],
+                json!(definition_arn),
+                "case {case:?}: expected detail.taskDefinitionArn {definition_arn}, got {envelope}"
+            );
+            assert_eq!(
+                envelope["detail"]["group"],
+                json!(format!("family:{}", row.name)),
+                "case {case:?}: expected the task's own group, got {envelope}"
+            );
+        }
+
+        // The end of the run, as the terminal envelope states it: the status the program ended
+        // with, the stop an essential container's exit earns, and a sentence saying so.
+        assert_eq!(
+            terminal["detail"]["containers"][0]["exitCode"],
+            json!(row.exit_status),
+            "case {case:?}: expected the program's own status in the stop envelope, got {terminal}"
+        );
+        assert_eq!(
+            terminal["detail"]["stopCode"],
+            json!(ESSENTIAL_CONTAINER_EXITED),
+            "case {case:?}: expected stopCode {ESSENTIAL_CONTAINER_EXITED}, got {terminal}"
+        );
+        let event_reason = member(case, terminal, "/detail/stoppedReason");
+        assert_eq!(
+            event_reason, ESSENTIAL_CONTAINER_EXITED_REASON,
+            "case {case:?}: expected the stop envelope to state why the task stopped in Amazon \
+             ECS's own words, got {terminal}"
+        );
+
+        // A task that RAN and then ended carries every instant that run passed through, in the
+        // envelope as well as on the task: `Task$startedAt` ("the time when the task started"),
+        // `Task$executionStoppedAt` ("the time when the task stops") and `Task$stoppedAt` ("the
+        // time when the task was stopped") — in that order, because that is the order the run
+        // passed through them.
+        let event_instants: Vec<i64> = RUN_INSTANTS
+            .iter()
+            .map(|instant| envelope_instant(case, terminal, instant))
+            .collect();
+        for pair in event_instants.windows(2) {
+            assert!(
+                pair[0] <= pair[1],
+                "case {case:?}: expected the run's instants in the order it passed through them, \
+                 got {event_instants:?} for {RUN_INSTANTS:?} in {terminal}"
+            );
+        }
+
+        // And the control plane reports the task that envelope reported.
+        let described = ecs(
+            &router,
+            case,
+            "DescribeTasks",
+            &json!({ "cluster": CLUSTER, "tasks": [task_arn.clone()] }),
+        )
+        .await;
+        let task = described["tasks"][0].clone();
+        assert_eq!(
+            task["lastStatus"],
+            json!(STOPPED),
+            "case {case:?}: expected DescribeTasks to report {STOPPED}, got {task}"
+        );
+        assert_eq!(
+            task["containers"][0]["exitCode"],
+            json!(row.exit_status),
+            "case {case:?}: the task's exitCode must be the program's own, got {task}"
+        );
+        assert_eq!(
+            task["stopCode"],
+            terminal["detail"]["stopCode"],
+            "case {case:?}: the event's stopCode must be the task's, got {terminal} and {task}"
+        );
+        assert_eq!(
+            member(case, &task, "/stoppedReason"),
+            event_reason,
+            "case {case:?}: the event's stoppedReason must be the task's, got {terminal} and \
+             {task}"
+        );
+        // Every one of those instants is the task's OWN: the envelope reports the instant the
+        // control plane holds, in the form an event body carries one, and not a second reading
+        // of the clock.
+        for (instant, published) in RUN_INSTANTS.iter().zip(&event_instants) {
+            let reported = task[instant].as_f64().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the stopped task to carry {instant}, got {task}")
+            });
+            assert_eq!(
+                reported.trunc() as i64,
+                *published,
+                "case {case:?}: the event's {instant} must be the task's, got {reported} and \
+                 {published}"
+            );
+        }
+
+        // And the group the revision's driver delivered into holds what the program wrote, in
+        // the stream the `awslogs-stream-prefix` documentation names:
+        // `<prefix>/<container name>/<task id>`.
+        let task_id = task_arn
+            .rsplit('/')
+            .next()
+            .expect("a task ARN carries its id last")
+            .to_string();
+        let stream = format!("{STREAM_PREFIX}/{CONTAINER}/{task_id}");
+        let deadline = Instant::now() + POLL_BUDGET;
+        loop {
+            let read = logs(
+                &router,
+                case,
+                "GetLogEvents",
+                &json!({
+                    "logGroupName": LOG_GROUP,
+                    "logStreamName": stream.clone(),
+                    "startFromHead": true,
+                }),
+            )
+            .await;
+            let lines: Vec<String> = read["events"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|event| event["message"].as_str().map(str::to_string))
+                .collect();
+            if lines.iter().any(|line| line == SENTINEL) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the stream {stream} to carry {SENTINEL:?}, got {lines:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+}
