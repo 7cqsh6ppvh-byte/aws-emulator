@@ -38,7 +38,9 @@
 //! and can never be an address, and the identity a command line is answered is the one this
 //! emulator's own token service resolves for the presented credential.
 
-use crate::aws_cli_options::{CommandLine, OutputFormat, GLOBAL_PARAMETERS};
+use crate::aws_cli_options::{
+    requested_printing, switches_of, CommandLine, OutputFormat, ResponseQuery, GLOBAL_PARAMETERS,
+};
 
 /// The CLI's command GROUP this program answers for: `aws sts`, the commands of the AWS Security
 /// Token Service.
@@ -66,6 +68,9 @@ pub struct GetCallerIdentityCall {
     pub region: Option<String>,
     /// `--output`, the format the answer is printed in.
     pub output: OutputFormat,
+    /// `--query`, the selection of the answer that is printed, and `None` for a line naming none
+    /// — whose answer is printed whole.
+    pub query: Option<ResponseQuery>,
 }
 
 /// What the command line `arguments` — the words AFTER the program name — asks of the CLI's
@@ -84,16 +89,15 @@ pub fn requested_get_caller_identity(arguments: &[String]) -> Option<GetCallerId
     if !PERFORMED_STS_COMMANDS.contains(&words.next()?) {
         return None;
     }
-    let line = CommandLine::read(words, &[], &[])?;
+    let line = CommandLine::read(words, &switches_of(&[]), &[])?;
     if !line.names_only(&GLOBAL_PARAMETERS) {
         return None;
     }
+    let (output, query) = requested_printing(&line)?;
     Some(GetCallerIdentityCall {
         region: line.region(),
-        output: match line.one(crate::aws_cli_options::OUTPUT_PARAMETER) {
-            Some(written) => OutputFormat::of(written)?,
-            None => OutputFormat::default(),
-        },
+        output,
+        query,
     })
 }
 
@@ -138,20 +142,31 @@ pub async fn read_caller_identity(
             );
         }
     }
-    Ok(crate::aws_cli_options::printed_answer(
+    crate::aws_cli_options::printed_selection(
         &::serde_json::Value::Object(document),
         call.output,
-    ))
+        call.query.as_ref(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{requested_get_caller_identity, GetCallerIdentityCall};
-    use crate::aws_cli_options::OutputFormat;
+    use crate::aws_cli_options::{OutputFormat, ResponseQuery};
 
     /// The words of a command line after the program name, as a session hands them to a program.
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(ToString::to_string).collect()
+    }
+
+    /// One call with no option named at all, which is the shortest invocation this program
+    /// performs.
+    fn call() -> GetCallerIdentityCall {
+        GetCallerIdentityCall {
+            region: None,
+            output: OutputFormat::Json,
+            query: None,
+        }
     }
 
     /// RULE: `aws sts get-caller-identity` over the options every command takes is what this
@@ -165,38 +180,32 @@ mod tests {
     #[test]
     fn the_invocations_this_program_performs() {
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<GetCallerIdentityCall>); 11] = [
+        let rows: [(&str, &str, Option<GetCallerIdentityCall>); 12] = [
             (
                 "the command on its own, which is how an image whose entry point is the CLI is \
                  given it",
                 "sts get-caller-identity",
-                Some(GetCallerIdentityCall {
-                    region: None,
-                    output: OutputFormat::Json,
-                }),
+                Some(call()),
             ),
             (
                 "the answer asked for as tab-separated values",
                 "sts get-caller-identity --output text",
                 Some(GetCallerIdentityCall {
-                    region: None,
                     output: OutputFormat::Text,
+                    ..call()
                 }),
             ),
             (
                 "the format named with an equals sign",
                 "sts get-caller-identity --output=json",
-                Some(GetCallerIdentityCall {
-                    region: None,
-                    output: OutputFormat::Json,
-                }),
+                Some(call()),
             ),
             (
                 "a Region named for the call",
                 "sts get-caller-identity --region eu-west-1",
                 Some(GetCallerIdentityCall {
                     region: Some("eu-west-1".to_string()),
-                    output: OutputFormat::Json,
+                    ..call()
                 }),
             ),
             (
@@ -205,6 +214,7 @@ mod tests {
                 Some(GetCallerIdentityCall {
                     region: Some("us-east-2".to_string()),
                     output: OutputFormat::Text,
+                    ..call()
                 }),
             ),
             (
@@ -213,10 +223,19 @@ mod tests {
                 None,
             ),
             (
-                // `--query` would FILTER the answer by evaluating an expression a caller wrote,
-                // which this program performs none of, so a line carrying it is no invocation.
+                // `--query` SELECTS part of the answer: the expression is evaluated over the
+                // response document, so the line is an invocation whose answer is that selection.
                 "a line asking for one member of the answer to be selected",
                 "sts get-caller-identity --query Arn --output text",
+                Some(GetCallerIdentityCall {
+                    output: OutputFormat::Text,
+                    query: ResponseQuery::read("Arn"),
+                    ..call()
+                }),
+            ),
+            (
+                "a line whose selection the query language does not accept",
+                "sts get-caller-identity --query 'Arn",
                 None,
             ),
             (

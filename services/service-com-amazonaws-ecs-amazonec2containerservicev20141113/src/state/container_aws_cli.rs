@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The AWS CLI as a container's session provides it: the `aws s3` transfers, the `aws sns`
-//! publish, the `aws cloudwatch` publish, the `aws xray` submission, the `aws ssm` read and the
-//! `aws sts` identity report one container's program asks for, really performed against this
-//! emulator's own services as the task role.
+//! publish, the `aws cloudwatch` publish, the `aws xray` submission, the `aws ssm` parameter reads
+//! and the `aws sts` identity report one container's program asks for, really performed against
+//! this emulator's own services as the task role.
 //!
 //! # The rule this module implements
 //!
@@ -28,7 +28,9 @@
 //! container publishes is readable from the metric it named; `aws xray put-trace-segments`
 //! "uploads segment documents to Amazon Web Services X-Ray", so the frames a container submits
 //! are retrievable as a trace; and `aws ssm get-parameter` "gets information about a single
-//! parameter", so a container reads the configuration a client put in the parameter store. Each
+//! parameter" while `aws ssm get-parameters` "gets information about one or more parameters", so a
+//! container reads the configuration a client put in the parameter store — one setting at a time
+//! or the several its loop needs in one call. Each
 //! is signed as the task role like every other call of this module, so a task role that may not
 //! perform the action is refused by that service and the command reports the refusal and exits
 //! with the status the CLI answers a service error with — which is what a program written
@@ -254,6 +256,9 @@ impl ContainerAwsCli {
         if let Some(call) = ssm_cli::requested_get_parameter(arguments) {
             return Some(self.performed_parameter_read(&call).await);
         }
+        if let Some(call) = ssm_cli::requested_get_parameters(arguments) {
+            return Some(self.performed_parameters_read(&call).await);
+        }
         if let Some(call) = sts_cli::requested_get_caller_identity(arguments) {
             return Some(self.performed_identity_report(&call).await);
         }
@@ -382,6 +387,20 @@ impl ContainerAwsCli {
             Err(detail) => return Self::command_failed(&detail),
         };
         Self::reported(self.made(ssm_cli::read_parameter(&client, call)).await)
+    }
+
+    /// Perform one BATCH read of parameters (`aws ssm get-parameters …`) and answer what the CLI
+    /// reports for it: the response document on standard output, in the format the line asked for,
+    /// or the service's own refusal on standard error with the status that refusal gives the
+    /// command — the same rule as the single read's, since it is the same group's command signed
+    /// with the same credential.
+    async fn performed_parameters_read(&self, call: &ssm_cli::GetParametersCall) -> CliOutcome {
+        let region = call.region.as_deref().unwrap_or(&self.region);
+        let client = match self.parameter_client(region) {
+            Ok(client) => client,
+            Err(detail) => return Self::command_failed(&detail),
+        };
+        Self::reported(self.made(ssm_cli::read_parameters(&client, call)).await)
     }
 
     /// Perform one REPORT of the identity this container's calls are made as

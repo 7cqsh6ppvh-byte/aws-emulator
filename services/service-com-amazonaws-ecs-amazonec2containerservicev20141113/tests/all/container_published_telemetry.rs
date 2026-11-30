@@ -12,7 +12,9 @@
 //! associates the data with the specified metric") leaves a datapoint of the metric the line
 //! named, in EITHER of the forms that command takes its data in — the observation named inline
 //! and the datum document — and `aws ssm get-parameter` ("gets information about a single
-//! parameter") answers the value the account holds for it. A container that resolves no task role
+//! parameter") and `aws ssm get-parameters` ("gets information about one or more parameters")
+//! answer the values the account holds, filtered to the member `--query` names where the line
+//! names one. A container that resolves no task role
 //! holds no credential at all, so its CLI locates none and makes no call.
 //!
 //! Why it matters here: a workload whose whole behaviour lives inside a container — publishing
@@ -20,8 +22,9 @@
 //! reports a healthy task unless those command lines are really carried out.
 //!
 //! The rows differ along what the rule generalises over: WHICH form the publish names its
-//! observations in (one inline, two in a document), how many of them one call carries, and
-//! whether the task's containers hold a credential at all. The permission differential the same
+//! observations in (one inline, two in a document), how many of them one call carries, WHICH
+//! command of the parameter group the read takes its setting with and which of the options every
+//! command takes it carries, and whether the task's containers hold a credential at all. The permission differential the same
 //! rule decides — a task role withholding one action being refused exactly that call, with X-Ray
 //! and IAM in it — is asserted in `core/router/tests/all/ecs_container_publishes_its_telemetry.rs`,
 //! which spans more services than this crate's suite mounts.
@@ -104,6 +107,9 @@ struct Row {
     namespace: &'static str,
     /// What the publish's arguments are, after `aws cloudwatch put-metric-data --namespace <ns>`.
     publish: &'static str,
+    /// What the READ's arguments are, after `aws ssm` — which command of that group the program
+    /// takes its configuration with, and which options it carries.
+    read: &'static str,
     /// The observations the row leaves, as `(the Result dimension, how many)`.
     expected: &'static [(&'static str, f64)],
     /// What the program reports the publish's own status as.
@@ -118,6 +124,10 @@ struct Row {
 const PUBLISH_OK: &str = "OK";
 const PUBLISH_FAILED: &str = "FAILED";
 
+/// The read a program takes its one setting with, which is what every row below carries but the
+/// batch one.
+const ONE_PARAMETER_READ: &str = "get-parameter --name /flint/prod/quartz-latency-mode";
+
 const ROWS: &[Row] = &[
     Row {
         case: "one observation named inline, in the command's shorthand form",
@@ -125,6 +135,7 @@ const ROWS: &[Row] = &[
         names_task_role: true,
         namespace: "flint/inline",
         publish: "--metric-name TraceWrites --value 1 --unit Count --dimensions Result=ok",
+        read: ONE_PARAMETER_READ,
         expected: &[("ok", 1.0)],
         published: PUBLISH_OK,
         calls: true,
@@ -142,6 +153,23 @@ const ROWS: &[Row] = &[
                   \"Dimensions\":[{\"Name\":\"Result\",\"Value\":\"denied\"}]}]'",
         expected: &[("ok", 1.0), ("denied", 1.0)],
         published: PUBLISH_OK,
+        read: ONE_PARAMETER_READ,
+        calls: true,
+        exit_code: 41,
+    },
+    Row {
+        // The group's BATCH read, with ONE member of its answer selected and the pager a
+        // non-interactive program turns off — the form a program that takes several settings at
+        // once is written with.
+        case: "the batch read of two parameters, with one member of its answer selected",
+        family: "telemetrybatch",
+        names_task_role: true,
+        namespace: "flint/batch",
+        publish: "--metric-name TraceWrites --value 1 --unit Count --dimensions Result=ok",
+        read: "get-parameters --names /flint/prod/quartz-latency-mode \
+               /flint/prod/quartz-latency-mode --query 'Parameters[0].Value' --no-cli-pager",
+        expected: &[("ok", 1.0)],
+        published: PUBLISH_OK,
         calls: true,
         exit_code: 41,
     },
@@ -151,6 +179,7 @@ const ROWS: &[Row] = &[
         names_task_role: false,
         namespace: "flint/roleless",
         publish: "--metric-name TraceWrites --value 1 --unit Count --dimensions Result=ok",
+        read: ONE_PARAMETER_READ,
         expected: &[("ok", 0.0)],
         published: PUBLISH_FAILED,
         calls: false,
@@ -318,19 +347,21 @@ async fn create_role(
     format!("arn:aws:iam::{ACCOUNT}:role/{name}")
 }
 
-/// The program one row's container runs: it reads the parameter the account holds and reports what
-/// it read, then publishes its counter and reports how that call went.
+/// The program one row's container runs: it reads the setting the account holds — with the command
+/// of the parameter group and the options that row names — and reports what it read, then publishes
+/// its counter and reports how that call went.
 ///
 /// The read asks for the answer as text — "the output is formatted as multiple lines of
 /// tab-separated string values" — so the value the account holds is among the words the command
 /// wrote, which is what the case below looks for in the line the program echoed.
 fn program(row: &Row) -> String {
     format!(
-        "MODE=$(aws ssm get-parameter --name {PARAMETER} --output text); \
+        "MODE=$(aws ssm {read} --output text); \
          echo \"MODE=$MODE\"; \
          if aws cloudwatch put-metric-data --namespace {namespace} {publish}; \
          then echo \"PUBLISHED={PUBLISH_OK}\"; else echo \"PUBLISHED={PUBLISH_FAILED}\"; fi; \
          exit {exit_code}",
+        read = row.read,
         namespace = row.namespace,
         publish = row.publish,
         exit_code = row.exit_code,
@@ -517,7 +548,11 @@ async fn a_containers_program_publishes_its_counter_and_reads_its_parameter() {
     let task_role = create_role(
         &router,
         TASK_ROLE,
-        &["cloudwatch:PutMetricData", "ssm:GetParameter"],
+        &[
+            "cloudwatch:PutMetricData",
+            "ssm:GetParameter",
+            "ssm:GetParameters",
+        ],
         case,
     )
     .await;

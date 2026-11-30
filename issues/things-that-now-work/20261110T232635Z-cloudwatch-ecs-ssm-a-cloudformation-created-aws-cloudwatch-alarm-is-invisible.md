@@ -10,6 +10,31 @@ Issue-Commit: cd6d73564e5f4cf53934bca1327f08de31f2ee5f
 
 > _Note: this issue was identified against the code base at commit `cd6d73564e5f4cf53934bca1327f08de31f2ee5f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## What was fixed, and what is still open
+
+Cause 1 is fixed: the `AWS::CloudWatch::Alarm` resource is provisioned through Amazon CloudWatch's own
+`PutMetricAlarm`, so `DescribeAlarms` reports the alarm a completed stack published the name of
+(`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioner/cloudwatch_alarms.rs`,
+pinned by that crate's `declared_alarm_*` suites).
+
+Cause 2 is fixed as a capability — a Fargate task's container runs its program, and the AWS CLI its
+session provides really makes the calls each command line names as the task role
+(`core/router/tests/all/ecs_flag_reading_container_publishes_each_period.rs`) — and the reading of
+those command lines was corrected so a realistic program's lines are performed rather than reported
+as commands the session could not run: the CLI's `--query` selection, the options that decide
+nothing (`--no-cli-pager`, `--no-paginate`, `--no-cli-auto-prompt`, `--color`), the batch parameter
+read, the dimension form written as separate words, the `Values`/`Counts` members and an epoch
+timestamp.
+
+STILL OPEN: both of this issue's recorded checks still diverge on replay — the fargate check reports
+`(0, 0)` for the two counters, and the lifecycle check is cut by the replay harness's own 60 s
+budget inside a poll. The remaining divergence of the recorded program could not be placed: a
+container of the same shape (a `bash -c` loop reading its settings and publishing per pass, placed
+with `RunTask` in a default subnet with a public address, under roles granted inline and through the
+`AmazonECSTaskExecutionRolePolicy` managed policy) publishes its observations both in process and on
+the started, authenticating emulator. Anyone picking this up should start from the recorded task
+definition's own `command`.
+
 ## Operation
 DescribeAlarms
 

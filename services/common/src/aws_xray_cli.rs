@@ -42,7 +42,9 @@
 //! can never be an address, and the documents a line carries travel to the emulated service and
 //! nowhere else.
 
-use crate::aws_cli_options::{CommandLine, OutputFormat, GLOBAL_PARAMETERS};
+use crate::aws_cli_options::{
+    requested_printing, switches_of, CommandLine, OutputFormat, ResponseQuery, GLOBAL_PARAMETERS,
+};
 
 /// The CLI's command GROUP this program answers for: `aws xray`, the commands of AWS X-Ray.
 pub const XRAY_COMMAND_GROUP: &str = "xray";
@@ -72,6 +74,9 @@ pub struct PutTraceSegmentsCall {
     pub region: Option<String>,
     /// `--output`, the format the answer is printed in.
     pub output: OutputFormat,
+    /// `--query`, the selection of the answer that is printed, and `None` for a line naming none
+    /// — whose answer is printed whole.
+    pub query: Option<ResponseQuery>,
 }
 
 /// What the command line `arguments` — the words AFTER the program name — asks of the CLI's X-Ray
@@ -89,21 +94,24 @@ pub fn requested_put_trace_segments(arguments: &[String]) -> Option<PutTraceSegm
     if !PERFORMED_XRAY_COMMANDS.contains(&words.next()?) {
         return None;
     }
-    let line = CommandLine::read(words, &[], &[TRACE_SEGMENT_DOCUMENTS_PARAMETER])?;
+    let line = CommandLine::read(
+        words,
+        &switches_of(&[]),
+        &[TRACE_SEGMENT_DOCUMENTS_PARAMETER],
+    )?;
     let mut taken: Vec<&str> = vec![TRACE_SEGMENT_DOCUMENTS_PARAMETER];
     taken.extend(GLOBAL_PARAMETERS);
     if !line.names_only(&taken) {
         return None;
     }
+    let (output, query) = requested_printing(&line)?;
     Some(PutTraceSegmentsCall {
         // The documents are the one member the call requires, so a line naming none is not an
         // invocation.
         documents: line.many(TRACE_SEGMENT_DOCUMENTS_PARAMETER)?.to_vec(),
         region: line.region(),
-        output: match line.one(crate::aws_cli_options::OUTPUT_PARAMETER) {
-            Some(written) => OutputFormat::of(written)?,
-            None => OutputFormat::default(),
-        },
+        output,
+        query,
     })
 }
 
@@ -153,13 +161,13 @@ pub async fn submitted_trace_segments(
         })
         .collect();
     let document = ::serde_json::json!({ "UnprocessedTraceSegments": unprocessed });
-    Ok(crate::aws_cli_options::printed_answer(&document, call.output))
+    crate::aws_cli_options::printed_selection(&document, call.output, call.query.as_ref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{requested_put_trace_segments, PutTraceSegmentsCall};
-    use crate::aws_cli_options::OutputFormat;
+    use crate::aws_cli_options::{OutputFormat, ResponseQuery};
 
     /// The words of a command line after the program name, as a session hands them to a program.
     fn words(line: &str) -> Vec<String> {
@@ -175,6 +183,7 @@ mod tests {
                 .collect(),
             region: None,
             output: OutputFormat::default(),
+            query: None,
         }
     }
 
@@ -188,7 +197,7 @@ mod tests {
     #[test]
     fn the_invocations_this_program_performs() {
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<PutTraceSegmentsCall>); 7] = [
+        let rows: [(&str, &str, Option<PutTraceSegmentsCall>); 8] = [
             (
                 "one document",
                 "xray put-trace-segments --trace-segment-documents {\"name\":\"frame\"}",
@@ -225,6 +234,16 @@ mod tests {
                 "xray put-trace-segments --trace-segment-documents {\"id\":\"one\"} \
                  --cli-input-json file:///tmp/in.json",
                 None,
+            ),
+            (
+                // `--query` SELECTS part of the answer, whichever command group answered it.
+                "a line asking for part of the answer to be selected",
+                "xray put-trace-segments --trace-segment-documents {\"id\":\"one\"} \
+                 --query UnprocessedTraceSegments",
+                Some(PutTraceSegmentsCall {
+                    query: ResponseQuery::read("UnprocessedTraceSegments"),
+                    ..call(&["{\"id\":\"one\"}"])
+                }),
             ),
         ];
         for (case, line, expected) in rows {

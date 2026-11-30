@@ -379,6 +379,23 @@ aws-smithy-eventstream = "0.60"
 # writes the renamed one again. At the version that vendored codec uses, so no second CBOR
 # implementation enters this workspace.
 aws-smithy-cbor = "0.62.2"
+# `aws_cli_options`: the JMESPath engine the AWS CLI's `--query` option filters a response
+# document with ("a JMESPath query to use in filtering the response data"), from the maintained
+# implementation of that query language rather than an expression reader written here. It
+# EVALUATES an expression a caller wrote, so every bound that confines one evaluation is stated
+# where it is used (`aws_cli_options`): the text's own length, the SIZE OF THE SHAPE the engine
+# compiled it into — which is what bounds an expression written to duplicate what it selected at
+# every stage — and the values and the text ONE SELECTION may hold, weighed before the selection
+# is converted or printed. What it is evaluated over is ONE emulated service's own response
+# document inside this process, and the result is printed and nothing else: the language has no
+# filesystem, process, network, environment or native-import form at all, and this call site hands
+# it no path, no socket and no environment. `default-features = false`, since none of its optional
+# features (`specialized`, `sync`) is needed. What it pulls in beside the JSON crates this
+# workspace already builds is `slug`, which is a BUILD dependency of it
+# (`cargo info -v jmespath@0.5.0`), so that part runs on the BUILDER's machine at build time as
+# every macro in this workspace does — Cargo.lock lists a crate's build and normal dependencies
+# alike, which is why its entry sits beside the rest.
+jmespath = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 # `acm_certificate_termination`'s own cases load REAL certificate material, minted by the

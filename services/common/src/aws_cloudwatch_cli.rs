@@ -49,7 +49,9 @@
 //! selects an endpoint of THIS emulator and can never be an address, and the metric a command line
 //! names is a metric of this emulator.
 
-use crate::aws_cli_options::{CommandLine, OutputFormat, GLOBAL_PARAMETERS};
+use crate::aws_cli_options::{
+    requested_printing, switches_of, CommandLine, OutputFormat, GLOBAL_PARAMETERS,
+};
 
 /// The CLI's command GROUP this program answers for: `aws cloudwatch`, the commands of Amazon
 /// CloudWatch.
@@ -94,17 +96,36 @@ const TAKEN_PARAMETERS: [&str; 9] = [
 ];
 
 /// The members a datum of the `--metric-data` document carries, as `MetricDatum` spells them —
-/// the document form of the shorthand above. A datum carrying any other member is one this
-/// program does not publish, so the line it was written on is not an invocation it performs.
-const DATUM_MEMBERS: [&str; 7] = [
+/// the document form of the shorthand above, and every member that shape models
+/// (`smithy_query(query="shape",shape="MetricDatum")`). A datum carrying any other member is one
+/// this program does not publish, so the line it was written on is not an invocation it performs.
+const DATUM_MEMBERS: [&str; 9] = [
     "MetricName",
     "Dimensions",
     "Timestamp",
     "Value",
     "StatisticValues",
+    VALUES_MEMBER,
+    COUNTS_MEMBER,
     "Unit",
     "StorageResolution",
 ];
+
+/// The pair of members an observation of SEVERAL readings is named by: "array of numbers
+/// representing the values for the metric during the period. Each unique value is listed just once
+/// in this array, and the corresponding number in the `Counts` array specifies the number of times
+/// that value occurred during the period" (`MetricDatum$Values`), and "array of numbers that is
+/// used along with the `Values` array ... If you omit the `Counts` array, the default of 1 is used
+/// as the value for each count. If you include a `Counts` array, it must include the same amount of
+/// values as the `Values` array" (`MetricDatum$Counts`).
+const VALUES_MEMBER: &str = "Values";
+const COUNTS_MEMBER: &str = "Counts";
+
+/// How many readings ONE datum may carry: "you can include up to 150 unique values in each
+/// `PutMetricData` action that specifies a `Values` array" (`MetricDatum$Values`). A document
+/// naming more is one the service itself would refuse, so it is not an invocation this program
+/// performs — and it is what bounds how much one command line publishes per datum.
+const MAX_DATUM_VALUES: usize = 150;
 
 /// The four members of a statistic set, each required by the call: "the `StatisticValues`
 /// parameter … you must specify `SampleCount`, `Sum`, `Minimum` and `Maximum`" (`StatisticSet`).
@@ -138,6 +159,10 @@ pub struct Datum {
     pub timestamp: Option<::aws_sdk_cloudwatch::primitives::DateTime>,
     /// "The value for the metric" (`MetricDatum$Value`).
     pub value: Option<f64>,
+    /// The readings an observation of several values names, and how many times each occurred
+    /// (`MetricDatum$Values` / `MetricDatum$Counts`), in the order the document wrote them.
+    pub values: Vec<f64>,
+    pub counts: Vec<f64>,
     /// The aggregated observation, where the line named one instead of a value.
     pub statistic_values: Option<StatisticSet>,
     /// "When you are using a `Put` operation, this defines what unit you want to use when storing
@@ -180,7 +205,7 @@ pub fn requested_put_metric_data(arguments: &[String]) -> Option<PutMetricDataCa
     if !PERFORMED_CLOUDWATCH_COMMANDS.contains(&words.next()?) {
         return None;
     }
-    let line = CommandLine::read(words, &[], &[])?;
+    let line = CommandLine::read(words, &switches_of(&[]), &[DIMENSIONS_PARAMETER])?;
     let mut taken: Vec<&str> = TAKEN_PARAMETERS.to_vec();
     taken.extend(GLOBAL_PARAMETERS);
     if !line.names_only(&taken) {
@@ -195,7 +220,7 @@ pub fn requested_put_metric_data(arguments: &[String]) -> Option<PutMetricDataCa
         // The shorthand form: the one observation the line names inline.
         (None, Some(metric_name)) => vec![Datum {
             metric_name: metric_name.to_string(),
-            dimensions: named_dimensions(line.one(DIMENSIONS_PARAMETER))?,
+            dimensions: named_dimensions(line.many(DIMENSIONS_PARAMETER))?,
             timestamp: match line.one(TIMESTAMP_PARAMETER) {
                 Some(written) => Some(stamped(written)?),
                 None => None,
@@ -208,6 +233,10 @@ pub fn requested_put_metric_data(arguments: &[String]) -> Option<PutMetricDataCa
                 Some(written) => Some(named_statistics(written)?),
                 None => None,
             },
+            // Several readings at once are the document form's own members: the shorthand names
+            // one observation, so neither is read here.
+            values: Vec::new(),
+            counts: Vec::new(),
             unit: line.one(UNIT_PARAMETER).map(ToString::to_string),
             storage_resolution: match line.one(STORAGE_RESOLUTION_PARAMETER) {
                 Some(written) => Some(written.parse().ok()?),
@@ -218,12 +247,12 @@ pub fn requested_put_metric_data(arguments: &[String]) -> Option<PutMetricDataCa
         _ => return None,
     };
     // A datum names what was OBSERVED: "each `MetricDatum` ... must specify either `Value` or
-    // `StatisticValues`" (`PutMetricData`), so a line naming neither is one the CLI's own service
-    // would refuse and this reading does not turn into a call.
-    if data
-        .iter()
-        .any(|datum| datum.value.is_none() && datum.statistic_values.is_none())
-    {
+    // `StatisticValues`" (`PutMetricData`), and the pair of arrays is the third way one names
+    // what it observed, so a datum naming none of the three is one the CLI's own service would
+    // refuse and this reading does not turn into a call.
+    if data.iter().any(|datum| {
+        datum.value.is_none() && datum.statistic_values.is_none() && datum.values.is_empty()
+    }) {
         return None;
     }
     // The members of the shorthand form name nothing on the document form: a line carrying both
@@ -242,30 +271,34 @@ pub fn requested_put_metric_data(arguments: &[String]) -> Option<PutMetricDataCa
     {
         return None;
     }
+    // How the answer is PRINTED is read like every other group's ([`requested_printing`]), so a
+    // line naming a format this program does not print, or a selection the query language does
+    // not accept, is not an invocation here either. The SELECTION itself is applied to nothing:
+    // this operation answers no document of its own, so nothing is printed whether a line names
+    // one or not.
+    let (output, _selection) = requested_printing(&line)?;
     Some(PutMetricDataCall {
         // The namespace is the one member the call requires beside the data, so a line naming
         // none is not an invocation.
         namespace: line.one(NAMESPACE_PARAMETER)?.to_string(),
         data,
         region: line.region(),
-        output: match line.one(crate::aws_cli_options::OUTPUT_PARAMETER) {
-            Some(written) => OutputFormat::of(written)?,
-            None => OutputFormat::default(),
-        },
+        output,
     })
 }
 
 /// The dimensions a shorthand line named: "the `--dimensions` argument further expands on the
 /// identity of a metric using a `Name=Value` pair, separated by commas" (the
 /// `aws cloudwatch put-metric-data` command reference) — so `Result=ok,Stage=prod` is two
-/// dimensions. A line naming none has none, and a pair this form does not spell is not an
-/// invocation.
-fn named_dimensions(written: Option<&str>) -> Option<Vec<(String, String)>> {
+/// dimensions, and so is `Result=ok Stage=prod`, since that parameter takes the WORDS after it.
+/// A line naming none has none, and a pair this form does not spell is not an invocation.
+fn named_dimensions(written: Option<&[String]>) -> Option<Vec<(String, String)>> {
     let Some(written) = written else {
         return Some(Vec::new());
     };
     written
-        .split(',')
+        .iter()
+        .flat_map(|word| word.split(','))
         .map(|pair| {
             let (name, value) = pair.split_once('=')?;
             if name.is_empty() {
@@ -309,11 +342,35 @@ fn named_statistics(written: &str) -> Option<StatisticSet> {
 /// is not one — which is a value the CLI refuses before it makes any call, so a line carrying it
 /// is not an invocation this program performs (exactly as a `--value` that is not a number is
 /// not).
+///
+/// Both forms the CLI takes a timestamp in are read: the ISO 8601 instant
+/// (`2026-11-10T23:26:35Z`), and the SECONDS SINCE THE EPOCH a program that stamps its own
+/// observations from the clock writes (`$(date +%s)`) — "timestamp ... can be in ISO 8601 format
+/// or as seconds since the epoch" is how the CLI takes every timestamp parameter, and the member
+/// itself is "the time the metric data was received, expressed as the number of milliseconds since
+/// Jan 1, 1970 00:00:00 UTC" (`MetricDatum$Timestamp`).
+///
+/// A number of seconds outside the range an instant can be WRITTEN in ([`MAX_EPOCH_SECONDS`], the
+/// last second of the year 9999, which is where the ISO 8601 form ends) is a value the CLI refuses
+/// rather than an instant, so a line carrying it is not an invocation either.
 fn stamped(written: &str) -> Option<::aws_sdk_cloudwatch::primitives::DateTime> {
     use ::aws_sdk_cloudwatch::primitives::{DateTime, DateTimeFormat};
 
-    DateTime::from_str(written, DateTimeFormat::DateTime).ok()
+    if let Ok(held) = DateTime::from_str(written, DateTimeFormat::DateTime) {
+        return Some(held);
+    }
+    // A number of seconds, whole or fractional, and never text that merely starts with one: a
+    // value the CLI would refuse is not turned into an instant of this emulator's choosing.
+    let seconds: f64 = written.parse().ok()?;
+    if !seconds.is_finite() || seconds.abs() > MAX_EPOCH_SECONDS {
+        return None;
+    }
+    Some(DateTime::from_secs_f64(seconds))
 }
+
+/// The largest number of seconds since the epoch [`stamped`] reads as an instant: the last second
+/// of 9999-12-31, where the ISO 8601 form the same member takes ends.
+const MAX_EPOCH_SECONDS: f64 = 253_402_300_799.0;
 
 /// The datums a `--metric-data` document carries, read as the member names `MetricDatum` spells.
 ///
@@ -376,13 +433,44 @@ fn datum_of(held: &::serde_json::Value) -> Option<Datum> {
             })
         }
     };
+    // The readings of an observation of several values, and how many times each occurred: the
+    // counts a document omits are the default the call documents for them, and a `Counts` array
+    // of another length than its `Values` is a document the service itself would refuse.
+    let values = match object.get(VALUES_MEMBER) {
+        None => Vec::new(),
+        Some(held) => held
+            .as_array()?
+            .iter()
+            .map(::serde_json::Value::as_f64)
+            .collect::<Option<Vec<f64>>>()?,
+    };
+    let counts = match object.get(COUNTS_MEMBER) {
+        None => Vec::new(),
+        Some(held) => held
+            .as_array()?
+            .iter()
+            .map(::serde_json::Value::as_f64)
+            .collect::<Option<Vec<f64>>>()?,
+    };
+    if !counts.is_empty() && counts.len() != values.len() {
+        return None;
+    }
+    if values.len() > MAX_DATUM_VALUES {
+        return None;
+    }
     Some(Datum {
         metric_name: object.get("MetricName")?.as_str()?.to_string(),
         dimensions,
         timestamp: match object.get("Timestamp") {
             None => None,
+            // The member is a timestamp, which the CLI takes as an ISO 8601 instant or as the
+            // seconds since the epoch ([`stamped`]) — a JSON document writes the latter as a
+            // number.
+            Some(::serde_json::Value::Number(held)) => Some(stamped(&held.to_string())?),
             Some(held) => Some(stamped(held.as_str()?)?),
         },
+        values,
+        counts,
         value: match object.get("Value") {
             None => None,
             Some(held) => Some(held.as_f64()?),
@@ -430,6 +518,12 @@ pub async fn published_metric_data(
         }
         if let Some(value) = datum.value {
             built = built.value(value);
+        }
+        if !datum.values.is_empty() {
+            built = built.set_values(Some(datum.values.clone()));
+        }
+        if !datum.counts.is_empty() {
+            built = built.set_counts(Some(datum.counts.clone()));
         }
         if let Some(statistics) = &datum.statistic_values {
             built = built.statistic_values(
@@ -503,7 +597,7 @@ mod tests {
     #[test]
     fn the_invocations_this_program_performs() {
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<PutMetricDataCall>); 14] = [
+        let rows: [(&str, &str, Option<PutMetricDataCall>); 20] = [
             (
                 "the namespace, the metric and its value",
                 "cloudwatch put-metric-data --namespace flint/allowed --metric-name TraceWrites \
@@ -545,6 +639,21 @@ mod tests {
                 )),
             ),
             (
+                // That parameter takes the WORDS after it, so the pairs may be written apart as
+                // well as joined by commas.
+                "two dimensions, written as separate words",
+                "cloudwatch put-metric-data --namespace flint/allowed --metric-name Latency \
+                 --value 3 --dimensions Service=Quartz Operation=ReportPerson",
+                Some(call(
+                    "flint/allowed",
+                    vec![datum(
+                        "Latency",
+                        3.0,
+                        &[("Service", "Quartz"), ("Operation", "ReportPerson")],
+                    )],
+                )),
+            ),
+            (
                 "a stamped observation at the high resolution",
                 "cloudwatch put-metric-data --namespace flint/allowed --metric-name Latency \
                  --value 3 --timestamp 2026-01-02T03:04:05Z --storage-resolution 1",
@@ -556,6 +665,32 @@ mod tests {
                         ..datum("Latency", 3.0, &[])
                     }],
                 )),
+            ),
+            (
+                // The seconds since the epoch, which is what a program stamping its own
+                // observations off the clock writes.
+                "an observation stamped with the seconds since the epoch",
+                "cloudwatch put-metric-data --namespace flint/allowed --metric-name Latency \
+                 --value 3 --timestamp 1767322745",
+                Some(call(
+                    "flint/allowed",
+                    vec![Datum {
+                        timestamp: super::stamped("1767322745"),
+                        ..datum("Latency", 3.0, &[])
+                    }],
+                )),
+            ),
+            (
+                "an observation stamped with text that is no instant at all",
+                "cloudwatch put-metric-data --namespace flint/allowed --metric-name Latency \
+                 --value 3 --timestamp yesterday",
+                None,
+            ),
+            (
+                "an observation stamped past the last instant the form can write",
+                "cloudwatch put-metric-data --namespace flint/allowed --metric-name Latency \
+                 --value 3 --timestamp 1e30",
+                None,
             ),
             (
                 "an aggregated observation rather than a single value",
@@ -631,9 +766,33 @@ mod tests {
                 None,
             ),
             (
+                // The pair of arrays `MetricDatum` models for an observation of SEVERAL readings
+                // (`Values` with the `Counts` beside them), which is how one call publishes a
+                // period's worth of observations.
+                "a datum naming several readings and how often each occurred",
+                "cloudwatch put-metric-data --namespace flint/allowed --metric-data \
+                 [{\"MetricName\":\"One\",\"Values\":[1,2],\"Counts\":[3,4],\"Unit\":\"Count\"}]",
+                Some(call(
+                    "flint/allowed",
+                    vec![Datum {
+                        metric_name: "One".to_string(),
+                        values: vec![1.0, 2.0],
+                        counts: vec![3.0, 4.0],
+                        unit: Some("Count".to_string()),
+                        ..Datum::default()
+                    }],
+                )),
+            ),
+            (
+                "a datum whose counts are not as many as its readings",
+                "cloudwatch put-metric-data --namespace flint/allowed --metric-data \
+                 [{\"MetricName\":\"One\",\"Values\":[1,2],\"Counts\":[3]}]",
+                None,
+            ),
+            (
                 "a datum carrying a member the call does not have",
                 "cloudwatch put-metric-data --namespace flint/allowed --metric-data \
-                 [{\"MetricName\":\"One\",\"Values\":[1]}]",
+                 [{\"MetricName\":\"One\",\"Value\":1,\"Precision\":2}]",
                 None,
             ),
         ];

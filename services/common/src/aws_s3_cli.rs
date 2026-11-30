@@ -713,7 +713,7 @@ pub fn printed_values(members: &[(&str, Option<String>)]) -> String {
 
 /// The response document a group's member list IS: the members the service answered, each as the
 /// text it answered, and no entry at all for one it answered nothing for.
-fn answered_document(members: &[(&str, Option<String>)]) -> ::serde_json::Value {
+pub(crate) fn answered_document(members: &[(&str, Option<String>)]) -> ::serde_json::Value {
     ::serde_json::Value::Object(
         members
             .iter()

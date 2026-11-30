@@ -116,6 +116,9 @@ pub struct PublishCall {
     pub region: Option<String>,
     /// `--output`, the format the answer is printed in.
     pub output: OutputFormat,
+    /// `--query`, the selection of the answer that is printed, and `None` for a line naming none
+    /// — whose answer is printed whole.
+    pub query: Option<crate::aws_cli_options::ResponseQuery>,
 }
 
 /// What the command line `arguments` — the words AFTER the program name — asks of the CLI's
@@ -139,12 +142,17 @@ pub fn requested_publish(arguments: &[String]) -> Option<PublishCall> {
     if !PERFORMED_SNS_COMMANDS.contains(&words.next()?) {
         return None;
     }
-    // An operand is not a form this command takes, and neither is a switch or a list: every
-    // member of the call is named and takes one value.
-    let line = crate::aws_cli_options::CommandLine::read(words, &[], &[])?;
+    // No member of this command is a switch or a list: each is named and takes one value. The
+    // options every command takes that carry no value are the CLI's own
+    // ([`crate::aws_cli_options::switches_of`]).
+    let line = crate::aws_cli_options::CommandLine::read(
+        words,
+        &crate::aws_cli_options::switches_of(&[]),
+        &[],
+    )?;
     // Every parameter of the line has to be one this command takes: one it does not changes
     // what the call is.
-    const TAKEN_PARAMETERS: [&str; 9] = [
+    let mut taken: Vec<&str> = vec![
         "topic-arn",
         "target-arn",
         "message",
@@ -152,10 +160,9 @@ pub fn requested_publish(arguments: &[String]) -> Option<PublishCall> {
         "message-structure",
         "message-group-id",
         "message-deduplication-id",
-        crate::aws_cli_options::REGION_PARAMETER,
-        crate::aws_cli_options::OUTPUT_PARAMETER,
     ];
-    if !line.names_only(&TAKEN_PARAMETERS) {
+    taken.extend(crate::aws_cli_options::GLOBAL_PARAMETERS);
+    if !line.names_only(&taken) {
         return None;
     }
     let target = match (line.one("topic-arn"), line.one("target-arn")) {
@@ -164,10 +171,7 @@ pub fn requested_publish(arguments: &[String]) -> Option<PublishCall> {
         // A line addressing both, or neither, is not a call this command makes.
         _ => return None,
     };
-    let output = match line.one(crate::aws_cli_options::OUTPUT_PARAMETER) {
-        Some(written) => OutputFormat::of(written)?,
-        None => OutputFormat::default(),
-    };
+    let (output, query) = crate::aws_cli_options::requested_printing(&line)?;
     Some(PublishCall {
         target,
         // The message is the one member the call requires, so a line naming none is not one.
@@ -180,6 +184,7 @@ pub fn requested_publish(arguments: &[String]) -> Option<PublishCall> {
             .map(ToString::to_string),
         region: line.region(),
         output,
+        query,
     })
 }
 
@@ -225,10 +230,11 @@ pub async fn published(
             answered.sequence_number().map(ToString::to_string),
         ),
     ];
-    Ok(match call.output {
-        OutputFormat::Json => crate::aws_s3_cli::printed_document(&members),
-        OutputFormat::Text => crate::aws_s3_cli::printed_values(&members),
-    })
+    crate::aws_cli_options::printed_selection(
+        &crate::aws_s3_cli::answered_document(&members),
+        call.output,
+        call.query.as_ref(),
+    )
 }
 
 #[cfg(test)]
@@ -253,6 +259,7 @@ mod tests {
             message_deduplication_id: None,
             region: None,
             output: OutputFormat::Json,
+            query: None,
         }
     }
 
@@ -271,7 +278,7 @@ mod tests {
     #[test]
     fn the_invocations_this_program_performs() {
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<PublishCall>); 14] = [
+        let rows: [(&str, &str, Option<PublishCall>); 15] = [
             (
                 "the destination and the message alone",
                 "sns publish --topic-arn arn:aws:sns:us-west-2:000000000000:alerts --message up",
@@ -334,6 +341,17 @@ mod tests {
                  --output text",
                 Some(PublishCall {
                     output: OutputFormat::Text,
+                    ..call(topic("alerts"), "up")
+                }),
+            ),
+            (
+                // `--query` SELECTS part of the answer, whichever command group answered it.
+                "one member of the answer selected",
+                "sns publish --topic-arn arn:aws:sns:us-west-2:000000000000:alerts --message up \
+                 --query MessageId --output text",
+                Some(PublishCall {
+                    output: OutputFormat::Text,
+                    query: crate::aws_cli_options::ResponseQuery::read("MessageId"),
                     ..call(topic("alerts"), "up")
                 }),
             ),
