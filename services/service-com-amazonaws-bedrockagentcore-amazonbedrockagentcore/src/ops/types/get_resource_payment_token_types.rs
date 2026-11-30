@@ -25,6 +25,8 @@ pub struct GetResourcePaymentTokenInput {
 pub enum PaymentTokenRequestInput {
     coinbaseCdpTokenRequest(CoinbaseCdpTokenRequestInput),
     stripePrivyTokenRequest(StripePrivyTokenRequestInput),
+    stripeTokenRequest(StripeTokenRequestInput),
+    payPalTokenRequest(PayPalTokenRequestInput),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CoinbaseCdpTokenRequestInput")]
@@ -46,6 +48,16 @@ pub struct StripePrivyTokenRequestInput {
     pub include_authorization_signature: bool,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#StripeTokenRequestInput")]
+#[derive(Debug, Clone, Default)]
+pub struct StripeTokenRequestInput {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PayPalTokenRequestInput")]
+#[derive(Debug, Clone, Default)]
+pub struct PayPalTokenRequestInput {
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GetResourcePaymentTokenResponse")]
 #[derive(Debug, Clone)]
 pub struct GetResourcePaymentTokenOutput {
@@ -58,6 +70,8 @@ pub struct GetResourcePaymentTokenOutput {
 pub enum PaymentTokenResponseOutput {
     coinbaseCdpTokenResponse(CoinbaseCdpTokenResponseOutput),
     stripePrivyTokenResponse(StripePrivyTokenResponseOutput),
+    stripeTokenResponse(StripeTokenResponseOutput),
+    payPalTokenResponse(PayPalTokenResponseOutput),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CoinbaseCdpTokenResponseOutput")]
@@ -74,5 +88,21 @@ pub struct StripePrivyTokenResponseOutput {
     pub request_expiry: Option<i64>,
     pub app_id: String,
     pub basic_auth_token: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#StripeTokenResponseOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct StripeTokenResponseOutput {
+    pub bearer_token: String,
+    pub publishable_key: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PayPalTokenResponseOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct PayPalTokenResponseOutput {
+    pub bearer_token: String,
+    pub token_expiry: Option<i64>,
+    pub scope: Option<String>,
+    pub environment: Option<String>,
 }
 

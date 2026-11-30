@@ -10,6 +10,11 @@ build = "build.rs"
 # The shared request-claim rule for a SigV4 signing name several services share, and the
 # tree's one base64url coding of a compact-JWS segment.
 service-common = { path = "../common" }
+# `bigdecimal`: `AmountValue` is an exact decimal string of up to 18 integer and 18 fraction
+# digits, which no binary float and no fixed 96-bit decimal holds, so the payment-intent
+# plane adds and compares money with the same arbitrary-precision library this emulator's
+# other exact-numeric planes use (src/state/payment_intents.rs).
+bigdecimal = "0.4"
 engine = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }

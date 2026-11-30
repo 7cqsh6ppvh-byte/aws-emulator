@@ -907,6 +907,87 @@ pub struct SubscriptionRequiredException {
     pub product_name: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PaymentIntentCheckoutDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct PaymentIntentCheckoutDetails {
+    pub line_items: Option<Vec<PaymentLineItem>>,
+    pub total_amount: PaymentIntentAmount,
+    pub amount_breakdown: Option<PaymentIntentAmountBreakdown>,
+    pub amount_mode: Option<String>,
+    pub return_url: Option<String>,
+    pub reference_id: Option<String>,
+    pub merchant: Merchant,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PaymentLineItem")]
+#[derive(Debug, Clone, Default)]
+pub struct PaymentLineItem {
+    pub sku: String,
+    pub quantity: i32,
+    pub amount: PaymentIntentAmount,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PaymentIntentAmount")]
+#[derive(Debug, Clone, Default)]
+pub struct PaymentIntentAmount {
+    pub value: String,
+    pub currency: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#PaymentIntentAmountBreakdown")]
+#[derive(Debug, Clone, Default)]
+pub struct PaymentIntentAmountBreakdown {
+    pub shipping: Option<PaymentIntentAmount>,
+    pub tax: Option<PaymentIntentAmount>,
+    pub discount: Option<PaymentIntentAmount>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#Merchant")]
+#[derive(Debug, Clone, Default)]
+pub struct Merchant {
+    pub name: String,
+    pub website: Option<String>,
+}
+
+/// `PaymentIntent`. Its schema, serializer and deserializer come from
+/// [`super::payment_intent_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/payment_intent_wire.rs`.
+#[derive(Debug, Clone)]
+pub struct PaymentIntent {
+    pub payment_intent_id: String,
+    pub payment_manager_arn: String,
+    pub version: i32,
+    pub buyer_approval_status: String,
+    pub payment_connector_id: String,
+    pub checkout_details: PaymentIntentCheckoutDetails,
+    pub status: String,
+    pub capture_strategy: Option<String>,
+    pub authorized_amount: Option<PaymentIntentAmount>,
+    pub captured_amount: Option<PaymentIntentAmount>,
+    pub partner_intent_reference: Option<String>,
+    pub partner_authorization_reference: Option<String>,
+    pub captures: Option<Vec<Capture>>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub updated_at: ::aws_smithy_types::DateTime,
+}
+
+/// `Capture`. Its schema, serializer and deserializer come from
+/// [`super::payment_intent_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/payment_intent_wire.rs`.
+#[derive(Debug, Clone)]
+pub struct Capture {
+    pub capture_id: String,
+    pub capture_amount: PaymentIntentAmount,
+    pub status: String,
+    pub partner_capture_reference: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub updated_at: ::aws_smithy_types::DateTime,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#SessionLimits")]
 #[derive(Debug, Clone, Default)]
 pub struct SessionLimits {
@@ -920,10 +1001,11 @@ pub struct Amount {
     pub currency: String,
 }
 
-/// `PaymentSession`. Its schema and serializer are hand-written in
-/// [`super::date_time_wire`] rather than derived, because `createdAt` and `updatedAt`
-/// target a `@timestampFormat("date-time")` shape the derive does not carry onto a member
-/// schema.
+/// `PaymentSession`. Its schema, serializer and deserializer come from
+/// [`super::date_time_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct PaymentSession {
     pub payment_session_id: String,
@@ -936,8 +1018,11 @@ pub struct PaymentSession {
     pub updated_at: ::aws_smithy_types::DateTime,
 }
 
-/// `AvailableLimits`. Its schema and serializer are hand-written in
-/// [`super::date_time_wire`], for the reason given on [`PaymentSession`].
+/// `AvailableLimits`. Its schema, serializer and deserializer come from
+/// [`super::date_time_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `updatedAt` targets `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone, Default)]
 pub struct AvailableLimits {
     pub available_spend_amount: Option<Amount>,
@@ -958,6 +1043,10 @@ pub const AGENT_INSIGHT_ARCHIVE_STATUS_VALUES: &[&str] = &["ACTIVE", "ARCHIVED"]
 
 /// The values `AgentInsightCustomerMetadataStatus` accepts on the wire.
 pub const AGENT_INSIGHT_CUSTOMER_METADATA_STATUS_VALUES: &[&str] = &["AVAILABLE", "CUSTOMER_KEY_UNAVAILABLE", "UNAVAILABLE"];
+
+
+/// The values `AmountMode` accepts on the wire.
+pub const AMOUNT_MODE_VALUES: &[&str] = &["EXACT", "UPTO"];
 
 
 /// The values `AutomationStreamStatus` accepts on the wire.
@@ -984,8 +1073,20 @@ pub const BROWSER_ENTERPRISE_POLICY_TYPE_VALUES: &[&str] = &["MANAGED", "RECOMME
 pub const BROWSER_SESSION_STATUS_VALUES: &[&str] = &["READY", "TERMINATED"];
 
 
+/// The values `BuyerApprovalStatus` accepts on the wire.
+pub const BUYER_APPROVAL_STATUS_VALUES: &[&str] = &["BUYER_APPROVAL_CONFIRMED", "BUYER_APPROVAL_EXPIRED", "BUYER_APPROVAL_IN_PROGRESS", "BUYER_APPROVAL_REJECTED", "BUYER_APPROVAL_REQUIRED"];
+
+
 /// The values `CapacityProviderSessionStatus` accepts on the wire.
 pub const CAPACITY_PROVIDER_SESSION_STATUS_VALUES: &[&str] = &["Active", "Deleted", "Deleting", "Deprovisioning", "Provisioning", "Stopped"];
+
+
+/// The values `CaptureStatus` accepts on the wire.
+pub const CAPTURE_STATUS_VALUES: &[&str] = &["CAPTURED", "CAPTURE_PENDING", "FAILED"];
+
+
+/// The values `CaptureStrategy` accepts on the wire.
+pub const CAPTURE_STRATEGY_VALUES: &[&str] = &["FUTURE", "INSTANT", "SETUP"];
 
 
 /// The values `CloudWatchLogsFilterOperator` accepts on the wire.
@@ -1076,6 +1177,10 @@ pub const OAUTH2_FLOW_TYPE_VALUES: &[&str] = &["M2M", "ON_BEHALF_OF_TOKEN_EXCHAN
 pub const OPERATOR_TYPE_VALUES: &[&str] = &["EQUALS_TO", "EXISTS", "NOT_EXISTS"];
 
 
+/// The values `PayPalEnvironmentType` accepts on the wire.
+pub const PAY_PAL_ENVIRONMENT_TYPE_VALUES: &[&str] = &["LIVE", "SANDBOX"];
+
+
 /// The values `PaymentHttpMethodType` accepts on the wire.
 pub const PAYMENT_HTTP_METHOD_TYPE_VALUES: &[&str] = &["DELETE", "GET", "PATCH", "POST", "PUT"];
 
@@ -1086,6 +1191,14 @@ pub const PAYMENT_INSTRUMENT_STATUS_VALUES: &[&str] = &["ACTIVE", "BLOCKED", "DE
 
 /// The values `PaymentInstrumentType` accepts on the wire.
 pub const PAYMENT_INSTRUMENT_TYPE_VALUES: &[&str] = &["EMBEDDED_CRYPTO_WALLET"];
+
+
+/// The values `PaymentIntentCurrency` accepts on the wire.
+pub const PAYMENT_INTENT_CURRENCY_VALUES: &[&str] = &["EUR", "USD"];
+
+
+/// The values `PaymentIntentStatus` accepts on the wire.
+pub const PAYMENT_INTENT_STATUS_VALUES: &[&str] = &["AUTHORIZED", "CANCELLED", "CAPTURED", "CREATED", "FAILED", "INITIATED", "PARTIALLY_CAPTURED", "PAYMENT_DECLINED", "REAUTH_REQUIRED", "SAVED", "SAVE_FAILED", "SAVE_PENDING"];
 
 
 /// The values `PaymentSessionStatus` accepts on the wire.

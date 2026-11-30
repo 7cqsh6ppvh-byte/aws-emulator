@@ -14,22 +14,39 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+// HAND-AUTHORED MODULES. The four below are not rendered from the model, so the op-stub
+// generator neither writes nor declares them; they are declared here because `types/mod.rs`
+// is the only parent of this directory, and a model update that rewrites this file drops
+// these four lines with it.
+//
+// * `date_time_wire` — the schema and serializer of every response shape with a
+//   `@timestampFormat("date-time")` member, which the vendored derive cannot attach.
+// * `validation_refusal` — the two bodies this service's modelled `ValidationException`
+//   carries.
+// * `invoke_code_interpreter_types` / `invoke_harness_types` — the request and event shapes
+//   of the two hand-authored event-stream operations the generator declines
+//   (`src/ops/SKIPPED_STUBS.md`).
+// * `payment_intent_wire` — the same timestamp-format compensation as `date_time_wire`, for
+//   the payment-intent family.
+pub mod date_time_wire;
+pub mod invoke_code_interpreter_types;
+pub mod invoke_harness_types;
+pub mod payment_intent_wire;
+pub mod validation_refusal;
+
+pub mod authorize_payment_intent_types;
 pub mod batch_create_memory_records_types;
 pub mod batch_delete_memory_records_types;
 pub mod batch_update_memory_records_types;
+pub mod cancel_payment_intent_types;
+pub mod capture_payment_intent_types;
 pub mod complete_resource_token_auth_types;
 pub mod create_ab_test_types;
+pub mod create_buyer_approval_url_types;
 pub mod create_event_types;
 pub mod create_payment_instrument_types;
+pub mod create_payment_intent_types;
 pub mod create_payment_session_types;
-// Hand-authored modules, not rendered from the model: `date_time_wire` carries the schema
-// and serializer of every response shape with a `@timestampFormat("date-time")` member,
-// the two `invoke_*_types` modules carry the request and event shapes of the hand-authored
-// event-stream operations (`src/ops/SKIPPED_STUBS.md`), and `validation_refusal` carries
-// the payload of the modelled `ValidationException`. They are declared here because
-// `use super::types::*` is how every handler reaches a shape.
-pub mod date_time_wire;
-pub mod validation_refusal;
 pub mod delete_ab_test_types;
 pub mod delete_batch_evaluation_types;
 pub mod delete_capacity_provider_session_types;
@@ -51,6 +68,7 @@ pub mod get_event_types;
 pub mod get_memory_record_types;
 pub mod get_payment_instrument_balance_types;
 pub mod get_payment_instrument_types;
+pub mod get_payment_intent_types;
 pub mod get_payment_session_types;
 pub mod get_recommendation_types;
 pub mod get_resource_api_key_types;
@@ -60,10 +78,9 @@ pub mod get_workload_access_token_for_jwt_types;
 pub mod get_workload_access_token_for_user_id_types;
 pub mod get_workload_access_token_types;
 pub mod ingest_data_types;
+pub mod initiate_payment_intent_types;
 pub mod invoke_agent_runtime_types;
 pub mod invoke_browser_types;
-pub mod invoke_code_interpreter_types;
-pub mod invoke_harness_types;
 pub mod invoke_web_search_types;
 pub mod list_ab_tests_types;
 pub mod list_actors_types;
@@ -99,25 +116,31 @@ pub mod update_agent_insight_types;
 pub mod update_browser_stream_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use authorize_payment_intent_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_create_memory_records_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_delete_memory_records_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_update_memory_records_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_payment_intent_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use capture_payment_intent_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use complete_resource_token_auth_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_ab_test_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_buyer_approval_url_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_event_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_payment_instrument_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_payment_intent_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_payment_session_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use date_time_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use validation_refusal::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_ab_test_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -161,6 +184,8 @@ pub use get_payment_instrument_balance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_payment_instrument_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_payment_intent_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_payment_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_recommendation_types::*;
@@ -179,13 +204,11 @@ pub use get_workload_access_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use ingest_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use initiate_payment_intent_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_agent_runtime_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_browser_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use invoke_code_interpreter_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use invoke_harness_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_web_search_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -252,4 +275,16 @@ pub use update_ab_test_types::*;
 pub use update_agent_insight_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_browser_stream_types::*;
+
+// The hand-authored modules declared at the top of this file, re-exported on the same terms.
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use date_time_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use invoke_code_interpreter_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use invoke_harness_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use payment_intent_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use validation_refusal::*;
 

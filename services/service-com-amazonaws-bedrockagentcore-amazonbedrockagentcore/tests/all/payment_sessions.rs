@@ -341,7 +341,10 @@ async fn a_created_payment_session_round_trips_through_get_payment_session() {
             json!({
                 "paymentManagerArn": manager,
                 "expiryTimeInMinutes": 60,
-                "limits": limits("12345678901234567890.123456789"),
+                // The longest value `AmountValue` admits: "at most 18 integer digits and 18
+                // decimal places" (source: smithy_query query="doc" shape="AmountValue",
+                // whose pattern is ^-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?$).
+                "limits": limits("123456789012345678.123456789012345678"),
             }),
             Some("user-bob"),
             None,

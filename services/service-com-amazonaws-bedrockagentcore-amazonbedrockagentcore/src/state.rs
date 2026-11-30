@@ -122,6 +122,10 @@
 //! Its instruments are a second concern beside it, in [`payment_instruments`]: the payment
 //! instruments `CreatePaymentInstrument` created under a manager and what
 //! `ListPaymentInstruments` reports from them.
+//! Its traditional-commerce INTENTS are a third, in [`payment_intents`]: the intents
+//! `CreatePaymentIntent` opened under a manager, the buyer approval each version collects,
+//! and the authorization and captures the rest of that family record on one
+//! ([`MAX_PAYMENT_INTENTS`]).
 //! A payment manager itself belongs to the CONTROL plane, so this plane resolves one
 //! against that plane's own store ([`payment_manager_resolved`]) rather than its own
 //! records, exactly as the browser plane resolves a browser.
@@ -227,6 +231,12 @@ pub use payment_sessions::*;
 /// reports.
 mod payment_instruments;
 pub use payment_instruments::*;
+
+/// The same plane's traditional-commerce side: [`PaymentIntentRecord`], the payment intents
+/// `CreatePaymentIntent` opens under a payment manager, the buyer approval and the partner
+/// references the calls of that family record on one, and the captures settled against it.
+mod payment_intents;
+pub use payment_intents::*;
 
 /// The ONE filesystem a code interpreter session's three views share:
 /// [`SandboxFilesystem`], how a RUN (a script or a command) reaches the session's workspace
@@ -602,6 +612,16 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// token used under two managers remembers both. Bounded by
     /// [`MAX_PAYMENT_INSTRUMENT_IDEMPOTENCY_RECORDS`].
     pub payment_instrument_idempotency: BTreeMap<(String, String), String>,
+    /// The payment intents `CreatePaymentIntent` opened, keyed by the `paymentIntentId` this
+    /// emulator minted for each one. Bounded by [`MAX_PAYMENT_INTENTS`]; see
+    /// [`payment_intents`].
+    pub payment_intents: BTreeMap<String, PaymentIntentRecord>,
+    /// The `paymentIntentId` each `CreatePaymentIntent` `clientToken` already opened, keyed
+    /// by the manager the token was used under and the token itself, so a replayed token
+    /// answers with that intent instead of opening a second one and a token used under two
+    /// managers remembers both. Bounded by
+    /// [`MAX_PAYMENT_INTENT_IDEMPOTENCY_RECORDS`].
+    pub payment_intent_idempotency: BTreeMap<(String, String), String>,
     /// When each built-in tool's `ActiveSessionCount` was last sampled and what it read,
     /// keyed by the `Service` dimension value that tool publishes under: one reading per
     /// tool per minute plus one whenever the count changes, which is what decides whether
@@ -2288,6 +2308,8 @@ pub enum NotFoundResource {
     BatchEvaluation,
     /// A payment session a payment manager owns, addressed by `paymentSessionId`.
     PaymentSession,
+    /// A payment intent a payment manager owns, addressed by `paymentIntentId`.
+    PaymentIntent,
     /// One long-term memory extraction job of a memory container, addressed by the
     /// `jobId` the job is listed under.
     ExtractionJob,
@@ -2306,6 +2328,7 @@ impl NotFoundResource {
             Self::Browser => "Browser",
             Self::BatchEvaluation => "Batch Evaluation",
             Self::PaymentSession => "Payment session",
+            Self::PaymentIntent => "Payment intent",
             Self::ExtractionJob => "Extraction job",
         }
     }
