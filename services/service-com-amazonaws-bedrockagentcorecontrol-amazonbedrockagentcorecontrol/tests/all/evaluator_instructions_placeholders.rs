@@ -33,13 +33,13 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 /// The region the rows sign for.
 const REGION: &str = "us-east-1";
 
-/// The placeholders an evaluator's instructions may reference, in the order the service lists
-/// them when it refuses instructions that reference none.
+/// The placeholders an evaluator's instructions may reference at EVERY level, in the order the
+/// service lists them when it refuses instructions that reference none.
 ///
-/// Source: the sentence the service itself publishes for a refusal of this member — it names
-/// the set it holds the submitted level to — asserted below for each value of
-/// `EvaluatorLevel`.
-const PLACEHOLDERS: [&str; 5] = [
+/// Source: the sentence the service itself publishes for a refusal of instructions submitted
+/// for an evaluation of a whole conversation session — the widest scope, so every narrower one
+/// has this data too — asserted below for each value of `EvaluatorLevel`.
+const SESSION_WIDE: [&str; 5] = [
     "available_tools",
     "context",
     "actual_tool_trajectory",
@@ -47,9 +47,34 @@ const PLACEHOLDERS: [&str; 5] = [
     "assertions",
 ];
 
+/// The placeholders that name ONE turn of the evaluated interaction, which only a level scoped
+/// to a single interaction has one of.
+///
+/// Source: `assistant_turn` is the name the service accepts instructions written about at
+/// `TRACE`, "for single request-response interactions"
+/// (`smithy_query(query="doc", shape="CreateEvaluatorRequest", member="level")`); `user_turn`
+/// is the other half of that same request-response pair.
+const PER_TURN: [&str; 2] = ["user_turn", "assistant_turn"];
+
 /// Every value of `EvaluatorLevel`
 /// (`smithy_query(query="shape", shape="EvaluatorLevel")`).
 const LEVELS: [&str; 3] = ["TOOL_CALL", "TRACE", "SESSION"];
+
+/// The levels scoped to one interaction of the agent: `TOOL_CALL` "for individual tool
+/// invocations" and `TRACE` "for single request-response interactions", as against `SESSION`
+/// "for entire conversation sessions"
+/// (`smithy_query(query="doc", shape="CreateEvaluatorRequest", member="level")`).
+const ONE_INTERACTION_LEVELS: [&str; 2] = ["TOOL_CALL", "TRACE"];
+
+/// The placeholders `level` allows: the session-wide set, plus the per-turn names where the
+/// level evaluates a single interaction.
+fn allowed(level: &str) -> Vec<&'static str> {
+    let mut names = SESSION_WIDE.to_vec();
+    if ONE_INTERACTION_LEVELS.contains(&level) {
+        names.extend_from_slice(&PER_TURN);
+    }
+    names
+}
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -182,7 +207,7 @@ fn refusal_message(level: &str) -> String {
     format!(
         "Instructions must contain at least one of the allowed placeholders for {level} \
          level: {}",
-        PLACEHOLDERS.join(", ")
+        allowed(level).join(", ")
     )
 }
 
@@ -199,7 +224,7 @@ async fn instructions_that_reference_an_allowed_placeholder_are_accepted() {
 
     // (case, the level the create evaluates at, the instructions it carries)
     let mut rows: Vec<(String, &str, String)> = Vec::new();
-    for (index, placeholder) in PLACEHOLDERS.iter().enumerate() {
+    for (index, placeholder) in SESSION_WIDE.iter().enumerate() {
         // Each placeholder is tried at every level, so no row depends on one level's set.
         let level = LEVELS[index % LEVELS.len()];
         rows.push((
@@ -218,14 +243,30 @@ async fn instructions_that_reference_an_allowed_placeholder_are_accepted() {
         "SESSION",
         format!(
             "Compare {} with {} given {}.",
-            PLACEHOLDERS[2], PLACEHOLDERS[3], PLACEHOLDERS[1]
+            SESSION_WIDE[2], SESSION_WIDE[3], SESSION_WIDE[1]
         ),
     ));
     rows.push((
         "a placeholder at the very end of long instructions".to_string(),
         "TRACE",
-        format!("{} {}", "Judge the run carefully. ".repeat(10), PLACEHOLDERS[0]),
+        format!("{} {}", "Judge the run carefully. ".repeat(10), SESSION_WIDE[0]),
     ));
+    // A level scoped to one interaction also accepts instructions written about that
+    // interaction's own turns.
+    for level in ONE_INTERACTION_LEVELS {
+        for placeholder in PER_TURN {
+            rows.push((
+                format!("the per-turn {placeholder} placeholder alone"),
+                level,
+                format!("Rate the helpfulness of the turn on a 1-5 scale. Turn: {{{placeholder}}}"),
+            ));
+        }
+        rows.push((
+            "a per-turn and a session-wide placeholder together".to_string(),
+            level,
+            format!("Judge {{{}}} against {}.", PER_TURN[1], SESSION_WIDE[1]),
+        ));
+    }
 
     for (index, (case, level, instructions)) in rows.iter().enumerate() {
         let name = format!("acceptedJudge{index}");
@@ -334,7 +375,7 @@ async fn instructions_that_reference_no_placeholder_are_refused() {
                 &router,
                 &json!({
                     "evaluatorName": name,
-                    "evaluatorConfig": llm_as_a_judge(&format!("Rate against {}.", PLACEHOLDERS[1])),
+                    "evaluatorConfig": llm_as_a_judge(&format!("Rate against {}.", SESSION_WIDE[1])),
                     "level": level
                 }),
             )
@@ -343,6 +384,74 @@ async fn instructions_that_reference_no_placeholder_are_refused() {
                 accepted.status, 202,
                 "case {case:?} at {level}: the refused create left no evaluator holding the \
                  name, got {} ({})",
+                accepted.status, accepted.body
+            );
+        }
+    }
+}
+
+/// A placeholder that names ONE turn is allowed only where the level evaluates one
+/// interaction: a whole conversation session has many turns and no single one of them to
+/// substitute, so instructions that reference nothing but a turn are refused there — in the
+/// sentence that lists the names that level does allow.
+#[tokio::test]
+async fn a_per_turn_placeholder_is_refused_at_the_session_level() {
+    let router = router();
+
+    for (index, placeholder) in PER_TURN.iter().enumerate() {
+        let instructions = format!("Rate the helpfulness of the turn. Turn: {{{placeholder}}}");
+        let refused = create_evaluator(
+            &router,
+            &json!({
+                "evaluatorName": format!("sessionTurn{index}"),
+                "evaluatorConfig": llm_as_a_judge(&instructions),
+                "level": "SESSION"
+            }),
+        )
+        .await;
+        assert_eq!(
+            (
+                refused.status,
+                error_code(&refused.body).as_str(),
+                refused.error_type.as_str()
+            ),
+            (400, "ValidationException", "ValidationException"),
+            "case {placeholder:?} at SESSION: expected the modelled 400 ValidationException, \
+             got {} {:?} ({})",
+            refused.status,
+            refused.error_type,
+            refused.body
+        );
+        assert_eq!(
+            text(&refused.body, "message"),
+            refusal_message("SESSION"),
+            "case {placeholder:?} at SESSION: the refusal lists the names SESSION allows, got {}",
+            refused.body
+        );
+        assert_eq!(
+            refused.body.get("fieldList"),
+            Some(&json!([{"name": "instructions", "message": refusal_message("SESSION")}])),
+            "case {placeholder:?} at SESSION: the refusal names the offending member in a \
+             single-entry fieldList, got {}",
+            refused.body
+        );
+
+        // The same instructions at a level scoped to one interaction are accepted, which is
+        // what makes the refusal above about the level rather than about the instructions.
+        for level in ONE_INTERACTION_LEVELS {
+            let accepted = create_evaluator(
+                &router,
+                &json!({
+                    "evaluatorName": format!("turn{index}{level}").replace('_', ""),
+                    "evaluatorConfig": llm_as_a_judge(&instructions),
+                    "level": level
+                }),
+            )
+            .await;
+            assert_eq!(
+                accepted.status, 202,
+                "case {placeholder:?} at {level}: a level scoped to one interaction accepts \
+                 instructions about that interaction's own turn, got {} ({})",
                 accepted.status, accepted.body
             );
         }
@@ -384,7 +493,7 @@ async fn a_configuration_without_instructions_is_not_checked() {
 #[tokio::test]
 async fn an_update_is_held_to_the_same_instructions_rule() {
     let router = router();
-    let stored_config = llm_as_a_judge(&format!("Rate against {{{{{}}}}}.", PLACEHOLDERS[1]));
+    let stored_config = llm_as_a_judge(&format!("Rate against {{{{{}}}}}.", SESSION_WIDE[1]));
     let created = create_evaluator(
         &router,
         &json!({
@@ -418,16 +527,36 @@ async fn an_update_is_held_to_the_same_instructions_rule() {
             Some("SESSION"),
         ),
         (
+            "instructions about one turn, at a session-wide level the update names",
+            json!({
+                "level": "SESSION",
+                "evaluatorConfig": llm_as_a_judge(&format!("Rate the turn {{{}}}.", PER_TURN[1]))
+            }),
+            Some("SESSION"),
+        ),
+        (
+            "instructions about one turn, at the stored one-interaction level",
+            json!({
+                "evaluatorConfig": llm_as_a_judge(&format!("Rate the turn {{{}}}.", PER_TURN[1]))
+            }),
+            None,
+        ),
+        (
             "a level alone, which leaves the stored instructions in place",
             json!({"level": "TOOL_CALL"}),
             None,
+        ),
+        (
+            "instructions that reference nothing, at the level an earlier update left",
+            json!({"evaluatorConfig": llm_as_a_judge("Rate how well the agent did.")}),
+            Some("TOOL_CALL"),
         ),
         (
             "instructions that reference a placeholder the level allows",
             json!({
                 "evaluatorConfig": llm_as_a_judge(&format!(
                     "Weigh {} against {}.",
-                    PLACEHOLDERS[0], PLACEHOLDERS[4]
+                    SESSION_WIDE[0], SESSION_WIDE[4]
                 ))
             }),
             None,
@@ -439,6 +568,9 @@ async fn an_update_is_held_to_the_same_instructions_rule() {
         ),
     ];
 
+    // The configuration the evaluator holds right now: what a refused change has to leave
+    // alone, which every accepted change carrying a configuration replaces.
+    let mut held_config = stored_config.clone();
     for (case, update, refused_at) in rows {
         let answered = update_evaluator(&router, &id, &update).await;
         match refused_at {
@@ -467,17 +599,22 @@ async fn an_update_is_held_to_the_same_instructions_rule() {
                 let fetched = get_evaluator(&router, &id).await;
                 assert_eq!(
                     fetched.body.get("evaluatorConfig"),
-                    Some(&stored_config),
+                    Some(&held_config),
                     "case {case:?}: the refused update left the stored configuration alone, \
                      got {}",
                     fetched.body
                 );
             }
-            None => assert_eq!(
-                answered.status, 202,
-                "case {case:?}: expected the change to be accepted, got {} ({})",
-                answered.status, answered.body
-            ),
+            None => {
+                assert_eq!(
+                    answered.status, 202,
+                    "case {case:?}: expected the change to be accepted, got {} ({})",
+                    answered.status, answered.body
+                );
+                if let Some(config) = update.get("evaluatorConfig") {
+                    held_config = config.clone();
+                }
+            }
         }
     }
 }

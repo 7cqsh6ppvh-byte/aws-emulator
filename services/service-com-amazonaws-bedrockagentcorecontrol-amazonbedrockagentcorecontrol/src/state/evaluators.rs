@@ -151,16 +151,16 @@ pub fn evaluator_locked_conflict(evaluator_id: &str) -> ConflictException {
 /// (`smithy_query shape=LlmAsAJudgeEvaluatorConfig`).
 const EVALUATOR_INSTRUCTIONS_MEMBER: &str = "instructions";
 
-/// The placeholders an LLM-as-a-Judge evaluator's `instructions` may reference: the evaluated
-/// agent's own data the service substitutes into the prompt before the judge model reads it,
-/// which is what makes instructions "evaluation instructions that guide the language model in
-/// assessing agent performance"
+/// The placeholders an LLM-as-a-Judge evaluator's `instructions` may reference whatever scope
+/// the evaluator evaluates at: the evaluated agent's own data the service substitutes into the
+/// prompt before the judge model reads it, which is what makes instructions "evaluation
+/// instructions that guide the language model in assessing agent performance"
 /// (`smithy_query doc shape=LlmAsAJudgeEvaluatorConfig member=instructions`).
 ///
-/// The names, and the order a refusal lists them in, are the set the service itself publishes
-/// when it refuses instructions that reference none of them; the service publishes one set,
-/// which is therefore what each level allows ([`INSTRUCTION_PLACEHOLDERS_BY_LEVEL`]).
-const INSTRUCTION_PLACEHOLDERS: &[&str] = &[
+/// These names, and the order a refusal lists them in, are the set the service itself publishes
+/// when it refuses instructions submitted for an evaluation of a whole conversation session —
+/// the widest scope, which is why every narrower one has this data too.
+const SESSION_WIDE_INSTRUCTION_PLACEHOLDERS: &[&str] = &[
     "available_tools",
     "context",
     "actual_tool_trajectory",
@@ -168,24 +168,44 @@ const INSTRUCTION_PLACEHOLDERS: &[&str] = &[
     "assertions",
 ];
 
-/// The placeholders each `EvaluatorLevel` allows: one row per value of the enum
-/// (`smithy_query shape=EvaluatorLevel`), so the check and the sentence that reports it are
-/// keyed off the level the request evaluates at rather than off one level's set.
-const INSTRUCTION_PLACEHOLDERS_BY_LEVEL: &[(&str, &[&str])] = &[
-    ("TOOL_CALL", INSTRUCTION_PLACEHOLDERS),
-    ("TRACE", INSTRUCTION_PLACEHOLDERS),
-    ("SESSION", INSTRUCTION_PLACEHOLDERS),
-];
-
-/// The placeholders `level` allows an evaluator's instructions to reference.
+/// The placeholders that name ONE turn of the evaluated interaction: the request the user sent
+/// and the answer the agent gave back.
 ///
-/// A level this service publishes no set of its own for is held to the set every level shares,
-/// so instructions are never accepted unchecked.
-pub fn allowed_instruction_placeholders(level: &str) -> &'static [&'static str] {
-    INSTRUCTION_PLACEHOLDERS_BY_LEVEL
-        .iter()
-        .find(|(candidate, _)| *candidate == level)
-        .map_or(INSTRUCTION_PLACEHOLDERS, |(_, allowed)| *allowed)
+/// A scope that evaluates a single interaction has exactly one of each, so instructions
+/// evaluated at such a level may be written about the turn itself; a whole conversation session
+/// has many turns and no single one of them to substitute, so these names belong only to the
+/// narrower scopes ([`level_evaluates_one_interaction`]).
+///
+/// `assistant_turn` is the name the service is on record accepting at a single-interaction
+/// level; `user_turn` is the other half of the same request-response pair. No refusal of a
+/// single-interaction level is on record, so the names such a refusal lists — unlike the
+/// session-wide sentence — are this emulator's reading of the scope rather than a set the
+/// service has been seen to publish.
+const PER_TURN_INSTRUCTION_PLACEHOLDERS: &[&str] = &["user_turn", "assistant_turn"];
+
+/// Whether `level` evaluates a SINGLE interaction of the agent rather than a whole
+/// conversation: `TOOL_CALL` is "for individual tool invocations", `TRACE` "for single
+/// request-response interactions" and `SESSION` "for entire conversation sessions"
+/// (`smithy_query doc shape=CreateEvaluatorRequest member=level`).
+///
+/// A level this enum does not name evaluates nothing this service can place, so it is held to
+/// the session-wide set alone and instructions are never accepted unchecked.
+fn level_evaluates_one_interaction(level: &str) -> bool {
+    matches!(level, "TOOL_CALL" | "TRACE")
+}
+
+/// The placeholders `level` allows an evaluator's instructions to reference: the data its scope
+/// has, which is the session-wide set every level shares plus, for a level scoped to one
+/// interaction, that interaction's per-turn names.
+///
+/// Listed session-wide names first, the order the service publishes them in, so a refusal names
+/// the set in a stable order.
+fn allowed_instruction_placeholders(level: &str) -> Vec<&'static str> {
+    let mut allowed = SESSION_WIDE_INSTRUCTION_PLACEHOLDERS.to_vec();
+    if level_evaluates_one_interaction(level) {
+        allowed.extend_from_slice(PER_TURN_INSTRUCTION_PLACEHOLDERS);
+    }
+    allowed
 }
 
 /// Whether `config`'s instructions can be evaluated at `level`: an LLM-as-a-Judge evaluator's
@@ -213,7 +233,7 @@ pub fn validate_evaluator_instructions(
     {
         return Ok(());
     }
-    Err(instructions_without_a_placeholder(level, allowed))
+    Err(instructions_without_a_placeholder(level, &allowed))
 }
 
 /// The modelled validation error for instructions that reference none of the placeholders the
