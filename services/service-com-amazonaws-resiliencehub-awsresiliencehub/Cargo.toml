@@ -41,6 +41,9 @@ aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio",
 aws-sdk-sns = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-dynamodb = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Renders the comma-separated document a metrics export writes into its Amazon S3
+# bucket, so the quoting and line endings are the crate's rather than hand-rolled.
+csv = "1.4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

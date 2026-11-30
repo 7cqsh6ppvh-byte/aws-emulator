@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartMetricsExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartMetricsExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartMetricsExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: starts the export task of this account's Resilience Hub metrics
+//! into an Amazon S3 bucket — the one the request names, or this service's own
+//! ([`crate::state::metrics_export::service_managed_bucket`]) for a request that
+//! names none. The metrics EXPORTED are the ones this service holds at the call,
+//! written as the object the task's location points at, so a caller told its
+//! metrics were exported finds them in the bucket; the destination is written
+//! through Amazon S3 itself, the service that owns buckets and objects. Exporting
+//! takes time, so the call answers the task it STARTED — the non-terminal
+//! `Pending` — and the terminal status is what a read finds one
+//! [`crate::state::metrics_export::METRICS_EXPORT_SPAN`] later: `Success` for an
+//! export the object store took, `Failed` (with the reason in
+//! `DescribeMetricsExport`'s `errorMessage`) for a destination it would not take.
+//! A replayed `clientToken` answers the task its first call started, and the same
+//! token used for a different destination is refused with the modelled
+//! `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +169,121 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartMetricsExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartMetricsExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartMetricsExport"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // Both modelled constraints on this input — the bucket name's pattern and
+        // the token's length and pattern — are already refused by the boundary
+        // validator before this handler runs, so there is nothing left here to
+        // re-check.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+
+        // A replayed `@idempotencyToken` answers the task its first call started
+        // instead of starting a second export.
+        if let Some(token) = input.client_token.as_deref() {
+            let first = {
+                let store = state.lock();
+                store
+                    .created_by_token(Self::NAME, token)
+                    .and_then(|first_id| store.metrics_export(first_id))
+                    .cloned()
+            };
+            if let Some(record) = first {
+                if record.exports_into(input.bucket_name.as_deref(), &region) {
+                    return Ok(StartMetricsExportOutput {
+                        status: record.status_at(now).to_string(),
+                        metrics_export_id: record.metrics_export_id,
+                    });
+                }
+                return Err(token_conflict(token, &record.metrics_export_id));
+            }
+        }
+
+        // The store is bounded: past the ceiling no further task is started.
+        if state.lock().metrics_export_count()
+            >= crate::state::metrics_export::MAX_METRICS_EXPORTS
+        {
+            return Err(too_many_exports());
+        }
+
+        // WHAT is exported: the metrics this service holds at this call, read once
+        // under the lock. The lock is NEVER held across the write below, which is an
+        // in-process call into Amazon S3.
+        let document = {
+            let store = state.lock();
+            crate::state::metrics_export::exported_metrics_document(&store, now)
+        };
+
+        let metrics_export_id = crate::state::metrics_export::mint_metrics_export_id();
+        let prefix = crate::state::metrics_export::exported_metrics_prefix(&metrics_export_id);
+        let bucket =
+            crate::state::metrics_export::destination_bucket(input.bucket_name.as_deref(), &region);
+        let failure = crate::state::metrics_export::write_exported_metrics(
+            ctx,
+            &region,
+            &bucket,
+            input.bucket_name.is_none(),
+            &prefix,
+            document,
+        )
+        .await
+        .err();
+
+        let record = crate::state::metrics_export::MetricsExportRecord::started_at(
+            metrics_export_id.clone(),
+            bucket,
+            prefix,
+            now,
+            failure,
+        );
+        let started = record.status_at(now).to_string();
+        let mut store = state.lock();
+        store.record_metrics_export(record);
+        if let Some(token) = input.client_token.as_deref() {
+            store.record_idempotency_token(Self::NAME, token, &metrics_export_id);
+        }
+
+        Ok(StartMetricsExportOutput {
+            metrics_export_id,
+            status: started,
+        })
     }
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> StartMetricsExportError {
+    StartMetricsExportErrorModeled::InternalServerException(InternalServerException {
+        message: Some("resiliencehub state is unavailable on this engine".to_string()),
+    })
+    .into()
+}
+
+/// A 409 `ConflictException` naming the metrics export task that already holds the
+/// replayed `clientToken`.
+fn token_conflict(client_token: &str, metrics_export_id: &str) -> StartMetricsExportError {
+    StartMetricsExportErrorModeled::ConflictException(ConflictException {
+        message: Some(format!(
+            "clientToken {client_token} was already used to start metrics export \
+             {metrics_export_id} with different parameters"
+        )),
+        resource_id: Some(metrics_export_id.to_string()),
+        resource_type: Some(
+            crate::state::metrics_export::METRICS_EXPORT_RESOURCE_TYPE.to_string(),
+        ),
+    })
+    .into()
+}
+
+/// The 402 for a request that would take this emulator past
+/// [`crate::state::metrics_export::MAX_METRICS_EXPORTS`].
+fn too_many_exports() -> StartMetricsExportError {
+    StartMetricsExportErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message: Some(format!(
+            "this emulator remembers at most {} metrics export tasks, and it has that many",
+            crate::state::metrics_export::MAX_METRICS_EXPORTS
+        )),
+    })
+    .into()
 }

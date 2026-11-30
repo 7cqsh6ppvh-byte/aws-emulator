@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeMetricsExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeMetricsExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeMetricsExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports one metrics export task `StartMetricsExport` started — its
+//! status as the clock has it, the Amazon S3 location its exported metrics were
+//! written to, and, for a task that produced no export, what went wrong. A
+//! `metricsExportId` this service never minted is refused with the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +152,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeMetricsExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeMetricsExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeMetricsExport"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // The one modelled constraint on this input — `metricsExportId`'s length —
+        // is already refused by the boundary validator before this handler runs.
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+        let Some(record) = store.metrics_export(&input.metrics_export_id) else {
+            return Err(export_not_found(&input.metrics_export_id));
+        };
+
+        Ok(DescribeMetricsExportOutput {
+            metrics_export_id: record.metrics_export_id.clone(),
+            status: record.status_at(now).to_string(),
+            export_location: record.export_location(),
+            error_message: record.error_message_at(now),
+        })
     }
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> DescribeMetricsExportError {
+    DescribeMetricsExportErrorModeled::InternalServerException(InternalServerException {
+        message: Some("resiliencehub state is unavailable on this engine".to_string()),
+    })
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for a `metricsExportId` no `StartMetricsExport`
+/// minted, or that this emulator no longer remembers, worded as this service words
+/// that error class.
+fn export_not_found(metrics_export_id: &str) -> DescribeMetricsExportError {
+    DescribeMetricsExportErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(
+            crate::state::metrics_export::metrics_export_not_found_message(metrics_export_id),
+        ),
+        resource_id: Some(metrics_export_id.to_string()),
+        resource_type: Some(crate::state::metrics_export::METRICS_EXPORT_RESOURCE_TYPE.to_string()),
+    })
+    .into()
 }

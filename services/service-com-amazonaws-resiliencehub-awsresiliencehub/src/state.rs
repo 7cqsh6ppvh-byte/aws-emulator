@@ -3,6 +3,7 @@
 //! Engine state for the com-amazonaws-resiliencehub-awsresiliencehub service.
 
 pub mod mapped_resources;
+pub mod metrics_export;
 
 use crate::ops::types::{
     App, AppAssessment, AppComponent, DisruptionCompliance, FailurePolicy, LogicalResourceId,
@@ -506,6 +507,7 @@ impl ResourceResolution {
 /// times [`MAX_RESOLUTIONS_PER_APP_VERSION`] (each resolution holding the mapping
 /// it captured, itself bounded by [`MAX_RESOURCES_PER_APP_VERSION`]), and
 /// `assessments` by `apps` times [`MAX_ASSESSMENTS_PER_APP`].
+/// `metrics_exports` is bounded by [`metrics_export::MAX_METRICS_EXPORTS`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsResiliencehubAwsresiliencehubState {
     /// Every stored application, keyed by its minted `appArn`. At most
@@ -559,6 +561,14 @@ pub struct ComAmazonawsResiliencehubAwsresiliencehubState {
     /// access: the per-application ceiling cannot be bypassed by a handler
     /// inserting directly.
     assessments: HashMap<String, AppAssessmentRecord>,
+    /// Every metrics export task this service has started, keyed by its minted
+    /// `metricsExportId`. At most [`metrics_export::MAX_METRICS_EXPORTS`] entries.
+    ///
+    /// PRIVATE, with [`Self::record_metrics_export`] / [`Self::metrics_export`] /
+    /// [`Self::metrics_export_count`] (all in [`metrics_export`]) as the only
+    /// access: the entry-count ceiling cannot be bypassed by a handler inserting
+    /// directly.
+    metrics_exports: HashMap<String, metrics_export::MetricsExportRecord>,
 }
 
 impl ComAmazonawsResiliencehubAwsresiliencehubState {

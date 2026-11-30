@@ -7,6 +7,14 @@
 //! under test is: every one of these operations computes its answer from the single
 //! shared store, so a write is observable by a later read and a read is observable by
 //! nobody.
+//!
+//! The metrics export task at the end of this file is held to the same rule: what
+//! `StartMetricsExport` recorded is what `DescribeMetricsExport` reports, including
+//! the task's clock and — for an emulator with no object store beside this service,
+//! where no export can be written — the terminal `Failed` and the reason for it. The
+//! half of that rule that needs an object store to write INTO lives in
+//! `core/router/tests/all/resiliencehub_metrics_export_into_a_bucket.rs`, because a
+//! single-service router has no Amazon S3 to export to.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1447,3 +1455,240 @@ fn the_idempotency_store_evicts_its_oldest_entry_at_the_ceiling() {
         state.created_by_token("CreateResiliencyPolicy", "token-new")
     );
 }
+
+// --------------------------------------------------------------------------------
+// The metrics export task: `StartMetricsExport` and `DescribeMetricsExport`.
+//
+// Exporting writes an object into Amazon S3, which a single-service router has none
+// of — so what is pinned here is everything about the task that is this service's
+// own: its handle, its clock, the destination it recorded, and the terminal status
+// and reason of a task whose export could not be written. The successful write, and
+// the document that lands in the bucket, are pinned in
+// `core/router/tests/all/resiliencehub_metrics_export_into_a_bucket.rs`.
+// --------------------------------------------------------------------------------
+
+/// An emulator holding only this service, over one shared engine — and that engine,
+/// so a case can move the CLOCK a metrics export task is waiting on instead of
+/// sleeping through its span. [`emulator`] hands back the router alone, which every
+/// case that does not touch the clock uses.
+fn emulator_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// The bucket this service exports into when the request names none, written out
+/// here rather than read from `crate::state` so a wrong name in `src/` cannot make
+/// this suite pass.
+fn service_managed_bucket() -> String {
+    format!("aws-resilience-hub-metrics-{ACCOUNT}-{REGION}")
+}
+
+/// The sentence a task whose export the object store would not take reports as its
+/// `errorMessage`, written out here for the same reason. The slot is the bucket the
+/// export was to go into.
+fn not_written_sentence(bucket: &str) -> String {
+    format!(
+        "Failed to export the metrics to Amazon S3 bucket {bucket}. Check that the bucket exists \
+         and that AWS Resilience Hub is allowed to write to it."
+    )
+}
+
+/// `StartMetricsExport`, naming `bucket_name` when the case gives one.
+async fn start_metrics_export(
+    router: &MultiServiceRouter,
+    bucket_name: Option<&str>,
+    client_token: Option<&str>,
+) -> Reply {
+    let mut body = json!({});
+    if let Some(bucket) = bucket_name {
+        body["bucketName"] = json!(bucket);
+    }
+    if let Some(token) = client_token {
+        body["clientToken"] = json!(token);
+    }
+    post(router, "/start-metrics-export", &body).await
+}
+
+/// `DescribeMetricsExport` for one task handle.
+async fn describe_metrics_export(router: &MultiServiceRouter, id: &str) -> Reply {
+    post(
+        router,
+        "/describe-metrics-export",
+        &json!({"metricsExportId": id}),
+    )
+    .await
+}
+
+/// Move the clock a task is waiting on into the PAST, so a case can read what the
+/// finished task reports without sleeping through its span, and answer the instant
+/// the store had recorded for it.
+fn finish_the_export(
+    engine: &Arc<engine::InMemoryEngine>,
+    id: &str,
+) -> ::std::time::SystemTime {
+    let state = engine.state::<ComAmazonawsResiliencehubAwsresiliencehubState>();
+    let mut store = state.lock();
+    let record = store
+        .metrics_export_mut(id)
+        .expect("the task the call recorded");
+    let completes_at = record.completes_at;
+    record.completes_at = ::std::time::SystemTime::now() - ::std::time::Duration::from_secs(1);
+    completes_at
+}
+
+#[tokio::test]
+async fn a_metrics_export_task_is_the_one_the_start_recorded() {
+    let (router, engine) = emulator_and_engine();
+    // The rows differ along the destination the start names: three bucket names of
+    // different forms, and no bucket at all — which the service answers with a
+    // destination of its own.
+    let destinations: [Option<&str>; 4] = [
+        Some("resiliencehub-metrics-one"),
+        Some("rh2"),
+        Some("a-metrics-bucket-name-with-many-hyphens-0"),
+        None,
+    ];
+    let mut minted: Vec<String> = Vec::new();
+
+    for destination in destinations {
+        let case = destination.unwrap_or("no bucket named");
+        let before = ::std::time::SystemTime::now();
+        let started = start_metrics_export(&router, destination, None).await;
+        let after = ::std::time::SystemTime::now();
+        let accepted = started.ok(case).clone();
+        let id = accepted["metricsExportId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            is_uuid(&id),
+            "case {case:?}: the task's handle is an opaque UUID, got {accepted:?}"
+        );
+        assert!(
+            !minted.contains(&id),
+            "case {case:?}: each task gets a handle of its own, got {id:?} after {minted:?}"
+        );
+        minted.push(id.clone());
+        // Exporting takes time, so the call answers the status it STARTED the task
+        // in, never a terminal one.
+        assert_eq!(
+            accepted["status"],
+            json!("Pending"),
+            "case {case:?}: the start answers the non-terminal status, got {accepted:?}"
+        );
+
+        // The task is still running, so a read before its due instant answers that
+        // same non-terminal status and nothing about how it ended.
+        let pending = describe_metrics_export(&router, &id).await;
+        let pending = pending.ok(case).clone();
+        assert_eq!(
+            (&pending["metricsExportId"], &pending["status"]),
+            (&json!(id), &json!("Pending")),
+            "case {case:?}: a read of a running task answers its handle and its status, got \
+             {pending:?}"
+        );
+        assert!(
+            pending["errorMessage"].is_null(),
+            "case {case:?}: a running task has not ended, so it reports no reason, got \
+             {pending:?}"
+        );
+
+        // The span is the one the service publishes for the task, measured from the
+        // call.
+        let completes_at = finish_the_export(&engine, &id);
+        let span = ::service_com_amazonaws_resiliencehub_awsresiliencehub::state::metrics_export::METRICS_EXPORT_SPAN;
+        assert!(
+            completes_at >= before + span && completes_at <= after + span,
+            "case {case:?}: the task must finish one {span:?} after the call, which ran between \
+             {before:?} and {after:?}, got {completes_at:?}"
+        );
+
+        // This emulator holds no object store beside this service, so there was
+        // nowhere to write the export: the finished task says so — naming the
+        // destination it was pointed at — and points nowhere.
+        let settled = describe_metrics_export(&router, &id).await;
+        let settled = settled.ok(case).clone();
+        let bucket = destination.map_or_else(service_managed_bucket, str::to_string);
+        assert_eq!(
+            settled["status"],
+            json!("Failed"),
+            "case {case:?}: a task whose export was not written reaches Failed, got {settled:?}"
+        );
+        assert_eq!(
+            settled["errorMessage"],
+            json!(not_written_sentence(&bucket)),
+            "case {case:?}: the finished task states why nothing was exported, got {settled:?}"
+        );
+        assert!(
+            settled["exportLocation"].is_null(),
+            "case {case:?}: a task that wrote nothing reports no location, got {settled:?}"
+        );
+
+        // ... and reading it again answers exactly the same thing: a read moves
+        // nothing on.
+        let read_again = describe_metrics_export(&router, &id).await;
+        assert_eq!(
+            read_again.ok(case),
+            &settled,
+            "case {case:?}: a second read of the task answers the same document"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_metrics_export_handle_nothing_minted_is_refused() {
+    let router = emulator();
+    for handle in [
+        "00000000-0000-4000-8000-000000000000",
+        "not-a-handle",
+        &"h".repeat(255),
+    ] {
+        let answer = describe_metrics_export(&router, handle).await;
+        answer.refused(handle, 404, "ResourceNotFoundException");
+        assert_eq!(
+            answer.body["message"],
+            json!(format!("Invalid metricsExportId {handle}")),
+            "case {handle:?}: the refusal states the handle is not one of this service's and \
+             names it, got {:?}",
+            answer.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_metrics_export_token_answers_the_first_task() {
+    let router = emulator();
+    let bucket = "resiliencehub-metrics-replayed";
+    let token = "metrics-export-token-1";
+
+    let first = start_metrics_export(&router, Some(bucket), Some(token)).await;
+    let first_id = first.ok("the first call")["metricsExportId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let replayed = start_metrics_export(&router, Some(bucket), Some(token)).await;
+    assert_eq!(
+        replayed.ok("the replay")["metricsExportId"],
+        json!(first_id),
+        "case \"the replay\": a replayed token answers the first task, got {:?}",
+        replayed.body
+    );
+
+    // The same token for another destination would be a second task behind the first
+    // one's handle, which is the conflict this operation models.
+    let conflicting = start_metrics_export(&router, Some("another-metrics-bucket"), Some(token))
+        .await;
+    conflicting.refused("another destination", 409, "ConflictException");
+    let message = conflicting.body["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(&first_id) && message.contains(token),
+        "case \"another destination\": the refusal names the token and the task that holds it, \
+         got {:?}",
+        conflicting.body
+    );
+}
+
