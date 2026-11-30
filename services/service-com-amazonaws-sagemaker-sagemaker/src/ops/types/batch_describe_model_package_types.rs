@@ -24,7 +24,25 @@ pub struct BatchDescribeModelPackageOutput {
     pub batch_describe_model_package_error_map: Option<std::collections::HashMap<String, BatchDescribeModelPackageError2>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary")]
+/// `BatchDescribeModelPackageSummary`, with its schema and codec written out rather than
+/// derived.
+///
+/// WHY: `InferenceSpecification` is modelled `@required` AND `@clientOptional`, which the
+/// derive reads as "always on the wire" — it refuses an `Option<T>` field for such a member
+/// and writes the member unconditionally. A versioned model package can legitimately hold
+/// no inference specification (`CreateModelPackage$InferenceSpecification` is optional), and
+/// `InferenceSpecification$Containers` is itself `@required` with `@length(min: 1, max: 15)`,
+/// so a specification with no containers is not a value this API can carry: the only answer
+/// for a package that holds none is to OMIT the member. The difference is observable — a
+/// client that branches on the member's presence and then reads the first container finds a
+/// zero-length list where the model promises at least one entry. So the member is held as an
+/// `Option` here and written only when there is a specification to report.
+///
+/// Everything else mirrors the derive's output: one `M_<MEMBER>` schema per member (index =
+/// position in the model's member list), a `SCHEMA` naming them in that order, and the
+/// serialize/deserialize pair. The members' constraint traits are not reproduced: they are
+/// read by the validating walk over an operation's INPUT, and this shape is only ever part
+/// of an output.
 #[derive(Debug, Clone)]
 pub struct BatchDescribeModelPackageSummary {
     pub model_package_group_name: String,
@@ -32,10 +50,262 @@ pub struct BatchDescribeModelPackageSummary {
     pub model_package_arn: String,
     pub model_package_description: Option<String>,
     pub creation_time: ::aws_smithy_types::DateTime,
-    pub inference_specification: InferenceSpecification,
+    /// The inference specification the summarised version holds, or `None` when it holds
+    /// none — in which case the member is absent from the answer entirely.
+    pub inference_specification: Option<InferenceSpecification>,
     pub model_package_status: String,
     pub model_approval_status: Option<String>,
     pub model_package_registration_type: Option<String>,
+}
+
+#[allow(non_upper_case_globals)]
+impl BatchDescribeModelPackageSummary {
+    const NAMESPACE: &'static str = "com.amazonaws.sagemaker";
+
+    pub const M_MODEL_PACKAGE_GROUP_NAME: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelPackageGroupName",
+                Self::NAMESPACE,
+                "ModelPackageGroupName",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ModelPackageGroupName",
+            0,
+        );
+
+    pub const M_MODEL_PACKAGE_VERSION: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelPackageVersion",
+                Self::NAMESPACE,
+                "ModelPackageVersion",
+            ),
+            ::aws_smithy_schema::ShapeType::Integer,
+            "ModelPackageVersion",
+            1,
+        );
+
+    pub const M_MODEL_PACKAGE_ARN: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelPackageArn",
+                Self::NAMESPACE,
+                "ModelPackageArn",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ModelPackageArn",
+            2,
+        );
+
+    pub const M_MODEL_PACKAGE_DESCRIPTION: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelPackageDescription",
+                Self::NAMESPACE,
+                "ModelPackageDescription",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ModelPackageDescription",
+            3,
+        );
+
+    pub const M_CREATION_TIME: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$CreationTime",
+                Self::NAMESPACE,
+                "CreationTime",
+            ),
+            ::aws_smithy_schema::ShapeType::Timestamp,
+            "CreationTime",
+            4,
+        );
+
+    pub const M_INFERENCE_SPECIFICATION: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$InferenceSpecification",
+                Self::NAMESPACE,
+                "InferenceSpecification",
+            ),
+            ::aws_smithy_schema::ShapeType::Structure,
+            "InferenceSpecification",
+            5,
+        );
+
+    pub const M_MODEL_PACKAGE_STATUS: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelPackageStatus",
+                Self::NAMESPACE,
+                "ModelPackageStatus",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ModelPackageStatus",
+            6,
+        );
+
+    pub const M_MODEL_APPROVAL_STATUS: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelApprovalStatus",
+                Self::NAMESPACE,
+                "ModelApprovalStatus",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ModelApprovalStatus",
+            7,
+        );
+
+    pub const M_MODEL_PACKAGE_REGISTRATION_TYPE: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary$ModelPackageRegistrationType",
+                Self::NAMESPACE,
+                "ModelPackageRegistrationType",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ModelPackageRegistrationType",
+            8,
+        );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.sagemaker#BatchDescribeModelPackageSummary",
+            Self::NAMESPACE,
+            "BatchDescribeModelPackageSummary",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_MODEL_PACKAGE_GROUP_NAME,
+            &Self::M_MODEL_PACKAGE_VERSION,
+            &Self::M_MODEL_PACKAGE_ARN,
+            &Self::M_MODEL_PACKAGE_DESCRIPTION,
+            &Self::M_CREATION_TIME,
+            &Self::M_INFERENCE_SPECIFICATION,
+            &Self::M_MODEL_PACKAGE_STATUS,
+            &Self::M_MODEL_APPROVAL_STATUS,
+            &Self::M_MODEL_PACKAGE_REGISTRATION_TYPE,
+        ],
+    );
+}
+
+pub static BATCH_DESCRIBE_MODEL_PACKAGE_SUMMARY_SCHEMA: &::aws_smithy_schema::Schema =
+    &BatchDescribeModelPackageSummary::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for BatchDescribeModelPackageSummary {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        s.write_string(
+            &Self::M_MODEL_PACKAGE_GROUP_NAME,
+            self.model_package_group_name.as_str(),
+        )?;
+        if let Some(version) = self.model_package_version.as_ref() {
+            s.write_integer(&Self::M_MODEL_PACKAGE_VERSION, *version)?;
+        }
+        s.write_string(&Self::M_MODEL_PACKAGE_ARN, self.model_package_arn.as_str())?;
+        if let Some(description) = self.model_package_description.as_ref() {
+            s.write_string(&Self::M_MODEL_PACKAGE_DESCRIPTION, description.as_str())?;
+        }
+        s.write_timestamp(&Self::M_CREATION_TIME, &self.creation_time)?;
+        // The member a version holding no inference specification simply does not have.
+        if let Some(specification) = self.inference_specification.as_ref() {
+            s.write_struct(&Self::M_INFERENCE_SPECIFICATION, specification)?;
+        }
+        s.write_string(
+            &Self::M_MODEL_PACKAGE_STATUS,
+            self.model_package_status.as_str(),
+        )?;
+        if let Some(status) = self.model_approval_status.as_ref() {
+            s.write_string(&Self::M_MODEL_APPROVAL_STATUS, status.as_str())?;
+        }
+        if let Some(registration_type) = self.model_package_registration_type.as_ref() {
+            s.write_string(
+                &Self::M_MODEL_PACKAGE_REGISTRATION_TYPE,
+                registration_type.as_str(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for BatchDescribeModelPackageSummary {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut model_package_group_name: Option<String> = None;
+        let mut model_package_version: Option<i32> = None;
+        let mut model_package_arn: Option<String> = None;
+        let mut model_package_description: Option<String> = None;
+        let mut creation_time: Option<::aws_smithy_types::DateTime> = None;
+        let mut inference_specification: Option<InferenceSpecification> = None;
+        let mut model_package_status: Option<String> = None;
+        let mut model_approval_status: Option<String> = None;
+        let mut model_package_registration_type: Option<String> = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => {
+                    model_package_group_name =
+                        Some(d.read_string(&Self::M_MODEL_PACKAGE_GROUP_NAME)?);
+                }
+                Some(1) => {
+                    model_package_version = Some(d.read_integer(&Self::M_MODEL_PACKAGE_VERSION)?);
+                }
+                Some(2) => model_package_arn = Some(d.read_string(&Self::M_MODEL_PACKAGE_ARN)?),
+                Some(3) => {
+                    model_package_description =
+                        Some(d.read_string(&Self::M_MODEL_PACKAGE_DESCRIPTION)?);
+                }
+                Some(4) => creation_time = Some(d.read_timestamp(&Self::M_CREATION_TIME)?),
+                Some(5) => {
+                    inference_specification = Some(
+                        <InferenceSpecification as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)
+                            .map_err(|e| {
+                                ::aws_smithy_schema_server::within_member(
+                                    e,
+                                    "InferenceSpecification",
+                                )
+                            })?,
+                    );
+                }
+                Some(6) => {
+                    model_package_status = Some(d.read_string(&Self::M_MODEL_PACKAGE_STATUS)?);
+                }
+                Some(7) => {
+                    model_approval_status = Some(d.read_string(&Self::M_MODEL_APPROVAL_STATUS)?);
+                }
+                Some(8) => {
+                    model_package_registration_type =
+                        Some(d.read_string(&Self::M_MODEL_PACKAGE_REGISTRATION_TYPE)?);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            // A `@required` member absent from the wire is the same refusal the derive's
+            // own generated code produces.
+            model_package_group_name: model_package_group_name.ok_or_else(|| {
+                ::aws_smithy_schema_server::missing_member("ModelPackageGroupName")
+            })?,
+            model_package_version,
+            model_package_arn: model_package_arn
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("ModelPackageArn"))?,
+            model_package_description,
+            creation_time: creation_time
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("CreationTime"))?,
+            // The one member this shape reads as optional even though the model marks it
+            // `@required`: see the type's own documentation.
+            inference_specification,
+            model_package_status: model_package_status
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("ModelPackageStatus"))?,
+            model_approval_status,
+            model_package_registration_type,
+        })
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#BatchDescribeModelPackageError")]

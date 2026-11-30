@@ -234,13 +234,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             };
 
-            // `InferenceSpecification` is required in a summary, and a package registered
-            // from a `SourceAlgorithmSpecification` declares no inference containers of
-            // its own: the specification that applies to such a package is the one of the
-            // algorithm it names, read from this account's algorithm registry when it
-            // holds that algorithm. A package with neither is summarised with no
-            // containers — a batch read reports the package it was asked about rather than
-            // withholding the whole summary over a member nothing produced.
+            // The inference specification that applies to the summarised version: its own
+            // when it was registered with one, else — for a package registered from a
+            // `SourceAlgorithmSpecification`, which declares no inference containers
+            // itself — the one of the algorithm it names, read from this account's
+            // algorithm registry when it holds that algorithm.
+            //
+            // A package with neither holds no specification to report, and the member is
+            // OMITTED for it rather than filled with an empty one: `Containers` is
+            // `@required` on `InferenceSpecification` and bounded `@length(min: 1,
+            // max: 15)`, so a specification carrying none is not a value this API can
+            // answer with, and a caller reading the first container of a member that is
+            // present would find nothing where the model promises an entry. A batch read
+            // still reports the package it was asked about — only the member nothing
+            // produced is absent.
             let inference_specification = own_specification
                 .or_else(|| {
                     let named = source_algorithm?;
@@ -249,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .get(crate::state::name_from_arn_or_name(&named))
                         .and_then(|algorithm| algorithm.inference_specification.clone())
                 })
-                .unwrap_or_default();
+                .filter(|specification| !specification.containers.is_empty());
 
             summaries.insert(
                 requested.clone(),
