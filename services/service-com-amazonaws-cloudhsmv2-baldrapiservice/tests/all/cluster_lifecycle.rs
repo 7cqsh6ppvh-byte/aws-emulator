@@ -2,7 +2,7 @@
 
 //! End-to-end cover for the cluster/HSM lifecycle this crate implements:
 //! `CreateCluster`, `DescribeClusters`, `CreateHsm`, `DeleteHsm`, `DeleteCluster`,
-//! `ListTags`.
+//! `ListTags`, `TagResource`.
 //!
 //! Every case drives the real wire path — `POST /` with
 //! `X-Amz-Target: BaldrApiService.<Operation>` through the multi-service router — so
@@ -1541,6 +1541,407 @@ async fn list_tags_refuses_an_identifier_and_a_token_it_cannot_resolve() {
             (status, code.contains(expected)),
             (400, true),
             "case {name:?}: expected ListTags to answer 400 {expected}, got {status} \
+             {response}"
+        );
+        if let Some(sentence) = expected_message {
+            let message = response["Message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, sentence,
+                "case {name:?}: expected the refusal to say {sentence:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+// --- `TagResource` ----------------------------------------------------------------
+//
+// The rule: `TagResource` takes each tag of the request and, keyed by the tag's KEY,
+// either replaces the value the named resource already holds for that key or adds the
+// pair, leaving every other tag of the resource as it was ("Adds or overwrites one or
+// more tags"); the resource ends up carrying at most the tags `TagList` models; and an
+// identifier no resource of this emulator holds is refused as a missing resource with
+// nothing written.
+
+/// One row of the upsert table: the tags the cluster is created with, the tags one
+/// `TagResource` call then applies, and what the resource must carry afterwards.
+struct UpsertRow {
+    name: &'static str,
+    initial: Vec<(String, String)>,
+    applied: Vec<(String, String)>,
+    expected: Vec<(String, String)>,
+}
+
+/// `count` distinct tags, keyed `<prefix>-NN`.
+fn generated_tags(prefix: &str, count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|index| (format!("{prefix}-{index:02}"), format!("value-{index}")))
+        .collect()
+}
+
+/// The rows differ along what the rule generalises over: how many tags arrive, whether
+/// each key is one the resource already carries, the FORM of the keys and values (every
+/// character class the modelled `Tag` pattern allows, the empty value `TagValue`'s
+/// `len 0..256` permits, a key and a value at their modelled length maxima), and how full
+/// the resource already is.
+fn tag_upsert_rows() -> Vec<UpsertRow> {
+    let tag = |key: &str, value: &str| (key.to_string(), value.to_string());
+    let every_class = tag("cost.center:ops/unit=1+2-3@aws", "Ünicode Λetters and spaces");
+    vec![
+        UpsertRow {
+            name: "one tag onto an untagged cluster",
+            initial: Vec::new(),
+            applied: vec![tag("Team", "crypto")],
+            expected: vec![tag("Team", "crypto")],
+        },
+        UpsertRow {
+            name: "a key the cluster does not carry is added beside the ones it does",
+            initial: vec![tag("Team", "crypto")],
+            applied: vec![tag("Env", "prod")],
+            expected: vec![tag("Env", "prod"), tag("Team", "crypto")],
+        },
+        UpsertRow {
+            name: "a key the cluster carries is overwritten, not duplicated",
+            initial: vec![tag("Team", "crypto")],
+            applied: vec![tag("Team", "platform")],
+            expected: vec![tag("Team", "platform")],
+        },
+        UpsertRow {
+            name: "one request both overwrites and adds",
+            initial: vec![tag("Team", "crypto"), tag("Env", "dev")],
+            applied: vec![tag("Env", "prod"), tag("Owner", "security")],
+            expected: vec![
+                tag("Env", "prod"),
+                tag("Owner", "security"),
+                tag("Team", "crypto"),
+            ],
+        },
+        UpsertRow {
+            name: "the same tag applied again changes nothing",
+            initial: vec![tag("Team", "crypto")],
+            applied: vec![tag("Team", "crypto")],
+            expected: vec![tag("Team", "crypto")],
+        },
+        UpsertRow {
+            name: "a key named twice in one request keeps the last value",
+            initial: Vec::new(),
+            applied: vec![tag("Team", "crypto"), tag("Team", "platform")],
+            expected: vec![tag("Team", "platform")],
+        },
+        UpsertRow {
+            name: "every character class the modelled tag pattern allows",
+            initial: Vec::new(),
+            applied: vec![every_class.clone()],
+            expected: vec![every_class],
+        },
+        UpsertRow {
+            name: "the empty value the modelled TagValue permits",
+            initial: vec![tag("Team", "crypto")],
+            applied: vec![tag("Team", "")],
+            expected: vec![tag("Team", "")],
+        },
+        UpsertRow {
+            name: "a key and a value at their modelled length maxima",
+            initial: Vec::new(),
+            applied: vec![tag(&"k".repeat(TAG_KEY_MAX), &"v".repeat(TAG_VALUE_MAX))],
+            expected: vec![tag(&"k".repeat(TAG_KEY_MAX), &"v".repeat(TAG_VALUE_MAX))],
+        },
+        UpsertRow {
+            name: "several tags at once, filling the cluster to the modelled maximum",
+            initial: generated_tags("held", TAG_LIST_MAX / 2),
+            applied: generated_tags("more", TAG_LIST_MAX / 2),
+            expected: generated_tags("held", TAG_LIST_MAX / 2)
+                .into_iter()
+                .chain(generated_tags("more", TAG_LIST_MAX / 2))
+                .collect(),
+        },
+        UpsertRow {
+            name: "a cluster already at the maximum takes an overwrite of a key it carries",
+            initial: generated_tags("full", TAG_LIST_MAX),
+            applied: vec![tag("full-07", "replaced")],
+            expected: generated_tags("full", TAG_LIST_MAX)
+                .into_iter()
+                .map(|(key, value)| {
+                    if key == "full-07" {
+                        (key, "replaced".to_string())
+                    } else {
+                        (key, value)
+                    }
+                })
+                .collect(),
+        },
+    ]
+}
+
+/// A cluster of the account in `subnet`, carrying `tags` from the start.
+async fn cluster_with_tags(
+    emulator: &Emulator,
+    case: &str,
+    subnet: &str,
+    tags: &[(String, String)],
+) -> String {
+    let mut request = json!({ "HsmType": "hsm2m.medium", "SubnetIds": [subnet] });
+    if !tags.is_empty() {
+        request["TagList"] = Value::Array(tag_list(tags));
+    }
+    let created = emulator.ok(case, "CreateCluster", &request).await;
+    created["Cluster"]["ClusterId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no cluster id in {created}"))
+        .to_string()
+}
+
+/// The tags `DescribeClusters` projects onto the cluster `cluster_id` names, ordered by
+/// key so one assertion reads either reader's answer.
+async fn projected_tags(emulator: &Emulator, case: &str, cluster_id: &str) -> Vec<Value> {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeClusters",
+            &json!({ "Filters": { "clusterIds": [cluster_id] } }),
+        )
+        .await;
+    let mut projected = described["Clusters"][0]["TagList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    projected.sort_by_key(|tag| tag["Key"].as_str().unwrap_or_default().to_string());
+    projected
+}
+
+#[tokio::test]
+async fn tag_resource_adds_or_overwrites_the_tags_the_resource_carries() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    for row in tag_upsert_rows() {
+        let case = row.name;
+        let cluster_id = cluster_with_tags(&emulator, case, &subnets[0], &row.initial).await;
+
+        let tagged = emulator
+            .ok(
+                case,
+                "TagResource",
+                &json!({
+                    "ResourceId": cluster_id,
+                    "TagList": Value::Array(tag_list(&row.applied)),
+                }),
+            )
+            .await;
+        assert!(
+            tagged.as_object().is_some_and(serde_json::Map::is_empty) || tagged.is_null(),
+            "case {case:?}: TagResource models an empty output, got {tagged}"
+        );
+
+        let expected = tags_by_key(&row.expected);
+        let (listed, _) = list_every_tag(&emulator, case, &cluster_id, None).await;
+        assert_eq!(
+            listed,
+            expected,
+            "case {case:?}: expected ListTags to report the tags the cluster now carries, \
+             got {:?}",
+            tag_keys(&listed)
+        );
+        let projected = projected_tags(&emulator, case, &cluster_id).await;
+        assert_eq!(
+            projected,
+            expected,
+            "case {case:?}: expected the describe to project the same tags, got {:?}",
+            tag_keys(&projected)
+        );
+    }
+}
+
+/// One row of the ceiling table: how full the cluster already is, the tags one call then
+/// applies, and the status that call must answer.
+struct TagLimitRow {
+    name: &'static str,
+    held: usize,
+    applied: Vec<(String, String)>,
+    status: u16,
+}
+
+/// The modelled error this service answers a request that exceeds a CloudHSM limit with.
+const LIMIT_EXCEEDED: &str = "CloudHsmResourceLimitExceededException";
+
+#[tokio::test]
+async fn tag_resource_keeps_a_resource_within_the_modelled_tag_maximum() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    for row in [
+        TagLimitRow {
+            name: "two more tags fit exactly",
+            held: TAG_LIST_MAX - 2,
+            applied: generated_tags("extra", 2),
+            status: 200,
+        },
+        TagLimitRow {
+            name: "one tag past the maximum is refused",
+            held: TAG_LIST_MAX,
+            applied: generated_tags("extra", 1),
+            status: 400,
+        },
+        TagLimitRow {
+            name: "a request whose tags only partly fit is refused whole",
+            held: TAG_LIST_MAX - 1,
+            applied: generated_tags("extra", 3),
+            status: 400,
+        },
+    ] {
+        let case = row.name;
+        let held = generated_tags("held", row.held);
+        let cluster_id = cluster_with_tags(&emulator, case, &subnets[0], &held).await;
+
+        let (status, response) = emulator
+            .call(
+                "TagResource",
+                &json!({
+                    "ResourceId": cluster_id,
+                    "TagList": Value::Array(tag_list(&row.applied)),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, row.status,
+            "case {case:?}: expected HTTP {}, got {status} {response}",
+            row.status
+        );
+
+        let (listed, _) = list_every_tag(&emulator, case, &cluster_id, None).await;
+        if row.status == 200 {
+            let mut both = held.clone();
+            both.extend(row.applied.clone());
+            assert_eq!(
+                listed,
+                tags_by_key(&both),
+                "case {case:?}: expected the cluster to carry both sets, got {:?}",
+                tag_keys(&listed)
+            );
+        } else {
+            let code = error_code(&response);
+            assert!(
+                code.contains(LIMIT_EXCEEDED),
+                "case {case:?}: expected 400 {LIMIT_EXCEEDED}, got {code} with {response}"
+            );
+            assert_eq!(
+                listed,
+                tags_by_key(&held),
+                "case {case:?}: a refused request must write nothing, got {:?}",
+                tag_keys(&listed)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn tag_resource_refuses_what_it_cannot_tag() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+    let one_tag = vec![("Team".to_string(), "crypto".to_string())];
+    let tags = Value::Array(tag_list(&one_tag));
+
+    // A cluster of the account taken into deletion: no longer a resource a tag can be
+    // attached to, whether the store still holds its terminal record or has reclaimed it.
+    let deleting = cluster_with_tags(&emulator, "a deleted cluster", &subnets[0], &one_tag).await;
+    emulator
+        .ok(
+            "a deleted cluster",
+            "DeleteCluster",
+            &json!({ "ClusterId": deleting }),
+        )
+        .await;
+
+    // Each row: the rule, the request that breaks it, the modelled error it must answer
+    // with, and the sentence that error carries when the rule fixes one. Every row is a
+    // 400.
+    let cases: Vec<(&str, Value, &str, Option<String>)> = vec![
+        (
+            "a cluster this emulator does not hold",
+            json!({ "ResourceId": UNHELD_CLUSTER, "TagList": tags }),
+            NOT_FOUND,
+            Some(format!("cluster {UNHELD_CLUSTER} does not exist")),
+        ),
+        (
+            "a backup, of which this emulator holds none",
+            json!({ "ResourceId": UNHELD_BACKUP, "TagList": tags }),
+            NOT_FOUND,
+            Some(format!("backup {UNHELD_BACKUP} does not exist")),
+        ),
+        (
+            "a cluster whose deletion has been accepted",
+            json!({ "ResourceId": deleting, "TagList": tags }),
+            NOT_FOUND,
+            Some(format!("cluster {deleting} does not exist")),
+        ),
+        (
+            "an identifier outside the modelled ResourceId pattern",
+            json!({ "ResourceId": "cluster-not+an+id", "TagList": tags }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "no ResourceId at all",
+            json!({ "TagList": tags }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "no TagList at all, which the input requires",
+            json!({ "ResourceId": UNHELD_CLUSTER }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "an empty TagList, one below the modelled minimum",
+            json!({ "ResourceId": UNHELD_CLUSTER, "TagList": [] }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "one tag above the modelled TagList maximum",
+            json!({
+                "ResourceId": UNHELD_CLUSTER,
+                "TagList": Value::Array(tag_list(&generated_tags("over", TAG_LIST_MAX + 1))),
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a tag key outside the modelled Tag pattern",
+            json!({
+                "ResourceId": UNHELD_CLUSTER,
+                "TagList": [{ "Key": "bad*key", "Value": "x" }],
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a tag key one character above its modelled length maximum",
+            json!({
+                "ResourceId": UNHELD_CLUSTER,
+                "TagList": [{ "Key": "k".repeat(TAG_KEY_MAX + 1), "Value": "x" }],
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a tag value one character above its modelled length maximum",
+            json!({
+                "ResourceId": UNHELD_CLUSTER,
+                "TagList": [{ "Key": "Team", "Value": "v".repeat(TAG_VALUE_MAX + 1) }],
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+    ];
+
+    for (name, body, expected, expected_message) in cases {
+        let (status, response) = emulator.call("TagResource", &body).await;
+        let code = error_code(&response);
+        assert_eq!(
+            (status, code.contains(expected)),
+            (400, true),
+            "case {name:?}: expected TagResource to answer 400 {expected}, got {status} \
              {response}"
         );
         if let Some(sentence) = expected_message {

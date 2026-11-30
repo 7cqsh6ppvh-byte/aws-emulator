@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: adds or overwrites, in [`crate::state`], the tags the request carries for
+//! the resource it names, so a following `ListTags` or `DescribeClusters` reports them.
+//! The notes below are the scaffold's, kept for the next reader.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Nothing else about `TagResource` is asserted here — this file is the ONLY one to touch
+//! for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +152,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // Tagging needs nothing from `ctx`: the resource is named by the request and held
+        // in the store.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::CloudHsmInternalFailureException(
+                CloudHsmInternalFailureException {
+                    message: Some(
+                        "the cloudhsmv2 emulator is mounted on an engine that holds no state"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // A write materialises what the clock already made due first, so a resource the
+        // store has reclaimed is not tagged back into existence.
+        store.settle(::std::time::SystemTime::now());
+
+        let Some(held) = store.resource_tags_mut(&input.resource_id) else {
+            return Err(resource_not_found(&input.resource_id));
+        };
+
+        // "Adds or overwrites one or more tags": a key the resource already carries takes
+        // the new value where it is, and a key it does not carry is added. A key the one
+        // request names twice is that same rule applied twice, so its last value wins.
+        let mut staged = held.clone();
+        for tag in &input.tag_list {
+            match staged.iter_mut().find(|carried| carried.key == tag.key) {
+                Some(carried) => carried.value = tag.value.clone(),
+                None => staged.push(tag.clone()),
+            }
+        }
+
+        // A resource carries at most the tags its tag list models, so a request that would
+        // take it past that ceiling is refused with the error this operation models for one
+        // that "exceeds an CloudHSM limit" — and NOTHING is written, not even the tags of it
+        // that would have fitted.
+        if staged.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(tag_limit_exceeded(&input.resource_id, staged.len()));
+        }
+
+        *held = staged;
+        Ok(TagResourceOutput {})
     }
 }
+
+/// Refuse the request because it names a resource this emulator does not hold, with the
+/// error the operation models for "a resource that cannot be found".
+fn resource_not_found(resource_id: &str) -> TagResourceError {
+    let kind = crate::state::resource_kind(resource_id);
+    TagResourceErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
+        message: Some(format!("{kind} {resource_id} does not exist")),
+    })
+    .into()
+}
+
+/// Refuse the request because the resource would carry more tags than one can, with the
+/// error the operation models for a request that exceeds a limit.
+fn tag_limit_exceeded(resource_id: &str, requested: usize) -> TagResourceError {
+    let kind = crate::state::resource_kind(resource_id);
+    let maximum = crate::state::MAX_TAGS_PER_RESOURCE;
+    TagResourceErrorModeled::CloudHsmResourceLimitExceededException(
+        CloudHsmResourceLimitExceededException {
+            message: Some(format!(
+                "the request would leave {kind} {resource_id} carrying {requested} tags, \
+                 and a resource can have at most {maximum} tags"
+            )),
+        },
+    )
+    .into()
+}
+

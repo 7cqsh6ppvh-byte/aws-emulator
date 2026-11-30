@@ -116,6 +116,11 @@ pub const HSM_DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
 /// `^(?:cluster|backup)-[2-7a-zA-Z]{11,16}$` that names a tagged resource.
 pub const BACKUP_ID_PREFIX: &str = "backup-";
 
+/// The most tags one resource carries: `TagList` is modelled `len 1..50`
+/// (`smithy_query(query="shape",shape="TagList")`) both for the tags a request carries
+/// and for the tags a resource reports, so a resource holds at most that many.
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
 /// The alphabet the modelled cloudhsm id patterns accept — `[2-7a-zA-Z]` for
 /// `^cluster-[2-7a-zA-Z]{11,16}$`, `^hsm-[2-7a-zA-Z]{11,16}$` and
 /// `^backup-[2-7a-zA-Z]{11,16}$`.
@@ -407,6 +412,20 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
             .map(|cluster| cluster.tags.as_slice())
     }
 
+    /// The tags held for the resource `resource_id` names, for an operation that WRITES
+    /// them, or `None` when this emulator holds no such resource.
+    ///
+    /// The same identifiers [`Self::resource_tags`] resolves, minus the records that are on
+    /// their way out of the store: a cluster `DeleteCluster` has accepted is no longer a
+    /// resource a tag can be attached to, which is how every other mutation of this
+    /// service resolves one.
+    pub fn resource_tags_mut(&mut self, resource_id: &str) -> Option<&mut Vec<Tag>> {
+        self.clusters
+            .get_mut(resource_id)
+            .filter(|cluster| !cluster.is_gone())
+            .map(|cluster| &mut cluster.tags)
+    }
+
     /// 32 bytes derived from `domain`, a per-state counter and the wall clock, so
     /// every minted id is distinct from every other.
     fn digest(&mut self, domain: &str) -> [u8; 32] {
@@ -461,6 +480,18 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
     pub fn mint_security_group(&mut self) -> String {
         let digest = self.digest("sg");
         format!("sg-{}", hex_body(&digest, 17))
+    }
+}
+
+/// The word a refusal names the resource `resource_id` identifies by.
+///
+/// A tagged resource is identified by the modelled `ResourceId` pattern
+/// `^(?:cluster|backup)-[2-7a-zA-Z]{11,16}$`, so the identifier itself names the kind.
+pub fn resource_kind(resource_id: &str) -> &'static str {
+    if resource_id.starts_with(BACKUP_ID_PREFIX) {
+        "backup"
+    } else {
+        "cluster"
     }
 }
 

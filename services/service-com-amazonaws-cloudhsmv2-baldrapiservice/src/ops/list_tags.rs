@@ -262,11 +262,7 @@ fn invalid_request(message: String) -> ListTagsError {
 /// `ResourceId` is modelled `^(?:cluster|backup)-[2-7a-zA-Z]{11,16}$`, so the sentence
 /// names the kind of resource the identifier itself names.
 fn resource_not_found(resource_id: &str) -> ListTagsError {
-    let kind = if resource_id.starts_with(crate::state::BACKUP_ID_PREFIX) {
-        "backup"
-    } else {
-        "cluster"
-    };
+    let kind = crate::state::resource_kind(resource_id);
     ListTagsErrorModeled::CloudHsmResourceNotFoundException(CloudHsmResourceNotFoundException {
         message: Some(format!("{kind} {resource_id} does not exist")),
     })
