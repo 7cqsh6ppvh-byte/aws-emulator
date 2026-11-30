@@ -325,8 +325,8 @@ impl<O> StatedPerOperation<O> {
 ///   summary of one (`validation_message::quoting_the_submitted_collection`) — the clause a
 ///   `@length` on a list earns, which is checked on the member before the walk descends into
 ///   the elements. A collection the request carried NO element in has no element to render,
-///   so there is nothing for its clause to state the value half from and it keeps the
-///   framework's valueless clause: the member and the requirement alone.
+///   so there is nothing for its clause to state the value half from HERE: it is quoted as
+///   the empty rendering of its kind by [`validation`], which needs no request for it.
 ///
 /// The two CEILINGS passed are MODEL constants, from the largest list this service's model
 /// declares ([`submitted_batch`]), so no response is sized by the request: past them the
@@ -359,9 +359,9 @@ fn stated_refusal<O: Operation>(
         .map(|(violation, echo)| {
             let violation = quoting_the_whole_submitted_value(violation, &echo);
             // A collection the request carried NO element in is left as the framework
-            // wrote it: there is no element to render, so the clause states the member
-            // and the requirement alone. Which collection a clause is about, and how
-            // much of it the request carried, is the tree's shared reading of the
+            // wrote it HERE: there is no element to render, and its clause is quoted from
+            // the summary alone by [`validation`]. Which collection a clause is about, and
+            // how much of it the request carried, is the tree's shared reading of the
             // walk's own summary (`validation_message::submitted_collection`).
             if matches!(
                 submitted_collection(&violation),

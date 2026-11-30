@@ -503,9 +503,10 @@ async fn publishing(sns: &Sns, topic: &str, action: &str, params: &[(&str, &str)
 }
 
 /// A FIFO publish that leaves the topic with no deduplication token at all is refused with
-/// the service's own sentence for that condition, whichever operation carried it — a single
-/// publish as a call-level `InvalidParameter`, a batch as the failed row of the entry it is
-/// about, whose siblings are published.
+/// the service's own sentence for that condition, whichever operation carried it — and under
+/// the same call-level `InvalidParameter`, because an ordering parameter the topic REQUIRES
+/// and an entry does not carry leaves the service nothing to order that publish by, so a
+/// batch has no per-entry outcome to report it under and publishes none of its entries.
 #[tokio::test]
 async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services_sentence() {
     let sns = Sns::new();
@@ -566,7 +567,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                 ("PublishBatchRequestEntries.member.2.Message", "second body"),
                 ("PublishBatchRequestEntries.member.2.MessageGroupId", "g1"),
             ],
-            1,
+            0,
         ),
         (
             "a batch whose FIRST entry carries no id",
@@ -584,7 +585,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                     "d2",
                 ),
             ],
-            1,
+            0,
         ),
         (
             "a batch whose MIDDLE entry carries no id",
@@ -609,7 +610,7 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
                     "d3",
                 ),
             ],
-            2,
+            0,
         ),
     ];
 
@@ -617,51 +618,31 @@ async fn a_fifo_publish_with_no_deduplication_token_is_refused_with_the_services
         let topic = fifo_topic(&sns, &format!("no-token-{index:02}"), attributes).await;
         let subscription = subscribe(&sns, &topic, &format!("no-token-queue-{index:02}")).await;
 
-        let batched = *action == "PublishBatch";
         let answer = publishing(&sns, &topic, action, params).await;
-        // How many messages this row has refused: a single publish carries the one message
-        // the call is about, a batch the entries it did not publish.
-        let entries = params.iter().filter(|(name, _)| name.ends_with(".Id")).count();
-        let refused = if batched { entries - *published } else { 1 };
-        // A batch answers 200 and partitions its entries into `Successful` and `Failed`
-        // (the `PublishBatch` doc); a single publish has one message to report on, so the
-        // refusal is the call's.
-        let expected_status = if batched { 200 } else { 400 };
+        // The missing parameter is the REQUEST's defect on either path, so neither reports a
+        // per-entry outcome and neither publishes anything: ONE refusal, carrying the one
+        // code and the one sentence.
         assert_eq!(
-            answer.status, expected_status,
-            "case {case:?}: expected {expected_status}, got {} / {}",
+            answer.status, 400,
+            "case {case:?}: expected 400, got {} / {}",
             answer.status, answer.body
         );
         let codes = answer.elements("Code");
         assert_eq!(
             codes,
-            vec!["InvalidParameter".to_string(); refused],
-            "case {case:?}: expected the InvalidParameter code once per refused message, \
+            vec!["InvalidParameter".to_string()],
+            "case {case:?}: expected the InvalidParameter code once, for the refused call, \
              got {}",
             answer.body
         );
         let messages = answer.elements("Message");
         assert_eq!(
             messages,
-            vec![NO_DEDUPLICATION_TOKEN_REFUSAL.to_string(); refused],
-            "case {case:?}: expected the message {NO_DEDUPLICATION_TOKEN_REFUSAL:?} once per \
-             refused message, got {}",
+            vec![NO_DEDUPLICATION_TOKEN_REFUSAL.to_string()],
+            "case {case:?}: expected the message {NO_DEDUPLICATION_TOKEN_REFUSAL:?} once, for \
+             the refused call, got {}",
             answer.body
         );
-        if batched {
-            // "Specifies whether the error happened due to the caller of the batch API
-            // action" (`BatchResultErrorEntry$SenderFault` doc): the entry's own id is
-            // what the caller has to repair.
-            let sender_fault = answer.element("SenderFault");
-            assert_eq!(
-                sender_fault.as_deref(),
-                Some("true"),
-                "case {case:?}: the failed entry must be reported as the sender's fault, \
-                 got {sender_fault:?}"
-            );
-        }
-        // Only the entries that carry a token are published: an entry the rule refuses is
-        // reported as failed and delivered nowhere.
         let ids = answer.elements("MessageId");
         assert_eq!(
             ids.len(),

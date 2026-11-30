@@ -14,8 +14,8 @@
 //! order nor lexicographic), and the channel members' clauses — the channel's NAME and the
 //! channel's ARN — state no value at all, while every other member's clause, a `ConsumerARN`
 //! included, echoes what was submitted. A
-//! collection is quoted where it has elements to render, so a collection the request carried
-//! NONE in states the member and the requirement alone.
+//! collection is quoted as submitted, which for a collection the request carried NO element
+//! in is the empty rendering of its kind (`[]` for a list, `{}` for a map).
 //!
 //! The recorded cases this was derived from are rows of the tables below (a channel
 //! name outside its expression, a malformed resource ARN, an out-of-set stream mode, an
@@ -548,17 +548,17 @@ async fn a_request_breaking_two_constraints_states_both_clauses() {
     }
 }
 
-/// A clause about a COLLECTION the request carried NO element in states the member and the
-/// requirement ALONE: a collection is quoted from the elements it holds, and one that holds
-/// none has nothing for the value half of the clause to state.
+/// A clause about a COLLECTION the request carried NO element in QUOTES that collection: a
+/// collection with no element in it is determined by its kind alone, so the value half states
+/// the empty rendering of that kind — `[]` for a list, `{}` for a map.
 ///
 /// The rows differ along what the rule generalises over: whether the collection is a list or a
 /// map, what its elements are (structures, strings, enumerated values), which member carries
 /// it, which operation carried it, and where the member sits in the request. The contrast at
-/// the end is a collection WITH elements breaking the same `@length` class, which IS quoted —
-/// so the value half turns on there being an element to render.
+/// the end is a collection WITH elements breaking the same `@length` class, which is quoted
+/// from the elements it holds.
 #[tokio::test]
-async fn an_empty_collection_states_the_member_and_the_requirement_alone() {
+async fn an_empty_collection_is_quoted_as_the_empty_collection_it_is() {
     let emulator = Emulator::new();
     let resource = stream_arn(REGION, "empty-collection");
 
@@ -568,68 +568,80 @@ async fn an_empty_collection_states_the_member_and_the_requirement_alone() {
     // MetricsNameList and TagMap).
     const MINIMUM: &str = "Member must have length greater than or equal to 1";
 
-    // (case, operation, body, the member path the clause names).
-    let rows: Vec<(&str, &str, Value, &str)> = vec![
+    // (case, operation, body, the member path the clause names, the collection as the clause
+    // quotes it).
+    let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
         (
             "an empty channel-listing stream filter",
             "ListChannels",
             json!({ "StreamFilter": [] }),
             "streamFilter",
+            "[]",
         ),
         (
             "an empty queue-listing stream filter",
             "ListQueues",
             json!({ "StreamFilter": [] }),
             "streamFilter",
+            "[]",
         ),
         (
             "an empty tag-key list",
             "RemoveTagsFromStream",
             json!({ "StreamName": "empty-collection", "TagKeys": [] }),
             "tagKeys",
+            "[]",
         ),
         (
             "an empty tag-key list on the resource family",
             "UntagResource",
             json!({ "ResourceARN": resource.clone(), "TagKeys": [] }),
             "tagKeys",
+            "[]",
         ),
         (
             "an empty batch of records",
             "PutRecords",
             json!({ "StreamName": "empty-collection", "Records": [] }),
             "records",
+            "[]",
         ),
         (
             "an empty metric list",
             "EnableEnhancedMonitoring",
             json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
             "shardLevelMetrics",
+            "[]",
         ),
         (
             "an empty metric list on the drop",
             "DisableEnhancedMonitoring",
             json!({ "StreamName": "empty-collection", "ShardLevelMetrics": [] }),
             "shardLevelMetrics",
+            "[]",
         ),
         (
-            // A MAP rather than a list: the same rule over the other kind of collection.
+            // A MAP rather than a list: the same rule over the other kind of collection,
+            // whose empty rendering is its own.
             "an empty tag map",
             "AddTagsToStream",
             json!({ "StreamName": "empty-collection", "Tags": {} }),
             "tags",
+            "{}",
         ),
         (
             "an empty tag map on the resource family",
             "TagResource",
             json!({ "ResourceARN": resource.clone(), "Tags": {} }),
             "tags",
+            "{}",
         ),
     ];
 
-    for (case, operation, body, path) in rows {
+    for (case, operation, body, path, quoted) in rows {
         let message = refusal(&emulator, case, operation, &body).await;
-        let clause = format!("Value at '{path}' failed to satisfy constraint: {MINIMUM}");
+        let clause =
+            format!("Value '{quoted}' at '{path}' failed to satisfy constraint: {MINIMUM}");
         assert_eq!(
             message,
             envelope(&[clause.as_str()]),

@@ -10,11 +10,12 @@
 //! A daemon-revision ARN carries the daemon whose history the revision belongs to
 //! (`daemon-revision/<cluster>/<daemon>/<id>`), so what the required member can identify is
 //! settled before any revision is reported: a member that holds no usable identifier — an entry
-//! that is not shaped like such an ARN and could name no revision of any account, or no entry at
-//! all — asks about no revision and is refused as the invalid revision ARN it is
-//! (`InvalidParameterException`). A well-formed ARN is a usable identifier however much of it
-//! this store holds nothing under — an id nothing was minted for, a daemon the cluster does not
-//! hold, a cluster this endpoint never created — so each such entry is reported on the modelled
+//! that is not shaped like such an ARN and could name no revision of any account, no entry at
+//! all, or one whose CLUSTER this account holds no record of, which can hold no revision for any
+//! id to name — asks about no revision and is refused as the invalid revision ARN it is
+//! (`InvalidParameterException`). An entry whose cluster IS held is a usable identifier however
+//! much of the rest of it this store holds nothing under — an id nothing was minted for, a
+//! daemon the cluster does not hold — so each such entry is reported on the modelled
 //! `failures` channel as its own `MISSING` report, with the revisions the request did resolve
 //! answered beside it.
 //!
@@ -162,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeDaemonRevisionsErrorModeled::ServerException(ServerException {
@@ -180,8 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and is refused as the unusable ARN the member was given, as is one that names more
         // revisions than a call may ask about
         // ([`crate::state::DaemonArnListRead::refusal`]).
-        // The `failures` channel answers for every entry of that shape that RESOLVES to no
-        // stored revision, whichever part of it this store holds nothing under.
+        // The `failures` channel answers for every entry whose CLUSTER this account holds
+        // that resolves to no stored revision, whichever part of it this store holds nothing
+        // under.
         if let Some(message) =
             crate::state::DaemonArnListRead::REVISIONS.refusal(&input.daemon_revision_arns)
         {
@@ -189,6 +191,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DescribeDaemonRevisionsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // An entry whose CLUSTER this account holds no record of is the one part of such an
+        // identifier this read resolves BEFORE it reports anything: a daemon revision is a
+        // resource inside a cluster, and "Amazon ECS clusters are Region specific"
+        // (`ClusterNotFoundException`), so an ARN under a cluster this endpoint never created
+        // names no revision of this account whatever its remaining segments hold — the member
+        // it arrived in is unusable, and it earns that member's own sentence
+        // ([`crate::state::DAEMON_REVISION_ARN_INVALID_MESSAGE`],
+        // [`crate::state::names_a_missing_cluster`]). The same rule the sibling read of the
+        // rollouts holds its own member to ([`crate::ops::describe_daemon_deployments`]).
+        if guard.names_a_missing_cluster(
+            &crate::state::request_region(ctx),
+            input.daemon_revision_arns.iter().map(String::as_str),
+            crate::state::DAEMON_REVISION_RESOURCE_TYPE,
+        ) {
+            return Err(
+                DescribeDaemonRevisionsErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::DAEMON_REVISION_ARN_INVALID_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

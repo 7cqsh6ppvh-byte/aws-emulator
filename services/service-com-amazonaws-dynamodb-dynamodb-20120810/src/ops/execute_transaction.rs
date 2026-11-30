@@ -642,7 +642,7 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         };
         // A key that holds no item still consumed the read it asked for, which is why
         // capacity is charged for every statement and only the ones that found an item
-        // report one. "Transactional read requests require two read capacity units."
+        // report its pairs. "Transactional read requests require two read capacity units."
         let units = crate::state::transactional_read_units(
             found
                 .as_ref()
@@ -650,11 +650,11 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         );
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
-            // What a statement reports is decided by the PAIRS its read came to, which is
-            // how the `ItemResponse` of a transactional read is decided everywhere: the
-            // `Item` member is there only for a read that came to at least one pair, and
-            // the object is left with nothing in it both where the key held no item and
-            // where the projection named no location of the one it held
+            // What a statement reports is the MAP its read projected to, which is how the
+            // `ItemResponse` of a transactional read is decided everywhere: the `Item`
+            // member is there for every statement, holding the pairs the read came to and
+            // the map with nothing in it where the key held no item or the projection
+            // named no location of the one it held
             // ([`crate::state::item_response_item`]).
             item: crate::state::item_response_item(
                 found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),

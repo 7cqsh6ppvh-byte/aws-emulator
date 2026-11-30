@@ -162,9 +162,10 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
                     "MaxConcurrentConnections": 1,
                     "OrderedUserSecretVersionStages": ["AWSCURRENT"],
                 },
-                // The connector was created with no egress configuration, so it reports
-                // neither egress member, and no update names one here.
-                "EgressType": null,
+                // The connector was created with no egress configuration, so the egress
+                // type it reports is the service-managed default, with no `EgressConfig`
+                // beside it, and no update names one here.
+                "EgressType": "SERVICE_MANAGED",
                 "Status": "ACTIVE",
                 "LoggingRole": null,
                 // The members the service assigns itself are what the create resolved,
@@ -287,9 +288,10 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest() {
             &described,
             &json!({
                 "ConnectorId": connector_id,
-                // Created with no egress configuration, so neither egress member is
-                // reported, whichever members an update names.
-                "EgressType": null,
+                // An SFTP connector reports the egress type it took — the service-managed
+                // default, since the create configured no egress — whichever members an
+                // update names.
+                "EgressType": "SERVICE_MANAGED",
                 "Status": "ACTIVE",
                 "As2Config": null,
                 "EgressConfig": null,
@@ -358,8 +360,7 @@ async fn an_as2_connectors_members_update_the_same_way() {
                     "MessageSubject": "invoices for the next period",
                 },
                 "Url": "https://partner.example.com/as2",
-                // Created with no egress configuration, so neither egress member is
-                // reported.
+                // An AS2 connector reports neither egress member.
                 "EgressType": null,
                 "SftpConfig": null,
             }),

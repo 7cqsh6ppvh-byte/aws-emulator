@@ -251,13 +251,14 @@ async fn a_clause_that_states_the_key_equalities_alone_is_served() {
     );
     assert_eq!(
         responses[1].get("Item"),
-        None,
-        "case a projection over a key that holds no item: expected no item, got {answered}"
+        Some(&json!({})),
+        "case a projection over a key that holds no item: expected the empty item, got \
+         {answered}"
     );
     assert_eq!(
         responses[2].get("Item"),
-        None,
-        "case a key that holds no item: expected no item reported, got {answered}"
+        Some(&json!({})),
+        "case a key that holds no item: expected the empty item reported, got {answered}"
     );
     assert_eq!(
         responses[3]["Item"]["note"],

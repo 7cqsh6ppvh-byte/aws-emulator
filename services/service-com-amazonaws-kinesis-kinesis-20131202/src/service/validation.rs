@@ -33,6 +33,10 @@
 //!    that share a bucket first — which is neither the order the model declares its members
 //!    in nor lexicographic;
 //! 5. one member's clause states NO value at all ([`WITHHELD_VALUE_MEMBERS`]);
+//! 5a. a clause about a COLLECTION member's own `@length` quotes the collection the request
+//!    carried, including the one it carried no element in, which is quoted as the empty
+//!    rendering of its kind (`[]` for a list, `{}` for a map) — the value half is dropped
+//!    only for a member rule 5 withholds;
 //! 6. a constraint broken by an ELEMENT of a list member is stated AT THAT LIST MEMBER — no
 //!    element position and no `member` step in the path — quoting the whole list the request
 //!    carried and nesting the ELEMENT SHAPE'S WHOLE declared constraint set inside
@@ -77,6 +81,13 @@ pub(super) fn refusal(
     let stated: Vec<Violation> = violations
         .iter()
         .map(::service_common::validation_message::in_hashed_enum_order)
+        // A collection the request carried NO element in is quoted as the collection it is:
+        // the walk's `<n> items`/`<n> entries` summary names the whole value where that `<n>`
+        // is zero, so the clause states it without reading the request back
+        // (`service_common::validation_message::quoting_an_empty_submitted_collection`). A
+        // collection with elements in it is quoted from the request itself, by the seam that
+        // has one ([`crate::service`]).
+        .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
         .collect();
     let lists = if stated
         .iter()

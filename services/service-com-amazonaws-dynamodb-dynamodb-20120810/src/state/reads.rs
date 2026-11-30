@@ -16,9 +16,10 @@
 //! with nothing in it, when it names no location of the item it was applied to.
 //!
 //! The one place that is not how the member is decided is the `ItemResponse` a
-//! TRANSACTIONAL read hands each read back through, where the PAIRS the read came to decide
-//! the member and a read that came to none reports the object with nothing in it
-//! ([`item_response_item`]).
+//! TRANSACTIONAL read hands each read back through, where the member is the MAP the read
+//! projected to and is reported for every read: a read that came to no pair — a key that held
+//! no item, or a projection that named no location of the item it found — reports the map with
+//! nothing in it ([`item_response_item`]).
 //!
 //! A file of its own beside the item store rather than inside it, for the reason the
 //! other read modules are: this is about what one REQUEST reports, not about what the
@@ -52,15 +53,26 @@ pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) ->
 /// its reads back through, in `TransactGetItems$Responses` and in the `Responses` of a
 /// PartiQL read transaction.
 ///
-/// There the pairs the read came to are what decides the member, not whether a key held an
-/// item: an `ItemResponse` carries "a Map of the name-value pairs that are the projected
-/// attributes of the requested item" and is "an empty Map" — the structure with nothing in
-/// it — where "the requested item has no projected attributes"
-/// (`TransactGetItems$Responses`). So the OPTIONAL `Item` member is reported only where the
-/// read came to at least one pair, and the entry for a read that came to none is the empty
-/// object, whether the key held no item or the projection named no location of the one it
-/// held. An `Item` that is there therefore always carries something, which is what a caller
-/// testing the member for "was there anything to return" reads.
+/// There the member is the MAP the read projected to, and it is reported for every read:
+/// "Each ItemResponse object contains a Map of the name-value pairs that are the projected
+/// attributes of the requested item [...] or if the requested item has no projected
+/// attributes, the corresponding ItemResponse object is an empty Map"
+/// (`TransactGetItems$Responses`) — so a read that came to at least one pair reports those
+/// pairs, and a read that came to none reports the map with nothing in it, whether its key
+/// held no item or its projection named no location of the one it held. A caller indexing
+/// `Responses` therefore finds a map in every slot and tells the two outcomes apart by what
+/// is IN it rather than by the member being there.
+///
+/// A single-item read reports its own `Item` member on a different rule — whether the key
+/// held an item at all ([`reported_item`]) — so the two shapes are not one rule, which is
+/// why this is the only place that words this one.
+///
+/// That the member is there for BOTH readings of "no projected attributes" is recorded
+/// behaviour, observed in the same transaction: one slot whose key held no item and one
+/// whose projection named no location of the item it found each came back carrying the
+/// member with nothing in it. The model makes the member optional, so a reader of this
+/// function cannot derive the presence rule from it — do not drop the member again without a
+/// recording that shows it dropped.
 pub fn item_response_item(reported: Option<Item>) -> Option<Item> {
-    reported.filter(|pairs| !pairs.is_empty())
+    Some(reported.unwrap_or_default())
 }

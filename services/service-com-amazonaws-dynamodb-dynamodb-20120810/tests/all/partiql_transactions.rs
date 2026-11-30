@@ -15,7 +15,7 @@
 //!    no item, a further predicate the stored item does not satisfy), which POSITION it
 //!    fails in, and which of the two tables it addresses.
 //! 2. A READ transaction reports the ONE item each `SELECT` addresses, in statement
-//!    order, projected as the statement asks, and nothing for a key that holds no item.
+//!    order, projected as the statement asks, and the empty item for a key that holds none.
 //! 3. A transaction is refused as a WHOLE — and applies nothing — when the request
 //!    itself is wrong: reads mixed with writes, a statement that does not address one
 //!    item, and one item addressed twice.
@@ -350,12 +350,12 @@ fn read_table() -> Vec<ReadRow> {
         ReadRow {
             case: "the addressed key holds no item",
             statement: statement("SELECT * FROM accounts WHERE id = 'absent'"),
-            response: json!({}),
+            response: json!({"Item": {}}),
         },
         ReadRow {
             case: "a further predicate the stored item does not satisfy",
             statement: statement("SELECT * FROM accounts WHERE id = 'a3' AND balance = 999"),
-            response: json!({}),
+            response: json!({"Item": {}}),
         },
     ]
 }

@@ -34,8 +34,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::stream_tags::{
-    error_code, error_message, in_key_order, pair, pairs, past_activation, reported_tags,
-    stream_arn, tag_map, Emulator, REGION,
+    error_code, error_message, in_key_order, pair, pairs, past_activation, poll_until_active,
+    reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// The `@length` maximum of `Tag$Key`, in characters
@@ -549,7 +549,9 @@ async fn a_tag_keys_list_outside_its_modelled_bounds_is_refused() {
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    // Look at the stream until the create's own transition has been made, rather than
+    // waiting a span out: what this case is about is the bound, not the clock.
+    poll_until_active(&emulator, name, name).await;
     emulator
         .ok(
             name,
@@ -586,8 +588,7 @@ async fn a_tag_keys_list_outside_its_modelled_bounds_is_refused() {
              a ValidationException, got {status} with body {response}"
         );
         // AWS's clause for a COLLECTION that broke its `@length` names the member at fault
-        // in its wire casing and the bound it broke, and quotes no value: a list has no
-        // scalar rendering to echo.
+        // in its wire casing and the bound it broke, beside the list the request carried.
         let bound = if count == 0 {
             "Member must have length greater than or equal to 1".to_string()
         } else {

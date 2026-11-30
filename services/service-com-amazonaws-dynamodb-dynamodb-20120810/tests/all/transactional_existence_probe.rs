@@ -3,17 +3,17 @@
 //! Testing whether a key holds an item through a PROJECTING transactional read, driven end
 //! to end over the wire.
 //!
-//! RULE under test: the `Item` member of an `ItemResponse` is carried exactly where the read
-//! came to at least one name-value pair, so it is absent both for a key that held no item and
-//! for an item whose projection named nothing of it
-//! (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else, and "Each ItemResponse object contains a Map of the name-value pairs that are the
-//! projected attributes of the requested item [...] or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`). The member is therefore the wire answer to "was there
-//! anything to return for this slot", and a client asking "does this key hold an item" must
-//! ask for a pair every stored item carries — `SELECT *`, or a key attribute — which still
-//! tells a sparse row from a row that is not there.
+//! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to
+//! and is reported for every read — "Each ItemResponse object contains a Map of the name-value
+//! pairs that are the projected attributes of the requested item [...] or if the requested
+//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`;
+//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
+//! else). So an item the projection named something of reports those pairs, and both an item
+//! whose projection named nothing of it and a key that held no item report the map with
+//! nothing in it. A client asking "does this key hold an item" therefore reads a pair every
+//! stored item carries — `SELECT *`, or a key attribute — and tells a sparse row from a row
+//! that is not there by what the map holds.
 //!
 //! The rows span the three answers the shape has — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:
@@ -106,7 +106,7 @@ async fn responses(router: &MultiServiceRouter, statements: Vec<Value>) -> Value
 }
 
 #[tokio::test]
-async fn a_projecting_read_transaction_reports_the_member_only_where_a_pair_was_read() {
+async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
     let router = seeded().await;
 
     // Each row: the table, the projection, and the three answers it must earn — for the item
@@ -143,9 +143,9 @@ async fn a_projecting_read_transaction_reports_the_member_only_where_a_pair_was_
         .await;
         assert_eq!(
             answered,
-            json!([{"Item": carried}, {}, {}]),
+            json!([{"Item": carried}, {"Item": {}}, {"Item": {}}]),
             "case {case:?}: expected the hit to carry its pairs and both reads that came to \
-             none to carry nothing, got {answered}"
+             no pair to carry the map with nothing in it, got {answered}"
         );
     }
 
@@ -162,7 +162,7 @@ async fn a_projecting_read_transaction_reports_the_member_only_where_a_pair_was_
     .await;
     assert_eq!(
         answered,
-        json!([{}, {}, {"Item": {"attr": {"S": "v1"}}}]),
+        json!([{"Item": {}}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
         "the slots are answered in the order the statements were sent, got {answered}"
     );
 
@@ -179,7 +179,7 @@ async fn a_projecting_read_transaction_reports_the_member_only_where_a_pair_was_
     .await;
     assert_eq!(
         answered,
-        json!([{"Item": {"pk": {"S": "without"}}}, {}]),
+        json!([{"Item": {"pk": {"S": "without"}}}, {"Item": {}}]),
         "SELECT * reports the stored item wherever the key held one, got {answered}"
     );
 }

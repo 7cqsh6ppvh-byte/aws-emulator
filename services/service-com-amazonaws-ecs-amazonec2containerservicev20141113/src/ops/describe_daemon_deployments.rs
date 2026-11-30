@@ -9,13 +9,14 @@
 //! A daemon-deployment ARN carries the daemon whose rollout it is
 //! (`daemon-deployment/<cluster>/<daemon>/<id>`), so what the required member can identify is
 //! settled before any rollout is reported: a member that holds no usable identifier — an entry
-//! that is not shaped like such an ARN and could name no rollout of any account, or no entry at
-//! all — asks about no rollout and is refused as the unusable parameter the member was given
-//! (`InvalidParameterException`). A well-formed ARN is a usable identifier however much of it
-//! this store holds nothing under — an id nothing was minted for, a daemon the cluster does not
-//! hold, a cluster this endpoint never created — so each such entry is reported on the modelled
-//! `failures` channel as its own `MISSING` report, with the rollouts the request did resolve
-//! answered beside it.
+//! that is not shaped like such an ARN and could name no rollout of any account, no entry at
+//! all, or one whose CLUSTER this account holds no record of, which can hold no rollout for
+//! any id to name — asks about no rollout and is refused as the unusable parameter the member
+//! was given (`InvalidParameterException`). An entry whose cluster IS held is a usable
+//! identifier however much of the rest of it this store holds nothing under — an id nothing was
+//! minted for, a daemon the cluster does not hold — so each such entry is reported on the
+//! modelled `failures` channel as its own `MISSING` report, with the rollouts the request did
+//! resolve answered beside it.
 //!
 //! ## Shape of an operation
 //!
@@ -200,6 +201,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // An entry whose CLUSTER this account holds no record of is the one part of such an
+        // identifier this read resolves BEFORE it reports anything: a daemon deployment is a
+        // resource inside a cluster, and "Amazon ECS clusters are Region specific"
+        // (`ClusterNotFoundException`), so an ARN under a cluster this endpoint never created
+        // names no rollout of this account whatever its remaining segments hold — the member
+        // it arrived in is unusable, and it earns that member's own sentence
+        // ([`crate::state::DAEMON_DEPLOYMENT_ARNS_INVALID_MESSAGE`],
+        // [`crate::state::names_a_missing_cluster`]). An entry whose cluster IS held and
+        // whose daemon or id this store has nothing under is a different answer: that
+        // entry's own `MISSING` report on the modelled `failures` channel below.
+        if guard.names_a_missing_cluster(
+            &crate::state::request_region(ctx),
+            input.daemon_deployment_arns.iter().map(String::as_str),
+            crate::state::DAEMON_DEPLOYMENT_RESOURCE_TYPE,
+        ) {
+            return Err(
+                DescribeDaemonDeploymentsErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::DAEMON_DEPLOYMENT_ARNS_INVALID_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
 
         let mut daemon_deployments = Vec::new();
         let mut failures = Vec::new();

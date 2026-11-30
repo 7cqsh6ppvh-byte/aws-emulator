@@ -18,12 +18,12 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! decided by the PAIRS that slot's read came to: an `ItemResponse` carries "a Map of the
-//! name-value pairs that are the projected attributes of the requested item", and "if the
-//! requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`) — so the optional member is there only for a
-//! slot that came to at least one pair, and a key that held no item and a projection that
-//! named no location of the item it found alike leave the `ItemResponse` with nothing in it.
+//! the MAP that slot's read projected to, reported for every slot: "Each ItemResponse object
+//! contains a Map of the name-value pairs that are the projected attributes of the requested
+//! item [...] or if the requested item has no projected attributes, the corresponding
+//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — so a slot that came
+//! to pairs reports those pairs, and a key that held no item and a projection that named no
+//! location of the item it found alike report the map with nothing in it.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -250,11 +250,10 @@ struct Slot {
 
 impl Slot {
     /// The `Item` member the readers that answer in an `ItemResponse` report for this slot:
-    /// the pairs the read came to, and nothing at all where it came to none.
-    fn in_envelope(&self) -> Option<Value> {
-        self.reported
-            .clone()
-            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()))
+    /// the map the read projected to — the single-item reader's map wherever it holds one,
+    /// and the map with nothing in it where the key held no item.
+    fn in_envelope(&self) -> Value {
+        self.reported.clone().unwrap_or_else(|| json!({}))
     }
 }
 
@@ -362,22 +361,21 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
         ] {
             let envelope = slot.in_envelope();
             assert_eq!(
-                answered["Responses"][0].get("Item").cloned(),
-                envelope,
+                answered["Responses"][0].get("Item"),
+                Some(&envelope),
                 "case {:?} ({reader}): expected Item {envelope:?}, got {answered}",
                 slot.case
             );
-            // An `ItemResponse` carries that one member and nothing else, so a slot that
-            // came to no pair is the object with nothing in it.
+            // An `ItemResponse` carries that one member and nothing else, whatever the slot
+            // came to.
             assert_eq!(
                 answered["Responses"][0]
                     .as_object()
                     .map(serde_json::Map::len),
-                Some(usize::from(envelope.is_some())),
-                "case {:?} ({reader}): expected {} member(s) in the ItemResponse, got \
+                Some(1),
+                "case {:?} ({reader}): expected one member in the ItemResponse, got \
                  {answered}",
                 slot.case,
-                usize::from(envelope.is_some())
             );
         }
     }
@@ -421,8 +419,8 @@ async fn each_slot_of_a_transactional_read_reports_its_own_member() {
                 "case {case:?}: one ItemResponse per element, got {answered}"
             );
             assert_eq!(
-                answered["Responses"][at].get("Item").cloned(),
-                slot.in_envelope(),
+                answered["Responses"][at].get("Item"),
+                Some(&slot.in_envelope()),
                 "case {case:?}: expected Item {:?} at {at}, got {answered}",
                 slot.in_envelope()
             );

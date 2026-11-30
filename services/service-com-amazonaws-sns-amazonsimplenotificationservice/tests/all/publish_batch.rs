@@ -15,7 +15,9 @@
 //! `TooManyEntriesInBatchRequestException`; an `Id` outside its documented form,
 //! `InvalidBatchEntryIdException`; two entries sharing an `Id`,
 //! `BatchEntryIdsNotDistinctException`; a combined size over the topic's ceiling,
-//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`).
+//! `BatchRequestTooLongException`; a topic that is not stored, `NotFoundException`) and on
+//! an ordering parameter a FIFO topic REQUIRES and an entry does not carry, which leaves
+//! the service nothing to order that publish by (`InvalidParameterException`).
 //!
 //! The rows differ in entry count, body size and form, which members an entry carries,
 //! topic type and which entry of one batch is unacceptable — what the rule generalises
@@ -24,8 +26,9 @@
 use std::collections::{HashMap, HashSet};
 
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
-    ordering_id_refusal, DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL, EMPTY_MESSAGE_REFUSAL,
-    INVALID_SUBJECT_REFUSAL, JSON_MESSAGE_PARSE_REFUSAL, NO_DEFAULT_ENTRY_REFUSAL,
+    ordering_id_refusal, CONTENT_BASED_DEDUPLICATION_OR_DEDUPLICATION_ID_REFUSAL,
+    DEDUPLICATION_ID_WRONG_TOPIC_TYPE_REFUSAL, EMPTY_MESSAGE_REFUSAL, INVALID_SUBJECT_REFUSAL,
+    JSON_MESSAGE_PARSE_REFUSAL, MESSAGE_GROUP_ID_REQUIRED_REFUSAL, NO_DEFAULT_ENTRY_REFUSAL,
 };
 
 use super::topics_subscriptions_publish::{xml_unescape, Answer, Sns};
@@ -638,9 +641,9 @@ async fn publish_batch_fails_only_the_entry_publish_would_refuse() {
     );
 }
 
-/// A FIFO topic holds each entry to its ordering parameters — failing the entry that
-/// breaks them and sequencing the rest in request order, "multiple messages within a
-/// single batch are published in the order they are sent" (the `PublishBatch` doc).
+/// A FIFO topic sequences the entries of a batch in request order, "multiple messages
+/// within a single batch are published in the order they are sent" (the `PublishBatch`
+/// doc), deriving each entry's deduplication id where the topic is content-based.
 #[tokio::test]
 async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() {
     let sns = Sns::new();
@@ -682,8 +685,7 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
         );
     }
 
-    // (case, topic, entries, the ids the batch publishes, the ids it reports failed —
-    // an entry whose ordering parameters the topic refuses fails on its own)
+    // (case, topic, entries, the ids the batch publishes, the ids it reports failed)
     type FifoCase<'a> = (&'a str, &'a str, Vec<Entry>, Vec<&'a str>, Vec<&'a str>);
     let cases: Vec<FifoCase<'_>> = vec![
         (
@@ -698,26 +700,6 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
             Vec::new(),
         ),
         (
-            "an entry with no group id fails alone",
-            &plain_fifo,
-            vec![
-                Entry::new("grouped", "m1").group("g1").deduplication("d4"),
-                Entry::new("ungrouped", "m2").deduplication("d5"),
-            ],
-            vec!["grouped"],
-            vec!["ungrouped"],
-        ),
-        (
-            "an entry with no deduplication id fails alone on a topic that derives none",
-            &plain_fifo,
-            vec![
-                Entry::new("explicit", "m1").group("g1").deduplication("d6"),
-                Entry::new("derived", "m2").group("g1"),
-            ],
-            vec!["explicit"],
-            vec!["derived"],
-        ),
-        (
             "a content based topic derives the deduplication ids",
             &content_fifo,
             vec![
@@ -728,14 +710,17 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
             Vec::new(),
         ),
         (
-            "a content based topic still needs each entry's group id",
-            &content_fifo,
+            // The entry's own MESSAGE is still that entry's concern on a FIFO topic: only
+            // its ordering parameters are the request's
+            // ([`a_fifo_ordering_parameter_refuses_the_whole_request`]).
+            "an entry with an empty body fails alone",
+            &plain_fifo,
             vec![
-                Entry::new("hashed-three", "m3").group("g1"),
-                Entry::new("ungrouped", "m4"),
+                Entry::new("sound", "m4").group("g1").deduplication("d4"),
+                Entry::new("empty", "").group("g1").deduplication("d5"),
             ],
-            vec!["hashed-three"],
-            vec!["ungrouped"],
+            vec!["sound"],
+            vec!["empty"],
         ),
     ];
 
@@ -806,5 +791,200 @@ async fn publish_batch_to_a_fifo_topic_sequences_its_entries_in_request_order() 
                 .iter()
                 .all(|id| id.as_ref().is_some_and(|id| id.len() == 64)),
         "a derived deduplication id must be a SHA-256 digest, got {derived:?}"
+    );
+}
+
+/// RULE: an ORDERING PARAMETER of a publish to a FIFO topic — `MessageGroupId` or
+/// `MessageDeduplicationId` — that the topic cannot order or deduplicate an entry by refuses
+/// the WHOLE batch: HTTP 400 under the `InvalidParameter` code, with the sentence a single
+/// `Publish` of that entry answers, and nothing of the batch published. A FIFO topic accepts
+/// a publish ON the order and the deduplication identity of each message, so an entry whose
+/// group id is missing or malformed, or whose deduplication id is missing on a topic that
+/// derives none or malformed, is a defect of the request's parameters and not an outcome
+/// reportable under one entry's id.
+///
+/// The rows differ along which ordering parameter the entry breaks and how (absent, past the
+/// documented length, carrying a character the member excludes), which topic configuration
+/// requires it (a plain FIFO topic and a content-based one, which still requires the group
+/// id), where the offending entry sits (alone, first, last) and how many entries the batch
+/// carries. The contrasts beside them are a batch every entry of which names both — which IS
+/// published — and the same entries on a STANDARD topic, which orders nothing and takes them.
+#[tokio::test]
+async fn a_fifo_ordering_parameter_refuses_the_whole_request() {
+    let sns = Sns::new();
+    let plain_fifo = sns.topic("batch-required-ordering.fifo").await;
+    let content_fifo = sns
+        .call(
+            "CreateTopic",
+            &[
+                ("Name", "batch-required-hashed.fifo"),
+                ("Attributes.entry.1.key", "FifoTopic"),
+                ("Attributes.entry.1.value", "true"),
+                ("Attributes.entry.2.key", "ContentBasedDeduplication"),
+                ("Attributes.entry.2.value", "true"),
+            ],
+        )
+        .await
+        .element("TopicArn")
+        .expect("the FIFO topic ARN");
+    let standard = sns.topic("batch-required-standard").await;
+    for (topic, queue) in [
+        (&plain_fifo, "arn:aws:sqs:us-east-1:000000000000:required-q"),
+        (&content_fifo, "arn:aws:sqs:us-east-1:000000000000:hashed-q"),
+        (&standard, "arn:aws:sqs:us-east-1:000000000000:standard-q"),
+    ] {
+        sns.call(
+            "Subscribe",
+            &[
+                ("TopicArn", topic),
+                ("Protocol", "sqs"),
+                ("Endpoint", queue),
+            ],
+        )
+        .await;
+    }
+
+    // (case, topic, entries, the sentence the refusal states)
+    let overlong = "g".repeat(129);
+    let group_id_form = ordering_id_refusal("MessageGroupId");
+    let deduplication_id_form = ordering_id_refusal("MessageDeduplicationId");
+    let cases: Vec<(&str, &String, Vec<Entry>, &str)> = vec![
+        (
+            "the only entry names no group id",
+            &plain_fifo,
+            vec![Entry::new("ungrouped", "m1").deduplication("d1")],
+            MESSAGE_GROUP_ID_REQUIRED_REFUSAL,
+        ),
+        (
+            "the last of three entries names no group id",
+            &plain_fifo,
+            vec![
+                Entry::new("one", "m1").group("g1").deduplication("d1"),
+                Entry::new("two", "m2").group("g1").deduplication("d2"),
+                Entry::new("ungrouped", "m3").deduplication("d3"),
+            ],
+            MESSAGE_GROUP_ID_REQUIRED_REFUSAL,
+        ),
+        (
+            "a content based topic still requires the group id",
+            &content_fifo,
+            vec![
+                Entry::new("ungrouped", "m1"),
+                Entry::new("grouped", "m2").group("g1"),
+            ],
+            MESSAGE_GROUP_ID_REQUIRED_REFUSAL,
+        ),
+        (
+            "the only entry names no deduplication id on a topic that derives none",
+            &plain_fifo,
+            vec![Entry::new("derived", "m1").group("g1")],
+            CONTENT_BASED_DEDUPLICATION_OR_DEDUPLICATION_ID_REFUSAL,
+        ),
+        (
+            "the first of two entries names no deduplication id",
+            &plain_fifo,
+            vec![
+                Entry::new("derived", "m1").group("g1"),
+                Entry::new("explicit", "m2").group("g1").deduplication("d1"),
+            ],
+            CONTENT_BASED_DEDUPLICATION_OR_DEDUPLICATION_ID_REFUSAL,
+        ),
+        (
+            // The group id is judged before the deduplication id, so an entry missing
+            // both is refused for the group id.
+            "an entry naming neither ordering parameter",
+            &plain_fifo,
+            vec![Entry::new("bare", "m1")],
+            MESSAGE_GROUP_ID_REQUIRED_REFUSAL,
+        ),
+        (
+            "an entry whose group id is one character past the documented length",
+            &plain_fifo,
+            vec![Entry::new("overlong", "m1")
+                .group(&overlong)
+                .deduplication("d1")],
+            group_id_form.as_str(),
+        ),
+        (
+            "the last entry's group id carries a character the member excludes",
+            &content_fifo,
+            vec![
+                Entry::new("sound", "m1").group("g1"),
+                Entry::new("spaced", "m2").group("a group"),
+            ],
+            group_id_form.as_str(),
+        ),
+        (
+            "an entry whose deduplication id is past the documented length",
+            &plain_fifo,
+            vec![Entry::new("overlong", "m1")
+                .group("g1")
+                .deduplication(&overlong)],
+            deduplication_id_form.as_str(),
+        ),
+    ];
+
+    for (case, topic, entries, expected) in &cases {
+        let answer = publish_batch(&sns, topic, entries).await;
+        assert_eq!(
+            (answer.status, answer.code().as_str()),
+            (400, "InvalidParameter"),
+            "case {case:?}: expected the request itself refused, got {} / {}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(*expected),
+            "case {case:?}: expected the sentence {expected:?}, got {}",
+            answer.body
+        );
+        assert!(
+            ids(&answer, "Successful").is_empty() && ids(&answer, "Failed").is_empty(),
+            "case {case:?}: a refused request reports no per-entry result, got {}",
+            answer.body
+        );
+    }
+
+    // A STANDARD topic requires neither parameter, so the same batches are published
+    // there: the rule is the FIFO topic's configuration and not the entry's shape.
+    let answer = publish_batch(
+        &sns,
+        &standard,
+        &[Entry::new("bare", "m1"), Entry::new("grouped", "m2").group("g1")],
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case a standard topic: expected the batch published, got {} / {}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        ids(&answer, "Successful"),
+        vec!["bare".to_string(), "grouped".to_string()],
+        "case a standard topic: expected both entries published, got {}",
+        answer.body
+    );
+
+    // Nothing of a refused batch reached a subscription, and the batch the standard topic
+    // took reached its own.
+    let stored = sns.state();
+    let stored = stored.lock();
+    let published: Vec<&String> = stored
+        .delivered
+        .values()
+        .flat_map(|held| held.iter())
+        .map(|message| &message.topic_arn)
+        .collect();
+    assert_eq!(
+        published.iter().filter(|arn| ***arn == standard).count(),
+        2,
+        "the standard topic's batch must have been delivered, got {published:?}"
+    );
+    assert!(
+        published
+            .iter()
+            .all(|arn| ***arn != plain_fifo && ***arn != content_fifo),
+        "a refused batch publishes nothing, got {published:?}"
     );
 }

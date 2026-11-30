@@ -148,9 +148,15 @@ async fn a_transactional_read_at_the_documented_aggregate_is_served() {
             "case {case:?}: one response per addressed key, got {}",
             responses.len()
         );
+        // A key that holds no item reports the `Item` member as the empty map, so what tells
+        // the two apart is whether that map carries a pair.
         let found = responses
             .iter()
-            .filter(|response| response.get("Item").is_some())
+            .filter(|response| {
+                response["Item"]
+                    .as_object()
+                    .is_some_and(|pairs| !pairs.is_empty())
+            })
             .count();
         assert_eq!(
             found, holding,

@@ -2802,6 +2802,12 @@ pub const CONTENT_BASED_DEDUPLICATION_OR_DEDUPLICATION_ID_REFUSAL: &str =
     "Invalid parameter: The topic should either have ContentBasedDeduplication enabled \
      or MessageDeduplicationId provided explicitly";
 
+/// The sentence SNS refuses a publish to a FIFO topic carrying no `MessageGroupId` with:
+/// "The MessageGroupId parameter is required for FIFO topics", fixed text for this class
+/// that names no topic, entry or request value.
+pub const MESSAGE_GROUP_ID_REQUIRED_REFUSAL: &str =
+    "Invalid parameter: The MessageGroupId parameter is required for FIFO topics";
+
 /// The sentence SNS refuses an ordering id (`MessageGroupId`,
 /// `MessageDeduplicationId`) that is not 1 to [`MAX_ORDERING_ID_CHARS`] alphanumeric
 /// or punctuation characters with: it names the parameter and states the rule, and
@@ -2877,17 +2883,34 @@ pub fn message_refusal(request: MessageRequest<'_>) -> Option<String> {
     }
 
     // The ordering ids follow one rule, whatever the topic type, and it is also what
-    // keeps a retained delivery's own size bounded.
-    for (member, value) in [
-        ("MessageGroupId", request.message_group_id),
-        ("MessageDeduplicationId", request.message_deduplication_id),
-    ] {
-        if value.is_some_and(|value| !ordering_id_is_valid(value)) {
-            return Some(ordering_id_refusal(member));
-        }
+    // keeps a retained delivery's own size bounded ([`ordering_id_form_refusal`]).
+    if let Some(message) = ordering_id_form_refusal(request) {
+        return Some(message);
     }
 
     None
+}
+
+/// The sentence an ORDERING ID of this message earns for the FORM it is in, and `None` when
+/// each one it carries is of the form its member publishes.
+///
+/// One rule for both members and for every topic type — "The `MessageGroupId` parameter can
+/// only include alphanumeric and punctuation characters. 1 to 128 in length" — so it is
+/// asked in ONE place: by [`message_refusal`], which judges a message on its own members,
+/// and by [`fifo_ordering_refusal`], which judges what a FIFO topic can order and
+/// deduplicate a message by. A member the request does not carry is in no form and breaks
+/// nothing here; whether it had to be there at all is the topic's question.
+fn ordering_id_form_refusal(request: MessageRequest<'_>) -> Option<String> {
+    [
+        ("MessageGroupId", request.message_group_id),
+        ("MessageDeduplicationId", request.message_deduplication_id),
+    ]
+    .into_iter()
+    .find_map(|(member, value)| {
+        value
+            .is_some_and(|value| !ordering_id_is_valid(value))
+            .then(|| ordering_id_refusal(member))
+    })
 }
 
 /// The refusal a published message's ATTRIBUTES answer, or `None` when every one of them
@@ -2930,6 +2953,50 @@ pub fn max_message_size(topic: &TopicRecord) -> usize {
         })
 }
 
+/// The sentence a publish to a FIFO topic is refused with for an ORDERING PARAMETER —
+/// `MessageGroupId` or `MessageDeduplicationId` — that the topic cannot order or deduplicate
+/// the message by, and `None` where it can (a standard topic, which orders nothing, included).
+///
+/// Two rules, both about those two members: the value a member carries has to be of the form
+/// the member publishes ([`ordering_id_refusal`]), and the member the TOPIC's own
+/// configuration requires has to be there at all — a FIFO topic sequences and deduplicates
+/// what is published to it, so a publish to one has to say which group it is ordered in ("The
+/// MessageGroupId parameter is required for FIFO topics") and, unless the topic derives a
+/// deduplication id of its own, what to deduplicate it by: "If you create a FIFO topic and
+/// this attribute is false, you must specify a value for the MessageDeduplicationId parameter
+/// for the Publish action" (`GetTopicAttributesResponse$Attributes` doc).
+///
+/// Held apart from [`topic_message_refusal`] because a BATCH publish answers this class as the
+/// REQUEST's own refusal rather than as one entry's result: the order and the deduplication
+/// identity of every message are what a FIFO topic accepts a publish ON, so a batch carrying
+/// an entry SNS cannot establish them for publishes none of its entries
+/// ([`crate::ops::publish_batch`]). An entry's MESSAGE — its body, its structure, its subject,
+/// its attributes — is that entry's own concern and fails that entry alone.
+pub fn fifo_ordering_refusal(
+    topic: &TopicRecord,
+    request: MessageRequest<'_>,
+) -> Option<String> {
+    if !topic.is_fifo {
+        return None;
+    }
+    // The form each ordering id has to be of, which is the member's own rule and the same
+    // one a single publish's members are held to ([`ordering_id_form_refusal`]).
+    if let Some(message) = ordering_id_form_refusal(request) {
+        return Some(message);
+    }
+    if request.message_group_id.is_none() {
+        return Some(MESSAGE_GROUP_ID_REQUIRED_REFUSAL.to_string());
+    }
+    let content_based = topic
+        .attributes
+        .get(CONTENT_BASED_DEDUPLICATION_ATTRIBUTE)
+        .is_some_and(|value| flag_attribute_enabled(value));
+    if request.message_deduplication_id.is_none() && !content_based {
+        return Some(CONTENT_BASED_DEDUPLICATION_OR_DEDUPLICATION_ID_REFUSAL.to_string());
+    }
+    None
+}
+
 /// What `topic` makes of this message: the `MessageDeduplicationId` the stored
 /// delivery carries (`None` for a standard topic, which SNS does not sequence or
 /// deduplicate), or why this topic refuses the message.
@@ -2957,29 +3024,19 @@ pub fn topic_message_refusal(
         return Ok(None);
     }
 
-    if request.message_group_id.is_none() {
-        // The sentence SNS states for the ordering parameter a FIFO publish must
-        // carry.
-        return Err(
-            "Invalid parameter: The MessageGroupId parameter is required for FIFO topics"
-                .to_string(),
-        );
+    // The ordering parameters the topic orders and deduplicates by, in the one place that
+    // decides them ([`fifo_ordering_refusal`]).
+    if let Some(message) = fifo_ordering_refusal(topic, request) {
+        return Err(message);
     }
 
-    let content_based = topic
-        .attributes
-        .get(CONTENT_BASED_DEDUPLICATION_ATTRIBUTE)
-        .is_some_and(|value| flag_attribute_enabled(value));
-    match request.message_deduplication_id {
-        Some(id) => Ok(Some(id.to_string())),
+    Ok(Some(match request.message_deduplication_id {
+        Some(id) => id.to_string(),
         // "Amazon SNS uses a SHA-256 hash to generate the MessageDeduplicationId using
         // the body of the message (but not the attributes of the message)"
         // (`GetTopicAttributesResponse$Attributes` doc).
-        None if content_based => Ok(Some(hex::encode(Sha256::digest(
-            request.message.as_bytes(),
-        )))),
-        None => Err(CONTENT_BASED_DEDUPLICATION_OR_DEDUPLICATION_ID_REFUSAL.to_string()),
-    }
+        None => hex::encode(Sha256::digest(request.message.as_bytes())),
+    }))
 }
 
 /// The bytes one message's attribute map holds: every name, type and value, which is

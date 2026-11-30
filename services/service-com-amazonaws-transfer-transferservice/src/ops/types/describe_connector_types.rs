@@ -66,18 +66,19 @@ use ::aws_smithy_types::{BigDecimal, BigInteger, DateTime, Document};
 const EGRESS_TYPE_MEMBER: &str = "EgressType";
 
 /// A [`DescribedConnector`] as a read of a connector puts it on the wire: the record,
-/// with the egress type left out for a connector that reports no egress configuration.
+/// with the egress type left out for a connector egress is not a choice for.
 ///
-/// `EgressType` is the "type of egress configuration for the connector" and
-/// `EgressConfig` is that configuration, so the two travel together: a connector created
-/// with an egress configuration reports both, and a connector created with none reports
-/// neither — the member's modelled `@default`
-/// ([`crate::state::DEFAULT_CONNECTOR_EGRESS_TYPE`]) is what an absent `EgressType` means
-/// to a client, and the addresses such a connector was assigned
-/// (`ServiceManagedEgressIpAddresses`) are what report its egress. The stored record is
-/// unchanged: the type is held on the connector, which is what every cross-member rule of
-/// this service reads ([`crate::state::connector_egress_type`]), and only the BODY leaves
-/// the member out.
+/// `EgressType` is the "type of egress configuration for the connector", and the
+/// configuration it names — `VPC_LATTICE`, which "routes traffic through customer VPCs
+/// using VPC Lattice" to reach an SFTP server — is a choice an SFTP connector has: so the
+/// member is reported for a connector whose transfer is SFTP (whichever of the two egress
+/// types it ended up with) and for any connector carrying an egress configuration, and is
+/// left out of the body of an AS2 connector, which reaches its partner over HTTP and has
+/// no egress to choose. The stored record is unchanged: the type is held on the connector,
+/// which is what every cross-member rule of this service reads
+/// ([`crate::state::connector_egress_type`]), and only the BODY leaves the member out —
+/// where the member's modelled `@default` ([`crate::state::DEFAULT_CONNECTOR_EGRESS_TYPE`])
+/// is what its absence means to a client.
 ///
 /// The model gives the member `@required`, so the generated shape holds it as a bare
 /// `String` and the generated serializer writes every such field unconditionally; this
@@ -92,13 +93,14 @@ impl ReportedConnector {
     /// wrapper changes how a connector is WRITTEN, never which shape it is.
     pub const SCHEMA: Schema = DescribedConnector::SCHEMA;
 
-    /// Whether this connector has an egress type to report: exactly when it reports the
-    /// egress configuration that selected one. `ConnectorEgressConfig` is a union whose
-    /// only member is the VPC Lattice configuration, so a connector carrying one is a
-    /// `VPC_LATTICE` connector and a connector carrying none was created with no egress
-    /// configuration at all ([`crate::state::connector_egress_type`]).
+    /// Whether this connector has an egress type to report: when it is an SFTP connector,
+    /// the kind whose traffic can leave either way, or when it carries the egress
+    /// configuration that selected one. `ConnectorEgressConfig` is a union whose only
+    /// member is the VPC Lattice configuration, so a connector carrying one is a
+    /// `VPC_LATTICE` connector and a connector carrying none took the service-managed
+    /// default ([`crate::state::connector_egress_type`]).
     fn reports_egress_type(&self) -> bool {
-        self.0.egress_config.is_some()
+        self.0.egress_config.is_some() || self.0.sftp_config.is_some()
     }
 }
 
@@ -284,9 +286,14 @@ mod tests {
     use super::*;
 
     /// One described connector as a create stores one: `egress_type` the kind its
-    /// configuration selected, and the configuration itself when it has one.
-    fn connector(egress_type: &str, egress_config: bool) -> DescribedConnector {
+    /// configuration selected, the configuration itself when it has one, and the SFTP
+    /// configuration when the connector transfers over SFTP.
+    fn connector(egress_type: &str, egress_config: bool, sftp: bool) -> DescribedConnector {
         DescribedConnector {
+            sftp_config: sftp.then(|| SftpConnectorConfig {
+                user_secret_id: Some("sftp-partner-credentials".to_string()),
+                ..SftpConnectorConfig::default()
+            }),
             arn: "arn:aws:transfer:us-east-1:000000000000:connector/c-0123456789abcdef0"
                 .to_string(),
             connector_id: Some("c-0123456789abcdef0".to_string()),
@@ -306,29 +313,40 @@ mod tests {
         }
     }
 
-    /// RULE: a connector reports its egress type exactly when it reports the egress
-    /// configuration that selected one, so the member is written for a connector
-    /// configured for VPC Lattice and left out for one created with no egress
-    /// configuration at all. Asked of the records a create stores rather than of a body,
-    /// so the decision is pinned without a server.
+    /// RULE: a connector reports its egress type when egress is a choice it has — an SFTP
+    /// connector, whichever type it took, and any connector carrying an egress
+    /// configuration — and leaves the member out of an AS2 connector's body. Asked of the
+    /// records a create stores rather than of a body, so the decision is pinned without a
+    /// server.
     #[test]
-    fn the_egress_type_is_reported_only_with_the_configuration_that_selected_it() {
-        let rows: [(&str, &str, bool, bool); 2] = [
+    fn the_egress_type_is_reported_for_every_connector_egress_is_a_choice_for() {
+        // (case, the stored egress type, whether an egress configuration is stored,
+        // whether the connector transfers over SFTP, whether the member is written)
+        let rows: [(&str, &str, bool, bool, bool); 3] = [
             (
-                "a connector created with no egress configuration",
+                "an AS2 connector created with no egress configuration",
                 crate::state::CONNECTOR_EGRESS_TYPE_SERVICE_MANAGED,
+                false,
                 false,
                 false,
             ),
             (
-                "a connector created with a VPC Lattice egress configuration",
+                "an SFTP connector created with no egress configuration",
+                crate::state::CONNECTOR_EGRESS_TYPE_SERVICE_MANAGED,
+                false,
+                true,
+                true,
+            ),
+            (
+                "an SFTP connector created with a VPC Lattice egress configuration",
                 crate::state::CONNECTOR_EGRESS_TYPE_VPC_LATTICE,
+                true,
                 true,
                 true,
             ),
         ];
-        for (case, egress_type, egress_config, expected) in rows {
-            let reported = ReportedConnector(connector(egress_type, egress_config));
+        for (case, egress_type, egress_config, sftp, expected) in rows {
+            let reported = ReportedConnector(connector(egress_type, egress_config, sftp));
             let reports = reported.reports_egress_type();
             assert_eq!(
                 reports, expected,

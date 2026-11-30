@@ -233,7 +233,9 @@ struct EntryFailure {
 /// The rules are the ones a single `Publish` holds its message to, judged in the same
 /// order and stated in the same sentences under the same codes — an entry's own
 /// parameters are a fault OF THAT ENTRY, so what the batch reports for it is the refusal
-/// `Publish` would answer, entry by entry.
+/// `Publish` would answer, entry by entry. The one class that is NOT reported here is an
+/// ordering parameter of a publish to a FIFO topic, which refuses the whole request ahead of
+/// this judgement ([`state::fifo_ordering_refusal`]).
 fn entry_judgement(
     topic: &state::TopicRecord,
     request: MessageRequest<'_>,
@@ -518,6 +520,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into());
             };
+
+            // The ordering parameters a FIFO topic orders and deduplicates by, for every
+            // entry, before any of them is published: the order and the deduplication
+            // identity of each message are what such a topic accepts a publish ON, so an
+            // entry SNS cannot establish them for — one that carries no `MessageGroupId`, no
+            // `MessageDeduplicationId` on a topic that derives none, or either of them in a
+            // form the member does not publish — is a defect of the request's parameters
+            // rather than an outcome reportable under one entry's id, and the whole call is
+            // refused with the sentence a single `Publish` of that entry answers
+            // ([`state::fifo_ordering_refusal`]). An entry's MESSAGE — its body, structure,
+            // subject and attributes — is that entry's own `Failed` row below.
+            if let Some(message) = entries.iter().find_map(|entry| {
+                state::fifo_ordering_refusal(
+                    &topic,
+                    MessageRequest {
+                        message: &entry.message,
+                        subject: entry.subject.as_deref(),
+                        message_structure: entry.message_structure.as_deref(),
+                        message_group_id: entry.message_group_id.as_deref(),
+                        message_deduplication_id: entry.message_deduplication_id.as_deref(),
+                        message_attributes: entry.message_attributes.as_ref(),
+                    },
+                )
+            }) {
+                return Err(invalid_parameter(message));
+            }
 
             // The batch's own ceiling: the combined size of every message in it, against
             // the ceiling the topic sets for one message.

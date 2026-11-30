@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That an `Item` a transactional read reports is always BACKED by at least one name-value
-//! pair, driven end to end over the wire.
+//! That an `Item` a transactional read reports is the MAP the read projected to, driven end
+//! to end over the wire.
 //!
-//! RULE under test: the optional `Item` member of an `ItemResponse`
+//! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
-//! `AttributeMap` and nothing else) is reported only where the read came to at least one
-//! projected pair: "Each ItemResponse object contains a Map of the name-value pairs that are
-//! the projected attributes of the requested item [...] or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`). So a read that came to no pair — a key holding no item, or
-//! a projection naming no location of the item it found — is answered by the empty
-//! `ItemResponse`, and an `Item` that IS there never carries an empty map. That is the wire
-//! signal a client reads as "there was something to return" for this slot.
+//! `AttributeMap` and nothing else) is reported for every read, holding what that read
+//! projected: "Each ItemResponse object contains a Map of the name-value pairs that are the
+//! projected attributes of the requested item [...] or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`). So a read that came to pairs reports exactly those pairs,
+//! and a read that came to none — a key holding no item, or a projection naming no location of
+//! the item it found — reports the map with nothing in it: a client indexing `Responses` finds
+//! a map in every slot and reads what is IN it.
 //!
 //! What is pinned here is the INVARIANT, over rows that differ along what the rule
 //! generalises over: why the read came to no pair (an attribute the item does not hold, a
@@ -84,9 +84,9 @@ fn item_at(responses: &Value, at: usize) -> Option<Value> {
     responses[at].get("Item").cloned()
 }
 
-/// Every slot of `responses` carries at most the one member the shape declares, and an
-/// `Item` it does carry holds at least one pair.
-fn assert_pair_backed(case: &str, responses: &Value) {
+/// Every slot of `responses` carries the one member the shape declares, holding a map: the
+/// pairs the read came to, or nothing at all where it came to none.
+fn assert_pair_backed(case: &str, responses: &Value, empty_item_slots: &[usize]) {
     let slots = responses
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected a Responses list, got {responses}"));
@@ -98,23 +98,26 @@ fn assert_pair_backed(case: &str, responses: &Value) {
             members.keys().all(|member| member == "Item"),
             "case {case:?}: slot {at} may carry only the Item member, got {slot}"
         );
-        if let Some(item) = members.get("Item") {
-            let pairs = item.as_object().unwrap_or_else(|| {
-                panic!("case {case:?}: slot {at} Item must be an attribute map, got {slot}")
+        let pairs = members
+            .get("Item")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: slot {at} must report an Item map, got {slot}")
             });
-            assert!(
-                !pairs.is_empty(),
-                "case {case:?}: slot {at} reports an Item with no pair in it, got {slot}"
-            );
-        }
+        assert_eq!(
+            pairs.is_empty(),
+            empty_item_slots.contains(&at),
+            "case {case:?}: slot {at} reports an Item with {} pair(s) in it, got {slot}",
+            pairs.len()
+        );
     }
 }
 
 #[tokio::test]
-async fn a_get_that_came_to_no_pair_reports_the_empty_item_response() {
+async fn a_get_that_projected_no_pair_reports_the_empty_item() {
     let router = seeded().await;
 
-    // Why the get came to no pair, each form on its own.
+    // Why the get's projection came to nothing OF THE ITEM IT FOUND, each form on its own.
     for (case, element) in [
         ("an attribute the item does not hold", get("seed", "absent")),
         (
@@ -133,15 +136,37 @@ async fn a_get_that_came_to_no_pair_reports_the_empty_item_response() {
             "several paths that all come to nothing",
             get("seed", "absent, doc.gap, parts[9]"),
         ),
-        ("a key that holds no item", get("absent", "note")),
     ] {
         let responses = transacted(&router, vec![element]).await;
         assert_eq!(
             responses,
-            json!([{}]),
-            "case {case:?}: expected one empty ItemResponse, got {responses}"
+            json!([{"Item": {}}]),
+            "case {case:?}: expected one ItemResponse carrying the empty Item, got {responses}"
         );
-        assert_pair_backed(case, &responses);
+        assert_pair_backed(case, &responses, &[0]);
+    }
+}
+
+#[tokio::test]
+async fn a_get_whose_key_held_no_item_reports_the_empty_item() {
+    let router = seeded().await;
+
+    // Nothing was retrieved, so there are no projected attributes and the member is reported
+    // empty — whatever the get asked for of the item that was not there.
+    for (case, element) in [
+        ("a key that holds no item", get("absent", "note")),
+        (
+            "a key that holds no item, projected with a path naming nothing",
+            get("absent", "doc.gap"),
+        ),
+    ] {
+        let responses = transacted(&router, vec![element]).await;
+        assert_eq!(
+            responses,
+            json!([{"Item": {}}]),
+            "case {case:?}: expected one ItemResponse carrying the empty Item, got {responses}"
+        );
+        assert_pair_backed(case, &responses, &[0]);
     }
 }
 
@@ -177,33 +202,36 @@ async fn a_get_that_came_to_pairs_reports_exactly_those_pairs() {
             Some(expected.clone()),
             "case {case:?}: expected Item {expected}, got {responses}"
         );
-        assert_pair_backed(case, &responses);
+        assert_pair_backed(case, &responses, &[]);
     }
 }
 
 #[tokio::test]
-async fn every_slot_of_a_transaction_is_decided_by_its_own_pairs() {
+async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
     let router = seeded().await;
 
     // Several gets in one transaction: each `ItemResponse` "corresponds to the
-    // TransactGetItem object in the same position", so a slot that came to no pair neither
+    // TransactGetItem object in the same position", so a slot that projected nothing neither
     // takes its neighbour's member nor lends it one.
     let matching = json!({"note": {"S": "hello"}});
-    for (case, elements, expected) in [
+    for (case, elements, expected, empty_item_slots) in [
         (
-            "two gets that both came to no pair",
+            "two gets that both projected no pair",
             vec![get("seed", "absent"), get("other", "vanished")],
-            json!([{}, {}]),
+            json!([{"Item": {}}, {"Item": {}}]),
+            &[0, 1][..],
         ),
         (
             "a get without pairs before one with them",
             vec![get("seed", "absent"), get("other", "note")],
-            json!([{}, {"Item": matching.clone()}]),
+            json!([{"Item": {}}, {"Item": matching.clone()}]),
+            &[0][..],
         ),
         (
             "a get without pairs after one with them",
             vec![get("other", "note"), get("seed", "parts[9]")],
-            json!([{"Item": matching.clone()}, {}]),
+            json!([{"Item": matching.clone()}, {"Item": {}}]),
+            &[1][..],
         ),
         (
             "a missing key, a missed projection and a get with pairs",
@@ -212,7 +240,8 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_pairs() {
                 get("seed", "doc.gap"),
                 get("other", "note"),
             ],
-            json!([{}, {}, {"Item": matching.clone()}]),
+            json!([{"Item": {}}, {"Item": {}}, {"Item": matching.clone()}]),
+            &[0, 1][..],
         ),
     ] {
         let responses = transacted(&router, elements.clone()).await;
@@ -225,7 +254,7 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_pairs() {
             responses, expected,
             "case {case:?}: expected the responses {expected}, got {responses}"
         );
-        assert_pair_backed(case, &responses);
+        assert_pair_backed(case, &responses, empty_item_slots);
     }
 }
 
@@ -235,20 +264,34 @@ async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
 
     // The rule is a fact of the `ItemResponse` shape, so the other reader that answers in it
     // reports the same object for the same read.
-    for (case, projection, partition, expected) in [
-        ("an attribute the item does not hold", "absent", "seed", json!([{}])),
-        ("a key that holds no item", "note", "absent", json!([{}])),
+    for (case, projection, partition, expected, empty_item_slots) in [
+        (
+            "an attribute the item does not hold",
+            "absent",
+            "seed",
+            json!([{"Item": {}}]),
+            &[0][..],
+        ),
+        (
+            "a key that holds no item",
+            "note",
+            "absent",
+            json!([{"Item": {}}]),
+            &[0][..],
+        ),
         (
             "an attribute the item holds",
             "note",
             "seed",
             json!([{"Item": {"note": {"S": "hello"}}}]),
+            &[][..],
         ),
         (
             "the whole item",
             "*",
             "other",
             json!([{"Item": {"pk": {"S": "other"}, "note": {"S": "hello"}}}]),
+            &[][..],
         ),
     ] {
         let answered = ok(
@@ -264,7 +307,7 @@ async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
             responses, expected,
             "case {case:?}: expected the responses {expected}, got {answered}"
         );
-        assert_pair_backed(case, &responses);
+        assert_pair_backed(case, &responses, empty_item_slots);
     }
 }
 
