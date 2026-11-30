@@ -53,10 +53,8 @@ const ACCOUNT: &str = "000000000000";
 /// A second region, so the regional scope of a DB capacity reservation is observable.
 const OTHER_REGION: &str = "eu-west-1";
 
-/// The state an accepted create of a reservation that starts immediately reports.
-const PENDING: &str = "pending";
-
-/// The state that reservation reaches once the transition this service owes it settles.
+/// The state a reservation holds its capacity in: what an accepted create of a reservation
+/// that starts immediately reports, and what a modified one settles back to.
 const ACTIVE: &str = "active";
 
 /// The state an accepted create of a FUTURE-DATED reservation reports.
@@ -116,13 +114,13 @@ struct ReservationCase {
 
 impl ReservationCase {
     /// The state this create is accepted in: `assessing` while Amazon RDS evaluates a
-    /// future-dated request, `pending` while it brings an immediate reservation's capacity
-    /// up.
+    /// future-dated request, and `active` for an immediate reservation, which is answered
+    /// holding the capacity a DB instance can use.
     fn accepted_state(&self) -> &'static str {
         if self.future_dated.is_some() {
             ASSESSING
         } else {
-            PENDING
+            ACTIVE
         }
     }
 
@@ -416,12 +414,19 @@ async fn create_persists_every_member_and_describe_reads_it_back() {
         );
         // "Amazon RDS reports available capacity only for a reservation that is in the
         // active state and not past its end date. Otherwise, each entry reports an available
-        // capacity of 0" — and an accepted create is not active yet.
+        // capacity of 0" — so an immediate reservation, answered `active`, reports every
+        // reserved unit as available, and a future-dated one that has not started reports
+        // none.
+        let accepted_capacity = if row.accepted_state() == ACTIVE {
+            row.capacity.to_string()
+        } else {
+            "0".to_string()
+        };
         assert_eq!(
             texts(&created, "AvailableCapacity"),
-            vec!["0".to_string(); row.zones.len()],
-            "case {:?}: expected no available capacity before the reservation is active, got \
-             {created}",
+            vec![accepted_capacity; row.zones.len()],
+            "case {:?}: expected the available capacity the state the create reports carries, \
+             got {created}",
             row.case
         );
         assert_eq!(

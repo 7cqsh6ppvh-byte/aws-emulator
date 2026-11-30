@@ -178,16 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Constraints: The reservation must be in the active, assessing, or delayed state.
         // The reservation must not be past its end date." A reservation past its end date
         // reports `expired`, which is not one of those states, so the state check is the
-        // whole constraint.
+        // whole constraint. The sentence it is refused with is Amazon RDS's own for that
+        // condition and is wholly fixed text — it names neither the reservation, the state it
+        // is in nor the states a cancel admits.
         if !crate::state::DB_CAPACITY_RESERVATION_CANCELLABLE_STATES
             .contains(&record.state.as_str())
         {
             return Err(invalid_state(
-                crate::state::db_capacity_reservation_state_message(
-                    &named,
-                    &record.state,
-                    &crate::state::DB_CAPACITY_RESERVATION_CANCELLABLE_STATES,
-                ),
+                crate::state::DB_CAPACITY_RESERVATION_NOT_CANCELLABLE_MESSAGE.to_string(),
             ));
         }
         // "You can't cancel a reservation in the active state during a capacity commitment":
@@ -216,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The modelled `InvalidDBCapacityReservationStateFault` — "the DB capacity reservation isn't
 /// in a valid state" — carrying `message`, which is the only thing that tells the two causes
-/// of it apart ([`crate::state::db_capacity_reservation_state_message`],
+/// of it apart ([`crate::state::DB_CAPACITY_RESERVATION_NOT_CANCELLABLE_MESSAGE`],
 /// [`crate::state::db_capacity_reservation_commitment_message`]).
 fn invalid_state(message: String) -> CancelDBCapacityReservationError {
     CancelDBCapacityReservationErrorModeled::InvalidDBCapacityReservationStateFault(

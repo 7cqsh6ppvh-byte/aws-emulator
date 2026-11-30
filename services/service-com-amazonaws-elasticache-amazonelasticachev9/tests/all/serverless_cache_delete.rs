@@ -91,15 +91,28 @@ const CASES: &[DeleteCase] = &[
                 "KmsKeyId",
                 "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555",
             ),
-            ("SecurityGroupIds.member.1", "sg-0123456789abcdef0"),
+            ("SecurityGroupIds.member.1", SECURITY_GROUP),
         ],
     },
 ];
 
+/// The security GROUP the row that names one is guarded by. A static table can name the
+/// group it means but not its id, which is EC2's to mint, so the create below turns the one
+/// into the other through the harness ([`Emulator::security_group_named`]) — the create
+/// resolves the group against EC2's own records, so an id no group answers to is refused.
+const SECURITY_GROUP: &str = "the-serverless-delete-suite";
+
 /// Create one serverless cache and insist the create itself succeeded.
 async fn create_cache(emulator: &Emulator, case: &str, name: &str, extra: &[(&str, &str)]) -> Reply {
     let mut pairs = params(&[("ServerlessCacheName", name)]);
-    pairs.extend(params(extra));
+    for (member, value) in extra {
+        let value = if *value == SECURITY_GROUP {
+            emulator.security_group_named(SECURITY_GROUP).await
+        } else {
+            (*value).to_string()
+        };
+        pairs.push(((*member).to_string(), value));
+    }
     let created = emulator.call("CreateServerlessCache", &pairs).await;
     assert_eq!(
         created.status, 200,

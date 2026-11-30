@@ -469,23 +469,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that), so no zone of an accepted request can be short of a class it admits.
 
         let mint = store.next_mint();
-        // An accepted create reports the state Amazon RDS is in while it brings the reserved
-        // capacity up: a reservation that starts immediately is `pending` while "Amazon RDS
-        // is creating the reserved capacity" and reaches `active` when the transition the
-        // clock owes it comes due; a future-dated one is `assessing` while "Amazon RDS is
-        // evaluating the request" and reaches `scheduled` once it has accepted it, where it
-        // waits for its start date. Nothing sleeps: the due instant is stored and the next
-        // call materialises it.
+        // The state an accepted create reports, and the transition the clock owes it from
+        // there.
+        //
+        // A FUTURE-DATED reservation is answered in a state Amazon RDS has not finished
+        // reaching: `assessing` while it "is evaluating the request" for one, from where it
+        // reaches `scheduled` once it has accepted it and waits for its start date. Nothing
+        // sleeps: the due instant is stored and the next call materialises it.
+        //
+        // A reservation that starts IMMEDIATELY is answered `active` — Amazon RDS "holds the
+        // reserved capacity, and a DB instance can use it" — so no transition is owed and the
+        // state it is answered in is the state it stays in. That is what the wire shows: a
+        // cancel issued straight after such a create is served rather than refused, and a
+        // cancel needs a reservation in one of the states this door admits
+        // ([`crate::state::DB_CAPACITY_RESERVATION_CANCELLABLE_STATES`]), which `pending` is
+        // not. `pending` — "Amazon RDS is creating the reserved capacity, or it is applying a
+        // requested modification" — is the state a MODIFICATION reports while it is applied
+        // (`ModifyDBCapacityReservation`), which is the transition the clock does owe.
         let (reported, reached) = if commitment.is_some() {
             (
                 crate::state::DB_CAPACITY_RESERVATION_STATE_ASSESSING,
-                crate::state::DB_CAPACITY_RESERVATION_STATE_SCHEDULED,
+                Some(crate::state::DB_CAPACITY_RESERVATION_STATE_SCHEDULED),
             )
         } else {
-            (
-                crate::state::DB_CAPACITY_RESERVATION_STATE_PENDING,
-                crate::state::DB_CAPACITY_RESERVATION_STATE_ACTIVE,
-            )
+            (crate::state::DB_CAPACITY_RESERVATION_STATE_ACTIVE, None)
         };
         let record = crate::state::DbCapacityReservationRecord {
             identifier: crate::state::mint_db_capacity_reservation_identifier(mint),
@@ -501,7 +508,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             end_date: input.end_date,
             commitment: commitment.map(|(_, commitment)| commitment),
             state: reported.to_string(),
-            pending_state: Some(crate::state::PendingStatus::in_a_moment(reached)),
+            pending_state: reached.map(crate::state::PendingStatus::in_a_moment),
             tags,
         };
         let created = record.to_wire();

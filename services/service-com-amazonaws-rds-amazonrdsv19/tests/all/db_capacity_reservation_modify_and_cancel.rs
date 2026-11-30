@@ -35,7 +35,8 @@
 //! and the states a modification and a cancel each refuse.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    DB_CAPACITY_RESERVATION_ID_PREFIX, END_DATE_TYPE_LIMITED, END_DATE_TYPE_UNLIMITED,
+    DB_CAPACITY_RESERVATION_ID_PREFIX, DB_CAPACITY_RESERVATION_NOT_CANCELLABLE_MESSAGE,
+    END_DATE_TYPE_LIMITED, END_DATE_TYPE_UNLIMITED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -44,8 +45,8 @@ use crate::db_instances::{
 };
 use crate::lifecycle_poll_loops::poll_until;
 
-/// The state an accepted create of a reservation that starts immediately reports, and the
-/// state a reservation reports again while a modification is applied to it.
+/// The state a reservation Amazon RDS is applying a requested modification to reports, until
+/// the transition the clock owes it settles it back.
 const PENDING: &str = "pending";
 
 /// The state a reservation Amazon RDS holds the reserved capacity for reports.
@@ -152,6 +153,31 @@ async fn poll_until_state(
     )
     .await;
     settled
+}
+
+/// Assert the sentence `action` refused a reservation whose `State` is not one it can act in
+/// with.
+///
+/// The two calls that raise `InvalidDBCapacityReservationStateFault` word it differently,
+/// because Amazon RDS does: a CANCEL answers the one fixed sentence for that condition, naming
+/// neither the reservation nor any state, while a modification names the reservation, the
+/// state it is in and the state the call needs.
+fn assert_state_refusal(case: &str, action: &str, identifier: &str, state: &str, message: &str) {
+    if action == "CancelDBCapacityReservation" {
+        assert_eq!(
+            message, DB_CAPACITY_RESERVATION_NOT_CANCELLABLE_MESSAGE,
+            "case {case:?}: expected the fixed sentence a cancel refuses a state with, got \
+             {message:?}"
+        );
+        return;
+    }
+    assert!(
+        message.contains(&format!(
+            "DBCapacityReservation {identifier} is in {state} state"
+        )),
+        "case {case:?}: expected the fault to name the state the reservation is in, got \
+         {message:?}"
+    );
 }
 
 /// One of the three operations that take a `DBCapacityReservationIdentifier` for one
@@ -481,11 +507,7 @@ async fn a_modification_is_applied_to_every_zone_and_read_back_then_the_cancel_r
             "InvalidDBCapacityReservationState",
         );
         let message = text(&refused, "Message");
-        assert!(
-            message.contains(&format!("DBCapacityReservation {identifier} is in {CANCELLED} state")),
-            "case {case:?}: expected the fault to name the state the reservation is in, got \
-             {message:?}"
-        );
+        assert_state_refusal(&case, operation.action, &identifier, CANCELLED, &message);
     }
 }
 
@@ -689,13 +711,7 @@ async fn a_future_dated_reservation_refuses_both_calls_until_it_starts() {
             "InvalidDBCapacityReservationState",
         );
         let message = text(&refused, "Message");
-        assert!(
-            message.contains(&format!(
-                "DBCapacityReservation {identifier} is in {SCHEDULED} state"
-            )),
-            "case {case:?}: expected the fault to name the state the reservation is in, got \
-             {message:?}"
-        );
+        assert_state_refusal(case, operation, &identifier, SCHEDULED, &message);
         // The refused call changed nothing: the reservation is still scheduled, with the
         // commitment the create granted it.
         let unchanged = expect_ok(case, read_reservation(&router, REGION, &identifier).await);

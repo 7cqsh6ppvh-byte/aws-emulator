@@ -159,17 +159,28 @@ pub fn db_capacity_reservation_not_found_message(named: &str) -> String {
     format!("The specified DBCapacityReservation '{named}' does not exist.")
 }
 
+/// What a CANCEL of a DB capacity reservation whose `State` is not one it can act in is
+/// refused with: the modelled `InvalidDBCapacityReservationStateFault`, in the sentence Amazon
+/// RDS words that condition with.
+///
+/// Entirely FIXED text: the sentence states the condition — the reservation this cancel names
+/// is not in a state a cancel can act in ("the reservation must be in the `active`,
+/// `assessing`, or `delayed` state") — and interpolates nothing, so neither the reservation,
+/// the state it is in nor the states the call admits appears in it.
+pub const DB_CAPACITY_RESERVATION_NOT_CANCELLABLE_MESSAGE: &str =
+    "The specified DBCapacityReservation is not in a cancellable state.";
+
 /// What a call on a DB capacity reservation whose `State` is not one it can act in is
 /// refused with: the modelled `InvalidDBCapacityReservationStateFault` says "the DB capacity
 /// reservation isn't in a valid state", and the sentence states the reservation, the state it
 /// is in and the states the call needs, all three from the record and the call itself.
 ///
 /// `named` is the value the REQUEST carried, and `expected` the states that call admits
-/// ([`DB_CAPACITY_RESERVATION_MODIFIABLE_STATES`],
-/// [`DB_CAPACITY_RESERVATION_CANCELLABLE_STATES`]) — so a caller can see whether waiting
-/// will clear the refusal. One wording for every operation in that position, in the form this
-/// front door words a resource's state refusal in ([`cluster_state_message`]), so the two
-/// calls that raise this fault cannot drift from each other.
+/// ([`DB_CAPACITY_RESERVATION_MODIFIABLE_STATES`]) — so a caller can see whether waiting will
+/// clear the refusal. This is the wording of a call in that position whose own sentence is not
+/// measured, in the form this front door words a resource's state refusal in
+/// ([`cluster_state_message`]); the cancel words its own with the fixed sentence Amazon RDS
+/// answers it with ([`DB_CAPACITY_RESERVATION_NOT_CANCELLABLE_MESSAGE`]).
 pub fn db_capacity_reservation_state_message(
     named: &str,
     state: &str,

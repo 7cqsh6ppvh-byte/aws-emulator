@@ -25,6 +25,13 @@
 //! [`QueryBooleanValues`] from `Service::override_protocol`, which is the framework's own
 //! `awsQuery` protocol with this one reading replaced.
 //!
+//! The protocol this module serves takes one further reading of a request's form body that
+//! the vendored codec does not, for the same reason and in the same place: the name a
+//! COLLECTION member's elements are addressed by
+//! ([`crate::query_collection_element_names`]), which this wire admits in the Smithy default
+//! spelling as well as in the one the model gives it. That rule has its own module; this one
+//! is where the two meet, because both are readings of the same body.
+//!
 //! [`reading_boolean_values`] is the reader itself, for a service that assembles its own
 //! protocol and wants only this reading of it. It wraps the reader the framework positioned
 //! at the request — through [`InnerDeserializer`], this crate's one seam for a wrapper that
@@ -36,7 +43,9 @@
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeId};
-use aws_smithy_schema_server::{ProtocolError, QueryServerProtocol, ServerProtocol};
+use aws_smithy_schema_server::{
+    ProtocolError, QueryServerProtocol, QueryShapeDeserializer, ServerProtocol,
+};
 use aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 
 use crate::date_time_json::InnerDeserializer;
@@ -228,7 +237,9 @@ pub fn reading_boolean_values<'a>(
 // =============================================================================
 
 /// The framework's own `awsQuery` protocol, reading a boolean member's text as the Query wire
-/// carries one ([`reading_boolean_values`]).
+/// carries one ([`reading_boolean_values`]) and a collection member's elements under either
+/// name this wire addresses them by
+/// ([`crate::query_collection_element_names::form_body_with_modelled_element_names`]).
 ///
 /// Routing, the response envelope, the error envelope and the model's XML namespace are the
 /// framework's unchanged: a service serves this from `Service::override_protocol` and nothing
@@ -261,11 +272,36 @@ impl ServerProtocol for QueryBooleanValues {
         self.inner.routing_key(request)
     }
 
+    /// The request's body, read as this wire carries one.
+    ///
+    /// A body naming a collection's elements the Smithy default way is read from the same
+    /// body with those names rewritten to the ones the model gives them
+    /// ([`crate::query_collection_element_names`]), because the framework's reader resolves
+    /// an element by the modelled name alone; the reader it is handed to is the framework's
+    /// own either way, over a body that differs in nothing else. A request that names them
+    /// as the model does is read straight from the request, with no rewrite at all.
     fn deserialize_input<'a>(
         &self,
         request: &'a RtRequest,
         input_schema: &Schema,
     ) -> Result<Box<dyn ShapeDeserializer + 'a>, ProtocolError> {
+        if let Some(body) = request.body().bytes() {
+            if let Some(renamed) =
+                crate::query_collection_element_names::form_body_with_modelled_element_names(
+                    body,
+                    input_schema,
+                )
+            {
+                // `QueryShapeDeserializer` OWNS the pairs it parses, so a reader over the
+                // rewritten body outlives this call and borrows nothing from it. It is
+                // constructed for `awsQuery` (`ec2` false), which is the one protocol this
+                // type is built as ([`QueryBooleanValues::aws_query`] is its only
+                // constructor), so the two paths read the same wire.
+                return Ok(reading_boolean_values(Box::new(QueryShapeDeserializer::new(
+                    &renamed, false,
+                ))));
+            }
+        }
         Ok(reading_boolean_values(
             self.inner.deserialize_input(request, input_schema)?,
         ))

@@ -891,6 +891,11 @@ pub mod query_decimal_floats;
 /// in, with the one fixed sentence the protocol layer refuses text outside it with — where
 /// the framework's own form reader takes two literals and reports its own parser diagnostic.
 pub mod query_boolean_values;
+/// The ELEMENTS of a collection member of an `awsQuery` request addressed by the Smithy
+/// default name as well as by the one the model gives them — where the framework's own form
+/// reader resolves the modelled name alone and reads a collection the request did carry as
+/// empty.
+pub mod query_collection_element_names;
 pub mod query_error_envelope;
 /// The ONE reading of the wire form every AWS Query API request arrives in, and of the
 /// claim a service makes on one that names no service at all — an unsigned call, a
