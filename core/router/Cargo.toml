@@ -31,6 +31,7 @@ service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi = { worksp
 service-com-amazonaws-apigatewayv2-apigatewayv2 = { workspace = true }
 service-com-amazonaws-apiportal-apiportalcontrolservice = { workspace = true }
 service-com-amazonaws-appconfig-amazonappconfig = { workspace = true }
+service-com-amazonaws-appconfigcloudextension-appconfig = { workspace = true }
 service-com-amazonaws-appconfigdata-appconfigdata = { workspace = true }
 service-com-amazonaws-appfabric-fabricfrontendservice = { workspace = true }
 service-com-amazonaws-appflow-sandstoneconfigurationservicelambda = { workspace = true }
