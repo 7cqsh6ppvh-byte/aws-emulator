@@ -234,6 +234,25 @@ pub struct ServiceError {
     pub status: u16,
 }
 
+impl ServiceError {
+    /// `TagLimitExceeded` (HTTP 400) as the service error ITSELF: the refusal a write past
+    /// a tag or stored-byte bound carries, reported as data rather than through an
+    /// operation's error channel.
+    ///
+    /// [`Scaffolded::tag_limit_exceeded`] is this same refusal lifted into that channel, and
+    /// is built from here, so the code and the status this service answers for the cause live
+    /// in ONE place — which is what lets another surface that reports this service's refusal
+    /// per resource (the Resource Groups Tagging API's `FailedResourcesMap`) carry exactly
+    /// the code, status and sentence this service would have answered.
+    pub fn tag_limit_exceeded(message: impl Into<String>) -> Self {
+        Self {
+            code: "TagLimitExceeded",
+            message: message.into(),
+            status: 400,
+        }
+    }
+}
+
 impl std::fmt::Display for ServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
@@ -577,8 +596,12 @@ impl<E> Scaffolded<E> {
 
     /// `TagLimitExceeded` (HTTP 400): the request would push a resource past the
     /// documented maximum number of tags.
+    ///
+    /// The code and the status live on [`ServiceError::tag_limit_exceeded`], which this
+    /// lifts into the error channel, so a surface that reports this service's refusal as
+    /// data reports the same two.
     pub fn tag_limit_exceeded(message: impl Into<String>) -> Self {
-        Self::service_error("TagLimitExceeded", 400, message)
+        Self::ServiceError(ServiceError::tag_limit_exceeded(message))
     }
 
     /// `InstanceLimitExceeded` (HTTP 400): the launch would take the account past

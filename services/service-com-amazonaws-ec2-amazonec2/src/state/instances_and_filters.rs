@@ -3522,6 +3522,22 @@ pub fn tag_bytes(tags: &BTreeMap<String, String>) -> usize {
     tags.iter().map(|(key, value)| key.len() + value.len()).sum()
 }
 
+/// The sentence a refusal carries when the caller-supplied bytes a request would store take
+/// this store past [`MAX_STORED_BYTES`]: what it holds, that bound, and what the request
+/// asked to add.
+///
+/// The bound is the EMULATOR's rather than an AWS quota, so the sentence says so. Here,
+/// ONCE, because more than one surface refuses this cause — this service's own writers, each
+/// under the error code its operation answers, and the Resource Groups Tagging API, which
+/// reports it as that resource's per-resource failure — and one sentence is what keeps them
+/// from wording one cause several ways.
+pub fn stored_bytes_exhausted_message(held: usize, wanted: usize) -> String {
+    format!(
+        "This emulator holds {held} of at most {MAX_STORED_BYTES} bytes of caller-supplied \
+         instance data, so it cannot store {wanted} more"
+    )
+}
+
 /// The bytes a modelled `Tag` list holds.
 pub fn tag_list_bytes(tags: &[Tag]) -> usize {
     tags.iter()

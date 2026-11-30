@@ -50,8 +50,17 @@
 //! service's API is discoverable here, and one it no longer holds is gone from
 //! the projection) while an ARN in its namespace stays [`Resolution::Unowned`]
 //! for a write, which keeps [`crate::state`]'s own store the tag home for the
-//! ARNs this API is asked to tag directly. Amazon EC2 and AWS Systems Manager are
-//! linked that way.
+//! ARNs this API is asked to tag directly. AWS Systems Manager is linked that
+//! way.
+//!
+//! [`visit`] can also serve a namespace for the resources the owner HOLDS alone,
+//! which is the narrowest way a namespace joins the write half: an ARN that
+//! resolves to a resource of that service is written on that service's own tag
+//! set — the one set per resource — and an ARN it holds no resource for stays
+//! [`Resolution::Unowned`], so this crate's store remains the tag home of an ARN
+//! naming nothing, as it is for a namespace no owner serves. Amazon EC2 is linked
+//! that way, in both halves: a tag its `CreateTags` wrote is reported here and a
+//! tag written here is reported by its own `DescribeTags`.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -259,6 +268,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
         "health-agent" => health_agent(engine, arn, change),
         "sqs" => sqs(engine, arn, change),
         "dynamodb" => dynamodb(engine, arn, change),
+        "ec2" => ec2(engine, arn, change),
         "ecs" => ecs(engine, arn, change),
         "elasticloadbalancing" => elasticloadbalancing(engine, arn, change),
         "events" => events(engine, arn, change),
@@ -986,6 +996,117 @@ fn dynamodb<Eng: Send + Sync + 'static>(
         Change::Remove(keys) => table.tags.remove(keys.iter().map(String::as_str), now),
     }
     Resolution::Present { tags: Some(held) }
+}
+
+/// Amazon EC2: every resource of the account that service holds a TAG SET for, whose
+/// tags are the resource's own — one tag set per resource, so the set this API reads and
+/// writes IS the set its own `DescribeTags` reports: a tag written here is what that
+/// report carries, a tag written there is what `GetResources` discovers, and a resource
+/// deleted through EC2 leaves this API's answers with no untag.
+///
+/// An EC2 ARN addresses its resource by the `<type>/<id>` resource field it carries, and
+/// the id behind that separator is the value that service's own tag calls take ("The IDs
+/// of the resources", `CreateTagsRequest$Resources`). The id is resolved through the ONE
+/// accessor both of those calls go through
+/// ([`owner_ec2::state::ComAmazonawsEc2Amazonec2State::resource_tags_mut`]), so the kinds
+/// this API can tag, and the record each id resolves to, are that service's own with no
+/// second copy of the resolution here to drift from them — and a kind that service gains
+/// becomes taggable through this API with it.
+///
+/// An id that service holds no resource for is left [`Resolution::Unowned`] — the answer
+/// every value no linked owner addresses gets — so this crate's own store stays the tag home
+/// of an EC2 ARN naming nothing, exactly as it was before that namespace was resolved at all.
+/// What is linked here is the resource that EXISTS: the one tag set, reached through its
+/// owner. The cap a write is held to, and the store budget it is charged against, are that
+/// service's own.
+fn ec2<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    let Some(state) = owner_ec2::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    let resource_id = arn
+        .resource
+        .split_once('/')
+        .map_or(arn.resource.as_str(), |(_, id)| id);
+
+    let mut store = state.lock();
+    // A resolution must see the store a report of it sees: what the CLOCK already owes is
+    // materialised first — as that service's own tag writers do it — so a resource it
+    // would already have dropped is not tagged after it is gone.
+    store.materialize_due_transitions();
+
+    // The tags the resource holds now, read and then released, so the budget below is
+    // asked of the store rather than of one record's borrow of it.
+    let Some(held) = store.resource_tags_mut(resource_id).map(|tags| tags.pairs()) else {
+        return Resolution::Unowned;
+    };
+    let Some(change) = change else {
+        return Resolution::Present { tags: Some(held) };
+    };
+
+    let mut merged = held.clone();
+    if let Err(would_hold) = change.apply(&mut merged) {
+        return Resolution::TooManyTags(would_hold);
+    }
+    // That service's own cap on one resource's tag set, which a write through this API is
+    // held to exactly as a write through its own `CreateTags` is.
+    if merged.len() > owner_ec2::state::MAX_TAGS_PER_RESOURCE {
+        return Resolution::TooManyTags(merged.len());
+    }
+    let before = owner_ec2::state::tag_bytes(&held);
+    let after = owner_ec2::state::tag_bytes(&merged);
+    let added = after.saturating_sub(before);
+    // That service's bound on the caller-supplied bytes its store holds, asked before the
+    // write exactly as its own `CreateTags` asks it, so a write through this API cannot
+    // take the store past a bound a write through that one is refused for. The refusal is
+    // that service's own for this cause — its `TagLimitExceeded`, and its one sentence for
+    // the bound, which is the emulator's rather than an AWS quota.
+    if store.would_exceed_stored_bytes(added) {
+        return ec2_failure(owner_ec2::scaffolded::ServiceError::tag_limit_exceeded(
+            owner_ec2::state::stored_bytes_exhausted_message(store.stored_bytes(), added),
+        ));
+    }
+
+    // Applied through that service's OWN editor, which is what keeps one tag set per
+    // resource: a key the change does not name keeps the exact value that service stored
+    // for it.
+    let mut freed: usize = 0;
+    {
+        let Some(mut tags) = store.resource_tags_mut(resource_id) else {
+            // Unreachable: the same id resolved above, under this one acquisition of the
+            // lock.
+            return Resolution::Present { tags: Some(held) };
+        };
+        match change {
+            Change::Upsert { tags: upserts, .. } => {
+                let updates: Vec<(String, String)> = upserts
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                tags.set(&updates);
+            }
+            Change::Remove(keys) => {
+                freed = tags.remove(|key, _| keys.iter().any(|removed| removed == key));
+            }
+        }
+    }
+    // Charged and refunded against the same budget that service's own writers move, so
+    // tagging and untagging one resource through either surface cannot drift it.
+    store.add_stored_bytes(added);
+    store.release_stored_bytes(freed);
+    Resolution::Present { tags: Some(merged) }
+}
+
+/// One EC2 refusal as this API's per-resource failure: that service's own error code, its
+/// own message and its own HTTP status, taken from the refusal its own writers answer this
+/// cause with — so the two surfaces word one refusal. The argument is that service's
+/// `ServiceError` itself, so there is no channel a refusal could arrive through that this
+/// could not report.
+fn ec2_failure(refusal: owner_ec2::scaffolded::ServiceError) -> Resolution {
+    absent_with_status(i32::from(refusal.status), refusal.code, refusal.message)
 }
 
 /// Amazon ECS: clusters, capacity providers, task definitions, services, tasks

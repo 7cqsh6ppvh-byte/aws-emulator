@@ -168,9 +168,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             deduplicate_ids, is_cross_service_request,
-            require_service_state, tag_bytes, untaggable_resource_id, validate_tag_size,
+            require_service_state, stored_bytes_exhausted_message, tag_bytes,
+            untaggable_resource_id, validate_tag_size,
             MAX_RESOURCE_IDS,
-            MAX_STORED_BYTES, MAX_TAGS_PER_RESOURCE, RESERVED_TAG_PREFIX,
+            MAX_TAGS_PER_RESOURCE, RESERVED_TAG_PREFIX,
         };
 
         // "Do not use the `aws:` prefix … it is reserved for AWS use": the rule binds a
@@ -285,10 +286,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 added_bytes.saturating_add(tag_bytes(&merged).saturating_sub(before_bytes));
         }
         if store.would_exceed_stored_bytes(added_bytes) {
-            return Err(Scaffolded::tag_limit_exceeded(format!(
-                "This emulator holds {} of at most {MAX_STORED_BYTES} bytes of \
-                 caller-supplied instance data, so it cannot store {added_bytes} more",
-                store.stored_bytes()
+            return Err(Scaffolded::tag_limit_exceeded(stored_bytes_exhausted_message(
+                store.stored_bytes(),
+                added_bytes,
             )));
         }
 

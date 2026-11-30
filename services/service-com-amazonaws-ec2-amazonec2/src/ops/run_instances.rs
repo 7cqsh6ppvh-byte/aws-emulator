@@ -402,7 +402,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DEFAULT_SOURCE_DEST_CHECK, MAX_BLOCK_DEVICE_MAPPINGS,
             MAX_IAM_INSTANCE_PROFILE_ASSOCIATIONS,
             MAX_INSTANCES_PER_RUN,
-            MAX_SECURITY_GROUPS_PER_INSTANCE, MAX_STORED_BYTES, MAX_STORED_INSTANCES,
+            MAX_SECURITY_GROUPS_PER_INSTANCE, MAX_STORED_INSTANCES,
             MAX_NETWORK_INTERFACES, MAX_USER_DATA_BYTES, RUN_INSTANCES_TAGGABLE_RESOURCES,
             PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX,
             STORED_RECORD_OVERHEAD_BYTES,
@@ -1574,11 +1574,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             if store.would_exceed_stored_bytes(batch_bytes) {
-                return Err(Scaffolded::instance_limit_exceeded(format!(
-                    "This emulator holds {} of at most {MAX_STORED_BYTES} bytes of \
-                     caller-supplied instance data, so it cannot store {batch_bytes} more",
-                    store.stored_bytes()
-                )));
+                return Err(Scaffolded::instance_limit_exceeded(
+                    crate::state::stored_bytes_exhausted_message(store.stored_bytes(), batch_bytes),
+                ));
             }
             // An explicit primary private address must be free: EC2 refuses a second
             // launch onto an address another instance already holds.
