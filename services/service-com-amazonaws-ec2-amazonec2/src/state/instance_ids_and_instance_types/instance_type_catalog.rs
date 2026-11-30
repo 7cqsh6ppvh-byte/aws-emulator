@@ -51,6 +51,7 @@ mod neuron_accelerated_rows;
 mod newest_generation_graviton_rows;
 mod previous_generation_rows;
 mod seventh_generation_graphics_rows;
+mod sixth_generation_graviton_compute_rows;
 mod sixth_generation_graviton_rows;
 mod storage_optimized_graviton_rows;
 mod xen_high_memory_rows;
@@ -4798,7 +4799,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// one on the newest AWS Graviton hardware, the two storage optimized families on the Xen
 /// hypervisor, the two Intel storage optimized ones, the two high-memory families on the
 /// Xen hypervisor, the sixth generation AWS Graviton general purpose one, the first generation
-/// AWS Graviton general purpose one and the EC2 Mac hosts. A row is reached by its instance
+/// AWS Graviton general purpose one and the EC2 Mac hosts, and the sixth generation AWS
+/// Graviton compute optimized ones — the variant with local NVMe devices and the network
+/// optimized variant. A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
 fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts> {
@@ -4845,6 +4848,9 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         .chain(xen_high_memory_rows::XEN_HIGH_MEMORY_INSTANCE_TYPE_FACTS)
         .chain(sixth_generation_graviton_rows::SIXTH_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS)
         .chain(mac_host_rows::MAC_HOST_INSTANCE_TYPE_FACTS)
+        .chain(
+            sixth_generation_graviton_compute_rows::SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
+        )
 }
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

@@ -682,4 +682,86 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         // The move to another host is the HOST's to make on a bare metal instance, which has
         // no hypervisor to make it, and there is no local clock on this hardware generation.
         .host_features(true, false),
+    // P5 — the accelerated family whose devices are NVIDIA H100 Tensor Core GPUs, 3rd
+    // generation AMD EPYC at a sustained 3.6 GHz: EIGHT accelerators of 80 GiB each on the
+    // size that holds the whole host, and ONE on the quarter-size rung below it. Nothing about
+    // the family follows the general purpose ratios its size multiplier would give: the whole
+    // host carries 192 vCPUs with 2 TiB of memory, 8 local 3,840 GB NVMe devices and 3,200
+    // Gigabit of network bandwidth spread over 32 network cards of two interfaces each, with an
+    // Elastic Fabric Adapter on every one of them; the smaller size carries a sixteenth of
+    // those vCPUs with 256 GiB, one of the devices, 100 Gigabit of network on its single card
+    // and one Elastic Fabric Adapter.
+    //
+    // Its EBS volumes are attached to EBS hardware of the type's own rather than out of the
+    // pool shared with its interfaces and local devices, so each size publishes a limit of its
+    // own, and its EBS bandwidth is dedicated at both sizes. Neither size is offered on a
+    // Dedicated Host, ENA Express is not offered on the family — the Elastic Fabric Adapter
+    // carrying its collective traffic instead — and the traffic between two of its instances is
+    // encrypted automatically by the network card that carries it. A reboot migration cannot
+    // carry the data of the local devices over to another host, so neither size is migrated on a
+    // user-initiated reboot; neither takes an interface attachment from a secondary network,
+    // so each publishes none of the addresses such an interface would take. The size that holds
+    // the whole host takes its cores ALL at once, so the one count it can be configured with is
+    // its default.
+    PublishedInstanceTypeFacts::of("p5.4xlarge")
+        .memory_gib(256)
+        // An eighth of the whole host's EBS hardware, the share the ONE accelerator this size
+        // holds carries: an eighth of its bandwidth and an eighth of its I/O operations.
+        .ebs(10_000, 32_500, 10_000, 32_500)
+        .dedicated_ebs_attachments(32)
+        .instance_store(1, H100_LOCAL_DEVICE_GB)
+        .network_bandwidth(100.0, 100.0)
+        .efa(1)
+        .interfaces(4)
+        .gpus(
+            1,
+            H100_ACCELERATOR.0,
+            NVIDIA,
+            H100_ACCELERATOR.1,
+            ML_AI_WORKLOAD,
+        )
+        .processor("AMD", EPYC_MILAN_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .ena_srd(true)
+        .encryption_in_transit(true)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("p5.48xlarge")
+        .memory_gib(2_048)
+        .cores_all_at_once()
+        .ebs(80_000, 260_000, 80_000, 260_000)
+        .dedicated_ebs_attachments(64)
+        .instance_store(8, H100_LOCAL_DEVICE_GB)
+        // The whole instance's 3,200 Gigabit is the "Network performance" column of its row,
+        // while the Gbps figure beside it is what ONE of its 32 network cards carries.
+        .network("3200 Gigabit")
+        .network_bandwidth(100.0, 100.0)
+        .efa(32)
+        .interfaces(64)
+        .gpus(
+            8,
+            H100_ACCELERATOR.0,
+            NVIDIA,
+            H100_ACCELERATOR.1,
+            ML_AI_WORKLOAD,
+        )
+        .processor("AMD", EPYC_MILAN_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .ena_srd(true)
+        .encryption_in_transit(true)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
 ];
+
+/// The accelerator the Hopper accelerated family carries, and its published memory in MiB: an
+/// 80 GiB device.
+const H100_ACCELERATOR: (&str, i32) = ("H100", 81_920);
+
+/// The size, in GB, of ONE of that family's local NVMe devices: the host carries eight of
+/// them, each the same 3.84 TB device the Blackwell families above hold.
+const H100_LOCAL_DEVICE_GB: i64 = 3_800;
+
+/// The sustained all-core frequency, in GHz, of the 3rd generation AMD EPYC processor the
+/// Hopper accelerated family runs on — the same figure the general purpose families built on
+/// that processor publish.
+const EPYC_MILAN_SUSTAINED_GHZ: f64 = 3.6;

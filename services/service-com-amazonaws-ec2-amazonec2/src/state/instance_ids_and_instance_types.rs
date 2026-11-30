@@ -1941,10 +1941,12 @@ pub(super) const PREVIOUS_GENERATION_FAMILIES: [&str; 16] = [
 /// families the recorded catalog reports as previous generation while still reporting IPv6
 /// addresses per interface for them — the FIRST generation AWS Graviton family, the fourth
 /// generation general purpose and memory optimized families, the fifth generation general
-/// purpose one, the fifth generation graphics one and the sixth generation Intel general
-/// purpose one: those two facts are read apart here the way the doc comment above says.
-pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 10] =
-    ["a1", "c3", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4"];
+/// purpose one, the fifth generation graphics one, the sixth generation Intel general
+/// purpose one and the sixth generation AWS Graviton network optimized one: those two facts
+/// are read apart here the way the doc comment above says.
+pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 11] = [
+    "a1", "c3", "c6gn", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4",
+];
 
 /// The families that run on the Nitro System from BEFORE their fifth generation, as the
 /// EC2 User Guide's list of "instances built on the Nitro System" names them. The
