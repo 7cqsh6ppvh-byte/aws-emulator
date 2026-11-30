@@ -21,6 +21,15 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# `state::pagination`: the workspace's one authenticated page-token cursor, so a
+# `nextToken` this service did not mint names no page.
+service-common = { path = "../common" }
+# `state::pagination`: the lowercase-hex rendering of a token's authenticated bytes, the
+# alphabet the modelled `NextToken` pattern admits.
+hex = { workspace = true }
+# `state::catalog`: reads an extension release's `SemanticVersion` and orders two of them
+# by semantic-version precedence rather than by byte order.
+semver = "1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -28,7 +37,6 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 automod = { workspace = true }
 sha2 = { workspace = true }
-hex = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProfileEntry
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProfileEntry`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProfileEntry::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Binds an extension to a profile and INSERTS the entry into the profile's own record,
+//! so the profile's `entryCount` goes up by one and `GetProfileEntry` reads the same entry
+//! back.
+//!
+//! What the entry STORES is what the caller gave: its name, description, version policy,
+//! settings, interface options, execution role and approved capability paths. What this
+//! operation REPORTS beyond that is computed from the catalog and the owning profile — the
+//! extension's display name and latest release, the release the version policy selects,
+//! the defaults the entry inherits, the settings in force — by the same projection every
+//! other entry reader uses, so two readers cannot answer differently.
+//!
+//! A `profileIdentifier` naming no profile of the request's region, or an
+//! `extensionIdentifier` the catalog does not publish, is the modelled
+//! `ResourceNotFoundException` and stores nothing. A name another entry of the profile
+//! holds, or a second entry for one extension, is the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -156,13 +163,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `CreateProfileEntryError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#CreateProfileEntry")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#CreateProfileEntry",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateProfileEntryErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -216,18 +230,362 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProfileEntry` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProfileEntryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProfileEntry"))
+        // Every modelled constraint on the input — the two label patterns,
+        // `extensionIdentifier`'s shape, `name`'s and `description`'s, the `executionRole`
+        // ARN pattern, `versionPolicy.versionSelector`'s shape, and the bounds on
+        // `interfaces`, `approve` and `tags` — is already refused with a 400
+        // `ValidationException` before this handler runs.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = crate::state::now_millis();
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        let mut store = state.lock();
+
+        // The entry belongs to ONE profile, so the profile is resolved first: an
+        // identifier naming no profile of this region names nothing to add an entry to.
+        let (profile_id, already_created) = {
+            let Some(profile) = store.profile(&region, &input.profile_identifier) else {
+                return Err(CreateProfileEntryErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(
+                        crate::state::PROFILE_RESOURCE_TYPE,
+                        &input.profile_identifier,
+                    ),
+                )
+                .into());
+            };
+            // "A unique, case-sensitive identifier that you provide to ensure the request
+            // is processed at most once": a repeated token answers the entry it already
+            // created in this profile.
+            (
+                profile.id.clone(),
+                client_token
+                    .as_deref()
+                    .and_then(|token| profile.entry_for_client_token(token))
+                    .map(|entry| entry.id.clone()),
+            )
+        };
+        if let Some(entry_id) = already_created {
+            return answer(&store, &region, &profile_id, &entry_id);
+        }
+
+        // The extension is resolved against the catalog, so an entry can only ever
+        // reference a release this service publishes. The CANONICAL id it resolves to is
+        // what the entry stores and what the one-entry-per-extension rule is keyed on,
+        // never the request's own spelling of it.
+        let Some(extension) = store.extension(&input.extension_identifier) else {
+            return Err(CreateProfileEntryErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::EXTENSION_RESOURCE_TYPE,
+                    &input.extension_identifier,
+                ),
+            )
+            .into());
+        };
+        let extension_id = extension.id.clone();
+
+        // "Defaults to the name in the extension's id" — the part after the namespace,
+        // which is written in the same production `Name` is.
+        let name = input
+            .name
+            .clone()
+            .unwrap_or_else(|| default_name(&extension.id));
+
+        // The release the entry's policy selects, and the release it is pinned to when the
+        // policy names no selector to re-select from.
+        let selector = input
+            .version_policy
+            .as_ref()
+            .and_then(|policy| policy.version_selector.as_deref());
+        let manual = input
+            .version_policy
+            .as_ref()
+            .and_then(|policy| policy.update_strategy.as_deref())
+            .is_some_and(|strategy| strategy == crate::state::UPDATE_STRATEGY_MANUAL);
+        let (resolved_version, pinned_version) = match selector {
+            Some(selector) => {
+                // "When MANUAL, the value must correspond to a specific Extension
+                // version": a selector that leaves a segment open names a set of
+                // releases, which an entry that adopts no new release cannot track.
+                if manual
+                    && !crate::state::selector_prefix(selector)
+                        .is_some_and(|prefix| prefix.is_exact())
+                {
+                    return Err(CreateProfileEntryErrorModeled::ValidationException(
+                        crate::state::field_constraint(
+                            VERSION_SELECTOR_FIELD,
+                            Some(selector),
+                            MANUAL_SELECTOR_CONSTRAINT,
+                        ),
+                    )
+                    .into());
+                }
+                match extension.highest_matching(selector) {
+                    Some(release) => (release.version.clone(), None),
+                    // A selector "constrains which versions are eligible", and this one
+                    // leaves none eligible, so there is no version for the Cloud
+                    // Extensions Runtime to run.
+                    None => {
+                        return Err(CreateProfileEntryErrorModeled::ValidationException(
+                            crate::state::field_constraint(
+                                VERSION_SELECTOR_FIELD,
+                                Some(selector),
+                                SELECTOR_MATCHES_NO_RELEASE_CONSTRAINT,
+                            ),
+                        )
+                        .into())
+                    }
+                }
+            }
+            None => match extension.latest() {
+                // An entry whose policy adopts no new release is pinned to the release it
+                // was created against; one that adopts them tracks the latest, so it
+                // stores no pin and re-resolves on every read.
+                Some(release) => (
+                    release.version.clone(),
+                    manual.then(|| release.version.clone()),
+                ),
+                None => {
+                    return Err(CreateProfileEntryErrorModeled::ResourceNotFoundException(
+                        crate::state::not_found(
+                            crate::state::EXTENSION_RESOURCE_TYPE,
+                            &input.extension_identifier,
+                        ),
+                    )
+                    .into())
+                }
+            },
+        };
+        let Some(release) = extension.version(&resolved_version) else {
+            return Err(CreateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        // `Settings` is free-form JSON, so nothing in the model bounds how deeply a
+        // document nests. The server bounds it here, at the ingress, so no walk over a
+        // stored document — the merge that computes the settings in force, and every
+        // reader that goes through it — can descend further than the ceiling.
+        if let Some(rejection) = crate::state::settings_nested_too_deeply(input.settings.as_ref()) {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(rejection).into());
+        }
+
+        // The submitted settings "will be validated against the extension's settings'
+        // definitions", so a member naming a setting the release does not declare has no
+        // definition to validate against and is refused.
+        if let Some(rejection) = crate::state::unknown_setting(release, input.settings.as_ref()) {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(rejection).into());
+        }
+
+        // `approve` names "the path of a capability declared by the extension", so each
+        // path has to resolve to one of the release's declared capabilities — that
+        // declaration IS the specification this entry approves.
+        if let Some(unknown) = input
+            .approve
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|path| release.capability_at(path).is_none())
+        {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(
+                crate::state::semantic_error(
+                    crate::state::PROBLEM_UNKNOWN_CAPABILITY,
+                    APPROVE_FIELD,
+                    Some(unknown),
+                ),
+            )
+            .into());
+        }
+
+        // `interfaces` is "keyed by the id of an interface the extension declares", and an
+        // HTTP interface's `basePath` is "Set by the service; a request that sets it is
+        // rejected."
+        for (id, options) in input.interfaces.as_ref().into_iter().flatten() {
+            if !release
+                .interfaces()
+                .iter()
+                .any(|declared| &declared.id == id)
+            {
+                return Err(CreateProfileEntryErrorModeled::ValidationException(
+                    crate::state::semantic_error(
+                        crate::state::PROBLEM_UNKNOWN_INTERFACE,
+                        &format!("{INTERFACES_FIELD}.{id}"),
+                        None,
+                    ),
+                )
+                .into());
+            }
+            let InterfaceOptions::Http(http) = options;
+            if http.base_path.is_some() {
+                return Err(CreateProfileEntryErrorModeled::ValidationException(
+                    crate::state::field_constraint(
+                        &format!("{INTERFACES_FIELD}.{id}.http.basePath"),
+                        None,
+                        BASE_PATH_CONSTRAINT,
+                    ),
+                )
+                .into());
+            }
+        }
+
+        // Both uniqueness rules of a profile's entries, checked against the profile the
+        // entry is about to join.
+        if let Some(held) = store
+            .profile(&region, &profile_id)
+            .and_then(|profile| profile.entry_by_name(&name))
+        {
+            return Err(CreateProfileEntryErrorModeled::ConflictException(
+                crate::state::duplicate_value(NAME_FIELD, &name, &held.id),
+            )
+            .into());
+        }
+        if let Some(held) = store
+            .profile(&region, &profile_id)
+            .and_then(|profile| profile.entry_for_extension(&extension_id))
+        {
+            return Err(CreateProfileEntryErrorModeled::ConflictException(
+                crate::state::duplicate_value(
+                    EXTENSION_IDENTIFIER_FIELD,
+                    &extension_id,
+                    &held.id,
+                ),
+            )
+            .into());
+        }
+
+        let entry_id = store.next_id(now);
+        let arn = crate::state::profile_entry_arn(&region, &profile_id, &entry_id);
+        let Some(profile) = store.profile_mut(&region, &profile_id) else {
+            return Err(CreateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+        profile.insert_entry(
+            crate::state::ProfileEntry {
+                id: entry_id.clone(),
+                name,
+                arn,
+                profile_id: profile_id.clone(),
+                extension_id,
+                version_policy: input.version_policy,
+                pinned_version,
+                settings: input.settings,
+                interfaces: input
+                    .interfaces
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                execution_role: input.execution_role,
+                approved: input.approve.unwrap_or_default().into_iter().collect(),
+                description: input.description,
+                tags: input.tags.unwrap_or_default().into_iter().collect(),
+                created_at_millis: now,
+                // "Equal to createdAt until the first update."
+                updated_at_millis: now,
+            },
+            client_token,
+        );
+
+        // Answered from the STORED entry, so this response and every later
+        // `GetProfileEntry` of it report the same record.
+        answer(&store, &region, &profile_id, &entry_id)
     }
+}
+
+/// The request member carrying the entry's name, as a refusal names it.
+const NAME_FIELD: &str = "name";
+
+/// The request member carrying the extension the entry references.
+const EXTENSION_IDENTIFIER_FIELD: &str = "extensionIdentifier";
+
+/// The request member carrying the capability paths the entry approves.
+const APPROVE_FIELD: &str = "approve";
+
+/// The request member carrying the entry's per-interface options.
+const INTERFACES_FIELD: &str = "interfaces";
+
+/// The dotted path of the version selector, as `FieldConstraint$field` spells a nested
+/// member ("such as `versionPolicy.versionSelector`").
+const VERSION_SELECTOR_FIELD: &str = "versionPolicy.versionSelector";
+
+/// Why a selector that leaves a segment open is refused under the `MANUAL` update
+/// strategy.
+const MANUAL_SELECTOR_CONSTRAINT: &str =
+    "must correspond to a specific extension version when versionPolicy.updateStrategy \
+     is MANUAL";
+
+/// Why a selector no released version satisfies is refused.
+const SELECTOR_MATCHES_NO_RELEASE_CONSTRAINT: &str =
+    "must select a released version of the extension";
+
+/// Why a request that sets an interface's base path is refused.
+const BASE_PATH_CONSTRAINT: &str = "is set by the service and cannot be set by the request";
+
+/// The name part of an `ExtensionId` — "its namespace and name joined by a colon" — which
+/// is what an entry's `name` defaults to.
+fn default_name(extension_id: &str) -> String {
+    extension_id
+        .split_once(':')
+        .map_or_else(|| extension_id.to_string(), |(_, name)| name.to_string())
+}
+
+/// The stored entry `entry_id` of the profile `profile_id`, as this operation's output.
+///
+/// The ONE place this operation builds an answer, so the entry a fresh create reports and
+/// the entry a repeated `clientToken` reports are read the same way.
+// The error channel is this operation's own, the same one `handle` returns, so the size
+// clippy measures is the modelled error enum's and not something this function chose.
+#[allow(clippy::result_large_err)]
+fn answer(
+    store: &crate::state::ComAmazonawsCloudextensionsControlplaneState,
+    region: &str,
+    profile_id: &str,
+    entry_id: &str,
+) -> Result<CreateProfileEntryOutput, CreateProfileEntryError> {
+    let view = store
+        .profile(region, profile_id)
+        .and_then(|profile| {
+            let entry = profile.entry(entry_id)?;
+            Some(crate::state::entry_view(
+                profile,
+                entry,
+                store.extension(&entry.extension_id),
+            ))
+        })
+        .ok_or_else(|| {
+            CreateProfileEntryError::from(CreateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            ))
+        })?;
+    Ok(CreateProfileEntryOutput {
+        id: view.id,
+        name: view.name,
+        arn: view.arn,
+        profile_id: view.profile_id,
+        profile_name: view.profile_name,
+        extension_id: view.extension_id,
+        extension_display_name: view.extension_display_name,
+        version_policy: view.version_policy,
+        resolved_version: view.resolved_version,
+        latest_version: view.latest_version,
+        created_at: view.created_at,
+        updated_at: view.updated_at,
+        execution_role: view.execution_role,
+        description: view.description,
+        effective_settings: view.effective_settings,
+        approved_capabilities: view.approved_capabilities,
+        inherited: view.inherited,
+        interfaces: view.interfaces,
+    })
 }

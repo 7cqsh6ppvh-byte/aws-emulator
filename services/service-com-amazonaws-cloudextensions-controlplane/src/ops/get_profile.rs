@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the ONE persisted profile the request addresses, resolved by its id or by its
+//! name, in the region the request was signed for. Every member comes off the stored
+//! record — including `entryCount`, which is the number of entries the profile actually
+//! holds — so this answers exactly what the create stored and what the entry operations
+//! have changed since. An identifier naming no profile of that region is the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -96,11 +94,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `GetProfileError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#GetProfile")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#GetProfile",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetProfileErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -154,18 +159,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProfile"))
+        // `identifier`'s length and pattern are already refused with a 400
+        // `ValidationException` before this handler runs.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetProfileErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let store = state.lock();
+        // The label is an `Identifier`, whose pattern is the union of the id and the name
+        // patterns, so either addresses the profile.
+        let Some(profile) = store.profile(&region, &input.identifier) else {
+            return Err(GetProfileErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::PROFILE_RESOURCE_TYPE,
+                    &input.identifier,
+                ),
+            )
+            .into());
+        };
+
+        let view = crate::state::profile_view(profile);
+        Ok(GetProfileOutput {
+            id: view.id,
+            name: view.name,
+            arn: view.arn,
+            entry_count: view.entry_count,
+            created_at: view.created_at,
+            updated_at: view.updated_at,
+            description: view.description,
+            extension_defaults: view.extension_defaults,
+        })
     }
 }

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a profile and INSERTS it into this service's store: a fresh id, the ARN built
+//! from the region the request was signed for, and the submitted
+//! `name`/`description`/`extensionDefaults`/`tags`, all read back by `GetProfile` and
+//! `ListProfiles`. The profile belongs to that region — the region its ARN names — and is
+//! reachable only through it. A repeated `clientToken` returns the profile that token
+//! already created there; a `name` another profile of that region already holds is the
+//! modelled `ConflictException` and stores nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -105,12 +104,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `CreateProfileError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#CreateProfile")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#CreateProfile",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateProfileErrorModeled {
     ConflictException(ConflictException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -164,18 +170,110 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProfile"))
+        // Every modelled constraint on the input — `name`'s length and pattern,
+        // `description`'s, `clientToken`'s, and `tags`'s bound — is already refused with a
+        // 400 `ValidationException` before this handler runs.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateProfileErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // "A unique, case-sensitive identifier that you provide to ensure the request is
+        // processed at most once": a repeated token answers the profile it already
+        // created, in the region that profile lives in.
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if let Some(token) = client_token.as_deref() {
+            if let Some(profile) = store.profile_for_client_token(&region, token) {
+                return Ok(created(&crate::state::profile_view(profile)));
+            }
+        }
+
+        // "The profile name must be unique within the account." The name is held by
+        // another profile of this region, so this request conflicts with that profile
+        // rather than taking its name.
+        if let Some(held) = store.profile_by_name(&region, &input.name) {
+            return Err(CreateProfileErrorModeled::ConflictException(
+                crate::state::duplicate_value(NAME_FIELD, &input.name, &held.id),
+            )
+            .into());
+        }
+
+        // A profile this account has no room for is refused with the modelled quota error
+        // rather than stored — which is also what keeps this store finite. Checked after
+        // the idempotency lookup above, so a repeated token still gets its profile back.
+        if store.profile_count() >= crate::state::MAX_PROFILES {
+            return Err(CreateProfileErrorModeled::ServiceQuotaExceededException(
+                crate::state::quota_exceeded(
+                    crate::state::ACCOUNT_RESOURCE_TYPE,
+                    ::engine::emulator_account_id(),
+                ),
+            )
+            .into());
+        }
+
+        let id = store.next_id(now);
+        let arn = crate::state::profile_arn(&region, &id);
+        store.insert_profile(
+            &region,
+            crate::state::Profile {
+                id: id.clone(),
+                name: input.name,
+                arn,
+                description: input.description,
+                extension_defaults: input.extension_defaults,
+                // A tag key identifies at most one tag, so the tags a create carries are
+                // keyed by it: a request naming one key twice persists one tag.
+                tags: input.tags.unwrap_or_default().into_iter().collect(),
+                created_at_millis: now,
+                // "Equal to createdAt until the first update."
+                updated_at_millis: now,
+                entries: ::std::collections::BTreeMap::new(),
+                entry_names: ::std::collections::BTreeMap::new(),
+                entry_extensions: ::std::collections::BTreeMap::new(),
+                entry_client_tokens: ::std::collections::BTreeMap::new(),
+            },
+            client_token,
+        );
+
+        // Answered from the STORED record, so this response and every later `GetProfile`
+        // of it report the same id, ARN, entry count and timestamps.
+        store
+            .profile(&region, &id)
+            .map(|profile| created(&crate::state::profile_view(profile)))
+            .ok_or_else(|| {
+                CreateProfileErrorModeled::InternalServerException(
+                    crate::state::store_unavailable(),
+                )
+                .into()
+            })
+    }
+}
+
+/// The request member carrying the profile's name, as a refusal names it.
+const NAME_FIELD: &str = "name";
+
+/// A stored profile as this operation's output: the members `CreateProfileOutput`
+/// declares, read off the one view every profile-shaped answer of this service is built
+/// from, so a create and a later read cannot report a profile differently.
+fn created(view: &crate::state::ProfileView) -> CreateProfileOutput {
+    CreateProfileOutput {
+        id: view.id.clone(),
+        name: view.name.clone(),
+        arn: view.arn.clone(),
+        entry_count: view.entry_count,
+        created_at: view.created_at,
+        updated_at: view.updated_at,
+        description: view.description.clone(),
+        extension_defaults: view.extension_defaults.clone(),
     }
 }

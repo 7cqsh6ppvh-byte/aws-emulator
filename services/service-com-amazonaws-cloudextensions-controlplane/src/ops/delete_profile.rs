@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the ONE persisted profile the request addresses, resolved by its id or by its
+//! name, in the region the request was signed for: the profile stops resolving for every
+//! reader, its ARN names nothing, its name is free for another profile, and the entries it
+//! owned go with it — a profile entry exists only as part of the profile that owns it. An
+//! identifier naming no profile of that region is the modelled
+//! `ResourceNotFoundException`, which is the error the model declares for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -104,12 +102,19 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteProfileOutput {
 // here — hence the `DeleteProfileError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#DeleteProfile")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#DeleteProfile",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum DeleteProfileErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -163,18 +168,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProfile"))
+        // `identifier`'s length and pattern are already refused with a 400
+        // `ValidationException` before this handler runs.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteProfileErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let mut store = state.lock();
+        // The removal is the answer: an identifier the store resolves to no profile of
+        // this region names nothing to delete, which is the modelled 404 this operation
+        // declares — including for a second delete of a profile the first one removed.
+        match store.remove_profile(&region, &input.identifier) {
+            Some(_) => Ok(DeleteProfileOutput),
+            None => Err(DeleteProfileErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::PROFILE_RESOURCE_TYPE,
+                    &input.identifier,
+                ),
+            )
+            .into()),
+        }
     }
 }

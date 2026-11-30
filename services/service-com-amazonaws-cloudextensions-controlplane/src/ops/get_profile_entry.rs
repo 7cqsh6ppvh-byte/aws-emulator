@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProfileEntry
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProfileEntry`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProfileEntry::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the ONE persisted entry the request addresses: the profile resolved by its id
+//! or name in the region the request was signed for, then the entry resolved by its id or
+//! name within that profile. The entry's own members come off the stored record and the
+//! derived ones off the catalog and the owning profile, through the same projection
+//! `CreateProfileEntry` answers from — so a read of an entry reports exactly what the
+//! create reported. A profile or an entry the store does not hold is the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -129,11 +128,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `GetProfileEntryError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#GetProfileEntry")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#GetProfileEntry",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetProfileEntryErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -187,18 +193,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProfileEntry` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProfileEntryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProfileEntry"))
+        // Both labels' lengths and patterns are already refused with a 400
+        // `ValidationException` before this handler runs.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let store = state.lock();
+        // The profile first: an identifier naming no profile of this region holds no
+        // entries to look in.
+        let Some(profile) = store.profile(&region, &input.profile_identifier) else {
+            return Err(GetProfileEntryErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::PROFILE_RESOURCE_TYPE,
+                    &input.profile_identifier,
+                ),
+            )
+            .into());
+        };
+        let Some(entry) = profile.entry(&input.identifier) else {
+            return Err(GetProfileEntryErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::PROFILE_ENTRY_RESOURCE_TYPE,
+                    &input.identifier,
+                ),
+            )
+            .into());
+        };
+
+        let view = crate::state::entry_view(profile, entry, store.extension(&entry.extension_id));
+        Ok(GetProfileEntryOutput {
+            id: view.id,
+            name: view.name,
+            arn: view.arn,
+            profile_id: view.profile_id,
+            profile_name: view.profile_name,
+            extension_id: view.extension_id,
+            extension_display_name: view.extension_display_name,
+            version_policy: view.version_policy,
+            resolved_version: view.resolved_version,
+            latest_version: view.latest_version,
+            created_at: view.created_at,
+            updated_at: view.updated_at,
+            execution_role: view.execution_role,
+            description: view.description,
+            effective_settings: view.effective_settings,
+            approved_capabilities: view.approved_capabilities,
+            inherited: view.inherited,
+            interfaces: view.interfaces,
+        })
     }
 }

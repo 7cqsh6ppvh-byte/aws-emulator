@@ -27,6 +27,18 @@ pub struct ValidationException {
     pub errors: Option<Vec<ValidationError>>,
 }
 
+// The service's common error shapes. This service declares them on the SERVICE shape
+// rather than on each operation, so an operation that answers one lists it through
+// `extra_errors = [..]` on its `#[operation_error]` enum and constructs it from here.
+// `message` is `@required` in the model, hence a bare `String`.
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#InternalServerException")]
+#[derive(Debug, Clone, Default)]
+pub struct InternalServerException {
+    pub message: String,
+    pub retry_after_seconds: Option<i32>,
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.cloudextensions#ValidationError")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
