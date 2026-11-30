@@ -711,13 +711,13 @@ fn trust_policy_admits(document: &str, principal: &str) -> bool {
 /// Refuse a target whose execution role EventBridge Scheduler could not assume.
 ///
 /// `Target$RoleArn` is "the IAM role that EventBridge Scheduler will use for this target
-/// when the schedule is invoked", so the role is resolved WHERE IT IS TAKEN UP: when a
-/// schedule is CREATED, which is refused with 400 `ValidationException` and changes
-/// nothing unless the role exists in this account and its trust policy lets the Scheduler
-/// service principal assume it, and again at each OCCURRENCE ([`invocation`]), where a
-/// role that can no longer be assumed leaves the invocation undelivered. An UPDATE does
-/// not resolve it: the schedule's new configuration is applied with the role it states,
-/// which is what lets a client re-point a schedule off a role that has been deleted.
+/// when the schedule is invoked", so the role is resolved on EVERY write that states one —
+/// a CREATE and a full-replace UPDATE alike, each refused with 400 `ValidationException`
+/// and changing nothing unless the role exists in this account and its trust policy lets
+/// the Scheduler service principal assume it — and again at each OCCURRENCE
+/// ([`invocation`]), where a role that can no longer be assumed leaves the invocation
+/// undelivered. A schedule left on a role that has since been deleted is still re-pointed
+/// by an update, because the role the update STATES is what is resolved.
 ///
 /// IAM is reached the way one emulated service reaches another's API: through the
 /// in-process callback ([`smithy_server_runtime::OperationContext::callback`]), so the

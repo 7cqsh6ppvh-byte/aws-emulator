@@ -72,9 +72,12 @@ const ORIGINAL_DESCRIPTION: &str = "original-desc";
 /// is asserted here is the WRITE and not a delivery.
 const OCCURRENCE_IN: u64 = 3_600;
 
-/// WHERE the role an update states comes from.
+/// WHERE the role an update states comes from. Shared with the suite that watches what a
+/// refused update leaves a DELIVERING schedule on
+/// (`tests/all/refused_update_leaves_the_live_series.rs`), so the classes of role a write
+/// cannot be served for are enumerated once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     /// An ARN of this account naming a role nothing created.
     Absent,
     /// An ARN of this account naming a role under a PATH, which this account holds no
@@ -341,7 +344,7 @@ async fn a_create_resolves_the_role_the_same_way_an_update_does() {
 
 /// The role ARN one row's update states, created in IAM where the row needs a role to
 /// exist.
-async fn role_of(
+pub(crate) async fn role_of(
     router: &MultiServiceRouter,
     case: &str,
     role: Role,
