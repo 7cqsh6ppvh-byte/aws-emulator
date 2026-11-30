@@ -6,12 +6,16 @@
 //!
 //! Reports the account's MediaLive configuration — REPORTING ONLY: it reads the
 //! [`crate::state::account_configuration`] slice for the region the request was
-//! signed for and writes nothing, so what it answers is whatever the last
-//! `UpdateAccountConfiguration` on that regional endpoint left — the stored
-//! `KmsKeyId` byte for byte, and no member at all where no update has set one.
+//! signed for and writes nothing of its own, so what it answers is the key
+//! MediaLive encrypts that region's key-encrypted features with — the
+//! customer-managed `KmsKeyId` the last `UpdateAccountConfiguration` on that
+//! regional endpoint stored, byte for byte, and otherwise this service's Amazon
+//! Web Services managed key, which is what an account that configured none of
+//! its own is left using and which is asked of KMS — the service that owns every
+//! KMS key — over this emulator's own in-process transport.
 //! An account that has configured nothing yet is not missing: it answers with
-//! the unset configuration rather than a 404, and this operation models no
-//! not-found error at all.
+//! the configuration it is running on rather than a 404, and this operation
+//! models no not-found error at all.
 //!
 //! ## Shape of an operation
 //!
@@ -156,12 +160,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
 
-        // Reporting only: the configuration is read out of the store through the
-        // one projection every operation that reports one answers from, so this
-        // read and the update that preceded it cannot report the same stored
-        // configuration differently. Nothing is written — a read of the account's
-        // settings leaves them exactly as the next caller would have found them.
-        let configuration = store.lock().account_configuration(&region);
+        // Reporting only as far as this service's own state goes: the
+        // configuration is read out of the store and nothing is written there —
+        // a read of the account's settings leaves them exactly as the next
+        // caller would have found them. What it reports is the key MediaLive IS
+        // encrypting this account's features with: the customer-managed key the
+        // account configured, or — where it configured none — this service's
+        // Amazon Web Services managed key, which is KMS's own key and is asked
+        // of KMS rather than invented here (see
+        // [`crate::state::managed_kms_key_arn`], including why a service asking
+        // for a predefined alias is what associates it with its key). Asked with
+        // no store of this service held, because it is a call into this
+        // emulator's own KMS.
+        let configured = store.lock().account_configuration(&region);
+        let configuration =
+            crate::state::account_configuration_in_use(ctx, &region, configured).await;
 
         Ok(DescribeAccountConfigurationOutput {
             account_configuration: Some(configuration),

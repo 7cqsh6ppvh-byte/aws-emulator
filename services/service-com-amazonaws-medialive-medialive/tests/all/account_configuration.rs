@@ -6,10 +6,14 @@
 //!
 //! Rules asserted here:
 //!
-//! * The account always HAS a configuration, but not always a key: a describe
-//!   before any update answers 200 with a configuration carrying no `kmsKeyId`
-//!   at all — never a 404, and never a key of the service's own invention — and
-//!   a describe changes nothing a later caller would have seen.
+//! * The account always HAS a configuration, but this emulator mounts MediaLive
+//!   ALONE, so there is no KMS to ask for the Amazon Web Services managed key an
+//!   account that configured none of its own is left using: a describe before any
+//!   update answers 200 with a configuration carrying no `kmsKeyId` at all —
+//!   never a 404, and never a key of this service's own invention — and a
+//!   describe changes nothing a later caller would have seen. What a read reports
+//!   where KMS IS mounted beside this service is pinned by
+//!   `core/router/tests/all/medialive_account_configuration_managed_key.rs`.
 //! * An update applies the parameters the request carries and leaves the ones it
 //!   omits as they stood ("List of account configuration parameters to update",
 //!   `smithy_query(query="shape", shape="UpdateAccountConfigurationRequest")`),
@@ -37,12 +41,12 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call_in_region, error_code, error_message, medialive, DEFAULT_REGION};
 
-/// The configuration a region with no customer-managed key reports: one carrying
-/// no `kmsKeyId` at all. `KmsKeyId` holds the key the CALLER created ("Specify
-/// the ARN of a KMS key that you have created. Or leave blank to use the key
-/// that MediaLive creates and manages for you"), so a blank member is the state
-/// of an account that pinned no key of its own, and the service reports no key
-/// in its place.
+/// The configuration a region with no customer-managed key reports HERE, with
+/// MediaLive mounted alone: one carrying no `kmsKeyId` at all. `KmsKeyId` holds
+/// the key the CALLER created ("Specify the ARN of a KMS key that you have
+/// created. Or leave blank to use the key that MediaLive creates and manages for
+/// you"), so an account that pinned no key of its own is reported as having
+/// pinned none, and this service invents no key in its place.
 fn unconfigured() -> Value {
     json!({})
 }

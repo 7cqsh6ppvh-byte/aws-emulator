@@ -7,9 +7,12 @@
 //! "Update account configuration". The account's MediaLive configuration is not a
 //! resource a caller creates: it exists for every account, so this call CHANGES
 //! the settings the request carries and leaves the rest as they stood, and the
-//! configuration it answers with is read back out of the store — which is what
-//! the next `DescribeAccountConfiguration` answers with too. The store is the
-//! [`crate::state::account_configuration`] slice, keyed by the region the
+//! configuration it answers with is read back out of the store — the parameters
+//! the account has now CONFIGURED, which is what it committed. (What MediaLive
+//! then encrypts with, which is what `DescribeAccountConfiguration` reports,
+//! falls back to the key the service manages for an account that configured
+//! none of its own — see [`crate::state::account_configuration`].) The store is
+//! the [`crate::state::account_configuration`] slice, keyed by the region the
 //! request was signed for, because MediaLive is a regional service and each
 //! regional endpoint answers for its own region's configuration.
 //!
@@ -202,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a request that carries no `AccountConfiguration` at all reports the
         // configuration unchanged rather than resetting it. The result is read
         // back out of the store, never built from `input`, so what this update
-        // answers is what the next `DescribeAccountConfiguration` answers.
+        // answers is the configuration it committed.
         let configuration =
             store.update_account_configuration(&region, input.account_configuration.as_ref());
 

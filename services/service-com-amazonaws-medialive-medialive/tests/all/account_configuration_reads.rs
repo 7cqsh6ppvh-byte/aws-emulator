@@ -16,7 +16,10 @@
 //!   left in the emulator's bounded per-region store are all unchanged by a read.
 //! * The account always HAS a configuration, and the operation models no
 //!   not-found error at all, so a region nothing has configured answers 200 with
-//!   a configuration carrying no `kmsKeyId` rather than a refusal.
+//!   a configuration carrying no `kmsKeyId` rather than a refusal — this
+//!   emulator mounts MediaLive ALONE, so there is no KMS to ask for the Amazon
+//!   Web Services managed key such an account is left using (that rule is pinned
+//!   by `core/router/tests/all/medialive_account_configuration_managed_key.rs`).
 //!
 //! Each rule is a TABLE over the class: the rows differ along what the account
 //! has configured (nothing, a key ARN, an alias ARN, a key that was cleared
@@ -30,9 +33,10 @@ use service_com_amazonaws_medialive_medialive::state::MAX_ACCOUNT_CONFIGURATION_
 
 use crate::wire::{call_in_region, medialive, DEFAULT_REGION};
 
-/// The configuration a region with no customer-managed key reports: one carrying
-/// no `kmsKeyId` at all, the member holding the key the CALLER created and a
-/// blank value being the documented way to ask for the key MediaLive manages.
+/// The configuration a region with no customer-managed key reports here: one
+/// carrying no `kmsKeyId` at all, the member holding the key the CALLER created
+/// and a blank value being the documented way to ask for the key MediaLive
+/// manages.
 fn unconfigured() -> Value {
     json!({})
 }
@@ -93,21 +97,30 @@ async fn arrange(router: &MultiServiceRouter, case: &str, region: &str, keys: &[
     }
 }
 
+/// What a row has CONFIGURED in the region it reads: the customer-managed key it
+/// stored, or `None` for "none configured" — where both the write and the read
+/// report no member at all, this emulator having no KMS mounted to ask for the
+/// managed key.
+type Configured = Option<&'static str>;
+
 /// The states an account's configuration in one region can be read in, each with
-/// the updates that arrange it and the configuration it must report: nothing
+/// the updates that arrange it and what it then has configured: nothing
 /// configured, a key, an alias for one, and a key that was cleared again with
 /// the documented blank value.
-fn states() -> Vec<(&'static str, Vec<&'static str>, Value)> {
+fn states() -> Vec<(&'static str, Vec<&'static str>, Configured)> {
     vec![
-        ("nothing configured", vec![], unconfigured()),
-        ("a key arn", vec![KEY_ARN], json!({ "kmsKeyId": KEY_ARN })),
-        (
-            "an alias arn",
-            vec![ALIAS_ARN],
-            json!({ "kmsKeyId": ALIAS_ARN }),
-        ),
-        ("a key cleared again", vec![KEY_ARN, ""], unconfigured()),
+        ("nothing configured", vec![], None),
+        ("a key arn", vec![KEY_ARN], Some(KEY_ARN)),
+        ("an alias arn", vec![ALIAS_ARN], Some(ALIAS_ARN)),
+        ("a key cleared again", vec![KEY_ARN, ""], None),
     ]
+}
+
+/// The configuration a state is reported as, by the read and by the write alike:
+/// the configured parameters, which is no member at all where the account
+/// configured no key of its own.
+fn expected_configuration(configured: Configured) -> Value {
+    configured.map_or_else(unconfigured, |key| json!({ "kmsKeyId": key }))
 }
 
 /// Rule: the describe only reports, so reading the configuration repeatedly
@@ -119,12 +132,13 @@ fn states() -> Vec<(&'static str, Vec<&'static str>, Value)> {
 /// read.
 #[tokio::test]
 async fn repeated_reads_report_the_same_configuration_and_change_nothing() {
-    for (state, arrangement, expected) in states() {
+    for (state, arrangement, configured) in states() {
         for reads in [1_usize, 2, 5] {
             let case = format!("{state}, read {reads} times");
             let router = medialive();
             arrange(&router, &case, DEFAULT_REGION, &arrangement).await;
 
+            let expected = expected_configuration(configured);
             for read in 0..reads {
                 let described = reported(&router, &case, DEFAULT_REGION).await;
                 assert_eq!(
@@ -162,16 +176,12 @@ async fn repeated_reads_report_the_same_configuration_and_change_nothing() {
 /// traffic that passes between the write and the read.
 #[tokio::test]
 async fn a_read_answers_from_the_region_its_update_wrote() {
-    // (region, the updates applied through it, what it must then report)
-    let regions: Vec<(&str, Vec<&str>, Value)> = vec![
-        ("us-west-2", vec![KEY_ARN], json!({ "kmsKeyId": KEY_ARN })),
-        (
-            "eu-central-1",
-            vec![ALIAS_ARN],
-            json!({ "kmsKeyId": ALIAS_ARN }),
-        ),
-        ("ap-south-1", vec![KEY_ARN, ""], unconfigured()),
-        ("sa-east-1", vec![], unconfigured()),
+    // (region, the updates applied through it, what it then has configured)
+    let regions: Vec<(&str, Vec<&str>, Configured)> = vec![
+        ("us-west-2", vec![KEY_ARN], Some(KEY_ARN)),
+        ("eu-central-1", vec![ALIAS_ARN], Some(ALIAS_ARN)),
+        ("ap-south-1", vec![KEY_ARN, ""], None),
+        ("sa-east-1", vec![], None),
     ];
 
     let router = medialive();
@@ -183,11 +193,12 @@ async fn a_read_answers_from_the_region_its_update_wrote() {
     // the traffic of the other regions passes between each region's write and
     // the read that must still report it.
     for round in 0..3 {
-        for (region, _, expected) in &regions {
+        for (region, _, configured) in &regions {
             let case = format!("{region} on round {round}");
             let described = reported(&router, &case, region).await;
+            let expected = expected_configuration(*configured);
             assert_eq!(
-                described, *expected,
+                described, expected,
                 "case {case:?}: expected {region} to report {expected}, got {described}"
             );
         }
@@ -254,8 +265,8 @@ async fn reading_a_region_takes_no_room_in_the_bounded_store() {
 /// Rule: the request carries no members, so the describe answers the region's
 /// stored configuration whatever the request body is — and because the account
 /// always has a configuration and the operation models no not-found error, a
-/// region nothing configured is answered with a configuration carrying no
-/// `kmsKeyId` rather than refused.
+/// region nothing configured is answered with a configuration rather than
+/// refused.
 ///
 /// The rows differ along the body the GET carries, crossed with whether the
 /// region has a configuration.
@@ -277,9 +288,9 @@ async fn the_read_needs_no_request_members() {
             let router = medialive();
             let expected = if configured {
                 arrange(&router, &case, DEFAULT_REGION, &[KEY_ARN]).await;
-                json!({ "kmsKeyId": KEY_ARN })
+                expected_configuration(Some(KEY_ARN))
             } else {
-                unconfigured()
+                expected_configuration(None)
             };
 
             let (status, response) =

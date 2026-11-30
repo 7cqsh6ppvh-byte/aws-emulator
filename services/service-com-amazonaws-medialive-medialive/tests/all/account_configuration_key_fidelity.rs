@@ -5,8 +5,9 @@
 //!
 //! The rule under test, in one sentence: a read of an account-level setting
 //! reports the value the last accepted write stored for the signed account and
-//! region, byte for byte, and omits the member where no write has set one — the
-//! service never substitutes a value of its own for a setting the caller owns.
+//! region, byte for byte, and omits the member where no write has set one and
+//! there is no service-managed key to name — the service never substitutes a
+//! value of its own for a setting the caller owns.
 //!
 //! `KmsKeyId` is "Specifies the KMS key to use for all features that use key
 //! encryption. Specify the ARN of a KMS key that you have created. Or leave
@@ -16,9 +17,14 @@
 //! /prod/accountConfiguration) and `DescribeAccountConfiguration` (GET on the
 //! same URI) share that one structure on input and output
 //! (`smithy_query(query="operation", operation="UpdateAccountConfiguration")`).
-//! So the member carries a key the CALLER created: a blank member is itself the
-//! account's state — it says the account pinned no key of its own — and the
-//! service has no key of its own to report there.
+//! So the member carries a key the CALLER created wherever the caller configured
+//! one: a blank member is itself the account's state — it says the account pinned
+//! no key of its own — and this service has no key of its own to report there.
+//! What an account that pinned none is left USING is the Amazon Web Services
+//! managed key KMS holds for this service, which only an emulator with KMS
+//! mounted can answer for and which
+//! `core/router/tests/all/medialive_account_configuration_managed_key.rs` pins;
+//! this suite mounts MediaLive alone.
 //!
 //! The rows span the class the rule generalises over:
 //!

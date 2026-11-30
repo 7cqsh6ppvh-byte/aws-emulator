@@ -326,7 +326,8 @@ pub use alarm_template_groups::{
 pub mod account_configuration;
 
 pub use account_configuration::{
-    is_kms_key_arn, AccountConfigurationRecord, MAX_ACCOUNT_CONFIGURATION_REGIONS,
+    account_configuration_in_use, is_kms_key_arn, managed_kms_key_arn, AccountConfigurationRecord,
+    MANAGED_KEY_ALIAS, MAX_ACCOUNT_CONFIGURATION_REGIONS,
 };
 
 pub use schedules::{
