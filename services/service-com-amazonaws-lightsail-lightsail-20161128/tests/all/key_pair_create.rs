@@ -1207,9 +1207,8 @@ mod importing {
     }
 
     /// A real public key of ANOTHER algorithm, as an OpenSSH public key line: an
-    /// Ed25519 key, generated with the crate that implements the SSH key formats,
-    /// so the refusal below is about the key's TYPE and not about a malformed
-    /// value.
+    /// Ed25519 key, whose public half is the one its own secret bytes determine, so
+    /// the refusal below is about the key's TYPE and not about a malformed value.
     fn other_algorithm_openssh_line() -> String {
         let mut seed = [0u8; ::ssh_key::private::Ed25519PrivateKey::BYTE_SIZE];
         ::getrandom::fill(&mut seed).expect("the operating system's entropy");

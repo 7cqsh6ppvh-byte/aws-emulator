@@ -176,7 +176,13 @@ fn verifies_as_prehashed(verifying_key: &VerifyingKey, message: &[u8], signature
         return false;
     };
     verifying_key
-        .verify_prehashed(Sha512::new_with_prefix(message), None, &signature)
+        .verify_prehashed(
+            // The digest the CHECKING library takes, which is its own generation of the
+            // hash crate rather than the one this suite hashes a message with above.
+            <::ed25519_dalek::Sha512 as ::ed25519_dalek::Digest>::new_with_prefix(message),
+            None,
+            &signature,
+        )
         .is_ok()
 }
 
