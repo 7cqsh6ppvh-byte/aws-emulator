@@ -202,8 +202,12 @@ pub(crate) mod application_event;
 
 /// The `http`/`https`-protocol half of the same fan-out, declared with a `#[path]` for the
 /// reason [`function_delivery`] is: a subscribed URL is an endpoint of no AWS service, so it
-/// is POSTed to over the emulator's own transport and governed by the subscription's own
-/// delivery policy rather than by a resource policy — one concern of its own.
+/// is POSTed to over the emulator's OWN in-process transport
+/// (`ctx.callback().http_connector()`, a handle over this process's own router) and governed
+/// by the subscription's own delivery policy rather than by a resource policy — one concern
+/// of its own. That transport dispatches the POST back into THIS process: it opens no socket,
+/// resolves no name and reaches no host, so a subscribed URL is only ever served by an
+/// endpoint this emulator itself answers for.
 ///
 /// `pub(crate)`: the confirmation request a subscription to such a URL is sent is POSTed by
 /// `Subscribe`, through this one definition of the envelopes and the transport rather than a
@@ -544,6 +548,10 @@ fn publish_into_store(
         Ok(deduplication_id) => deduplication_id,
         Err(reason) => return Err(invalid_parameter(reason)),
     };
+    // The size this publish is SAMPLED at, measured before the message is moved into the
+    // record: the size SNS measures a message at ([`state::message_size`]), which is the
+    // body's bytes beside the bytes of the attributes published with it.
+    let published_size = state::message_size(request);
     // A FIFO publish is deduplicated: "If a message with a particular
     // MessageDeduplicationId is sent successfully, subsequent messages within the
     // deduplication scope and interval, with the same MessageDeduplicationId, are
@@ -559,13 +567,18 @@ fn publish_into_store(
         .and_then(|key| store.deduplicated_publish(key))
     {
         // The duplicate was "accepted successfully" — it is answered with a message id —
-        // so it is counted as a message published to the topic, and nothing is counted
-        // for a fan-out it does not have.
+        // so it is counted as a message published to the topic and sampled at the size it
+        // carried, and nothing is counted for a fan-out it does not have.
         let mut deliveries = Deliveries::default();
         deliveries.count(
             &topic.arn,
             state::topic_metrics::TopicActivity::MessagePublished,
             1,
+        );
+        deliveries.measure(
+            &topic.arn,
+            state::topic_metrics::TopicMeasurement::PublishedMessageSize,
+            published_size,
         );
         return Ok((
             PublishOutput {
@@ -631,6 +644,13 @@ fn publish_into_store(
         state::topic_metrics::TopicActivity::MessagePublished,
         1,
     );
+    // The message's size is SAMPLED beside the publish being counted: the publishes of a
+    // window are what it was published to the topic, and their sizes are how large they were.
+    deliveries.measure(
+        &topic.arn,
+        state::topic_metrics::TopicMeasurement::PublishedMessageSize,
+        published_size,
+    );
     deliveries.count_withheld(&topic.arn, &withheld);
     for subscription in &subscriptions {
         store.record_delivery(&subscription.arn, ::std::sync::Arc::clone(&published));
@@ -646,6 +666,14 @@ fn publish_into_store(
             &topic.arn,
             topic.archive_retention(),
             ::std::sync::Arc::clone(&published),
+        );
+        // The archiving the message created is the topic's own work, reported as such: one
+        // message being archived ([`state::topic_metrics`]), so a client watching the
+        // archive sees what it is taking on rather than an archive nothing reaches.
+        deliveries.count(
+            &topic.arn,
+            state::topic_metrics::TopicActivity::MessageArchiveProcessing,
+            1,
         );
     }
 
@@ -683,9 +711,10 @@ pub struct Deliveries {
     streams: Vec<stream_delivery::StreamDelivery>,
     /// The requests owed to the URLs subscribed over the `http` and `https` protocols.
     endpoints: Vec<endpoint_delivery::EndpointDelivery>,
-    /// What the request has counted into the topic's own `AWS/SNS` counters so far
-    /// ([`state::topic_metrics`]): the publishes it accepted and the messages its
-    /// subscriptions' filter policies withheld.
+    /// What the request has counted into the topic's own `AWS/SNS` series so far
+    /// ([`state::topic_metrics`]): the publishes it accepted, the size each of them carried,
+    /// the messages its subscriptions' filter policies withheld and the messages the topic's
+    /// archive took on.
     ///
     /// It travels WITH the deliveries because the same two seams produce both — the
     /// store-touching half decides who receives the message, and
@@ -737,6 +766,21 @@ impl Deliveries {
         withheld: &state::topic_metrics::WithheldNotifications,
     ) {
         self.counted.count_withheld(topic_arn, withheld);
+    }
+
+    /// Sample one observation of `value` into the measured series `measurement` names on the
+    /// topic `topic_arn` names.
+    ///
+    /// `pub(crate)`: every operation that publishes a message to a topic samples what it
+    /// measured about that message through this one accumulator, so a publish cannot be
+    /// counted without the size it carried being sampled.
+    pub(crate) fn measure(
+        &mut self,
+        topic_arn: &str,
+        measurement: state::topic_metrics::TopicMeasurement,
+        value: usize,
+    ) {
+        self.counted.measure(topic_arn, measurement, value);
     }
 }
 
@@ -1113,7 +1157,10 @@ pub(crate) fn subscription_deliveries(
             }
             // A subscribed URL is POSTed to, under the delivery policy in force on that
             // subscription — which is the one `EffectiveDeliveryPolicy` reports for it, so
-            // the budget a delivery runs under is the budget a client reads.
+            // the budget a delivery runs under is the budget a client reads. The POST itself
+            // is dispatched over the emulator's own in-process transport
+            // ([`endpoint_delivery`]), back into this process's router, so the URL is reached
+            // only where this emulator answers for it.
             endpoint_delivery::HTTP_PROTOCOL | endpoint_delivery::HTTPS_PROTOCOL => {
                 let body = if subscription.protocol == endpoint_delivery::HTTPS_PROTOCOL {
                     https_body
@@ -1440,7 +1487,10 @@ pub(crate) async fn deliver_to_endpoints<Eng: Send + Sync + 'static>(
         .await;
     }
     if !deliveries.endpoints.is_empty() {
-        // BOXED, for the reason the legs above are.
+        // BOXED, for the reason the legs above are. Each POST is made over this request's own
+        // in-process transport (`ctx.callback().http_connector()`), which dispatches it back
+        // into THIS process's router — so a subscribed URL is reached only where this
+        // emulator answers for it, and no leg of the fan-out leaves the machine.
         Box::pin(deliver_to_urls(
             ctx,
             &deliveries.endpoints,

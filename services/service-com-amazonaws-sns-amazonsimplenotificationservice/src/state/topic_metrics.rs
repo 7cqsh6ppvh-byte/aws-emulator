@@ -49,7 +49,20 @@
 //!   moved there — the queue is not there, or it takes nothing from this service. A
 //!   subscription asking for no redrive has nowhere to move one to, so a failure of its own
 //!   is counted in neither: the move is what these count, not the failure that owed it,
-//!   which the failed counter already carries.
+//!   which the failed counter already carries;
+//! * one per message the topic's own ARCHIVE took on
+//!   ([`NUMBER_OF_MESSAGES_ARCHIVE_PROCESSING`]), which is the archiving work a published
+//!   message created — a topic that archives nothing creates none.
+//!
+//! # What one observation MEASURES
+//!
+//! Not every series is a count. A publish is also SAMPLED: the byte size of the message it
+//! carried is observed into [`PUBLISH_SIZE`] in [`BYTES_UNIT`] ([`TopicMeasurement`]), so a
+//! `Maximum` over a window is the largest message that window published and an `Average` is
+//! the mean one — which is what a client sizing payloads against the topic's
+//! `MaximumMessageSize` reads. The size is the one SNS measures a message at
+//! ([`crate::state::message_size`]): its body's bytes beside the bytes of the attributes
+//! published with it.
 //!
 //! The contributions of ONE request are accumulated as they happen ([`TopicCounters`]) and
 //! published together once that request's fan-out is over, with no store lock held: the
@@ -116,9 +129,19 @@ pub const NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ: &str = "NumberOfNotifications
 pub const NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ: &str =
     "NumberOfNotificationsFailedToRedriveToDlq";
 
+/// How many messages the topic's message archive is taking on, which is the archiving work
+/// the publishes of a window created.
+pub const NUMBER_OF_MESSAGES_ARCHIVE_PROCESSING: &str = "NumberOfMessagesArchiveProcessing";
+
+/// The size of the messages published to the topic, sampled per publish rather than counted.
+pub const PUBLISH_SIZE: &str = "PublishSize";
+
 /// The unit a count of things is published in: `Count`, the `StandardUnit` value for a
 /// number of things.
 pub const COUNT_UNIT: &str = "Count";
+
+/// The unit a size is published in: `Bytes`, the `StandardUnit` value for a number of bytes.
+pub const BYTES_UNIT: &str = "Bytes";
 
 /// The `StorageResolution` these datapoints are published at, in seconds: the regular
 /// resolution, "which CloudWatch stores at 1-minute resolution"
@@ -225,6 +248,9 @@ pub enum TopicActivity {
     /// A notification that could not be moved there:
     /// [`NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ`].
     NotificationFailedToRedriveToDlq,
+    /// A message the topic's message archive took on:
+    /// [`NUMBER_OF_MESSAGES_ARCHIVE_PROCESSING`].
+    MessageArchiveProcessing,
 }
 
 impl TopicActivity {
@@ -241,6 +267,34 @@ impl TopicActivity {
             Self::NotificationFailedToRedriveToDlq => {
                 NUMBER_OF_NOTIFICATIONS_FAILED_TO_REDRIVE_TO_DLQ
             }
+            Self::MessageArchiveProcessing => NUMBER_OF_MESSAGES_ARCHIVE_PROCESSING,
+        }
+    }
+}
+
+/// Which series one MEASURED event of the publish path is sampled into — a series whose
+/// observations are a measurement rather than a count of 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicMeasurement {
+    /// The byte size of one message published to the topic: [`PUBLISH_SIZE`], observed in
+    /// [`BYTES_UNIT`].
+    PublishedMessageSize,
+}
+
+impl TopicMeasurement {
+    /// The metric this measurement is sampled into.
+    #[must_use]
+    pub fn metric_name(self) -> &'static str {
+        match self {
+            Self::PublishedMessageSize => PUBLISH_SIZE,
+        }
+    }
+
+    /// The unit its observations are measured in.
+    #[must_use]
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::PublishedMessageSize => BYTES_UNIT,
         }
     }
 }
@@ -256,6 +310,29 @@ struct Counted {
     count: f64,
 }
 
+/// What ONE series of ONE topic has been SAMPLED so far: the statistic set of the
+/// observations this request made of it.
+///
+/// Kept as the aggregate rather than as the values, because that is what a datapoint carries:
+/// a request that sampled several messages contributes one datapoint whose `Maximum` is the
+/// largest it sampled, whose `Minimum` is the smallest and whose `Sum` over `SampleCount` is
+/// their mean.
+#[derive(Debug, Clone)]
+struct Measured {
+    /// The topic the series belongs to, as [`TOPIC_NAME_DIMENSION`] names it.
+    topic_name: String,
+    /// Which series it is.
+    measurement: TopicMeasurement,
+    /// How many observations have been sampled into it.
+    sample_count: f64,
+    /// Their sum.
+    sum: f64,
+    /// The smallest of them.
+    minimum: f64,
+    /// The largest of them.
+    maximum: f64,
+}
+
 /// What ONE request has counted into the topics' own counters, folded per (topic, counter)
 /// as it is counted.
 ///
@@ -266,6 +343,9 @@ struct Counted {
 #[derive(Debug, Clone, Default)]
 pub struct TopicCounters {
     counted: Vec<Counted>,
+    /// What it has SAMPLED into the topics' measured series, folded per (topic, series) the
+    /// same way.
+    measured: Vec<Measured>,
 }
 
 impl TopicCounters {
@@ -314,11 +394,53 @@ impl TopicCounters {
         }
     }
 
+    /// Sample one observation of `value` into the measured series `measurement` names on the
+    /// topic `topic_arn` names.
+    ///
+    /// A value that is not a topic ARN names no topic to report, so nothing is sampled.
+    pub fn measure(&mut self, topic_arn: &str, measurement: TopicMeasurement, value: usize) {
+        let Some(topic_name) = crate::state::topic_name_from_arn(topic_arn) else {
+            return;
+        };
+        let value = count_as_f64(value);
+        if let Some(held) = self
+            .measured
+            .iter_mut()
+            .find(|held| held.measurement == measurement && held.topic_name == topic_name)
+        {
+            held.sample_count += 1.0;
+            held.sum += value;
+            held.minimum = held.minimum.min(value);
+            held.maximum = held.maximum.max(value);
+            return;
+        }
+        self.measured.push(Measured {
+            topic_name: topic_name.to_string(),
+            measurement,
+            sample_count: 1.0,
+            sum: value,
+            minimum: value,
+            maximum: value,
+        });
+    }
+
     /// Take on everything `other` counted.
     ///
     /// A request that publishes several messages, or replays several, accumulates the whole
     /// request's contributions into one set rather than publishing them a message at a time.
     pub fn absorb(&mut self, other: &Self) {
+        for measured in &other.measured {
+            if let Some(held) = self.measured.iter_mut().find(|held| {
+                held.measurement == measured.measurement && held.topic_name == measured.topic_name
+            }) {
+                held.sample_count += measured.sample_count;
+                held.sum += measured.sum;
+                held.minimum = held.minimum.min(measured.minimum);
+                held.maximum = held.maximum.max(measured.maximum);
+                continue;
+            }
+            self.measured.push(measured.clone());
+        }
         for counted in &other.counted {
             if let Some(held) = self
                 .counted
@@ -338,7 +460,7 @@ impl TopicCounters {
     /// Call it with NO SNS store lock held: it takes CloudWatch's own. An engine carrying no
     /// CloudWatch store has nowhere to publish to, so nothing is published and nothing fails.
     pub fn publish<Eng: Send + Sync + 'static>(&self, engine: &Eng) {
-        if self.counted.is_empty() {
+        if self.counted.is_empty() && self.measured.is_empty() {
             return;
         }
         let Some(state) = cloudwatch::state::service_state(engine) else {
@@ -388,6 +510,43 @@ impl TopicCounters {
                 units: vec![COUNT_UNIT.to_string()],
             });
         }
+        for measured in &self.measured {
+            let key = cloudwatch::state::MetricKey {
+                namespace: NAMESPACE.to_string(),
+                metric_name: measured.measurement.metric_name().to_string(),
+                dimensions: [(
+                    TOPIC_NAME_DIMENSION.to_string(),
+                    measured.topic_name.clone(),
+                )]
+                .into_iter()
+                .collect(),
+            };
+            let unit = measured.measurement.unit().to_string();
+            let datum = cloudwatch::state::StoredDatum {
+                timestamp_secs: at_secs,
+                // The statistic set of what this request sampled, so a `Maximum` over a
+                // window is the largest observation it carried rather than a count of them.
+                sample_count: measured.sample_count,
+                sum: measured.sum,
+                minimum: measured.minimum,
+                maximum: measured.maximum,
+                unit: Some(unit.clone()),
+                storage_resolution: STANDARD_STORAGE_RESOLUTION_SECONDS,
+            };
+            if store.append_datapoints(key.clone(), vec![datum]).is_err() {
+                ::tracing::warn!(
+                    topic = %measured.topic_name,
+                    metric = %measured.measurement.metric_name(),
+                    "the CloudWatch metric store is at capacity, so this topic's measurement \
+                     was not published"
+                );
+                continue;
+            }
+            written.push(cloudwatch::state::WrittenSeries {
+                key,
+                units: vec![unit],
+            });
+        }
         // An SNS delivery-health alarm is an alarm on one of these series, so the arriving
         // datapoints are what makes its next evaluation due — exactly as a published
         // datapoint does.
@@ -395,8 +554,9 @@ impl TopicCounters {
     }
 }
 
-/// A count of events as the value its datapoint carries. The counts are bounded by the
-/// fan-out budgets of one request, so the conversion is exact.
+/// A count of events, or a measured number of bytes, as the value its datapoint carries. Both
+/// are bounded by the budgets of one request — its fan-out, and the size ceiling a message is
+/// accepted under — so the conversion is exact.
 fn count_as_f64(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }

@@ -564,6 +564,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut budget = DeliveryBudget::new();
             let mut matching = state::filter_policy::MatchBudget::new();
             for entry in entries {
+                // The size this entry is SAMPLED at, measured before the entry's members are
+                // moved into the record: the bytes of its body beside the bytes of the
+                // attributes published with it, the size SNS measures a message at.
+                let entry_size = entry_bytes(&entry);
                 // The per-entry rules, judged for THIS entry alone: a refusal is the
                 // entry's own result rather than the call's.
                 let judgement = entry_judgement(
@@ -605,12 +609,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|key| store.deduplicated_publish(key))
                 {
                     // The duplicate entry was accepted — it is answered with a message
-                    // id — so it is counted as a message published to the topic, and
-                    // nothing is counted for a fan-out it does not have.
+                    // id — so it is counted as a message published to the topic and
+                    // sampled at the size it carried, and nothing is counted for a fan-out
+                    // it does not have.
                     deliveries.count(
                         &topic.arn,
                         state::topic_metrics::TopicActivity::MessagePublished,
                         1,
+                    );
+                    deliveries.measure(
+                        &topic.arn,
+                        state::topic_metrics::TopicMeasurement::PublishedMessageSize,
+                        entry_size,
                     );
                     successful.push(PublishBatchResultEntry {
                         id: Some(entry.id),
@@ -668,6 +678,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     state::topic_metrics::TopicActivity::MessagePublished,
                     1,
                 );
+                // The entry's size is SAMPLED beside the publish being counted, so one batch
+                // contributes one datapoint whose `Maximum` is its largest message.
+                deliveries.measure(
+                    &topic.arn,
+                    state::topic_metrics::TopicMeasurement::PublishedMessageSize,
+                    entry_size,
+                );
                 deliveries.count_withheld(&topic.arn, &withheld);
                 for recipient in &accepted {
                     store.record_delivery(&recipient.arn, ::std::sync::Arc::clone(&published));
@@ -679,6 +696,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &topic.arn,
                         topic.archive_retention(),
                         ::std::sync::Arc::clone(&published),
+                    );
+                    // The archiving each entry created is counted as the topic's own work,
+                    // exactly as a single publish's is.
+                    deliveries.count(
+                        &topic.arn,
+                        state::topic_metrics::TopicActivity::MessageArchiveProcessing,
+                        1,
                     );
                 }
 

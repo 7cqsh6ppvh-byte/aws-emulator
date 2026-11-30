@@ -48,7 +48,7 @@ use service_com_amazonaws_sns_amazonsimplenotificationservice::state::topic_metr
     NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_ATTRIBUTES,
     NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_BODY,
     NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_NO_MESSAGE_ATTRIBUTES,
-    NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ, TOPIC_NAME_DIMENSION,
+    NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ, PUBLISH_SIZE, TOPIC_NAME_DIMENSION,
 };
 // The non-default `FilterPolicyScope` a row filters a subscription under, read from the
 // service's own definition of it rather than spelled again here.
@@ -85,11 +85,15 @@ const WITHHELD: &str = "withhold";
 
 /// SNS, SQS and CloudWatch on ONE engine: a subscription's endpoint is a queue, and the
 /// counters the fan-out contributes to are read from CloudWatch's own store.
-struct Emulator {
+///
+/// `pub(crate)`: the sibling suite of the topic's MEASURED series
+/// (`topic_publish_size_and_archive_metrics.rs`) reads the same store through the same
+/// harness rather than standing up a second copy of it.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
-fn emulator() -> Emulator {
+pub(crate) fn emulator() -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -116,7 +120,7 @@ fn emulator() -> Emulator {
 }
 
 /// One awsQuery form call against SNS that must succeed, answering its body.
-async fn sns(emulator: &Emulator, action: &str, params: &[(&str, &str)]) -> String {
+pub(crate) async fn sns(emulator: &Emulator, action: &str, params: &[(&str, &str)]) -> String {
     let mut body = format!("Action={action}&Version=2010-03-31");
     for (name, value) in params {
         body.push('&');
@@ -182,7 +186,7 @@ async fn sqs(emulator: &Emulator, operation: &str, body: &Value) -> Value {
 }
 
 /// One `awsJson1_0` call against CloudWatch that must succeed.
-async fn cloudwatch(emulator: &Emulator, operation: &str, body: &Value) -> Value {
+pub(crate) async fn cloudwatch(emulator: &Emulator, operation: &str, body: &Value) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -217,7 +221,7 @@ async fn cloudwatch(emulator: &Emulator, operation: &str, body: &Value) -> Value
 }
 
 /// The text of the first `<tag>…</tag>` element of an awsQuery response.
-fn element(body: &str, tag: &str) -> String {
+pub(crate) fn element(body: &str, tag: &str) -> String {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = body
@@ -581,7 +585,7 @@ fn now_secs() -> f64 {
 
 /// `GetMetricStatistics` over one `AWS/SNS` series of `topic` across the window around the
 /// calls: the datapoints it holds.
-async fn datapoints(emulator: &Emulator, topic: &str, metric: &str) -> Vec<Value> {
+pub(crate) async fn datapoints(emulator: &Emulator, topic: &str, metric: &str) -> Vec<Value> {
     let now = now_secs();
     let answered = cloudwatch(
         emulator,
@@ -607,7 +611,7 @@ async fn datapoints(emulator: &Emulator, topic: &str, metric: &str) -> Vec<Value
 /// What `metric` totals for `topic` across the window — the `Sum` of every datapoint it
 /// holds — or `None` when the series holds none, which is what a counter nothing contributed
 /// to reports.
-async fn total(emulator: &Emulator, topic: &str, metric: &str) -> Option<f64> {
+pub(crate) async fn total(emulator: &Emulator, topic: &str, metric: &str) -> Option<f64> {
     let points = datapoints(emulator, topic, metric).await;
     if points.is_empty() {
         return None;
@@ -621,7 +625,7 @@ async fn total(emulator: &Emulator, topic: &str, metric: &str) -> Option<f64> {
 }
 
 /// The `AWS/SNS` metric names `ListMetrics` indexes for `topic`, sorted.
-async fn indexed_series(emulator: &Emulator, topic: &str) -> Vec<String> {
+pub(crate) async fn indexed_series(emulator: &Emulator, topic: &str) -> Vec<String> {
     let listed = cloudwatch(
         emulator,
         "ListMetrics",
@@ -739,13 +743,15 @@ async fn each_counted_event_is_one_observation_in_the_count_unit() {
 
     // A client discovering what a topic reports finds exactly the series its traffic
     // contributed to — the withheld message's own reason sub-metric included, which is the
-    // second rule this suite covers (below).
+    // second rule this suite covers (below), and the size each publish was sampled at, which
+    // every publish contributes beside being counted.
     let mut expected = vec![
         NUMBER_OF_MESSAGES_PUBLISHED.to_string(),
         NUMBER_OF_NOTIFICATIONS_DELIVERED.to_string(),
         NUMBER_OF_NOTIFICATIONS_FAILED.to_string(),
         NUMBER_OF_NOTIFICATIONS_FILTERED_OUT.to_string(),
         NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_ATTRIBUTES.to_string(),
+        PUBLISH_SIZE.to_string(),
     ];
     expected.sort();
     let indexed = indexed_series(&emulator, row.topic).await;
@@ -1241,6 +1247,7 @@ async fn a_reason_nothing_was_withheld_for_is_not_a_series_the_topic_reports() {
         NUMBER_OF_MESSAGES_PUBLISHED.to_string(),
         NUMBER_OF_NOTIFICATIONS_FILTERED_OUT.to_string(),
         NUMBER_OF_NOTIFICATIONS_FILTERED_OUT_MESSAGE_ATTRIBUTES.to_string(),
+        PUBLISH_SIZE.to_string(),
     ];
     expected.sort();
     let indexed = indexed_series(&emulator, row.topic).await;
@@ -1581,6 +1588,7 @@ async fn each_move_is_one_observation_and_only_the_moves_made_are_indexed() {
         NUMBER_OF_MESSAGES_PUBLISHED.to_string(),
         NUMBER_OF_NOTIFICATIONS_FAILED.to_string(),
         NUMBER_OF_NOTIFICATIONS_REDRIVEN_TO_DLQ.to_string(),
+        PUBLISH_SIZE.to_string(),
     ];
     expected.sort();
     let indexed = indexed_series(&emulator, row.topic).await;
