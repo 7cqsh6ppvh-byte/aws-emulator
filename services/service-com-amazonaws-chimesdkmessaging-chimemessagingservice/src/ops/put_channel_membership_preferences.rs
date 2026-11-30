@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutChannelMembershipPreferences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutChannelMembershipPreferences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutChannelMembershipPreferences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the push-notification preferences of the membership named by `ChannelArn` and
+//! `MemberArn` and PERSISTS them on that membership's record, so
+//! `GetChannelMembershipPreferences` reports what this operation accepted and deleting the
+//! membership drops them with it.
+//!
+//! Who may write them is the rule the model states on the operation: the preferences of a
+//! membership are its own member's, so every other caller — a moderator and an app-instance
+//! administrator included — is refused, as is a member banned from the channel
+//! ([`crate::state::membership_preferences_refusal`]). A `FilterRule` the service cannot
+//! filter messages with is refused on the input, BEFORE anything is written
+//! ([`crate::state::push_notification_preferences_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -97,6 +100,19 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `Message` a request that would write ANOTHER member's preferences is refused with,
+/// beside the modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`).
+///
+/// The model reserves a membership's preferences for the member that owns it — "only the
+/// user or bot who owns the membership can set preferences" and callers "in the
+/// AppInstanceAdmin and channel moderator roles can't set preferences for other users" —
+/// and the sentence is the one Amazon Chime SDK Messaging itself answers for that refusal
+/// (observed in the AWS wire recordings this behaviour was implemented against). It is
+/// FIXED text: it names neither the member asked about nor the caller, so a client that
+/// matches on it matches every such refusal.
+const ANOTHER_MEMBERS_PREFERENCES: &str =
+    "Not allowed to update preferences for another app instance user";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -169,20 +185,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutChannelMembershipPreferences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutChannelMembershipPreferencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutChannelMembershipPreferences"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutChannelMembershipPreferencesErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the channel store is unavailable".to_string()),
+                },
+            )
+        })?;
+        // The member's `Name` is the one the identity service published for it, which this
+        // response reports beside its ARN; resolved before the store is locked, so the lock
+        // order (this service's store first, the shared directory second) cannot invert.
+        let names = crate::state::identity_names(&*self.engine).ok_or_else(|| {
+            PutChannelMembershipPreferencesErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the identity name directory is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        let channel = store
+            .resolve_channel_mut(&input.channel_arn)
+            .map_err(forbidden)?;
+        // The preferences of a membership are its own member's: the caller has to BE that
+        // member and still belong to the channel.
+        if let Some(refusal) = crate::state::membership_preferences_refusal(
+            channel,
+            &input.member_arn,
+            &input.chime_bearer,
+        ) {
+            return Err(forbidden(refusal.message(ANOTHER_MEMBERS_PREFERENCES)));
+        }
+        // A rule no message's attributes could be matched against is refused before the
+        // write, so a later read never reports preferences this service cannot act on.
+        if let Some(refusal) =
+            crate::state::push_notification_preferences_refusal(&input.preferences)
+        {
+            return Err(bad_request(&refusal));
+        }
+
+        let channel_arn = channel.arn.clone();
+        // A PUT of the preferences sub-resource REPLACES them: what the request carries
+        // becomes what the membership holds, whatever it held before.
+        let membership = channel
+            .membership_mut(&input.member_arn)
+            .ok_or_else(|| forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE))?;
+        membership.preferences = Some(input.preferences);
+        membership.last_updated_millis = now;
+        let preferences = membership.preferences.clone();
+
+        let names = names.lock();
+        Ok(PutChannelMembershipPreferencesOutput {
+            channel_arn: Some(channel_arn),
+            member: Some(crate::state::identity_of(&input.member_arn, &names)),
+            preferences,
+        })
     }
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: &str) -> PutChannelMembershipPreferencesError {
+    PutChannelMembershipPreferencesErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Refuse the caller with the modelled 403 and the sentence the refusal owes: a channel
+/// this service cannot resolve names a scope the caller cannot reach, and a membership
+/// whose preferences are not the caller's own is not its to write.
+fn forbidden(message: &str) -> PutChannelMembershipPreferencesError {
+    PutChannelMembershipPreferencesErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
 }

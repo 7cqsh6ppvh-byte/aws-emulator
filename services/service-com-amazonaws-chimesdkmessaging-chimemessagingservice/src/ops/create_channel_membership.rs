@@ -276,6 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     invited_by_arn: input.chime_bearer.clone(),
                     created_millis: now,
                     last_updated_millis: now,
+                    // A new membership carries no push-notification preferences until its
+                    // own member sets them (`PutChannelMembershipPreferences`).
+                    preferences: None,
                 });
         }
 

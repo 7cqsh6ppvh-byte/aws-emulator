@@ -338,6 +338,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invited_by_arn: creator.clone(),
             created_millis: now,
             last_updated_millis: now,
+            // A new membership carries no push-notification preferences until its own
+            // member sets them (`PutChannelMembershipPreferences`).
+            preferences: None,
         }];
         let mut moderators = vec![crate::state::ChannelModeratorRecord {
             moderator_arn: input.chime_bearer.clone(),
@@ -365,6 +368,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 invited_by_arn: creator.clone(),
                 created_millis: now,
                 last_updated_millis: now,
+                preferences: None,
             });
         }
         for moderator_arn in input.moderator_arns.into_iter().flatten() {

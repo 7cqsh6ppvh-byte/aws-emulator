@@ -45,6 +45,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # `time` so a test can await `tokio::time::sleep` instead of blocking the runtime.
 tokio = { workspace = true, features = ["time"] }
+# Declares one module per `tests/all/<name>.rs`, so this crate's single test target is its
+# root file alone.
+automod = { workspace = true }
 
 [lints]
 workspace = true

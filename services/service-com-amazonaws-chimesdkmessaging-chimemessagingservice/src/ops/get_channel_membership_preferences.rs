@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetChannelMembershipPreferences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetChannelMembershipPreferences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetChannelMembershipPreferences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the push-notification preferences `PutChannelMembershipPreferences` last wrote
+//! for the membership named by `ChannelArn` and `MemberArn`, read from that membership's
+//! record — so a membership whose member has set none carries none here, and nothing is
+//! invented for it.
+//!
+//! Who may read them is the same rule the PUT follows: a membership's preferences are its
+//! own member's, so a moderator, an app-instance administrator and a member banned from the
+//! channel are all refused ([`crate::state::membership_preferences_refusal`]). This
+//! operation REPORTS; it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -165,20 +166,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetChannelMembershipPreferences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetChannelMembershipPreferencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetChannelMembershipPreferences"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetChannelMembershipPreferencesErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the channel store is unavailable".to_string()),
+                },
+            )
+        })?;
+        // The member's `Name` is the one the identity service published for it, which this
+        // response reports beside its ARN; resolved before the store is locked, so the lock
+        // order (this service's store first, the shared directory second) cannot invert.
+        let names = crate::state::identity_names(&*self.engine).ok_or_else(|| {
+            GetChannelMembershipPreferencesErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the identity name directory is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let store = state.lock();
+        let channel = store
+            .resolve_channel(&input.channel_arn)
+            .map_err(forbidden)?;
+        // The same gate the PUT passes: only the member itself reaches its preferences.
+        if let Some(refusal) = crate::state::membership_preferences_refusal(
+            channel,
+            &input.member_arn,
+            &input.chime_bearer,
+        ) {
+            // The PUT carries the sentence the service answers for a WRITE of another
+            // member's preferences; nothing records a sentence of its own for the READ, so
+            // it is refused with this service's general insufficient-access sentence.
+            return Err(forbidden(
+                refusal.message(crate::state::INSUFFICIENT_ACCESS_MESSAGE),
+            ));
+        }
+
+        let names = names.lock();
+        Ok(GetChannelMembershipPreferencesOutput {
+            channel_arn: Some(channel.arn.clone()),
+            member: Some(crate::state::identity_of(&input.member_arn, &names)),
+            // What the member last set, and nothing when it has set nothing: the member is
+            // optional, which is what "no preferences" says on the wire.
+            preferences: channel
+                .membership(&input.member_arn)
+                .and_then(|membership| membership.preferences.clone()),
+        })
     }
+}
+
+/// Refuse the caller with the modelled 403 and the sentence the refusal owes: a channel
+/// this service cannot resolve names a scope the caller cannot reach, and a membership
+/// whose preferences are not the caller's own is not its to read.
+fn forbidden(message: &str) -> GetChannelMembershipPreferencesError {
+    GetChannelMembershipPreferencesErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
 }

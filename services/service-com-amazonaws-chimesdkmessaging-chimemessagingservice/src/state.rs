@@ -26,6 +26,10 @@
 //! on the wire is PROJECTED from that ARN at read time ([`identity_of`]), so a renamed
 //! identity is reported under its current name rather than the one it carried when the
 //! membership, ban, moderator, channel or message was written.
+//!
+//! A membership carries the push-notification preferences its own member set, on the
+//! membership record rather than beside it, so removing the member drops them with it;
+//! which rules a membership may hold is [`push_notification_filters`]' question.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -33,7 +37,8 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
     Channel, ChannelAssociatedWithFlowSummary, ChannelBan, ChannelBanSummary, ChannelFlow,
-    ChannelFlowSummary, ChannelMembership, ChannelMembershipSummary, ChannelMessage,
+    ChannelFlowSummary, ChannelMembership, ChannelMembershipPreferences,
+    ChannelMembershipSummary, ChannelMessage,
     ChannelMessageStatusStructure, ChannelMessageSummary, ChannelModerator,
     ChannelModeratorSummary, ChannelSummary, ElasticChannelConfiguration, ExpirationSettings,
     Identity, MessageAttributeValue, Processor, Target, FALLBACK_ACTION_VALUES,
@@ -691,6 +696,13 @@ pub struct ChannelMembershipRecord {
     pub invited_by_arn: String,
     pub created_millis: i64,
     pub last_updated_millis: i64,
+    /// What `PutChannelMembershipPreferences` last wrote for this member, and `None` while
+    /// the member has set none.
+    ///
+    /// The preferences belong to the MEMBERSHIP rather than to the member: they are set
+    /// and read per channel, so deleting the membership (a member removed, or banned)
+    /// drops them with it and a membership created later starts with none.
+    pub preferences: Option<ChannelMembershipPreferences>,
 }
 
 /// One member banned from a channel by `CreateChannelBan`.
@@ -824,6 +836,14 @@ impl ChannelRecord {
     /// Whether `member_arn` is a member of this channel.
     pub fn is_member(&self, member_arn: &str) -> bool {
         self.membership(member_arn).is_some()
+    }
+
+    /// [`Self::membership`] for a caller that goes on to WRITE the membership it resolves
+    /// — the membership's preferences, which are the member's own to set.
+    pub fn membership_mut(&mut self, member_arn: &str) -> Option<&mut ChannelMembershipRecord> {
+        self.memberships
+            .iter_mut()
+            .find(|m| m.member_arn == member_arn)
     }
 
     /// The moderator record of `moderator_arn`, if this channel holds one.
@@ -1210,6 +1230,73 @@ pub fn expiration_settings_refusal(
     }
     None
 }
+
+/// Why a request addressing a membership's PREFERENCES is refused — the verdict
+/// [`membership_preferences_refusal`] reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipPreferencesRefusal {
+    /// The caller is BANNED from the channel, so it is out of the channel altogether and
+    /// has no membership there to carry preferences.
+    Banned,
+    /// The request addresses the preferences of ANOTHER member, which are not the caller's
+    /// to read or to write whatever role it holds on the channel.
+    AnotherMember,
+    /// The caller addresses its OWN preferences on a channel it is not a member of, so
+    /// there is no membership of its own to carry them.
+    NotAMember,
+}
+
+impl MembershipPreferencesRefusal {
+    /// The `Message` this refusal carries, where `another_member` is the sentence the
+    /// OPERATION states for a request that addresses another member's preferences — the
+    /// service names the action it refused there, so the reading and the writing of the
+    /// sub-resource each state their own.
+    #[must_use]
+    pub fn message(self, another_member: &'static str) -> &'static str {
+        match self {
+            Self::Banned => BANNED_MESSAGE,
+            Self::AnotherMember => another_member,
+            Self::NotAMember => INSUFFICIENT_ACCESS_MESSAGE,
+        }
+    }
+}
+
+/// Why a request addressing the MEMBERSHIP PREFERENCES of `member_arn` by `caller` is
+/// refused, and `None` when that caller may read and write them.
+///
+/// The model states the rule on both operations that address the sub-resource: the member
+/// "must be a member of the channel", "only the user or bot who owns the membership can
+/// set preferences", callers "in the AppInstanceAdmin and channel moderator roles can't
+/// set preferences for other users", and a banned user or bot cannot reach the preferences
+/// of the channel it is banned from. A membership's preferences are therefore reachable by
+/// exactly ONE caller — the member itself, for as long as it belongs to the channel — and
+/// every other caller is refused with the modelled `ForbiddenException` (HTTP 403, `Code`
+/// `Forbidden`), the only terminal client error either operation declares for a request it
+/// will not serve.
+///
+/// One function, so the PUT and the GET of the sub-resource admit the same callers and
+/// refuse the rest for the same reason.
+#[must_use]
+pub fn membership_preferences_refusal(
+    channel: &ChannelRecord,
+    member_arn: &str,
+    caller: &str,
+) -> Option<MembershipPreferencesRefusal> {
+    if channel.is_banned(caller) {
+        return Some(MembershipPreferencesRefusal::Banned);
+    }
+    if caller != member_arn {
+        return Some(MembershipPreferencesRefusal::AnotherMember);
+    }
+    (!channel.is_member(member_arn)).then_some(MembershipPreferencesRefusal::NotAMember)
+}
+
+/// The `Message` a `FilterRule` this service cannot read as a push-notification filter is
+/// refused with — see [`push_notification_filters`].
+mod push_notification_filters;
+pub use push_notification_filters::{
+    push_notification_preferences_refusal, INVALID_FILTER_RULE, MAX_FILTER_RULE_BYTES,
+};
 
 /// Why a request's `SubChannelId` is not admitted on the channel it addresses —
 /// [`ChannelRecord::sub_channel_admission`]'s verdict.
