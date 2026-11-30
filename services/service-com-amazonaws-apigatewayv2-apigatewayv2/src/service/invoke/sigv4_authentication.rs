@@ -41,7 +41,12 @@
 //! no request context carries the one this service remembered
 //! (`super::serving_over_the_remembered_transport`), which reaches this same emulator. So the
 //! credential a request presents decides the same thing whichever seam answered it, and the
-//! browser-set headers that decide which seam that is are no input of this question.
+//! browser-set headers that decide which seam that is are no input of this question. A surface
+//! the core hands a BYTE STREAM rather than a request served under a context — the socket a
+//! WEBSOCKET api's data plane is served on — asks the same question through
+//! [`credential_presented_to_a_socket`], which builds the context from the head it read off the
+//! wire and the handle that socket was opened with, so a route that requires a credential
+//! decides the same thing there too.
 //!
 //! Nothing here reads or writes this service's records, and nothing it reads reaches a response:
 //! what a refusal tells the caller is the gateway's own sentence for a credential that did not
@@ -134,11 +139,9 @@ pub(crate) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>
 }
 
 /// The verdict a surface that can verify NO SIGNATURE owes the credential a caller presents to
-/// it — the seam that carries no request context ([`credential`] with `None`), and the socket a
-/// WEBSOCKET api's own data plane reads an opening handshake off
-/// (`crate::service::websocket::transport`), which the core hands a byte stream rather than a
-/// request served under a context, so no authenticator and no credential store is reachable
-/// from either.
+/// it — the seam that carries no request context ([`credential`] with `None`), and a request
+/// head no `http` type will rebuild ([`credential_presented_to_a_socket`]), where no
+/// authenticator and no credential store is reachable.
 ///
 /// What such a surface must NOT do is admit on the strength of a credential merely being
 /// PRESENT, which checks nothing: the verdict therefore reads nothing of the request. It is
@@ -191,6 +194,55 @@ fn verifies_signatures(
         }
         None => ::emulator_server::request_authentication::authentication_enabled(),
     }
+}
+
+/// The verdict on the credential a caller presented to a surface the core hands a BYTE STREAM:
+/// the socket a WEBSOCKET api's data plane is served on, which reads one request head off the
+/// wire itself (`crate::service::websocket::transport`).
+///
+/// Such a surface holds no request context, but it DOES hold a handle onto the emulator serving
+/// it — the one the operation that opened the socket was given — and that handle is everything
+/// the verification needs: the credentials this emulator accepts and the store it resolves them
+/// in. So the context is built here from the head that was read and this service's own vended
+/// identity, exactly as the HTTP plane's context-less seam builds one from the transport it
+/// remembered (`super::serving_over_the_remembered_transport`), and the SAME [`credential`]
+/// reading decides. A surface that can verify must not refuse a correctly signed caller: a route
+/// whose `AuthorizationType` requires a credential would then admit nobody at all over that
+/// address, however the caller signed.
+///
+/// `head` is the request as it arrived — the method, the request target as written, and every
+/// header field, the `Host` among them, which is what the canonical request is re-signed over. A
+/// handshake carries no body, so the payload the signature covers is empty. A head no `http` type
+/// will rebuild carries no signature anything could verify, and takes the verdict a surface that
+/// verifies nothing owes ([`credential_where_nothing_can_verify`]).
+pub(crate) fn credential_presented_to_a_socket(
+    head: &::http::request::Parts,
+    identity: &::smithy_server_runtime::ServiceIdentity,
+    served_through: &::smithy_server_runtime::EmbeddedEmulator,
+) -> Credential {
+    let Some(req) = presented_request(head) else {
+        return credential_where_nothing_can_verify(Some(served_through));
+    };
+    let ctx = OperationContext::new(head, identity, served_through.clone());
+    credential(&req, Some(&ctx))
+}
+
+/// `head` as the request this plane is handed one, with the empty body an opening handshake
+/// carries — the shape [`credential`] reads a presented credential off.
+///
+/// `None` for a head the runtime-API request types will not build, which is a request whose
+/// signature could not have been computed over it either.
+fn presented_request(head: &::http::request::Parts) -> Option<RtRequest> {
+    let mut builder = ::http::Request::builder()
+        .method(head.method.clone())
+        .uri(head.uri.clone());
+    for (name, value) in head.headers.iter() {
+        builder = builder.header(name, value);
+    }
+    let built = builder
+        .body(::aws_smithy_types::body::SdkBody::empty())
+        .ok()?;
+    RtRequest::try_from(built).ok()
 }
 
 /// `req` as the request parts the emulator's own authenticator reads: the method, the URI and

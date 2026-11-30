@@ -337,6 +337,17 @@ impl Started {
         &self.client
     }
 
+    /// The file this start published its certificate in — the root a client has to trust to
+    /// reach any listener of that process.
+    ///
+    /// `pub(crate)` for the same reason [`Self::client`] is: a suite that dials a published
+    /// address over a RAW TLS connection, rather than through the HTTPS client above, needs the
+    /// same root ([`crate::apigatewayv2_disabled_endpoint_on_a_started_emulator`] dials the
+    /// socket a WEBSOCKET api announces).
+    pub(crate) fn certificate(&self) -> PathBuf {
+        self.file("ca.pem")
+    }
+
     /// `request` signed with the published key pair for `signing_name`, as an SDK signs it.
     fn signed(
         &self,
@@ -515,8 +526,14 @@ fn profile_value(text: &str, name: &str) -> Option<String> {
     Some(value.trim().to_string())
 }
 
-/// A blocking HTTPS client trusting only the certificate this start published.
-fn trusting_client(ca_pem: &Path) -> reqwest::blocking::Client {
+/// What a client must trust to reach any listener of this start: a TLS configuration whose one
+/// root is the certificate that start published.
+///
+/// `pub(crate)` because it is the ONE statement of that in this target: a suite that dials a
+/// published address over a RAW TLS connection rather than through the HTTPS client below reads
+/// it from here ([`crate::apigatewayv2_disabled_endpoint_on_a_started_emulator`] dials the socket
+/// a WEBSOCKET api announces), so the two cannot differ about what is trusted.
+pub(crate) fn trusting_tls(ca_pem: &Path) -> rustls::ClientConfig {
     use rustls::pki_types::pem::PemObject;
 
     let mut roots = rustls::RootCertStore::empty();
@@ -524,12 +541,17 @@ fn trusting_client(ca_pem: &Path) -> reqwest::blocking::Client {
         rustls::pki_types::CertificateDer::from_pem_file(ca_pem).expect("read the certificate");
     roots.add(certificate).expect("trust the certificate");
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
+    rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(rustls::ALL_VERSIONS)
-        .expect("a TLS configuration");
-    let tls = builder.with_root_certificates(roots).with_no_client_auth();
+        .expect("a TLS configuration")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+/// A blocking HTTPS client trusting only the certificate this start published.
+fn trusting_client(ca_pem: &Path) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
-        .use_preconfigured_tls(tls)
+        .use_preconfigured_tls(trusting_tls(ca_pem))
         .timeout(SETTLE_DEADLINE)
         .build()
         .expect("build the client")

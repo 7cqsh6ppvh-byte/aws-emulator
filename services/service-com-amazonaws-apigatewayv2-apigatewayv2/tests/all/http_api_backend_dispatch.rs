@@ -384,7 +384,13 @@ async fn update_function_code(
 /// — "During this time, you can't modify the function, but you can still invoke it" — in which
 /// the package already in place keeps serving, so a caller that wants the uploaded handler to
 /// run has to be past it.
-fn activate(engine: &Arc<engine::InMemoryEngine>) {
+///
+/// `pub(crate)` because every suite that gives this service a Lambda backend has to bring that
+/// activation forward, and a second copy of this would be a second statement of which
+/// transitions the clock owes: the suite that drives a SIGNED WebSocket handshake
+/// (`websocket_connect_signed_handshake`) creates its function under an emulator that verifies
+/// signatures and reaches the activation through this.
+pub(crate) fn activate(engine: &Arc<engine::InMemoryEngine>) {
     let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
     let mut store = state.lock();
     let past = SystemTime::now() - Duration::from_secs(1);

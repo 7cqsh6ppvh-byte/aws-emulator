@@ -415,6 +415,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match crate::service::websocket::transport::open_for_api(
                 &*self.engine,
                 ctx.callback().clone(),
+                ctx.identity().clone(),
                 &api_id,
             )
             .await

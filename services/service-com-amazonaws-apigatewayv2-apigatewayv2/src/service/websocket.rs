@@ -1046,9 +1046,11 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 /// `credential` is the verdict on what the handshake PRESENTED, read by the caller because each
 /// addressing of this plane is handed the request in its own shape: the service endpoint has the
 /// built request and, where it is serving one, the context whose authenticator verifies a
-/// signature, while the api's own socket read the handshake off the wire and can verify none, so
-/// it takes the verdict such a surface owes
-/// ([`super::invoke::sigv4_authentication::credential_where_nothing_can_verify`]).
+/// signature, while the api's own socket read the handshake off the wire and builds that context
+/// from the head it read and the handle it was opened with
+/// ([`super::invoke::sigv4_authentication::credential_presented_to_a_socket`]). Both reach the
+/// SAME authenticator and the SAME credential store, so a credential decides the same thing
+/// whichever address the handshake was made at.
 ///
 /// The work this adds per handshake is bounded, and so is the PRODUCT of its two factors:
 /// the route is found by one scan of the deployed routes, capped at

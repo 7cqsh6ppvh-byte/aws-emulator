@@ -24,12 +24,13 @@
 //! And the rule for the OTHER addressing, the socket the api's `ApiEndpoint` announces, which
 //! the core hands a byte stream rather than a request served under a context:
 //!
-//! > A surface this service can verify no credential at does not read one off the request:
-//! > admitting because a credential is merely PRESENT would check nothing, so an unsigned
-//! > handshake and one carrying a credential are answered the same way there, and which way
-//! > that is follows what the emulator AS A WHOLE verifies — refused where it verifies
-//! > signatures, since a surface that cannot check must not be the one that admits, and served
-//! > where it verifies none, where there is no check for this surface to be the exception to.
+//! > That surface asks the SAME question of the SAME credential: it holds the handle onto the
+//! > emulator the operation that opened it was given, and that handle is what the accepted
+//! > credentials and the credential store are reached through, so it builds the context the
+//! > verification needs from the head it read off the wire. A handshake carrying NO credential
+//! > is therefore refused there exactly as it is at the service endpoint, and one carrying a
+//! > credential is past this step wherever the emulator serving it verifies signatures — the
+//! > two addressings of one api cannot answer a caller differently.
 //!
 //! What a handshake this step LETS THROUGH earns here is the answer of the connection request's
 //! own integration, and the `MOCK` integration every row's `$connect` route fronts reaches no
@@ -37,6 +38,11 @@
 //! `{"message":"Internal server error"}` (`websocket_transport_data_plane.rs` owns that rule).
 //! So a `500` below means "this step let the handshake through", and is asserted for exactly
 //! that.
+//!
+//! That a correctly signed handshake is ADMITTED at the announced socket, and a forged one
+//! refused there, is pinned with real signatures against an emulator whose authentication is
+//! on by `websocket_connect_signed_handshake.rs`; what these rows span is WHICH credential the
+//! route requires at all.
 //!
 //! The rows span what the rules generalise over: the `AuthorizationType` the `$connect` route
 //! declares (`AWS_IAM`, `NONE`, and no `$connect` route at all), WHERE a credential travels
@@ -376,19 +382,43 @@ struct Carried {
 }
 
 #[tokio::test]
-async fn a_surface_that_cannot_verify_a_credential_reads_none_off_the_handshake() {
+async fn the_apis_own_socket_asks_the_same_credential_question_the_service_endpoint_does() {
     // The api's OWN socket is handed a byte stream by the core rather than a request served
-    // under a context, so no authenticator is reachable from it. What it must NOT do is admit
-    // because a credential is merely PRESENT — that checks nothing — so the verdict it takes
-    // for a route requiring one does not read the request at all: every row below is answered
-    // the SAME way, and which way that is follows what this emulator verifies as a whole (no
-    // signature anywhere: it vends no access key, so the handshake is past the step).
+    // under a context — but it holds the handle onto the emulator it was opened by, which is
+    // what the accepted credentials are reached through, so it asks the credential question the
+    // route declares exactly as the service endpoint does. Every row of the table above is
+    // therefore answered at this addressing with the status and sentence it owes at the other.
+    let emulator = emulator();
+    for row in ROWS {
+        let (status, sentence) = row.expected;
+        let case = row.case;
+        let served = deploy(&emulator, case, row.connect).await;
+        let answered = at_the_socket(case, &served, row.fields, row.query).await;
+        assert_eq!(
+            answered.status, status,
+            "case {case:?}: expected the announced socket to answer {status}, as the service \
+             endpoint does, got {} with head {:?} and body {:?}",
+            answered.status, answered.head, answered.body
+        );
+        assert_eq!(
+            answered.message().as_deref(),
+            Some(sentence),
+            "case {case:?}: expected the body to word the answer {sentence:?}, got {:?}",
+            answered.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_surface_that_cannot_verify_a_credential_reads_none_off_the_handshake() {
+    // What a surface that can verify NOTHING must not do is admit because a credential is
+    // merely PRESENT, which checks nothing. On an emulator that verifies no signature anywhere
+    // — one that vends no access key, which is this emulator — there is no check for such a
+    // surface to be the exception to, so a handshake PRESENTING a credential is past the step
+    // whatever it presents: every row below carries one, in each place one travels, and all of
+    // them are answered the same way. A handshake carrying NONE is a different omission, which
+    // the table above spans.
     let carried: &[Carried] = &[
-        Carried {
-            case: "no credential at all",
-            fields: &[],
-            query: "",
-        },
         Carried {
             case: "a credential in the Authorization field",
             fields: &[("authorization", SIGNED_FIELD)],
@@ -400,9 +430,10 @@ async fn a_surface_that_cannot_verify_a_credential_reads_none_off_the_handshake(
             query: PRESIGNED_QUERY,
         },
         Carried {
-            case: "a bearer token, which is no AWS credential",
-            fields: &[("authorization", BEARER_FIELD)],
-            query: "",
+            case: "a credential in the Authorization field beside a query string of the \
+                   client's own",
+            fields: &[("authorization", SIGNED_FIELD)],
+            query: "agent=one",
         },
     ];
 
@@ -427,13 +458,14 @@ async fn a_surface_that_cannot_verify_a_credential_reads_none_off_the_handshake(
         );
         answers.push((case, answered.status));
     }
-    // The point of the table: nothing the handshake carried decided what this surface answered.
+    // The point of the table: nothing about the credential PRESENTED decided what this surface
+    // answered, since it could verify none of them.
     let (first_case, first) = answers[0];
     for (case, status) in &answers[1..] {
         assert_eq!(
             *status, first,
-            "case {case:?}: this surface reads no credential off the handshake, so it must \
-             answer as it did for {first_case:?} ({first}), got {status}"
+            "case {case:?}: this surface verifies no credential, so it must answer as it did \
+             for {first_case:?} ({first}), got {status}"
         );
     }
 }

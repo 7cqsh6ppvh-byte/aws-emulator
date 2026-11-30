@@ -52,7 +52,10 @@
 //! configuration that stage's deployment froze — read under the one shared store lock, and
 //! never while an integration is awaited; the authorization the connection request's route
 //! carries is applied by the SAME rule the service endpoint applies it by
-//! ([`super::connect_authorization`]).
+//! ([`super::connect_authorization`]), over a credential verified by the SAME authenticator
+//! ([`crate::service::invoke::sigv4_authentication`]) — the handle this socket was opened with
+//! reaches the emulator serving it, which is what the credentials a signature is checked against
+//! are read off.
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -63,7 +66,7 @@ use ::emulator_server::{ListenerConn, NativeHandler, TlsUpgrader};
 use ::futures_util::{SinkExt, StreamExt};
 use ::service_com_amazonaws_apigatewaymanagementapi_apigatewaymanagementapi::state as connections;
 use ::service_common::in_band_tls::{negotiated, Prefixed};
-use ::smithy_server_runtime::EmbeddedEmulator;
+use ::smithy_server_runtime::{EmbeddedEmulator, ServiceIdentity};
 use ::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use ::tokio::sync::mpsc::{channel, Receiver, Sender};
 use ::tokio_tungstenite::tungstenite::handshake::server::{
@@ -104,9 +107,14 @@ const FRAME_MESSAGE_MEMBER: &str = "message";
 /// the operation that mints the api is given (`OperationContext::callback`), kept for the
 /// socket's whole life because a frame arriving on it has no request and no context of its
 /// own, and a route's integration is a call into the service that owns the backend.
+///
+/// `identity` is this service's own vended identity, which the context a credential presented to
+/// this socket is verified under names — the service's, not the request's, so it is the same
+/// identity a named invoke's context carries.
 pub async fn open_for_api<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,
+    identity: ServiceIdentity,
     api_id: &str,
 ) -> Result<String, String> {
     let shared = (engine as &dyn ::std::any::Any)
@@ -122,7 +130,10 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
         state: state.clone(),
         registry: registry.clone(),
         api_id: api_id.to_string(),
-        callback,
+        served_by: ServedBy {
+            callback,
+            identity,
+        },
         // The CloudWatch store this api's stages publish their own `AWS/ApiGateway` series
         // to. `None` on an engine carrying no CloudWatch: the data plane then serves every
         // call as it does otherwise and nothing is published.
@@ -160,11 +171,25 @@ struct StageSocket {
     state: ::engine::ServiceState<ServiceStore>,
     registry: ::engine::ServiceState<connections::ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState>,
     api_id: String,
-    callback: EmbeddedEmulator,
+    served_by: ServedBy,
     /// The store the stage's own `AWS/ApiGateway` series are appended to, or `None` when this
     /// emulator carries no CloudWatch.
     metrics: Option<::engine::ServiceState<CloudWatchState>>,
     upgrader: Option<TlsUpgrader>,
+}
+
+/// The EMULATOR this socket is served by, as a connection's decision reads it.
+///
+/// Both halves come from the operation that OPENED the socket and are kept for its whole life,
+/// because a connection arriving on it has no request and no context of its own: the in-process
+/// transport a route's integration is performed over, and this service's own vended identity,
+/// which the context a presented credential is verified under names
+/// ([`crate::service::invoke::sigv4_authentication`]). One value, so the two cannot come from
+/// different emulators.
+#[derive(Clone)]
+struct ServedBy {
+    callback: EmbeddedEmulator,
+    identity: ServiceIdentity,
 }
 
 impl NativeHandler for StageSocket {
@@ -174,11 +199,11 @@ impl NativeHandler for StageSocket {
         let state = self.state.clone();
         let registry = self.registry.clone();
         let api_id = self.api_id.clone();
-        let callback = self.callback.clone();
+        let served_by = self.served_by.clone();
         let metrics = self.metrics.clone();
         let upgrader = self.upgrader.clone();
         Box::pin(async move {
-            serve_connection(state, registry, api_id, callback, metrics, upgrader, conn).await;
+            serve_connection(state, registry, api_id, served_by, metrics, upgrader, conn).await;
         })
     }
 }
@@ -194,11 +219,12 @@ async fn serve_connection(
     state: ::engine::ServiceState<ServiceStore>,
     registry: ::engine::ServiceState<connections::ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState>,
     api_id: String,
-    callback: EmbeddedEmulator,
+    served_by: ServedBy,
     metrics: Option<::engine::ServiceState<CloudWatchState>>,
     upgrader: Option<TlsUpgrader>,
     conn: ListenerConn,
 ) {
+    let callback = served_by.callback.clone();
     let Some(mut conn) = negotiated(conn, upgrader).await else {
         return;
     };
@@ -235,7 +261,7 @@ async fn serve_connection(
     let started = Instant::now();
     let decision = admission(
         &state,
-        &callback,
+        &served_by,
         metrics,
         &api_id,
         &offer,
@@ -441,6 +467,29 @@ impl Offer {
     fn path(&self) -> &str {
         super::super::data_plane::path_of(&self.target)
     }
+
+    /// This handshake as the request HEAD every reader of a request takes: the method, the
+    /// request target as written, and each header FIELD LINE it carried, under the spelling the
+    /// client sent it with.
+    ///
+    /// It is what the credential an `AWS_IAM` route requires of its caller is verified over
+    /// ([`super::super::invoke::sigv4_authentication::credential_presented_to_a_socket`]): a
+    /// SigV4 signature covers the method, the target and the signed header fields — the `Host`
+    /// among them — so the head has to carry them exactly as they arrived.
+    ///
+    /// `None` for a head the `http` types will not build, which is a request no signature could
+    /// have been computed over either.
+    fn head(&self) -> Option<::http::request::Parts> {
+        let mut builder = ::http::Request::builder()
+            .method(self.method.as_str())
+            .uri(&self.target);
+        for (name, values) in &self.headers {
+            for value in values {
+                builder = builder.header(name, value);
+            }
+        }
+        Some(builder.body(()).ok()?.into_parts().0)
+    }
 }
 
 /// The largest MESSAGE a client may send over a WEBSOCKET api, in bytes: the 128 KiB
@@ -626,8 +675,9 @@ impl Refusal {
 ///    ([`super::super::data_plane::serves_default_endpoint_as_deployed`]);
 /// 3. the AUTHORIZATION the `$connect` route carries is applied before anything that route
 ///    fronts ([`super::connect_authorization`]): a handshake that presents no credential to a
-///    route whose `AuthorizationType` is `AWS_IAM` is `403` `{"message":"Forbidden"}`, a
-///    handshake missing an identity source is
+///    route whose `AuthorizationType` is `AWS_IAM` is `403` `{"message":"Forbidden"}`, and so is
+///    one whose credential did not AUTHENTICATE against the emulator this socket was opened by,
+///    a handshake missing an identity source is
 ///    `401` `{"message":"Unauthorized"}` with the authorizer never invoked, and past that
 ///    precondition the authorizer's own function decides — a DENY is `403`
 ///    ([`super::connect_authorizer`]), and what it ALLOWS travels with the connection into
@@ -653,16 +703,34 @@ impl Refusal {
 /// is read under one lock and owned from then on.
 async fn admission(
     state: &::engine::ServiceState<ServiceStore>,
-    callback: &EmbeddedEmulator,
+    served_by: &ServedBy,
     metrics_store: Option<::engine::ServiceState<CloudWatchState>>,
     api_id: &str,
     offer: &Offer,
     connection_id: &str,
     request_id: &str,
 ) -> Decided {
+    let callback = &served_by.callback;
     if let Some(refusal) = addressing_refusal(offer) {
         return Decided::refused(None, refusal);
     }
+    // What a route of this api that REQUIRES a credential of its caller gets on this surface: the
+    // handshake's own head, verified against the emulator this socket was opened by, through the
+    // one reading of that question this crate has — so a correctly signed connection request is
+    // admitted here exactly as it is at the endpoint the router names an operation for, and a
+    // forged one is refused at both ([`super::super::invoke::sigv4_authentication`]).
+    let credential = match offer.head() {
+        Some(head) => super::super::invoke::sigv4_authentication::credential_presented_to_a_socket(
+            &head,
+            &served_by.identity,
+            callback,
+        ),
+        // A head that cannot be rebuilt at all carries no signature anything could verify, which
+        // is the verdict a surface that verifies nothing owes.
+        None => super::super::invoke::sigv4_authentication::credential_where_nothing_can_verify(
+            Some(callback),
+        ),
+    };
     // The stage this handshake names, read the way the service endpoint reads it: the path's
     // first segment, or the stage behind the endpoint marker a client that rewrote the
     // announced URI into a path carries. A marker naming another api names no stage of this
@@ -675,13 +743,7 @@ async fn admission(
         &stage_name,
         offer,
         connection_id,
-        // What a route of this api that REQUIRES a credential of its caller gets on this
-        // surface: the core hands this socket a byte stream rather than a request served under
-        // a context, so no authenticator is reachable from it and the verdict is the one such a
-        // surface owes — never one read from the request, which would admit on presence alone.
-        super::super::invoke::sigv4_authentication::credential_where_nothing_can_verify(Some(
-            callback,
-        )),
+        credential,
     ) {
         Ok(offered) => offered,
         Err(refusal) => return Decided::refused(None, refusal),
@@ -873,9 +935,9 @@ struct Offered {
 /// Read everything the decision needs out of the store, or the refusal a step that resolves
 /// nothing owes.
 ///
-/// `credential` is the verdict on the caller of a route that requires one, which this socket
-/// cannot verify a signature for and therefore does not read off the request
-/// ([`super::super::invoke::sigv4_authentication::credential_where_nothing_can_verify`]).
+/// `credential` is the verdict on the caller of a route that requires one, read by the caller
+/// from the handshake's own head and the emulator this socket was opened by
+/// ([`super::super::invoke::sigv4_authentication::credential_presented_to_a_socket`]).
 fn offered(
     state: &::engine::ServiceState<ServiceStore>,
     api_id: &str,
