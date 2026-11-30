@@ -858,6 +858,287 @@ async fn a_withdrawing_schema_replacement_is_refused_in_the_sentence_for_that_wi
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// The same wording rule over the other forms a declaration can take: an enumerated value
+// that is not a string, a field nested more than one level down, and the record types the
+// recorded case never named.
+// ---------------------------------------------------------------------------------------
+
+/// A schema every record type is held to whose declarations span the forms a JSON Schema
+/// can give them: an integer field enumerating numbers, a boolean field enumerating
+/// booleans, and a field nested two objects deep — so a withdrawal from any of them is
+/// worded by the same sentences.
+const VALUE_FORM_SCHEMA: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true,false]},"owner":{"type":"object","properties":{"team":{"type":"object","properties":{"lead":{"type":"string"}}}}},"retries":{"type":"integer","enum":[1,2,3]}}}"#;
+
+/// The same schema with the enumerated number `2` withdrawn from `retries`.
+const VALUE_FORM_SCHEMA_NARROWED_NUMBER: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true,false]},"owner":{"type":"object","properties":{"team":{"type":"object","properties":{"lead":{"type":"string"}}}}},"retries":{"type":"integer","enum":[1,3]}}}"#;
+
+/// The same schema with the enumerated boolean `false` withdrawn from `audited`.
+const VALUE_FORM_SCHEMA_NARROWED_BOOLEAN: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true]},"owner":{"type":"object","properties":{"team":{"type":"object","properties":{"lead":{"type":"string"}}}}},"retries":{"type":"integer","enum":[1,2,3]}}}"#;
+
+/// The same schema with the field two objects deep dropped.
+const VALUE_FORM_SCHEMA_WITHOUT_DEEP_LEAD: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true,false]},"owner":{"type":"object","properties":{"team":{"type":"object","properties":{}}}},"retries":{"type":"integer","enum":[1,2,3]}}}"#;
+
+/// The same schema with the object-valued field that CARRIES the deep field dropped, so two
+/// fields go at once.
+const VALUE_FORM_SCHEMA_WITHOUT_DEEP_BRANCH: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true,false]},"owner":{"type":"object","properties":{}},"retries":{"type":"integer","enum":[1,2,3]}}}"#;
+
+/// The same schema with `retries` declared as a `number` instead of an `integer`.
+const VALUE_FORM_SCHEMA_RETYPED_RETRIES: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true,false]},"owner":{"type":"object","properties":{"team":{"type":"object","properties":{"lead":{"type":"string"}}}}},"retries":{"type":"number","enum":[1,2,3]}}}"#;
+
+/// The same schema with a field and an enumerated number ADDED, which withdraws nothing.
+const VALUE_FORM_SCHEMA_WIDENED: &str = r#"{"type":"object","properties":{"audited":{"type":"boolean","enum":[true,false]},"owner":{"type":"object","properties":{"team":{"type":"object","properties":{"lead":{"type":"string"},"deputy":{"type":"string"}}}}},"retries":{"type":"integer","enum":[1,2,3,4]}}}"#;
+
+/// One record type's own schema, for a record type the recorded case never named.
+const CUSTOM_SCHEMA: &str = r#"{"type":"object","properties":{"sku":{"type":"string"}}}"#;
+
+/// The same per-record-type schema with its only field dropped.
+const CUSTOM_SCHEMA_WITHOUT_SKU: &str = r#"{"type":"object","properties":{}}"#;
+
+/// A second record type's own schema, whose field declares a type a replacement can change.
+const GATEWAY_SCHEMA: &str = r#"{"type":"object","properties":{"port":{"type":"integer"}}}"#;
+
+/// The same per-record-type schema with `port` declared as a string.
+const GATEWAY_SCHEMA_RETYPED_PORT: &str =
+    r#"{"type":"object","properties":{"port":{"type":"string"}}}"#;
+
+/// A third record type's own schema, enumerating numbers.
+const WEB_BOT_SCHEMA: &str =
+    r#"{"type":"object","properties":{"concurrency":{"type":"integer","enum":[1,4]}}}"#;
+
+/// The same per-record-type schema with the enumerated number `4` withdrawn.
+const WEB_BOT_SCHEMA_NARROWED: &str =
+    r#"{"type":"object","properties":{"concurrency":{"type":"integer","enum":[1]}}}"#;
+
+/// Every single-quoted run of `message`, in the order the sentence puts them — which is how
+/// a client reads the identifiers a refusal names back out of it.
+fn quoted(message: &str) -> Vec<&str> {
+    message
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .collect::<Vec<&str>>()
+}
+
+#[tokio::test]
+async fn a_withdrawal_is_worded_the_same_way_whatever_form_the_declaration_takes() {
+    let router = router();
+    // The record types are `RecordType`'s own (`smithy_query(query="shape",
+    // shape="RecordType")`: MCP | AGENT | CUSTOM | SKILL | GATEWAY | WEB_BOT) — these three
+    // being the ones no recorded case named.
+    let overrides: [(&str, &str); 3] = [
+        ("CUSTOM", CUSTOM_SCHEMA),
+        ("GATEWAY", GATEWAY_SCHEMA),
+        ("WEB_BOT", WEB_BOT_SCHEMA),
+    ];
+    let stored = schema_configuration(Some(VALUE_FORM_SCHEMA), &overrides);
+    let registry_id = registry_with_schema(
+        &router,
+        "the stored configuration",
+        "schema-evolution-value-forms",
+        &stored,
+    )
+    .await;
+
+    // Rows differ along the FORM of what is withdrawn — an enumerated number, an enumerated
+    // boolean, a field two objects deep, the branch that carries it, a numeric type — and
+    // along the scope it is withdrawn from. The quoted identifiers each row expects are the
+    // ones the sentence has to hand back, in order.
+    let rows: Vec<(&str, Value, String, Vec<&str>)> = vec![
+        (
+            "an enumerated number narrowed away",
+            schema_configuration(Some(VALUE_FORM_SCHEMA_NARROWED_NUMBER), &overrides),
+            "Cannot remove enum value '2' from field 'retries' in record type \
+             'default schema'."
+                .to_string(),
+            vec!["2", "retries", "default schema"],
+        ),
+        (
+            "an enumerated boolean narrowed away",
+            schema_configuration(Some(VALUE_FORM_SCHEMA_NARROWED_BOOLEAN), &overrides),
+            "Cannot remove enum value 'false' from field 'audited' in record type \
+             'default schema'."
+                .to_string(),
+            vec!["false", "audited", "default schema"],
+        ),
+        (
+            "a field two objects deep dropped",
+            schema_configuration(Some(VALUE_FORM_SCHEMA_WITHOUT_DEEP_LEAD), &overrides),
+            "Cannot remove field 'owner.team.lead' from record type 'default schema'. \
+             Schema evolution is additive-only."
+                .to_string(),
+            vec!["owner.team.lead", "default schema"],
+        ),
+        (
+            "the branch carrying the deep field dropped, so the field nearest the root is \
+             the one named",
+            schema_configuration(Some(VALUE_FORM_SCHEMA_WITHOUT_DEEP_BRANCH), &overrides),
+            "Cannot remove field 'owner.team' from record type 'default schema'. Schema \
+             evolution is additive-only."
+                .to_string(),
+            vec!["owner.team", "default schema"],
+        ),
+        (
+            "a numeric field's declared type changed",
+            schema_configuration(Some(VALUE_FORM_SCHEMA_RETYPED_RETRIES), &overrides),
+            "Cannot change the type of field 'retries' from 'integer' to 'number' in \
+             record type 'default schema'. Schema evolution is additive-only."
+                .to_string(),
+            vec!["retries", "integer", "number", "default schema"],
+        ),
+        (
+            "a field dropped from a record type the recorded case never named",
+            schema_configuration(
+                Some(VALUE_FORM_SCHEMA),
+                &[
+                    ("CUSTOM", CUSTOM_SCHEMA_WITHOUT_SKU),
+                    ("GATEWAY", GATEWAY_SCHEMA),
+                    ("WEB_BOT", WEB_BOT_SCHEMA),
+                ],
+            ),
+            "Cannot remove field 'sku' from record type 'CUSTOM'. Schema evolution is \
+             additive-only."
+                .to_string(),
+            vec!["sku", "CUSTOM"],
+        ),
+        (
+            "one record type's field retyped",
+            schema_configuration(
+                Some(VALUE_FORM_SCHEMA),
+                &[
+                    ("CUSTOM", CUSTOM_SCHEMA),
+                    ("GATEWAY", GATEWAY_SCHEMA_RETYPED_PORT),
+                    ("WEB_BOT", WEB_BOT_SCHEMA),
+                ],
+            ),
+            "Cannot change the type of field 'port' from 'integer' to 'string' in record \
+             type 'GATEWAY'. Schema evolution is additive-only."
+                .to_string(),
+            vec!["port", "integer", "string", "GATEWAY"],
+        ),
+        (
+            "an enumerated number narrowed away from one record type's own field",
+            schema_configuration(
+                Some(VALUE_FORM_SCHEMA),
+                &[
+                    ("CUSTOM", CUSTOM_SCHEMA),
+                    ("GATEWAY", GATEWAY_SCHEMA),
+                    ("WEB_BOT", WEB_BOT_SCHEMA_NARROWED),
+                ],
+            ),
+            "Cannot remove enum value '4' from field 'concurrency' in record type \
+             'WEB_BOT'."
+                .to_string(),
+            vec!["4", "concurrency", "WEB_BOT"],
+        ),
+        (
+            "a record type's scope dropped altogether",
+            schema_configuration(
+                Some(VALUE_FORM_SCHEMA),
+                &[("CUSTOM", CUSTOM_SCHEMA), ("GATEWAY", GATEWAY_SCHEMA)],
+            ),
+            "Cannot remove field 'concurrency' from record type 'WEB_BOT'. Schema \
+             evolution is additive-only."
+                .to_string(),
+            vec!["concurrency", "WEB_BOT"],
+        ),
+    ];
+
+    for (case, replacement, expected, identifiers) in rows {
+        let reply = replace_schema(&router, &registry_id, &replacement).await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: a withdrawal is the modelled 400, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_code.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: expected ValidationException, got {:?}",
+            reply.error_code
+        );
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.message()
+        );
+        assert_eq!(
+            quoted(reply.message()),
+            identifiers,
+            "case {case:?}: the identifiers read back out of the sentence are \
+             {identifiers:?}, got {:?}",
+            quoted(reply.message())
+        );
+        // A withdrawn enumerated value is stated without the additive-only sentence a
+        // withdrawn field or a changed type is stated with.
+        let withdraws_a_value = reply.message().starts_with("Cannot remove enum value");
+        assert_eq!(
+            reply.message().contains("Schema evolution is additive-only."),
+            !withdraws_a_value,
+            "case {case:?}: only a field or type withdrawal carries the additive-only \
+             sentence, got {:?}",
+            reply.message()
+        );
+        assert!(
+            !reply.message().contains("defaultSchema")
+                && !reply.message().contains("recordTypeSchemaOverrides"),
+            "case {case:?}: a scope is named as a record type, not by the member it is \
+             carried in, got {:?}",
+            reply.message()
+        );
+        // The same comparison always reports the same withdrawal, and the refusal happens
+        // before the registry is written, so the stored configuration is still the one the
+        // create left.
+        let again = replace_schema(&router, &registry_id, &replacement).await;
+        assert_eq!(
+            again.message(),
+            expected,
+            "case {case:?}: the same replacement is refused in the same words, got {:?}",
+            again.message()
+        );
+        let current = get_registry(&router, &registry_id).await;
+        assert_eq!(
+            current.body["customMetadataSchemaConfiguration"], stored,
+            "case {case:?}: a refused replacement leaves the stored configuration alone, \
+             got {:?}",
+            current.body["customMetadataSchemaConfiguration"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn adding_to_a_declaration_of_any_form_withdraws_nothing_and_is_accepted() {
+    let router = router();
+    let overrides: [(&str, &str); 1] = [("WEB_BOT", WEB_BOT_SCHEMA)];
+    let stored = schema_configuration(Some(VALUE_FORM_SCHEMA), &overrides);
+    let registry_id = registry_with_schema(
+        &router,
+        "a widening of the same declarations",
+        "schema-evolution-value-forms-widened",
+        &stored,
+    )
+    .await;
+
+    // The other side of the same rule: an enumerated NUMBER added and a field added two
+    // objects deep take nothing away, so the replacement is the modelled 202 and a later
+    // read reports it.
+    let replacement = schema_configuration(Some(VALUE_FORM_SCHEMA_WIDENED), &overrides);
+    let reply = replace_schema(&router, &registry_id, &replacement).await;
+    assert_eq!(
+        reply.status, 202,
+        "a widening of these declarations is accepted, got {} {:?}",
+        reply.status, reply.body
+    );
+    registry_reaching(&router, "a widening of the same declarations", &registry_id, "READY").await;
+    let current = get_registry(&router, &registry_id).await;
+    assert_eq!(
+        current.body["customMetadataSchemaConfiguration"], replacement,
+        "the accepted configuration is what a later read reports, got {:?}",
+        current.body["customMetadataSchemaConfiguration"]
+    );
+}
+
 #[tokio::test]
 async fn a_schema_replacement_that_withdraws_nothing_is_accepted_and_read_back() {
     let router = router();
