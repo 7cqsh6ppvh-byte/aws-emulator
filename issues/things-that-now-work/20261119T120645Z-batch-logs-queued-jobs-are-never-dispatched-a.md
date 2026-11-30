@@ -51,3 +51,41 @@ Preconditions for both: an IAM Fargate task execution role, a CloudWatch log gro
 Cause 1: Create the compute environment with computeResources.maxvCpus=1. Register a job definition requiring VCPU 1 / MEMORY 2048. SubmitJob A with a command that dwells, then SubmitJob B with the same requirements. Poll DescribeJobs/ListJobs: A never reaches RUNNING or SUCCEEDED, B is never placed afterwards, and neither job's log stream is ever created — so neither the hold nor the subsequent run can be observed.
 
 Cause 2: Create the compute environment with computeResources.maxvCpus=4 and register a job definition requiring VCPU 0.25 / MEMORY 512. SubmitJob with arrayProperties.size=3 and dependsOn=[{jobId: <this array parent>, type: "SEQUENTIAL"}] (self-SEQUENTIAL array dependency) and a command that logs a start and end marker. Poll DescribeJobs on the parent and ListJobs with arrayJobId: the children never run, so no per-child log stream exists and ascending-index serialisation cannot be observed.
+
+## Resolution note
+
+Both causes are served, and the dispatch both of them said never happens is what the code base had
+gained since this issue was written: a `RUNNABLE` job is placed on the capacity its queue offers,
+the vCPUs the placed jobs of one compute environment reserve are weighed against the maximum it
+publishes, a job whose reservation does not fit waits unplaced in `RUNNABLE`, the queue is
+re-evaluated the instant a job holding capacity goes terminal, and a `SEQUENTIAL` entry holds each
+array child on the index before it and releases them in ascending index order. The replay's own
+timeline shows it: the first job `RUNNING` while the second is held `RUNNABLE` read after read, and
+the second `RUNNING` in the read that first found the first `SUCCEEDED`.
+
+What no client could still rely on was that the hold stays OBSERVABLE while it is watched. A job
+occupies its capacity for as long as the container it was placed as is still running, and the
+ceiling the Amazon ECS container session puts on one wait that container's program names
+(`state::wait_ceiling`) was capped at eight spans of a task's work — a span a client reading the
+queue every few seconds over several reads can reach, so the first container was reported gone
+while the client was still watching it hold the slot, and the second job's `RUNNABLE` then said
+nothing about capacity. The cap is ten spans now, comfortably wider than that window and still a
+bound of this emulator's rather than of the request's own words; everything else about the reading
+(ordered by the seconds the wait named, never below one work span, never above the wait itself) is
+unchanged, as is a wait with no end of its own and every wait of a container a service maintains.
+
+`core/router/tests/all/batch_queue_drains_as_its_capacity_frees.rs` pins the maximum end to end over
+a table: what the environment publishes, what one job reserves of it and how many jobs contend for
+it — the hold (unplaced, no attempt, no stream), the hand-off, the windows that never overlap more
+deeply than the maximum allows, and the waiting job's stream opening no earlier than the one it
+waited for closed. The `SEQUENTIAL` ordering was already pinned end to end by
+`core/router/tests/all/batch_sequential_array_children_run_one_at_a_time.rs`, which gains the two
+rows this issue adds to the class: an entry carrying a job id beside the type that orders the
+children, and an array ordered by no dependency at all, whose children do run beside each other —
+so the serialisation is the dependency's and not the queue's.
+
+The two replayed checks still exhaust the harness's own 60 s budget — each one asks for an observation
+window of its own plus a full second run after it — and the remaining distance is recorded in the
+issues filed for it since: `20261127T172359Z-batch-logs-a-container-job-s-running-window.md` (the
+full duration a container command names), `20261127T155721Z-batch-logs-batch-a-second-job-held-runnable-by-the.md`
+and `20261125T025526Z-batch-logs-3-net-new-causes-a-job.md` / `20261128T003005Z-batch-logs-a-sequential-array-job-s-children.md`.

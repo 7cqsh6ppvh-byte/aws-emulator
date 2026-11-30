@@ -2320,7 +2320,7 @@ dependencies = [
  "lru",
  "percent-encoding",
  "regex-lite",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "tracing",
  "url",
 ]
@@ -2537,7 +2537,7 @@ dependencies = [
  "hmac 0.13.0",
  "http",
  "percent-encoding",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "time",
  "tracing",
 ]
@@ -2598,7 +2598,7 @@ dependencies = [
  "md-5 0.11.0",
  "pin-project-lite",
  "sha1 0.11.0",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "tracing",
 ]
 
@@ -4707,7 +4707,7 @@ dependencies = [
  "curve25519-dalek",
  "ed25519",
  "serde",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "signature 3.0.0",
  "subtle",
  "zeroize",
@@ -7100,13 +7100,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "malachite-base"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1670019dae28ce187d8063adaa119a255dd4ebccd65687d8a331293190e3969f"
+dependencies = [
+ "hashbrown 0.16.1",
+ "itertools 0.14.0",
+ "libm",
+ "ryu",
+]
+
+[[package]]
 name = "malachite-bigint"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d673b71d4521ba5ca045cd23d62eda6b321474ff231d6a1698cc9b892851f2"
 dependencies = [
- "malachite-base",
- "malachite-nz",
+ "malachite-base 0.12.0",
+ "malachite-nz 0.12.0",
+ "num-integer",
+ "num-traits",
+ "paste",
+]
+
+[[package]]
+name = "malachite-bigint"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb1088b157465cf5c93ee088c60c72825307d62a60e78b2263aa45d84f5cbe5e"
+dependencies = [
+ "malachite-base 0.15.0",
+ "malachite-nz 0.15.0",
  "num-integer",
  "num-traits",
  "paste",
@@ -7120,7 +7145,20 @@ checksum = "ec0b3ad1a8d2a722fbfad2e1fc7c5044f7ab38e027240cfbcb086a62ca95c9c2"
 dependencies = [
  "itertools 0.14.0",
  "libm",
- "malachite-base",
+ "malachite-base 0.12.0",
+ "wide",
+]
+
+[[package]]
+name = "malachite-nz"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b9522dacf7850e1cf1ca325ee57fe5e29d35f4929365acf233af363f65cf8c5"
+dependencies = [
+ "bytemuck",
+ "itertools 0.14.0",
+ "libm",
+ "malachite-base 0.15.0",
  "wide",
 ]
 
@@ -7132,8 +7170,8 @@ checksum = "7841d36b3f5d39f1c65d4bcc45cb104fde66cf7eafc10da3922483fa2847cb94"
 dependencies = [
  "itertools 0.14.0",
  "libm",
- "malachite-base",
- "malachite-nz",
+ "malachite-base 0.12.0",
+ "malachite-nz 0.12.0",
 ]
 
 [[package]]
@@ -8629,7 +8667,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -8708,7 +8746,7 @@ checksum = "bc10e50b7a1f2cc3887e983721cb51fc7574be0066c84bff3ef9e5c096e8d6d5"
 dependencies = [
  "libc",
  "libm",
- "malachite-bigint",
+ "malachite-bigint 0.15.0",
  "num-complex",
  "num-integer",
  "num-traits",
@@ -8719,7 +8757,7 @@ name = "python-guest-substrate"
 version = "0.1.0"
 dependencies = [
  "automod",
- "malachite-bigint",
+ "malachite-bigint 0.12.0",
  "nix 0.31.4",
  "rustpython-pylib",
  "rustpython-ruff_python_ast",
@@ -9502,7 +9540,7 @@ dependencies = [
  "indexmap 2.14.2",
  "itertools 0.15.0",
  "log",
- "malachite-bigint",
+ "malachite-bigint 0.12.0",
  "memchr",
  "num-complex",
  "num-traits",
@@ -9534,8 +9572,8 @@ dependencies = [
  "libc",
  "libz-rs-sys",
  "lock_api",
- "malachite-base",
- "malachite-bigint",
+ "malachite-base 0.12.0",
+ "malachite-bigint 0.12.0",
  "malachite-q",
  "md-5 0.11.0",
  "memchr",
@@ -9548,7 +9586,7 @@ dependencies = [
  "rustpython-wtf8",
  "scrypt 0.12.0",
  "sha1 0.11.0",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "sha3 0.12.0",
  "shake",
  "siphasher",
@@ -9582,7 +9620,7 @@ dependencies = [
  "bitflagset",
  "itertools 0.15.0",
  "lz4_flex",
- "malachite-bigint",
+ "malachite-bigint 0.12.0",
  "num-complex",
  "num-traits",
  "rustpython-ruff_source_file",
@@ -9789,7 +9827,7 @@ dependencies = [
  "indexmap 2.14.2",
  "itertools 0.15.0",
  "libc",
- "malachite-bigint",
+ "malachite-bigint 0.12.0",
  "memchr",
  "mt19937",
  "num-complex",
@@ -9854,7 +9892,7 @@ dependencies = [
  "jiff 0.2.46",
  "libc",
  "log",
- "malachite-bigint",
+ "malachite-bigint 0.12.0",
  "memchr",
  "num-complex",
  "num-integer",
@@ -10066,7 +10104,7 @@ dependencies = [
  "cfg-if",
  "pbkdf2 0.13.0",
  "salsa20 0.11.0",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -14358,366 +14396,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane"
-version = "0.1.0"
-dependencies = [
- "automod",
- "aws-emulator-build-support",
- "aws-emulator-emulator-telemetry",
- "aws-emulator-engine",
- "aws-emulator-server",
- "aws-emulator-smithy-macros",
- "aws-emulator-smithy-schema-server",
- "aws-emulator-smithy-server-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-schema 0.2.1",
- "aws-smithy-types",
- "bytes",
- "hex",
- "http",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "service-com-amazonaws-customerprofiles-customerprofiles-20200815"
 version = "0.1.0"
 dependencies = [
@@ -17723,7 +17401,7 @@ dependencies = [
  "service-com-amazonaws-secretsmanager-secretsmanager",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "snap",
  "tokio",
  "tokio-rustls",
@@ -24702,9 +24380,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -25099,7 +24777,7 @@ dependencies = [
  "ctutils",
  "ed25519-dalek",
  "rand_core 0.10.1",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "signature 3.0.0",
  "ssh-cipher 0.3.0",
  "ssh-encoding 0.3.0",

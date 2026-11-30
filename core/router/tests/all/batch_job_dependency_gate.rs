@@ -578,6 +578,31 @@ pub(crate) fn instant(detail: &Value, name: &str) -> Option<i64> {
     detail.get(name).and_then(Value::as_i64)
 }
 
+/// How deeply the runs `windows` describes — each a `(startedAt, stoppedAt)` pair read off the
+/// instants the SERVICE reports — overlap: the most runs any one instant had in flight.
+///
+/// Swept rather than compared pairwise, because WHICH of several jobs overlap is the scheduler's
+/// business and not a suite's: what a suite asserts is how many of them one instant may hold. One
+/// reading for every suite here that weighs a concurrency bound (a queue's `maxvCpus`, an array's
+/// `SEQUENTIAL` ordering), so two of them cannot disagree about what "in flight" means.
+pub(crate) fn deepest_overlap(windows: &[(i64, i64)]) -> usize {
+    let mut events: Vec<(i64, i8)> = Vec::with_capacity(windows.len() * 2);
+    for (started, stopped) in windows {
+        events.push((*started, 1));
+        events.push((*stopped, -1));
+    }
+    // A run that ends where another begins leaves no instant holding both, so the END of a window
+    // is swept before the START of one at the same instant.
+    events.sort_by_key(|(at, delta)| (*at, *delta));
+    let mut in_flight = 0_i64;
+    let mut deepest = 0_i64;
+    for (_, delta) in &events {
+        in_flight += i64::from(*delta);
+        deepest = deepest.max(in_flight);
+    }
+    usize::try_from(deepest).unwrap_or_default()
+}
+
 /// RULE: a job's `dependsOn` holds it in `PENDING` until every job it names is terminal, then
 /// releases it on success and fails it — undispatched — on failure, whatever duration the
 /// containers' programs state.

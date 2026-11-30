@@ -36,7 +36,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 ///
 /// Written out here rather than imported, so a change to the cap is a change this suite reports
 /// instead of one it follows.
-const CAP_WORK_SPANS: u32 = 8;
+const CAP_WORK_SPANS: u32 = 10;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
 struct Row {
@@ -100,19 +100,24 @@ const ROWS: &[Row] = &[
     },
     Row {
         // At the cap: three times the cap in seconds named.
+        case: "a wait of a minute and a half",
+        stated_millis: 90_000,
+        spends_millis: 30_000,
+    },
+    Row {
         case: "a wait of two minutes",
         stated_millis: 120_000,
-        spends_millis: 24_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of an hour",
         stated_millis: 3_600_000,
-        spends_millis: 24_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of a day",
         stated_millis: 86_400_000,
-        spends_millis: 24_000,
+        spends_millis: 30_000,
     },
 ];
 

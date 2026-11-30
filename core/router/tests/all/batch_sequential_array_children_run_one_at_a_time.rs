@@ -15,12 +15,16 @@
 //! `i - 1`'s last; and the parent — whose status is what its children add up to — ends
 //! `SUCCEEDED` with `ArrayPropertiesDetail$statusSummary` counting every one of them.**
 //!
-//! The rows differ along what the rule generalises over: the array's SIZE, and WHAT each child's
+//! The rows differ along what the rule generalises over: the array's SIZE, WHAT each child's
 //! program states about its own time (a wait between the two lines it writes, against none at
-//! all) — so the ordering is read off programs whose containers are up for very different spans.
-//! The capacity behind the queue is wide enough to run every child of both arrays at once, so
-//! nothing but the dependency can serialise them, and both arrays are submitted before either is
-//! waited on: the children of one array run BESIDE the children of the other, which is what
+//! all) — so the ordering is read off programs whose containers are up for very different spans —
+//! and HOW the submit states the ordering: the documented entry that carries no job id, the same
+//! type carrying one (a job the whole array waits for as well, which orders the children just the
+//! same), and — the other end of the rule — an array submitted with NO dependency at all, whose
+//! children are therefore ordered by nothing and run beside each other.
+//! The capacity behind the queue is wide enough to run every child of every array at once, so
+//! nothing but the dependency can serialise them, and every array is submitted before any of them
+//! is waited on: the children of one array run BESIDE the children of the others, which is what
 //! shows the ordering is per array rather than a queue that admits one job at a time.
 //!
 //! Sources: `smithy_query(query="shape",shape="ArrayJobDependency")` for the dependency types,
@@ -47,7 +51,8 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The services, the network and the Batch call helper come from the sibling suite that already
 /// exports them rather than being built again here.
 use crate::batch_job_dependency_gate::{
-    batch, network_of, router, until_terminal, DEADLINE, IMAGE, POLL_INTERVAL, REGION, SUCCEEDED,
+    batch, deepest_overlap, network_of, router, until_terminal, DEADLINE, IMAGE, POLL_INTERVAL,
+    REGION, SUCCEEDED,
 };
 
 /// The account this emulator mints its ARNs under, which the execution role below is named in.
@@ -167,26 +172,55 @@ async fn until_stream_holds(
     }
 }
 
-/// One row of the table: the array's size and the seconds each child's program states between
-/// the two lines it writes (none for a program that states no wait at all).
+/// What a row's submit states about the ORDER of its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Orders {
+    /// The documented form: "you can specify a SEQUENTIAL type dependency WITHOUT specifying a job
+    /// ID for array jobs", so the type alone orders this submission's own children.
+    ByTypeAlone,
+    /// The same type carrying a job id as well — another job the whole array waits for — which
+    /// orders the children just the same, because the TYPE is what says so.
+    ByTypeWithAJobId,
+    /// No `dependsOn` at all: nothing orders the children, so they are free to run beside each
+    /// other on the capacity behind the queue.
+    NotAtAll,
+}
+
+/// One row of the table: the array's size, the seconds each child's program states between the two
+/// lines it writes (none for a program that states no wait at all), and how the submit orders them.
 struct Row {
     case: &'static str,
     size: i64,
     waits_for: Option<u32>,
+    orders: Orders,
 }
 
-/// The rows differ along the array's size and what each child's program states about its own
-/// time — see the module header.
+/// The rows differ along the array's size, what each child's program states about its own time and
+/// how the submit states the ordering — see the module header.
 const ROWS: &[Row] = &[
     Row {
         case: "a size-three array whose children each state a wait",
         size: 3,
         waits_for: Some(15),
+        orders: Orders::ByTypeAlone,
     },
     Row {
         case: "a size-two array whose children state no wait",
         size: 2,
         waits_for: None,
+        orders: Orders::ByTypeAlone,
+    },
+    Row {
+        case: "a size-two array whose SEQUENTIAL entry also names a job",
+        size: 2,
+        waits_for: Some(15),
+        orders: Orders::ByTypeWithAJobId,
+    },
+    Row {
+        case: "a size-three array ordered by no dependency at all",
+        size: 3,
+        waits_for: Some(15),
+        orders: Orders::NotAtAll,
     },
 ];
 
@@ -319,7 +353,8 @@ fn instant(detail: &Value, name: &str) -> Option<i64> {
 /// RULE: a `SEQUENTIAL` array dependency releases an array's children one at a time in ascending
 /// index order — each one placed only after the index before it has stopped — while every child
 /// still runs its own container with its own index and writes its own lines to its own stream,
-/// and the parent counts every one of them.
+/// and the parent counts every one of them; an array ordered by no dependency at all runs its
+/// children beside each other on the same capacity.
 #[tokio::test]
 async fn a_sequential_array_runs_its_children_one_at_a_time_in_index_order() {
     let router = router();
@@ -333,26 +368,43 @@ async fn a_sequential_array_runs_its_children_one_at_a_time_in_index_order() {
     .await;
     estate(&router, &subnet, &security_group).await;
 
-    // Both arrays are submitted BEFORE either is waited on, so their children run beside one
+    // Every array is submitted BEFORE any of them is waited on, so their children run beside one
     // another and the ordering each row asserts is its own array's.
     let mut submitted: Vec<(&Row, String)> = Vec::with_capacity(ROWS.len());
     for (index, row) in ROWS.iter().enumerate() {
         let definition = register(&router, row, index).await;
-        let answer = batch(
-            &router,
-            row.case,
-            "/v1/submitjob",
-            &json!({
-                "jobName": format!("sequential-order-{index}"),
-                "jobQueue": QUEUE,
-                "jobDefinition": &definition,
-                "arrayProperties": {"size": row.size},
-                // The documented form: one `SEQUENTIAL` entry carrying no job id, which orders
-                // this submission's own children.
-                "dependsOn": [{"type": SEQUENTIAL}],
-            }),
-        )
-        .await;
+        let mut request = json!({
+            "jobName": format!("sequential-order-{index}"),
+            "jobQueue": QUEUE,
+            "jobDefinition": &definition,
+            "arrayProperties": {"size": row.size},
+        });
+        match row.orders {
+            // The documented form: one `SEQUENTIAL` entry carrying no job id, which orders this
+            // submission's own children.
+            Orders::ByTypeAlone => request["dependsOn"] = json!([{"type": SEQUENTIAL}]),
+            Orders::ByTypeWithAJobId => {
+                // A plain job of the same queue for the entry to name beside its type: the whole
+                // array waits for it, and the type still orders the children.
+                let named = batch(
+                    &router,
+                    row.case,
+                    "/v1/submitjob",
+                    &json!({
+                        "jobName": format!("sequential-order-named-{index}"),
+                        "jobQueue": QUEUE,
+                        "jobDefinition": &definition,
+                    }),
+                )
+                .await;
+                let named_id = named["jobId"].as_str().unwrap_or_else(|| {
+                    panic!("case {:?}: expected the named job's id, got {named}", row.case)
+                });
+                request["dependsOn"] = json!([{"type": SEQUENTIAL, "jobId": named_id}]);
+            }
+            Orders::NotAtAll => {}
+        }
+        let answer = batch(&router, row.case, "/v1/submitjob", &request).await;
         let parent_id = answer["jobId"]
             .as_str()
             .unwrap_or_else(|| {
@@ -376,6 +428,8 @@ async fn a_sequential_array_runs_its_children_one_at_a_time_in_index_order() {
             last_event: i64,
         }
         let mut previous: Option<Previous> = None;
+        // The windows the children ran in, which is what says whether anything serialised them.
+        let mut windows: Vec<(i64, i64)> = Vec::with_capacity(usize::try_from(row.size).unwrap_or(0));
         for index in 0..row.size {
             let child_case = format!("{case}: child {index}");
             let child_id = format!("{parent_id}:{index}");
@@ -435,7 +489,11 @@ async fn a_sequential_array_runs_its_children_one_at_a_time_in_index_order() {
 
             // SERIALISED: this child's own work follows the whole of the child before it — it was
             // not placed until that one stopped, and nothing of it reached the log group earlier.
-            if let Some(before) = &previous {
+            // An array ordered by nothing owes that to nobody, which the overlap below asserts
+            // instead.
+            if let (Orders::ByTypeAlone | Orders::ByTypeWithAJobId, Some(before)) =
+                (row.orders, &previous)
+            {
                 assert!(
                     started_at >= before.stopped_at,
                     "case {child_case}: expected this child to start ({started_at}) no earlier \
@@ -451,6 +509,7 @@ async fn a_sequential_array_runs_its_children_one_at_a_time_in_index_order() {
                     before.last_event
                 );
             }
+            windows.push((started_at, stopped_at));
             previous = Some(Previous {
                 index,
                 stopped_at,
@@ -466,6 +525,17 @@ async fn a_sequential_array_runs_its_children_one_at_a_time_in_index_order() {
             streams.len(),
             "case {case:?}: each child writes to a stream of its own, got {streams:?}"
         );
+        // The other end of the rule: what the dependency does is what the capacity does not. An
+        // array ordered by NOTHING ran its children beside each other on the same environment, so
+        // the serialisation the rows above assert is the dependency's and never the queue's.
+        if row.orders == Orders::NotAtAll {
+            let deepest = deepest_overlap(&windows);
+            assert!(
+                deepest >= 2,
+                "case {case:?}: an array ordered by no dependency runs its children beside each \
+                 other, the windows {windows:?} overlap only {deepest} deep"
+            );
+        }
 
         // The parent is what its children add up to: every one of them succeeded, so it does.
         let parent_case = format!("{case}: the parent");

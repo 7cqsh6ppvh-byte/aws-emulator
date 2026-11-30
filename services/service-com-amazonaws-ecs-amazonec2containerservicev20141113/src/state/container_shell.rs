@@ -290,7 +290,12 @@ const EXIT_SUCCESS: i32 = 0;
 ///   a number in a request in charge of how long every client of this emulator waits. A client
 ///   whose own work is SERIALISED behind a handful of such containers — one per unit of a
 ///   scarce resource — reaches all of their verdicts inside one budget of its own, which a
-///   ceiling of tens of seconds apiece would spend on the first one or two.
+///   ceiling of tens of seconds apiece would spend on the first one or two. The cap is stated
+///   in work spans so that it is comfortably WIDER than the window a client watching such a
+///   container occupy capacity samples it over: a client reads the resource again every few
+///   seconds and judges the one it placed from several of those reads, so a cap it could reach
+///   inside that window would report the container gone while the client was still watching it
+///   hold its slot.
 ///
 /// It bounds the wall clock ONE wait spends, not what the program then does: past the ceiling
 /// the program carries on from the wait, to its next step or to its own end, so what the
@@ -308,7 +313,7 @@ pub fn wait_ceiling(stated: Duration) -> Duration {
 const WAIT_DIVISOR: u32 = 3;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
-const WAIT_CEILING_WORK_SPANS: u32 = 8;
+const WAIT_CEILING_WORK_SPANS: u32 = 10;
 
 /// The exit status of a command that ran and answered failure, which is what the `false`
 /// utility is specified to do ("exit with a status code indicating failure").
