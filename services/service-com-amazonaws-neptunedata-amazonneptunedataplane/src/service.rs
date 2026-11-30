@@ -61,9 +61,11 @@
 //!
 //! ## The media type a TEXT REPORT announces
 //!
-//! Two operations of this plane answer with a text report rather than a JSON document, and
-//! the media type their payload announces is the one the MODEL declares for it. That rule,
-//! and the wrapper the two are served through, live in [`text_report_media_type`].
+//! Some operations of this plane answer with a text report carried as the response's whole
+//! payload rather than with a JSON document. The framework stamps the type a blob payload
+//! implies on those responses, which is a type this plane announces nowhere, so they are
+//! announced under [`RESPONSE_MEDIA_TYPE`] too. That rule, and the wrapper every routable
+//! request is served through for it, live in [`text_report_media_type`].
 //!
 //! ## The `mode` a GRAPH SUMMARY request asks for
 //!
@@ -77,7 +79,6 @@ mod graph_summary_mode;
 mod text_report_media_type;
 
 pub use graph_summary_mode::GRAPH_SUMMARY_OPERATIONS;
-pub use text_report_media_type::TEXT_REPORT_OPERATIONS;
 
 use service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};
 use smithy_server_runtime::{
@@ -108,13 +109,10 @@ pub const RESPONSE_MEDIA_TYPE: ResponseMediaType =
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper every routable request is served through, so a refusal raised inside the
-    /// request walk announces this service's media type too. Held in a field, built once,
-    /// because [`Service::override_operation`] hands back a borrow of it.
-    media_type: ResponseMediaTypeOperation,
-    /// The wrapper the operations answering with a TEXT REPORT are served through instead:
-    /// it serves the same walk and then announces the media type the model declares for
-    /// that payload (see [`text_report_media_type`]).
-    text_report: text_report_media_type::TextReportResponse,
+    /// request walk announces this service's media type too, and so does a response whose
+    /// body is a report carried as its payload (see [`text_report_media_type`]). Held in a
+    /// field, built once, because [`Service::override_operation`] hands back a borrow of it.
+    media_type: text_report_media_type::TextReportResponse,
     /// The wrapper the GRAPH SUMMARY operations are served through: it resolves the `mode`
     /// the request asks for to a modelled spelling before the walk reads it, and refuses a
     /// value naming no mode in a modelled shape (see [`graph_summary_mode`]).
@@ -128,8 +126,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            media_type: ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
-            text_report: text_report_media_type::TextReportResponse::new(
+            media_type: text_report_media_type::TextReportResponse::new(
                 ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
             ),
             graph_summary: graph_summary_mode::GraphSummaryMode::new(
@@ -171,13 +168,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if !service_common::response_media_type::routes(&self.entry, req) {
             return None;
         }
-        // An operation whose payload the model declares a media type for is served through
-        // the wrapper that announces it: the body of a text report is not a JSON document,
-        // so the one value its response announces is the model's own. An operation whose
-        // `mode` the member's documentation spells in another case is served through the
-        // wrapper that resolves it, so the walk binds the mode the client asked for.
+        // An operation whose `mode` the member's documentation spells in another case is
+        // served through the wrapper that resolves it, so the walk binds the mode the client
+        // asked for. Every other request is served through the media-type wrapper, which
+        // announces this service's media type whichever of the two values the renderers
+        // stamped on what it answered — the JSON one, or the type a report payload implies.
         match self.entry.protocol().routing_key(req).ok() {
-            Some(key) if TEXT_REPORT_OPERATIONS.contains(&key) => Some(&self.text_report as _),
             Some(key) if GRAPH_SUMMARY_OPERATIONS.contains(&key) => {
                 Some(&self.graph_summary as _)
             }

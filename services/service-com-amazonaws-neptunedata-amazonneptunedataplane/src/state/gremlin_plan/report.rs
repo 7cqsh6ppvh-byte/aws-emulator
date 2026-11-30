@@ -9,7 +9,9 @@
 //! 2. `Original Traversal` — the steps that traversal compiles to, the way Apache TinkerPop
 //!    prints a compiled traversal;
 //! 3. the two header lines of the run itself, `Explain Time` (when the explain ran) and
-//!    `Engine Version` (the engine version of the database serving it);
+//!    `Engine Version` (the engine version of the database serving it), each written as a
+//!    block of its own — a blank line follows each, so a reader splitting the report into
+//!    blank-line-delimited blocks reads each header line on its own;
 //! 4. `Converted Traversal` — the plan the engine converts the traversal into, with the
 //!    steps conversion left to the step iterators named in a `+ not converted into Neptune
 //!    steps:` trailer;
@@ -108,6 +110,7 @@ pub fn gremlin_explain_report(
         "Explain Time: {}",
         explain_timestamp(context.explained_at)
     );
+    let _ = writeln!(report);
     let _ = writeln!(report, "Engine Version: {}", context.engine_version);
     let _ = writeln!(report);
 
@@ -291,8 +294,10 @@ fn drops_its_object(pattern: &PlanPattern) -> bool {
         .is_some_and(|id| !pattern.projected.contains(&id))
 }
 
-/// The instant an explain ran, as the report states it: the RFC 3339 UTC form, to the
-/// millisecond.
+/// The instant an explain ran, as the report states it: the engine's own calendar reading,
+/// written zone-less — the date, `T`, the clock time and the fraction to the NANOSECOND,
+/// with no zone designator and no offset, because the header states a local date-time and
+/// not an instant on a named time line.
 ///
 /// The calendar is a library's, not this crate's. An instant the formatter cannot render —
 /// one outside the years it can print — reports as the empty string rather than failing an
@@ -300,7 +305,7 @@ fn drops_its_object(pattern: &PlanPattern) -> bool {
 fn explain_timestamp(instant: SystemTime) -> String {
     let rendered = ::time::OffsetDateTime::from(instant).format(
         ::time::macros::format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]"
         ),
     );
     debug_assert!(

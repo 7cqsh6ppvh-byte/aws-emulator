@@ -897,16 +897,17 @@ async fn the_predicate_count_is_the_graph_s_own() {
     }
 }
 
-/// RULE: the report is the text payload the model declares, and a refusal is this service's
-/// JSON envelope.
+/// RULE: the profile report is announced under the ONE media type this plane announces on
+/// every response, like the refusal of the same endpoint — the type its blob payload implies
+/// is announced on nothing.
 #[tokio::test]
-async fn the_report_announces_the_media_type_the_model_declares() {
+async fn the_report_announces_the_media_type_this_plane_announces() {
     let Emulator { router, .. } = emulator();
 
     let served = profiled(&router, "g.V().count()").await;
     assert_eq!(
-        served.content_type, "text/plain",
-        "the profile report is text, got {:?} with {:?}",
+        served.content_type, "application/json; charset=UTF-8",
+        "the profile report is announced under this plane's media type, got {:?} with {:?}",
         served.content_type,
         served.text()
     );

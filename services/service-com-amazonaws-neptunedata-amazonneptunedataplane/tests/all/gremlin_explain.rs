@@ -543,11 +543,11 @@ fn header(report: &str, name: &str) -> String {
         .to_string()
 }
 
-/// Whether `value` is an instant in the form the report states one in: the UTC calendar
-/// form, to the millisecond. Checked by SHAPE and never against the clock, so the check
-/// says the same thing on any host.
+/// Whether `value` is an instant in the form the report states one in: the zone-less
+/// calendar form to the nanosecond — no zone designator and no offset. Checked by SHAPE and
+/// never against the clock, so the check says the same thing on any host.
 fn is_report_instant(value: &str) -> bool {
-    let shape = "0000-00-00T00:00:00.000Z";
+    let shape = "0000-00-00T00:00:00.000000000";
     value.len() == shape.len()
         && value
             .chars()
@@ -586,9 +586,9 @@ async fn the_same_query_explains_the_same_way_twice() {
     }
 }
 
-/// RULE: the report's header lines state the run itself — WHEN the explain ran, in the UTC
-/// form to the millisecond, and the engine version of the database that served it, which is
-/// the version that database's engine status reports.
+/// RULE: the report's header lines state the run itself — WHEN the explain ran, as a
+/// zone-less local date-time to the nanosecond, and the engine version of the database that
+/// served it, which is the version that database's engine status reports.
 #[tokio::test]
 async fn the_header_lines_state_the_run_and_the_engine_serving_it() {
     let Emulator { router, .. } = emulator();
@@ -609,13 +609,180 @@ async fn the_header_lines_state_the_run_and_the_engine_serving_it() {
         let instant = header(&report, "Explain Time");
         assert!(
             is_report_instant(&instant),
-            "case {:?}: the explain instant must be stated in the UTC form, got {instant:?}",
+            "case {:?}: the explain instant must be stated as a zone-less local date-time \
+             to the nanosecond, got {instant:?}",
             case.case
         );
         assert_eq!(
             header(&report, "Engine Version"),
             version,
             "case {:?}: the report must state the engine version the status reports",
+            case.case
+        );
+    }
+}
+
+/// The engine version a renderer-level case says is serving the explain. The header states
+/// the version it is handed, so any version in the release form exercises the layout.
+const SERVING_ENGINE_VERSION: &str = "1.4.1.0.R1";
+
+/// RULE: each of the report's two header lines is its own blank-line-delimited block — the
+/// explain instant, a blank line, the engine version, a blank line, then the first plan
+/// section — so a reader that reads the report as blocks reads each header on its own.
+#[tokio::test]
+async fn each_header_line_is_its_own_block() {
+    let Emulator { router, .. } = emulator();
+    for case in CASES {
+        let report = explain(&router, case.query).await.text();
+        let lines: Vec<&str> = report.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("Explain Time: "))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the report must carry the explain instant, got:\n{report}",
+                    case.case
+                )
+            });
+        let after: Vec<&str> = lines.iter().skip(at + 1).take(4).copied().collect();
+        assert_eq!(
+            after.first().copied().unwrap_or("<end of report>"),
+            "",
+            "case {:?}: a blank line must separate the explain instant from the engine \
+             version, got {after:?}",
+            case.case
+        );
+        assert!(
+            after
+                .get(1)
+                .is_some_and(|line| line.starts_with("Engine Version: ")),
+            "case {:?}: the engine version must follow that blank line, got {after:?}",
+            case.case
+        );
+        assert_eq!(
+            after.get(2).copied().unwrap_or("<end of report>"),
+            "",
+            "case {:?}: a blank line must follow the engine version, got {after:?}",
+            case.case
+        );
+        assert_eq!(
+            after.get(3).copied().unwrap_or("<end of report>"),
+            "Converted Traversal",
+            "case {:?}: the first plan section must follow the header block, got {after:?}",
+            case.case
+        );
+    }
+}
+
+/// One instant an explain ran at, and the text the header must state it as.
+///
+/// The rows differ along everything the form generalises over: a reading with no fraction
+/// at all, the smallest and the largest fraction a nanosecond reading carries, a fraction
+/// that is a whole number of milliseconds (where a millisecond form would look the same),
+/// calendar and clock fields that need zero padding, and a leap day's last second.
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    case: &'static str,
+    /// The reading, as seconds since the Unix epoch plus its own nanosecond part.
+    seconds: u64,
+    nanoseconds: u32,
+    /// The whole value the `Explain Time` header must state for it.
+    stated: &'static str,
+}
+
+const READINGS: &[Reading] = &[
+    Reading {
+        case: "a reading with no fraction",
+        seconds: 0,
+        nanoseconds: 0,
+        stated: "1970-01-01T00:00:00.000000000",
+    },
+    Reading {
+        case: "the smallest fraction a nanosecond reading carries",
+        seconds: 0,
+        nanoseconds: 1,
+        stated: "1970-01-01T00:00:00.000000001",
+    },
+    Reading {
+        case: "the largest fraction a nanosecond reading carries",
+        seconds: 0,
+        nanoseconds: 999_999_999,
+        stated: "1970-01-01T00:00:00.999999999",
+    },
+    Reading {
+        case: "a fraction whose digits are all distinct",
+        seconds: 946_703_229,
+        nanoseconds: 123_456_789,
+        stated: "2000-01-01T05:07:09.123456789",
+    },
+    Reading {
+        case: "a fraction that is a whole number of milliseconds",
+        seconds: 946_703_229,
+        nanoseconds: 7_000_000,
+        stated: "2000-01-01T05:07:09.007000000",
+    },
+    Reading {
+        case: "calendar and clock fields that need zero padding",
+        seconds: 981_173_106,
+        nanoseconds: 500,
+        stated: "2001-02-03T04:05:06.000000500",
+    },
+    Reading {
+        case: "the last second of a leap day",
+        seconds: 1_709_251_199,
+        nanoseconds: 999_999_999,
+        stated: "2024-02-29T23:59:59.999999999",
+    },
+];
+
+/// RULE: the explain instant is stated as a zone-less ISO-8601 local date-time with a
+/// nanosecond fraction — the date, `T`, the clock time and nine fractional digits, with no
+/// zone designator and no offset — inside a header block that is the instant, a blank line,
+/// the engine version and a blank line.
+///
+/// The reading is handed to the renderer, so the form is checked against chosen readings
+/// rather than against the host's clock.
+#[test]
+fn the_explain_instant_is_written_zone_less_to_the_nanosecond() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use service_com_amazonaws_neptunedata_amazonneptunedataplane::state::{
+        gremlin_explain_report, parse_gremlin_traversal, ExplainContext,
+    };
+
+    const QUERY: &str = "g.V().hasLabel('airport').count()";
+    let traversal =
+        parse_gremlin_traversal(QUERY).unwrap_or_else(|_| panic!("{QUERY:?} is a traversal"));
+
+    for case in READINGS {
+        let report = gremlin_explain_report(
+            QUERY,
+            &traversal,
+            &ExplainContext {
+                explained_at: UNIX_EPOCH + Duration::new(case.seconds, case.nanoseconds),
+                engine_version: SERVING_ENGINE_VERSION,
+                predicate_count: 0,
+            },
+        );
+        let instant = header(&report, "Explain Time");
+        assert_eq!(
+            instant, case.stated,
+            "case {:?}: expected the instant {:?}, got {instant:?}",
+            case.case, case.stated
+        );
+        assert!(
+            !instant.ends_with('Z') && !instant.contains('+'),
+            "case {:?}: the instant carries no zone designator and no offset, got {instant:?}",
+            case.case
+        );
+        let block = format!(
+            "\nExplain Time: {}\n\nEngine Version: {SERVING_ENGINE_VERSION}\n\nConverted \
+             Traversal\n",
+            case.stated
+        );
+        assert!(
+            report.contains(&block),
+            "case {:?}: expected the header block {block:?}, got:\n{report}",
             case.case
         );
     }
@@ -718,64 +885,92 @@ async fn the_predicate_count_is_the_graph_s_own() {
     }
 }
 
-/// RULE: a response announces the media type the MODEL declares for its payload — the text
-/// report this operation answers with is text, not an opaque download — while a response
-/// carrying this service's JSON envelope announces the JSON media type, and a payload the
-/// model declares no media type for keeps the type its blob implies.
+/// The media type this data plane announces on every response it serves, whatever the body
+/// is. Source: the recorded wire of this plane's responses, the engine status and the
+/// Gremlin endpoints' documents and reports alike.
+const ANNOUNCED_MEDIA_TYPE: &str = "application/json; charset=UTF-8";
+
+/// One response this plane serves, and how it is addressed.
+///
+/// The rows differ along everything the announcement generalises over: a report carried as
+/// the response's whole payload (both Gremlin reports, and the openCypher explain whose
+/// payload the model declares no media type for), a JSON document response, and a refusal.
+#[derive(Debug, Clone, Copy)]
+struct Announced {
+    case: &'static str,
+    method: &'static str,
+    uri: &'static str,
+    /// The request body, as the JSON members the endpoint reads.
+    body: Option<&'static str>,
+    status: u16,
+}
+
+const ANNOUNCEMENTS: &[Announced] = &[
+    Announced {
+        case: "the Gremlin explain report",
+        method: "POST",
+        uri: "/gremlin/explain",
+        body: Some(r#"{"gremlin": "g.V().hasLabel('airport').count()"}"#),
+        status: 200,
+    },
+    Announced {
+        case: "the Gremlin profile report",
+        method: "POST",
+        uri: "/gremlin/profile",
+        body: Some(r#"{"gremlin": "g.V().count()"}"#),
+        status: 200,
+    },
+    Announced {
+        case: "the openCypher explain report",
+        method: "POST",
+        uri: "/opencypher/explain",
+        body: Some(r#"{"query": "MATCH (n) RETURN n", "explain": "static"}"#),
+        status: 200,
+    },
+    Announced {
+        case: "a JSON document response",
+        method: "GET",
+        uri: "/status",
+        body: None,
+        status: 200,
+    },
+    Announced {
+        case: "a refusal of a query that is not a traversal",
+        method: "POST",
+        uri: "/gremlin/explain",
+        body: Some(r#"{"gremlin": "g.V("}"#),
+        status: 400,
+    },
+];
+
+/// RULE: every response this plane serves announces the ONE media type it announces,
+/// whatever its body is — a report carried as the response's whole payload is announced
+/// under it like a JSON document and a refusal, rather than under the opaque type its blob
+/// payload implies.
 #[tokio::test]
-async fn the_report_announces_the_media_type_the_model_declares() {
+async fn every_response_announces_this_plane_s_media_type() {
     let Emulator { router, .. } = emulator();
-
-    let served = explain(&router, "g.V().hasLabel('airport').count()").await;
-    assert_eq!(
-        served.status,
-        200,
-        "the explain must be served, got {} with {:?}",
-        served.status,
-        served.text()
-    );
-    assert_eq!(
-        served.content_type, "text/plain",
-        "the explain report is text, got {:?} with {:?}",
-        served.content_type,
-        served.text()
-    );
-
-    let refused = explain(&router, "g.V(").await;
-    assert_eq!(
-        refused.status,
-        400,
-        "a query that is not a traversal must be refused, got {}",
-        refused.status
-    );
-    assert_eq!(
-        refused.content_type, "application/json; charset=UTF-8",
-        "a refusal is this service's JSON envelope, got {:?} with {:?}",
-        refused.content_type,
-        refused.text()
-    );
-
-    // The openCypher explain binds a plain blob as its payload, for which the model
-    // declares no media type: it keeps the one Smithy implies for a blob.
-    let opaque = call(
-        &router,
-        "POST",
-        "/opencypher/explain",
-        Some(json!({ "query": "MATCH (n) RETURN n", "explain": "static" })),
-    )
-    .await;
-    assert_eq!(
-        opaque.status,
-        200,
-        "the openCypher explain must be served, got {} with {:?}",
-        opaque.status,
-        opaque.text()
-    );
-    assert_eq!(
-        opaque.content_type, "application/octet-stream",
-        "a payload the model declares no media type for keeps the blob's own, got {:?}",
-        opaque.content_type
-    );
+    for case in ANNOUNCEMENTS {
+        let body: Option<Value> = case.body.map(|payload| {
+            serde_json::from_str(payload).expect("the test request body is well formed")
+        });
+        let answer = call(&router, case.method, case.uri, body).await;
+        assert_eq!(
+            answer.status, case.status,
+            "case {:?}: expected {}, got {} with {:?}",
+            case.case,
+            case.status,
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            answer.content_type, ANNOUNCED_MEDIA_TYPE,
+            "case {:?}: expected the announced media type, got {:?} with {:?}",
+            case.case,
+            answer.content_type,
+            answer.text()
+        );
+    }
 }
 
 /// The query the engine read and planned is recorded, and the status family reports it

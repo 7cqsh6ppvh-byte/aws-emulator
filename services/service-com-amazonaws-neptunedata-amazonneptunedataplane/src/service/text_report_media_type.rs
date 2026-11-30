@@ -2,27 +2,26 @@
 
 //! The media type a response whose BODY IS A TEXT REPORT announces.
 //!
-//! Two of this plane's operations answer with a report rather than with a JSON document:
-//! their output binds one member as the response's whole `@httpPayload` and the model types
-//! that member as the text-report shape, declaring the media type of its bytes —
-//! `smithy_query(query="operation", operation="ExecuteGremlinExplainQuery,ExecuteGremlinProfileQuery")`
-//! reports `output` targeting `ReportAsText` with `httpPayload: true` and
-//! `mediaType: "text/plain"`.
+//! This plane answers two kinds of body: a JSON document, and a text report carried as the
+//! response's whole `@httpPayload` (the Gremlin explain and profile reports, and the
+//! openCypher explain plan). The framework's `restJson1` renderer stamps the protocol's JSON
+//! media type on the first and, because it reads the payload member's TYPE, the
+//! [`PAYLOAD_IMPLIED_MEDIA_TYPE`] of an opaque download on the second — whatever media type
+//! the model declares for the payload shape.
 //!
-//! Smithy maps a BLOB payload to [`PAYLOAD_IMPLIED_MEDIA_TYPE`] — the media type of an
-//! opaque download — and that is what the framework's serializer stamps, because it reads
-//! the payload's type and not the media type the model declares for it. A client told the
-//! bytes are an opaque download saves them instead of reading them, so the response
-//! announces the media type the MODEL declares for that payload
-//! ([`TEXT_REPORT_MEDIA_TYPE`]).
+//! This data plane announces ONE media type on every response it serves, whatever the body
+//! is: its recorded wire carries [`crate::service::RESPONSE_MEDIA_TYPE`]'s announced value on
+//! the engine status, on a fast reset, on a Gremlin query document and on a Gremlin explain
+//! report alike. So a report response is announced under that value too, rather than under
+//! the opaque type a blob implies — a client told the bytes are an opaque download saves them
+//! instead of reading them.
 //!
-//! Only that one header value changes, and only on a response the renderer stamped the
-//! payload-implied type on: a refusal of one of these operations is a JSON body like any
-//! other and keeps the media type this service announces for JSON
-//! ([`crate::service::RESPONSE_MEDIA_TYPE`]), which the wrapper below reaches by serving the
-//! whole request walk through it first. The payload of an operation whose model declares no
-//! media type for it (this plane's openCypher explain binds a plain `Blob`) is left
-//! announcing the opaque type Smithy implies.
+//! Which responses carry a payload body is the MODEL's business, so nothing here enumerates
+//! the operations that have one: the wrapper below serves every routable request, and each of
+//! the two media types the renderers stamp is replaced wherever it appears. Only that one
+//! header value changes — the status, the body and every other header stay with the renderer
+//! that wrote them — and a response announcing anything else (a refusal rendered inside the
+//! walk is announced by the walk itself) is left exactly as its producer wrote it.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};
@@ -32,35 +31,22 @@ use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Serv
 /// `@httpPayload` — Smithy's default for a blob, and the only value this module replaces.
 const PAYLOAD_IMPLIED_MEDIA_TYPE: &str = "application/octet-stream";
 
-/// The media type the model declares for the text report these operations answer with:
-/// `@mediaType "text/plain"` on the payload shape. A payload the model declares a media
-/// type for is announced AS that media type — the report is text a client reads, not an
-/// opaque download — and the model is what states it, so nothing else is read for it.
-const TEXT_REPORT_MEDIA_TYPE: &str = "text/plain";
-
-/// The pair a text-report payload is re-announced across.
+/// The pair a payload response is re-announced across: the opaque type the blob implies, for
+/// the one this service announces on every response.
 const MEDIA_TYPE: ResponseMediaType =
-    ResponseMediaType::new(PAYLOAD_IMPLIED_MEDIA_TYPE, TEXT_REPORT_MEDIA_TYPE);
+    ResponseMediaType::new(PAYLOAD_IMPLIED_MEDIA_TYPE, super::ANNOUNCED_MEDIA_TYPE);
 
-/// The operations whose payload the model declares a media type for, by the name the
-/// protocol resolves as their routing key.
-///
-/// Source: the model's two operations binding `ReportAsText` as their `@httpPayload`
-/// (`smithy_query(query="operation", operation="ExecuteGremlinExplainQuery,ExecuteGremlinProfileQuery")`).
-pub const TEXT_REPORT_OPERATIONS: &[&str] =
-    &["ExecuteGremlinExplainQuery", "ExecuteGremlinProfileQuery"];
-
-/// One operation whose text-report payload announces the media type the model declares for
-/// it, and whose every other response announces what this service announces for JSON.
+/// One operation whose response announces this service's media type whichever of the two
+/// values the renderer stamped on it.
 pub struct TextReportResponse {
-    /// The service-wide JSON announcement. It serves the modelled operation the routing key
-    /// names — the refusal the framework renders inside that walk included — and announces
-    /// the JSON media type on what it answered.
+    /// The service-wide announcement over the protocol's JSON media type. It serves the
+    /// modelled operation the routing key names — the refusal the framework renders inside
+    /// that walk included — and announces this service's media type on what it answered.
     announced: ResponseMediaTypeOperation,
 }
 
 impl TextReportResponse {
-    /// Serve the walk through `announced`, then announce the payload's own media type.
+    /// Serve the walk through `announced`, then announce a report payload too.
     pub const fn new(announced: ResponseMediaTypeOperation) -> Self {
         Self { announced }
     }
@@ -75,9 +61,8 @@ impl ErasedOperation for TextReportResponse {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let response = self.announced.run(svc, req, ctx).await;
-            // The status, the body and every other header are the renderer's; only the
-            // media type the payload declares is replaced, and only where the renderer
-            // stamped the payload-implied one.
+            // The status, the body and every other header are the renderer's; only the media
+            // type is replaced, and only where the renderer stamped the payload-implied one.
             MEDIA_TYPE.announce(response)
         })
     }
