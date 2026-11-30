@@ -124,6 +124,7 @@ members = [
     "services/service-com-amazonaws-costandusagereportservice-awsorigamiservicegatewayservice",
     "services/service-com-amazonaws-costexplorer-awsinsightsindexservice",
     "services/service-com-amazonaws-costoptimizationhub-costoptimizationhubservice",
+    "services/service-com-amazonaws-credentialbroker-awstesseradataplane",
     "services/service-com-amazonaws-customerprofiles-customerprofiles-20200815",
     "services/service-com-amazonaws-databasemigrationservice-amazondmsv20160101",
     "services/service-com-amazonaws-databrew-awsgluedatabrew",
@@ -609,6 +610,7 @@ service-com-amazonaws-controltower-awscontroltowerapis = { path = "services/serv
 service-com-amazonaws-costandusagereportservice-awsorigamiservicegatewayservice = { path = "services/service-com-amazonaws-costandusagereportservice-awsorigamiservicegatewayservice" }
 service-com-amazonaws-costexplorer-awsinsightsindexservice = { path = "services/service-com-amazonaws-costexplorer-awsinsightsindexservice" }
 service-com-amazonaws-costoptimizationhub-costoptimizationhubservice = { path = "services/service-com-amazonaws-costoptimizationhub-costoptimizationhubservice" }
+service-com-amazonaws-credentialbroker-awstesseradataplane = { path = "services/service-com-amazonaws-credentialbroker-awstesseradataplane" }
 service-com-amazonaws-customerprofiles-customerprofiles-20200815 = { path = "services/service-com-amazonaws-customerprofiles-customerprofiles-20200815" }
 service-com-amazonaws-databasemigrationservice-amazondmsv20160101 = { path = "services/service-com-amazonaws-databasemigrationservice-amazondmsv20160101" }
 service-com-amazonaws-databrew-awsgluedatabrew = { path = "services/service-com-amazonaws-databrew-awsgluedatabrew" }
