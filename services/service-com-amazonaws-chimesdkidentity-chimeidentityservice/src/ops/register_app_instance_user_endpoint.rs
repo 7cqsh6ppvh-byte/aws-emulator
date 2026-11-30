@@ -132,6 +132,32 @@ impl From<RegisterAppInstanceUserEndpointErrorModeled> for RegisterAppInstanceUs
     }
 }
 
+/// The crate's ONE unresolved-ARN rule ([`crate::state::unresolved_arn_refusal`]) in the
+/// variants of THIS operation's error enum.
+///
+/// The rule decides the class, the `Code` and the sentence; all this adds is the variant of
+/// the generated enum for each class, so the two places this register can find the user
+/// absent — before it resolves anything else, and again under the lock that writes — answer
+/// a caller identically.
+fn unresolved_user_refusal(
+    refusal: crate::state::UnresolvedRefusal,
+) -> RegisterAppInstanceUserEndpointErrorModeled {
+    match refusal {
+        crate::state::UnresolvedRefusal::BadRequest { code, message } => {
+            RegisterAppInstanceUserEndpointErrorModeled::BadRequestException(BadRequestException {
+                code: Some(code.to_string()),
+                message: Some(message),
+            })
+        }
+        crate::state::UnresolvedRefusal::Forbidden { code, message } => {
+            RegisterAppInstanceUserEndpointErrorModeled::ForbiddenException(ForbiddenException {
+                code: Some(code.to_string()),
+                message: Some(message),
+            })
+        }
+    }
+}
+
 /// The `RegisterAppInstanceUserEndpoint` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -177,16 +203,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The Amazon Pinpoint application the `ResourceArn` names is resolved FIRST, before
-        // this request touches the store at all: whether the caller may register against
-        // that application is an authorization decision, and an AWS service takes one
-        // before it resolves the resource a request addresses. It is resolved where the
-        // applications live — Pinpoint's own reader, asked over the in-process transport
-        // ([`crate::state::pinpoint_application`]) — because an application is not this
-        // service's resource and nothing here could hold one. An application that service
-        // ANSWERED it does not hold is the modelled `ForbiddenException`, carrying the
-        // fixed sentence and nothing of the request, and nothing is written for it. The hop
-        // is made before the store is locked, because it awaits; Pinpoint not answering
+        // An endpoint exists only under an `AppInstanceUser`, and that ARN is the
+        // caller's own choice rather than anything this service minted, so it is
+        // resolved FIRST and reported absent exactly as every other user-keyed
+        // operation of this service reports it.
+        //
+        // FIRST is before every OTHER member of the request is resolved — the `ResourceArn`
+        // below included: the user is the resource this call is addressed to (the
+        // operation's `@httpLabel`), so what this store holds under that ARN decides the
+        // refusal on its own, and no other member can change which refusal an absent user
+        // earns. The guard is taken for this one lookup and released again before the hop
+        // below, which awaits; the insert further down resolves the user a second time,
+        // under the lock that writes, so nothing is registered under a user deleted in
+        // between.
+        {
+            let store = state.lock();
+            if store.user(&input.app_instance_user_arn).is_none() {
+                // Which class an ARN this service holds no resource under earns, and the
+                // `Code` and sentence it carries, is the crate's ONE unresolved-ARN rule.
+                return Err(unresolved_user_refusal(crate::state::unresolved_arn_refusal(
+                    &store,
+                    crate::state::AddressedResource::AppInstanceUser,
+                    &input.app_instance_user_arn,
+                ))
+                .into());
+            }
+        }
+
+        // The Amazon Pinpoint application the `ResourceArn` names is resolved next, before
+        // anything is minted: whether the caller may register against that application is
+        // not this service's to decide from a value in the request. It is resolved where
+        // the applications live — Pinpoint's own reader, asked over the in-process
+        // transport ([`crate::state::pinpoint_application`]) — because an application is
+        // not this service's resource and nothing here could hold one. An application that
+        // service ANSWERED it does not hold is the modelled `ForbiddenException`, carrying
+        // the fixed sentence and nothing of the request, and nothing is written for it. The
+        // hop is made with NO guard held, because it awaits; Pinpoint not answering
         // establishes nothing and refuses nothing.
         let region = crate::state::request_region(ctx.parts());
         if crate::state::pinpoint_application::application_is_absent(
@@ -288,28 +340,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // never existed is simply absent; all this handler adds is the variant of its
             // OWN error enum for each class.
             crate::state::InsertEndpoint::NoSuchAppInstanceUser => {
-                return Err(match crate::state::unresolved_arn_refusal(
+                return Err(unresolved_user_refusal(crate::state::unresolved_arn_refusal(
                     &state,
                     crate::state::AddressedResource::AppInstanceUser,
                     &input.app_instance_user_arn,
-                ) {
-                    crate::state::UnresolvedRefusal::BadRequest { code, message } => {
-                        RegisterAppInstanceUserEndpointErrorModeled::BadRequestException(
-                            BadRequestException {
-                                code: Some(code.to_string()),
-                                message: Some(message),
-                            },
-                        )
-                    }
-                    crate::state::UnresolvedRefusal::Forbidden { code, message } => {
-                        RegisterAppInstanceUserEndpointErrorModeled::ForbiddenException(
-                            ForbiddenException {
-                                code: Some(code.to_string()),
-                                message: Some(message),
-                            },
-                        )
-                    }
-                }
+                ))
                 .into());
             }
             crate::state::InsertEndpoint::AtCapacity => {

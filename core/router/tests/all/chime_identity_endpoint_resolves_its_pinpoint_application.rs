@@ -21,6 +21,12 @@
 //! SAME engine that serves Chime SDK Identity, rather than one this suite made up, and every
 //! refusal is grounded in what Pinpoint actually answered.
 //!
+//! RULE: that resolution is not the FIRST thing a register decides. The `AppInstanceUser` the
+//! register's URI path names is this service's own resource, and it is resolved before any
+//! other member of the request, so an ARN this service holds no live user for earns the one
+//! unknown-ARN refusal every user-keyed operation of the service gives for that ARN
+//! (400 `BadRequestException`, `Code` `NotFound`) whatever the `ResourceArn` carries.
+//!
 //! The rows differ along what the rule generalises over: whether the application the ARN
 //! addresses was never created, was created, or was created and then DELETED through
 //! Pinpoint's own `DeleteApp`; the endpoint `Type` the register carries (every value of
@@ -40,7 +46,9 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::UNAUTHORIZED_ACTION_MESSAGE;
+use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::{
+    FORBIDDEN_REQUEST_MESSAGE, UNAUTHORIZED_ACTION_MESSAGE,
+};
 
 type Identity = service_com_amazonaws_chimesdkidentity_chimeidentityservice::EmulatedService<
     engine::InMemoryEngine,
@@ -229,8 +237,8 @@ fn pinpoint_arn(application_id: &str) -> String {
     format!("arn:aws:mobiletargeting:{REGION}:000000000000:apps/{application_id}")
 }
 
-/// An `AppInstanceUser` to register endpoints under, answered as its ARN.
-async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
+/// An `AppInstance`, answered as its ARN.
+async fn app_instance(router: &MultiServiceRouter, label: &str) -> String {
     let instance = call(
         router,
         CHIME,
@@ -244,13 +252,18 @@ async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
         "CreateAppInstance must answer 201, got {} {:?}",
         instance.status, instance.body
     );
+    instance.string("AppInstanceArn").to_string()
+}
+
+/// An `AppInstanceUser` under `instance`, answered as its ARN.
+async fn user_under(router: &MultiServiceRouter, instance: &str, label: &str) -> String {
     let user = call(
         router,
         CHIME,
         "POST",
         "/app-instance-users",
         Some(&json!({
-            "AppInstanceArn": instance.string("AppInstanceArn"),
+            "AppInstanceArn": instance,
             "AppInstanceUserId": label,
             "Name": label,
             "ClientRequestToken": format!("{label}-user"),
@@ -263,6 +276,12 @@ async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
         user.status, user.body
     );
     user.string("AppInstanceUserArn").to_string()
+}
+
+/// An `AppInstanceUser` to register endpoints under, answered as its ARN.
+async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
+    let instance = app_instance(router, label).await;
+    user_under(router, &instance, label).await
 }
 
 /// `POST /app-instance-users/{AppInstanceUserArn}/endpoints`.
@@ -538,4 +557,229 @@ async fn a_resource_arn_that_addresses_no_application_keeps_its_declared_inactiv
              application, got {state:?}"
         );
     }
+}
+
+/// The sentence this service refuses a request with that names an `AppInstanceUser` ARN it
+/// holds no live user for, as the modelled `BadRequestException` carrying the `NotFound`
+/// code reports it — the same sentence every user-keyed operation of the service gives for
+/// such an ARN.
+fn absent_user_message(user_arn: &str) -> String {
+    format!("AppInstanceUser {user_arn} does not exist")
+}
+
+/// RULE: a register resolves the `AppInstanceUser` its URI path names against this service's
+/// own store BEFORE it resolves any other member of the request, so an ARN this service
+/// holds no live user for earns the one unknown-ARN refusal every user-keyed operation gives
+/// for that ARN — 400 `BadRequestException`, `Code` `NotFound`, "AppInstanceUser <arn> does
+/// not exist" — whatever the `ResourceArn` carries, the ids Pinpoint answers it holds no
+/// application under included, and nothing is registered for any of them.
+///
+/// The rows differ along both members the rule relates: the form of the absent user ARN (a
+/// live ARN with a suffix, an unknown user under a live `AppInstance`, a user under an
+/// `AppInstance` that never existed, a user deleted on its own, an ARN in another partition)
+/// and what the `ResourceArn` addresses (an application Pinpoint holds, one of the minted
+/// form it never created, one it created and deleted, an id outside that form, the `apps`
+/// space with no id, another vendor's resource). The second half of the unknown-ARN rule is
+/// driven over the same `ResourceArn` rows: a user ARN whose own `AppInstance` was DELETED is
+/// refused the modelled 403 carrying the service's one forbidden sentence, whatever the
+/// `ResourceArn` names. The controls keep the OTHER two answers pinned under a LIVE user: an
+/// application Pinpoint does not hold is still the modelled 403 with the unauthorized-action
+/// sentence, and one it holds is still served.
+#[tokio::test]
+async fn a_register_resolves_its_app_instance_user_before_its_pinpoint_application() {
+    let router = router();
+    let instance = app_instance(&router, "order-instance").await;
+    let live = user_under(&router, &instance, "order-live").await;
+    let doomed = user_under(&router, &instance, "order-doomed").await;
+
+    // One application Pinpoint holds, and one it minted and has since deleted.
+    let held = create_application(&router, "order-held").await;
+    let withdrawn = create_application(&router, "order-withdrawn").await;
+    let deleted = call(
+        &router,
+        MOBILETARGETING,
+        "DELETE",
+        &format!("/v1/apps/{withdrawn}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 200,
+        "DeleteApp must answer 200, got {} {:?}",
+        deleted.status, deleted.body
+    );
+
+    // A user deleted on its own, under an `AppInstance` that is still alive: an ARN this
+    // service held once and holds no live user for now.
+    let gone = call(
+        &router,
+        CHIME,
+        "DELETE",
+        &format!("/app-instance-users/{}", uri_encode(&doomed)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        gone.status, 204,
+        "DeleteAppInstanceUser must answer 204, got {} {:?}",
+        gone.status, gone.body
+    );
+
+    // The controls, under the LIVE user: the application the register cannot resolve is
+    // still refused 403, and the one it can is still served and minted.
+    let refused = register(
+        &router,
+        &live,
+        "order-live-absent",
+        "APNS",
+        &pinpoint_arn("not-an-app-id"),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error_code().as_str()),
+        (403, "ForbiddenException"),
+        "case \"a live user against an application Pinpoint does not hold\": expected the \
+         modelled 403 refusal, got {} {:?}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        refused.message(),
+        UNAUTHORIZED_ACTION_MESSAGE,
+        "case \"a live user against an application Pinpoint does not hold\": expected the \
+         fixed refusal sentence, got {:?}",
+        refused.body
+    );
+    let served = register(&router, &live, "order-live-held", "APNS", &pinpoint_arn(&held)).await;
+    assert_eq!(
+        served.status, 201,
+        "case \"a live user against an application Pinpoint holds\": expected the register to \
+         be served 201, got {} {:?}",
+        served.status,
+        served.body
+    );
+    let served_id = served.string("EndpointId").to_string();
+
+    // Rows: every form of `AppInstanceUserArn` this service holds no live user for.
+    let absent_users: Vec<(&str, String)> = vec![
+        ("a live user's ARN with a suffix", format!("{live}x")),
+        (
+            "an unknown user id under a live app instance",
+            format!("{instance}/user/nobody"),
+        ),
+        (
+            "a user under an app instance that never existed",
+            format!("{instance}x/user/ghost"),
+        ),
+        ("a user deleted on its own", doomed.clone()),
+        (
+            "an ARN in another partition",
+            "arn:aws-cn:chime:cn-north-1:123456789012:app-instance/00000000-0000-4000-8000-\
+             000000000001/user/elsewhere"
+                .to_string(),
+        ),
+    ];
+    // Rows: what the `ResourceArn` addresses — each side of Pinpoint's answer, and the
+    // values that address no application for Pinpoint to be asked about at all.
+    let resource_arns: Vec<(&str, String)> = vec![
+        ("an application Pinpoint holds", pinpoint_arn(&held)),
+        (
+            "an application of the minted form that was never created",
+            pinpoint_arn(&format!("{:032x}", 0x5151u128)),
+        ),
+        (
+            "an application Pinpoint held and has deleted",
+            pinpoint_arn(&withdrawn),
+        ),
+        (
+            "an id outside the minted alphabet that names no application",
+            pinpoint_arn("not-an-app-id"),
+        ),
+        ("the apps space with no id", pinpoint_arn("")),
+        (
+            "another vendor's resource",
+            format!("arn:aws:sns:{REGION}:000000000000:topic/alerts"),
+        ),
+    ];
+
+    for (user_row, (user_label, user_arn)) in absent_users.iter().enumerate() {
+        let expected = (400u16, "NotFound", absent_user_message(user_arn));
+        for (arn_row, (arn_label, resource_arn)) in resource_arns.iter().enumerate() {
+            let case = format!("{user_label} / {arn_label}");
+            // `ClientRequestToken` is `^[-_a-zA-Z0-9]*$`, so the row indexes name the token.
+            let token = format!("order-{user_row}-{arn_row}");
+            let answer = register(&router, user_arn, &token, "GCM", resource_arn).await;
+            assert_eq!(
+                (
+                    answer.status,
+                    answer.string("Code"),
+                    answer.message().to_string()
+                ),
+                (expected.0, expected.1, expected.2.clone()),
+                "case {case:?}: expected the unknown-ARN refusal, got {} {:?}",
+                answer.status,
+                answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "BadRequestException",
+                "case {case:?}: expected the modelled 400 shape, got {} {:?}",
+                answer.status,
+                answer.body
+            );
+        }
+    }
+
+    // The OTHER half of the unknown-ARN rule: a user ARN whose own `AppInstance` was
+    // DELETED is refused the modelled 403 carrying the service's one forbidden sentence —
+    // not the absent-user sentence, and not the Pinpoint refusal's sentence — and that too
+    // is decided by the user before the `ResourceArn` is resolved, so every `ResourceArn`
+    // form answers alike.
+    let cascaded_instance = app_instance(&router, "order-cascaded").await;
+    let cascaded_user = user_under(&router, &cascaded_instance, "order-cascaded-user").await;
+    let removed = call(
+        &router,
+        CHIME,
+        "DELETE",
+        &format!("/app-instances/{}", uri_encode(&cascaded_instance)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        removed.status, 204,
+        "DeleteAppInstance must answer 204, got {} {:?}",
+        removed.status, removed.body
+    );
+    for (arn_row, (arn_label, resource_arn)) in resource_arns.iter().enumerate() {
+        let case = format!("a user under a deleted app instance / {arn_label}");
+        let token = format!("order-cascaded-{arn_row}");
+        let answer = register(&router, &cascaded_user, &token, "APNS", resource_arn).await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code(),
+                answer.string("Code"),
+                answer.message()
+            ),
+            (
+                403,
+                "ForbiddenException".to_string(),
+                "Forbidden",
+                FORBIDDEN_REQUEST_MESSAGE
+            ),
+            "case {case:?}: expected the forbidden half of the unknown-ARN rule, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // Nothing the table addressed was registered: the live user still holds exactly the one
+    // endpoint the served control minted.
+    let listed = registered_endpoint_ids(&router, &live).await;
+    assert_eq!(
+        listed,
+        vec![served_id.clone()],
+        "expected the refused registers to leave the live user holding only {served_id:?}, \
+         got {listed:?}"
+    );
 }
