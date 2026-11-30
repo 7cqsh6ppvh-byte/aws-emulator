@@ -791,6 +791,14 @@ impl Cluster {
         }
     }
 
+    /// Which engine this cluster runs, as the call that was admitted resolved it: what decides
+    /// the DIALECT a statement is read as — the two families spell some statements about the
+    /// same thing differently (`postgres::namespace_statement`).
+    #[must_use]
+    pub fn engine(&self) -> EngineFamily {
+        self.engine
+    }
+
     /// Record everything the precondition chain RESOLVED about this cluster from the control
     /// plane that owns it: the engine it runs ([`Self::runs_engine`]), the volume its
     /// databases live in ([`Self::serves_volume`]) and the user the call authenticated as
@@ -1506,6 +1514,59 @@ fn query_column(conn: &Connection, query: &str, argument: &str) -> Vec<String> {
         return Vec::new();
     };
     rows.filter_map(Result::ok).collect()
+}
+
+/// Whether the database holds the SCHEMA `schema`: the object standing for that schema, read
+/// from the engine's own schema table, matched without regard to case as every other
+/// introspection here is.
+///
+/// A schema is a stored object of the database (`postgres::plan_schema`), so this is the one
+/// question about it, and it is asked of the engine rather than of bookkeeping this module
+/// keeps: a schema a transaction defined is in that transaction's own copy of the database,
+/// and one that was committed is in the cluster's backing.
+fn holds_schema(conn: &Connection, schema: &str) -> bool {
+    !query_column(
+        conn,
+        "SELECT name FROM sqlite_master WHERE name = ?1 COLLATE NOCASE",
+        &postgres::schema_marker(schema),
+    )
+    .is_empty()
+}
+
+/// The objects the schema `schema` HOLDS, each as the kind the engine holds it as and the
+/// name it is held under: a schema's relations are held under the qualified name
+/// (`postgres::schema_qualified`), so they are exactly the objects whose name that
+/// qualification introduces — and the object standing for the schema itself is not one of
+/// them.
+fn schema_objects(conn: &Connection, schema: &str) -> Vec<(String, String)> {
+    let Ok(mut statement) = conn.prepare(
+        "SELECT type, name FROM sqlite_master \
+         WHERE name LIKE ?1 ESCAPE '\\' AND name <> ?2 COLLATE NOCASE ORDER BY name",
+    ) else {
+        return Vec::new();
+    };
+    let marker = postgres::schema_marker(schema);
+    let Ok(rows) = statement.query_map(
+        rusqlite::params![format!("{}%", like_literal(&marker)), marker],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+/// `text` as the literal part of a pattern: the engine's own wildcards, escaped with the
+/// character the pattern names as its escape, so a schema whose name carries one matches
+/// itself and nothing else.
+fn like_literal(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            written.push('\\');
+        }
+        written.push(character);
+    }
+    written
 }
 
 /// The type the schema declares for a column named `column`, when it settles ONE: the
@@ -2473,7 +2534,9 @@ impl Database {
         };
         let primary_key_of = |table: &str| self.primary_key_of(table);
         let worded = match self.engine {
-            EngineFamily::PostgreSql => postgres::postgresql_diagnostic(message, &primary_key_of),
+            EngineFamily::PostgreSql => {
+                postgres::postgresql_diagnostic(message, &primary_key_of, &plan.qualified)
+            }
             EngineFamily::MySql => mysql::mysql_diagnostic(
                 message,
                 &mysql::About {
@@ -2573,6 +2636,8 @@ impl Database {
                 user: &self.user,
                 key_columns: &|table: &str| conflict_key_columns(&self.conn, table),
                 column_type: &|column: &str| declared_column_type(&self.conn, column),
+                holds_schema: &|schema: &str| holds_schema(&self.conn, schema),
+                schema_objects: &|schema: &str| schema_objects(&self.conn, schema),
             };
             postgres::plan(sql, &catalog)?
         };

@@ -223,11 +223,13 @@ impl Renderer {
                     assigned.iter().map(|(column, _)| column.clone()).collect();
                 let bound: Vec<String> =
                     assigned.iter().map(|(_, value)| value.clone()).collect();
-                Ok(format!(
+                let mut text = format!(
                     "INSERT INTO {table} ({}) VALUES ({})",
                     columns.join(", "),
                     bound.join(", ")
-                ))
+                );
+                text.push_str(&self.returned(&member(RETURNING_MEMBER))?);
+                Ok(text)
             }
             UPDATE => {
                 let assigned: Vec<String> = self
@@ -237,11 +239,13 @@ impl Renderer {
                     .collect();
                 let mut text = format!("UPDATE {table} SET {}", assigned.join(", "));
                 text.push_str(&self.filter(&member(WHERE_MEMBER))?);
+                text.push_str(&self.returned(&member(RETURNING_MEMBER))?);
                 Ok(text)
             }
             REMOVE => {
                 let mut text = format!("DELETE FROM {table}");
                 text.push_str(&self.filter(&member(WHERE_MEMBER))?);
+                text.push_str(&self.returned(&member(RETURNING_MEMBER))?);
                 Ok(text)
             }
             other => Err(format!("{NO_SUCH_STATEMENT}{other}")),
@@ -300,6 +304,23 @@ impl Renderer {
                 Ok(written.join(", "))
             }
             single => Ok(self.column(single)?),
+        }
+    }
+
+    /// The `RETURNING` clause a write states, and nothing at all where it states none.
+    ///
+    /// A write names the columns of the rows it AFFECTED that it reports back, as the selection
+    /// beside it names the columns it reports: every column where it names them all, and
+    /// otherwise exactly the ones it names. That is what lets a resolver answer the record it
+    /// just wrote from the write itself — the key the database assigned included — rather than
+    /// from a second statement that reads the table again.
+    fn returned(&self, named: &Json) -> Result<String, String> {
+        match named {
+            // A write that names no column reports no row: the clause is absent, and the
+            // statement answers the count of rows it changed.
+            Json::Null => Ok(String::new()),
+            Json::Array(columns) if columns.is_empty() => Ok(String::new()),
+            named => Ok(format!(" RETURNING {}", self.columns(named)?)),
         }
     }
 
@@ -432,7 +453,7 @@ impl Renderer {
         let written = self.column(&Json::String(column.to_string()))?;
         let mut clauses = Vec::with_capacity(operators.len());
         for (operator, operand) in operators {
-            clauses.push(self.clause(&written, operator, operand)?);
+            clauses.push(self.clause(&written, column, operator, operand)?);
         }
         Ok(clauses.join(" AND "))
     }
@@ -445,9 +466,14 @@ impl Renderer {
     /// and the length of what it holds, each written as the SQL that asks it. An operator
     /// this module publishes none of is refused, so a condition reaching for one fails
     /// loudly rather than selecting every row.
+    ///
+    /// `column` is the column as the STATEMENT writes it — quoted as the dialect quotes an
+    /// identifier — and `named` as the REQUEST stated it, which is the name a refusal of the
+    /// comparison reports.
     fn clause(
         &mut self,
         column: &str,
+        named: &str,
         operator: &str,
         operand: &Json,
     ) -> Result<String, String> {
@@ -462,15 +488,28 @@ impl Renderer {
             "lt" => Ok(compared(self, "<")),
             "le" => Ok(compared(self, "<=")),
             "beginsWith" => {
-                let bound = self.bind(&prefixed(operand, "", LIKE_WILDCARD)?);
+                let bound =
+                    self.bind(&matched(named, operator, operand, "", LIKE_WILDCARD)?);
                 Ok(format!("{column} LIKE {bound}"))
             }
             "contains" => {
-                let bound = self.bind(&prefixed(operand, LIKE_WILDCARD, LIKE_WILDCARD)?);
+                let bound = self.bind(&matched(
+                    named,
+                    operator,
+                    operand,
+                    LIKE_WILDCARD,
+                    LIKE_WILDCARD,
+                )?);
                 Ok(format!("{column} LIKE {bound}"))
             }
             "notContains" => {
-                let bound = self.bind(&prefixed(operand, LIKE_WILDCARD, LIKE_WILDCARD)?);
+                let bound = self.bind(&matched(
+                    named,
+                    operator,
+                    operand,
+                    LIKE_WILDCARD,
+                    LIKE_WILDCARD,
+                )?);
                 Ok(format!("{column} NOT LIKE {bound}"))
             }
             "between" => {
@@ -498,7 +537,7 @@ impl Renderer {
                     if operator == "size" {
                         return Err(format!("{A_SIZE_NAMES_AN_OPERATOR} {operand}."));
                     }
-                    clauses.push(self.clause(&sized, operator, inner)?);
+                    clauses.push(self.clause(&sized, named, operator, inner)?);
                 }
                 Ok(clauses.join(" AND "))
             }
@@ -507,6 +546,11 @@ impl Renderer {
     }
 
     /// One column of a statement, as the dialect writes its name.
+    ///
+    /// A name the request QUALIFIES is written part by part ([`Self::identifier`]), so the
+    /// statement carries the qualified reference the resolver wrote and the DATABASE resolves
+    /// it — against the relations that statement makes visible, which is the one place that
+    /// can be decided.
     fn column(&self, named: &Json) -> Result<String, String> {
         self.identifier(named)
             .filter(|name| !name.is_empty())
@@ -577,11 +621,21 @@ fn hinted(value: &Json) -> (Json, Option<String>) {
 
 /// `operand` as the text a `LIKE` comparison matches with, wrapped in the wildcards the
 /// comparison places around it.
-fn prefixed(operand: &Json, before: &str, after: &str) -> Result<Json, String> {
-    let text = match operand {
-        Json::String(text) => text.clone(),
-        Json::Number(number) => number.to_string(),
-        other => return Err(format!("{A_MATCH_IS_TEXT} {other}.")),
+///
+/// A text match compares against TEXT, so the operand is a string and an operand of any other
+/// type is REFUSED, naming the comparison that expected one: a comparison a resolver meant
+/// against a number is not a comparison against the characters that number happens to be
+/// written with, and running it would answer rows for a condition the database was never
+/// asked.
+fn matched(
+    column: &str,
+    operator: &str,
+    operand: &Json,
+    before: &str,
+    after: &str,
+) -> Result<Json, String> {
+    let Json::String(text) = operand else {
+        return Err(format!("{column}.{operator} {A_MATCH_IS_TEXT}"));
     };
     Ok(Json::String(format!("{before}{text}{after}")))
 }
@@ -618,6 +672,7 @@ const WHERE_MEMBER: &str = "where";
 const ORDER_BY_MEMBER: &str = "orderBy";
 const LIMIT_MEMBER: &str = "limit";
 const OFFSET_MEMBER: &str = "offset";
+const RETURNING_MEMBER: &str = "returning";
 const COLUMN_MEMBER: &str = "column";
 const DIRECTION_MEMBER: &str = "dir";
 
@@ -674,7 +729,9 @@ const TOO_DEEP_A_CONDITION: &str = "A condition nests at most this many groups d
 const A_COMPARISON_NAMES_AN_OPERATOR: &str =
     "A comparison names the operator it compares with, and the condition on";
 const A_COLUMN_IS_A_NAME: &str = "A column is named by text, and this one is";
-const A_MATCH_IS_TEXT: &str = "A text match compares against text, and this one compares against";
+/// What a text match states about an operand that is not text, after the comparison it is
+/// about (`<column>.<operator>`).
+const A_MATCH_IS_TEXT: &str = "expects a string value to be passed.";
 const A_RANGE_IS_TWO_BOUNDS: &str =
     "A range compares against its two bounds, and this one compares against";
 const AN_EXISTENCE_IS_A_FLAG: &str =
@@ -709,7 +766,8 @@ mod tests {
     /// placeholder of its own — never in the statement's text.
     ///
     /// The rows span the four statement kinds, the comparisons a condition states, a
-    /// grouped condition, an ordering, a row bound, and a value carrying a quote.
+    /// grouped condition, an ordering, a row bound, a value carrying a quote, and the
+    /// columns each kind of write reports back out of the rows it affected.
     #[test]
     fn a_built_statement_binds_every_value_it_carries() {
         let rows: &[(&str, &str, Json, &str, Json)] = &[
@@ -791,6 +849,55 @@ mod tests {
                 json!({"table": "widgets", "values": {"name": "it's mine"}}),
                 "INSERT INTO `widgets` (`name`) VALUES (:appsync_1)",
                 json!({":appsync_1": "it's mine"}),
+            ),
+            (
+                "an insert reporting every column of the row it wrote",
+                INSERT,
+                json!({
+                    "table": "widgets",
+                    "values": {"ownerName": "ann"},
+                    "returning": "*",
+                }),
+                "INSERT INTO `widgets` (`ownerName`) VALUES (:appsync_1) RETURNING *",
+                json!({":appsync_1": "ann"}),
+            ),
+            (
+                "an update reporting the named columns of the rows it changed",
+                UPDATE,
+                json!({
+                    "table": "widgets",
+                    "values": {"name": "renamed"},
+                    "where": {"id": {"eq": 7}},
+                    "returning": ["id", "name"],
+                }),
+                "UPDATE `widgets` SET `name` = :appsync_1 WHERE `id` = :appsync_2 \
+                 RETURNING `id`, `name`",
+                json!({":appsync_1": "renamed", ":appsync_2": 7}),
+            ),
+            (
+                "a delete reporting the rows it removed",
+                REMOVE,
+                json!({
+                    "table": "widgets",
+                    "where": {"id": {"eq": 7}},
+                    "returning": ["id"],
+                }),
+                "DELETE FROM `widgets` WHERE `id` = :appsync_1 RETURNING `id`",
+                json!({":appsync_1": 7}),
+            ),
+            (
+                "a selection of a column qualified by the table it is about",
+                SELECT,
+                json!({"table": "widgets", "columns": ["widgets.label"]}),
+                "SELECT `widgets`.`label` FROM `widgets`",
+                json!({}),
+            ),
+            (
+                "a selection of a column qualified by the table its schema holds",
+                SELECT,
+                json!({"table": "app.widgets", "columns": ["widgets.label"]}),
+                "SELECT `widgets`.`label` FROM `app`.`widgets`",
+                json!({}),
             ),
             (
                 "an update of one row",
@@ -912,6 +1019,21 @@ mod tests {
                 "a row bound that is no count",
                 SELECT,
                 vec![json!({"table": "t", "limit": "ten"})],
+            ),
+            (
+                "a containment match against a number",
+                SELECT,
+                vec![json!({"table": "t", "where": {"label": {"contains": 5}}})],
+            ),
+            (
+                "a prefix match against a boolean",
+                SELECT,
+                vec![json!({"table": "t", "where": {"label": {"beginsWith": true}}})],
+            ),
+            (
+                "a negated containment match against a list",
+                SELECT,
+                vec![json!({"table": "t", "where": {"label": {"notContains": ["a"]}}})],
             ),
             ("a write assigning nothing", INSERT, vec![json!({"table": "t"})]),
             (

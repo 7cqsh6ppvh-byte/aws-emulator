@@ -369,7 +369,8 @@ fn execute(
     // cluster's DATABASES is neither: the cluster applies it. A statement the reader
     // cannot read at all is not one of those, so it goes to the statement path below,
     // which refuses it in the same words AND ends the transaction it ran in.
-    let namespace = crate::state::postgres::namespace_statement(&input.sql).unwrap_or_default();
+    let namespace = crate::state::postgres::namespace_statement(&input.sql, cluster.engine())
+        .unwrap_or_default();
     let outcome = match namespace {
         Some(statement) => {
             // A call quoting a `transactionId` is served only while that transaction is

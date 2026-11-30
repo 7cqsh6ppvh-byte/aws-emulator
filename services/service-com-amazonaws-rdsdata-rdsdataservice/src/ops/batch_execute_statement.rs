@@ -351,7 +351,8 @@ fn execute_batch(
     // by the cluster, once per execution like every other statement of a batch; one the
     // reader cannot read at all goes to the statement path, which refuses it in the same
     // words and ends the transaction it ran in.
-    let namespace = crate::state::postgres::namespace_statement(&input.sql).unwrap_or_default();
+    let namespace = crate::state::postgres::namespace_statement(&input.sql, cluster.engine())
+        .unwrap_or_default();
     let outcomes = match namespace {
         Some(statement) => {
             // A call quoting a `transactionId` is served only while that transaction is

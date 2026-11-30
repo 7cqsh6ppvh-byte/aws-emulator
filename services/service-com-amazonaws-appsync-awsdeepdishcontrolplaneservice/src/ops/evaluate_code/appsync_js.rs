@@ -165,6 +165,17 @@ pub const INVALIDATE_SUBSCRIPTIONS: &str = "invalidateSubscriptions";
 /// (`crate::service::graphql_api::api_cache`).
 pub const EVICT_FROM_API_CACHE: &str = "evictFromApiCache";
 
+/// The `extensions.*` calls this runtime PUBLISHES, which is what a recorded call may name:
+/// an allow-list, so a name the evaluated code invents is dropped where the record is made
+/// ([`Collected::extension`]) rather than kept on the host and handed to the plane that reads
+/// these records.
+const PUBLISHED_EXTENSION_CALLS: &[&str] = &[
+    SET_SUBSCRIPTION_FILTER,
+    SET_SUBSCRIPTION_INVALIDATION_FILTER,
+    INVALIDATE_SUBSCRIPTIONS,
+    EVICT_FROM_API_CACHE,
+];
+
 /// The `function` names a request may ask for: "The function within the code to be
 /// evaluated. If provided, the valid values are request and response"
 /// (`EvaluateCodeRequest$function`).
@@ -310,6 +321,13 @@ pub enum Outcome {
         /// exception escaping the evaluated function: a reported error is worded by the code,
         /// so it is reported as the code worded it.
         reported_by_the_code: bool,
+        /// Whether the error is a HELPER of the runtime refusing the call the code made to it
+        /// — a statement builder handed an argument it does not act on
+        /// (`crate::service::graphql_api::relational_database::utilities`). The HELPER worded
+        /// that sentence, so it is neither the code's own wording nor an exception the code
+        /// failed to catch: it is reported as that sentence, stated where the code CALLED the
+        /// helper ([`refused_at`]).
+        refused_by_a_helper: bool,
     },
     /// A bound of this module stopped the run. The text says which.
     Stopped(String),
@@ -841,6 +859,12 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
                 .and_then(Json::as_str)
                 .filter(|named| !named.is_empty())
                 .map(str::to_string),
+            // Whether a HELPER of the runtime refused the call the code made to it, from the
+            // marker that refusal is raised with.
+            refused_by_a_helper: document
+                .get("helperRefusal")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
             // Whether the raise is `util.unauthorized`'s refusal of the field being resolved,
             // which the invoker reports from the marker that call raises with.
             refused_the_field: document
@@ -896,6 +920,7 @@ fn raised_outcome(caught: &::rquickjs::CaughtError<'_>) -> Outcome {
         error_class: property("name").filter(|class| !class.is_empty()),
         thrown_at: property("stack").as_deref().and_then(thrown_at),
         reported_by_the_code: marked(REPORTED_ERROR_MARKER) || marked(UNAUTHORIZED_MARKER),
+        refused_by_a_helper: marked(HELPER_REFUSAL_MARKER),
     }
 }
 
@@ -907,6 +932,10 @@ const REPORTED_ERROR_MARKER: &str = "__appsyncReportedError";
 /// (it is the other helper the code reports an error through) and which also tells that
 /// REFUSAL of the field apart from an error the code worded under the same class.
 const UNAUTHORIZED_MARKER: &str = "__appsyncUnauthorized";
+/// And the marker a HELPER of the runtime puts on the refusal of a call the code made to it
+/// (`crate::ops::evaluate_code::appsync_js::rds_module`), which tells that refusal — worded by
+/// the helper, about the argument the code handed it — apart from both of the above.
+const HELPER_REFUSAL_MARKER: &str = "__appsyncHelperRefusal";
 
 /// Where in the submitted code a raise happened, for the `stack` the engine built at it:
 /// the unit the code is compiled under with the line and the column of the innermost frame
@@ -914,6 +943,31 @@ const UNAUTHORIZED_MARKER: &str = "__appsyncUnauthorized";
 fn thrown_at(stack: &str) -> Option<String> {
     let (line, column) = innermost_frame(stack)?;
     Some(format!("{CODE_UNIT}:{line}:{column}"))
+}
+
+/// Where a refusal a HELPER of the runtime answered is reported: the call the CODE made,
+/// stated the way [`thrown_at`] states a position.
+///
+/// The frame the engine named is the one the caller's own code was running, and the call IT
+/// made is the OUTERMOST call of that code containing the named position: every call written
+/// inside that one has already returned, so the refusal unwound out of the outer one.
+/// `thrown_at` is the position as this module stated it and `sites` where each call of the
+/// code sits, as the compile read them ([`CallSite`]); a position no call of the code contains
+/// is reported as it stands.
+#[must_use]
+pub fn refused_at(thrown_at: &str, code: &str, sites: &[CallSite]) -> String {
+    let Some((line, column)) = innermost_frame(thrown_at) else {
+        return thrown_at.to_string();
+    };
+    let (line, column) = offset_of(code, line, column)
+        .and_then(|named| {
+            sites
+                .iter()
+                .filter(|site| site.stretch.contains(&named))
+                .max_by_key(|site| site.stretch.len())
+        })
+        .map_or((line, column), |site| (site.line, site.column));
+    format!("{CODE_UNIT}:{line}:{column}")
 }
 
 /// How an exception that ended a run READS as one diagnostic.
@@ -1089,14 +1143,28 @@ impl Collected {
         };
         if line.len() > MAX_LOG_ENTRY_BYTES {
             line.truncate(boundary_at_or_below(&line, MAX_LOG_ENTRY_BYTES));
+            // Shortening a line does not give back what the over-long one ALLOCATED, so a
+            // kept line would still occupy the whole of what the run wrote. The ceiling is a
+            // bound on the host's memory, not only on what a line reads as, so the capacity
+            // is released here: the run holds the bounded line and nothing more.
+            line.shrink_to_fit();
         }
         self.logs.push(line);
     }
 
-    /// Record one `extensions.*` call, under the count and length ceilings. A call whose
-    /// argument is not a JSON document is dropped rather than recorded as one.
+    /// Record one `extensions.*` call, under the count and length ceilings. A call naming a
+    /// function this runtime publishes none of, and one whose argument is not a JSON document,
+    /// is dropped rather than recorded as one.
+    ///
+    /// The NAME is held to an allow-list ([`PUBLISHED_EXTENSION_CALLS`]) rather than to a
+    /// length: the host function behind `extensions` is a global the evaluated code can reach
+    /// itself, so a name is as long as that code chooses and means nothing to the planes that
+    /// read these records (`crate::service::graphql_api`). One this runtime publishes no
+    /// function under is therefore not kept at all — which bounds the host's memory the way
+    /// the ceilings beside it do, and keeps an invented name from reaching those planes.
     fn extension(&mut self, name: &str, argument: &str) {
         if self.extensions.len() >= MAX_EXTENSION_CALLS
+            || !PUBLISHED_EXTENSION_CALLS.contains(&name)
             || argument.len() > MAX_ANSWER_BYTES
             || ::serde_json::from_str::<Json>(argument).is_err()
         {
@@ -1513,6 +1581,16 @@ const INVOKER_SOURCE: &str = r#"
             return false;
         }
     };
+    // And the marker a HELPER of the runtime refuses the call the code made to it with, which
+    // is neither of those: the helper worded that sentence about the argument it was handed.
+    const helperRefusal = function (error) {
+        try {
+            return error !== null && typeof error === "object"
+                && error.__appsyncHelperRefusal === true;
+        } catch (ignored) {
+            return false;
+        }
+    };
     const stashed = function (context) {
         try {
             if (context === null || typeof context !== "object") {
@@ -1546,6 +1624,7 @@ const INVOKER_SOURCE: &str = r#"
                 errorClass: classOf(error),
                 stack: raisedAt(error),
                 reportedByTheCode: reportedByTheCode(error),
+                helperRefusal: helperRefusal(error),
                 refusedTheField: refusedTheField(error),
                 stash: stashed(context),
             });
@@ -1564,6 +1643,7 @@ const INVOKER_SOURCE: &str = r#"
                 errorClass: classOf(error),
                 stack: raisedAt(error),
                 reportedByTheCode: reportedByTheCode(error),
+                helperRefusal: helperRefusal(error),
                 refusedTheField: refusedTheField(error),
                 stash: stashed(context),
             });

@@ -3807,6 +3807,31 @@ async fn returned(
             refuses_the_field: refused_the_field,
             ..Raised::default()
         }))),
+        // A HELPER of the runtime REFUSING the call the code made to it: the helper worded
+        // that sentence about the argument the resolver handed it, so the step reports it as a
+        // fault of the resolver's own CODE
+        // ([`super::data_source_role::REQUEST_FAULT_ERROR_TYPE`]), stated where the code
+        // called the helper. The calls that position is placed against are read HERE, on the
+        // failing path alone, so a run that returned pays nothing for it.
+        Outcome::Raised {
+            message,
+            refused_by_a_helper: true,
+            thrown_at: Some(thrown_at),
+            ..
+        } => {
+            let sites = match crate::state::evaluable_code(code.to_string()).await {
+                crate::state::Evaluable::Read(sites) => sites,
+                _ => Vec::new(),
+            };
+            Err(Failure::Raised(Box::new(Raised {
+                message: format!(
+                    "{}: {message}",
+                    appsync_js::refused_at(&thrown_at, code, &sites)
+                ),
+                error_type: Some(super::data_source_role::REQUEST_FAULT_ERROR_TYPE.to_string()),
+                ..Raised::default()
+            })))
+        }
         Outcome::Raised { message, .. } | Outcome::Stopped(message) => {
             Err(Failure::Message(message))
         }

@@ -34,15 +34,18 @@ pub(super) const RDS_HOST_FUNCTION: &str = "__appsyncRds";
 
 /// This module, as its own source.
 ///
-/// A helper RAISES what the host refused the call with, exactly as a `util` helper does, so a
-/// statement that cannot be built is an error of the resolver's own code and the field reports
-/// it.
+/// A helper REFUSES a call it cannot act on by raising what the host refused it with, marked as
+/// the HELPER's own refusal: the helper worded that sentence about the argument the resolver
+/// handed it, so a field reports it as that sentence, stated where the code called the helper
+/// (`super::raised_outcome`). A `util` helper raises the same way for the same reason.
 pub(super) const RDS_UTILS_MODULE_SOURCE: &str = r#"
 const hostRds = __appsyncRds;
 const called = function (helper, args) {
     const answered = JSON.parse(hostRds(helper, JSON.stringify(args)));
     if (answered.error !== undefined && answered.error !== null) {
-        throw new Error(answered.error);
+        const refusal = new Error(answered.error);
+        refusal.__appsyncHelperRefusal = true;
+        throw refusal;
     }
     return answered.value;
 };

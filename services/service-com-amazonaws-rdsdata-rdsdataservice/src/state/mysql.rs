@@ -151,6 +151,17 @@ pub(super) fn mysql_diagnostic(engine_message: &str, about: &About<'_>) -> Optio
             ER_BAD_FIELD_ERROR,
             SQLSTATE_COLUMN_NOT_FOUND,
         ),
+        // The same sentence for a reference the statement QUALIFIED, which MySQL names as the
+        // statement wrote it — qualifier and all — in the clause that wrote it. The clause is
+        // looked up by the COLUMN's own name, which is the name the parse places.
+        Condition::UndefinedQualifiedColumn { qualifier, column } => mysql_error(
+            &format!(
+                "Unknown column '{qualifier}.{column}' in '{}'",
+                clause((about.named_in)(&column))
+            ),
+            ER_BAD_FIELD_ERROR,
+            SQLSTATE_COLUMN_NOT_FOUND,
+        ),
         // "FUNCTION <database>.<name> does not exist": MySQL qualifies the routine by the
         // schema it looked for it in, which is the database the statement ran against.
         Condition::UndefinedFunction { function } => mysql_error(

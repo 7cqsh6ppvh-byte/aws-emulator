@@ -30,6 +30,13 @@ pub(super) enum Condition {
         table: Option<String>,
         column: String,
     },
+    /// A column reference the statement QUALIFIED by a relation that nothing resolved: the
+    /// qualifier and the column, as the reference wrote them.
+    ///
+    /// Told apart from a bare undefined column because the two are different faults: the
+    /// qualifier may be a relation the statement does not read at all, and the engines this
+    /// API serves say so about the QUALIFIER rather than about a column of that name.
+    UndefinedQualifiedColumn { qualifier: String, column: String },
     /// A function the statement CALLS that the engine the cluster runs does not define —
     /// one no dialect of it has, and one belonging to the OTHER engine family
     /// ([`::service_common::sql_dialect_time`]).
@@ -78,9 +85,19 @@ pub(super) fn condition_of(engine_message: &str) -> Option<Condition> {
         });
     }
     if let Some(column) = engine_message.strip_prefix(ENGINE_UNDEFINED_COLUMN) {
-        return Some(Condition::UndefinedColumn {
-            table: None,
-            column: named_in(column),
+        let named = named_in(column);
+        // The engine names an unresolved reference exactly as the statement wrote it, so a
+        // name carrying the qualifier separator is a reference to a column OF something:
+        // the last part is the column and everything before it is the qualifier.
+        return Some(match named.rsplit_once(QUALIFIER_SEPARATOR) {
+            Some((qualifier, column)) => Condition::UndefinedQualifiedColumn {
+                qualifier: qualifier.to_string(),
+                column: column.to_string(),
+            },
+            None => Condition::UndefinedColumn {
+                table: None,
+                column: named,
+            },
         });
     }
     if let Some(function) = engine_message.strip_prefix(ENGINE_UNDEFINED_FUNCTION) {
@@ -111,8 +128,12 @@ fn named_in(rest: &str) -> String {
 
 /// One column a constraint covers, as the engine names it: `table.column`.
 fn split_qualified(qualified: &str) -> Option<(&str, &str)> {
-    qualified.trim().rsplit_once('.')
+    qualified.trim().rsplit_once(QUALIFIER_SEPARATOR)
 }
+
+/// What separates the parts of a name the engine reports: the qualifier of a reference, and
+/// the table of a column a constraint covers.
+const QUALIFIER_SEPARATOR: char = '.';
 
 /// Whether two lists of column names cover the same columns, compared the way the engine
 /// and the catalog spell them (without regard to case) and without regard to order.
@@ -139,7 +160,8 @@ mod tests {
     /// diagnostic this data plane does not recognise is read as none.
     ///
     /// The rows differ along which condition the engine raised and along the shape of the
-    /// diagnostic it raised it with: the two spellings of an undefined column, a
+    /// diagnostic it raised it with: the two spellings of an undefined column, a reference
+    /// qualified by a relation and one qualified by a relation of a schema, a
     /// single-column key and a composite one, and a message carrying the hint and the
     /// statement the engine adds to some of them.
     #[test]
@@ -190,6 +212,22 @@ mod tests {
                 Some(Condition::UndefinedColumn {
                     table: None,
                     column: "missing".to_string(),
+                }),
+            ),
+            (
+                "a reference qualified by a relation that nothing resolved",
+                "no such column: widgets.label",
+                Some(Condition::UndefinedQualifiedColumn {
+                    qualifier: "widgets".to_string(),
+                    column: "label".to_string(),
+                }),
+            ),
+            (
+                "a reference qualified by a relation of a schema",
+                "no such column: vault.widgets.label",
+                Some(Condition::UndefinedQualifiedColumn {
+                    qualifier: "vault.widgets".to_string(),
+                    column: "label".to_string(),
                 }),
             ),
             (

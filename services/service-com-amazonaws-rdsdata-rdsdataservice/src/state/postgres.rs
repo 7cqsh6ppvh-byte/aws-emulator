@@ -70,7 +70,7 @@ use sqlparser::ast::{
     ConflictTarget, DataType, DoUpdate, ExactNumberInfo, Expr, Function, FunctionArg,
     FunctionArgExpr, FunctionArguments, GroupByExpr, Ident, ObjectName, ObjectNamePart,
     ObjectType, OnConflict, OnConflictAction, OnInsert, OrderByKind, Query, SelectItem, SetExpr,
-    Statement, TableConstraint, TableFactor, TableObject, Value, visit_expressions,
+    Statement, TableConstraint, TableFactor, TableObject, Value, Visit, visit_expressions,
     visit_expressions_mut, CreateTableOptions, SqlOption,
 };
 use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect};
@@ -88,6 +88,8 @@ mod names;
 mod catalog;
 pub(crate) use catalog::catalog_name;
 pub(crate) use catalog::PUBLIC_SCHEMA;
+pub(crate) use catalog::schema_marker;
+use catalog::SCHEMA_SEPARATOR;
 
 /// The precision a type with no length limit reports: the largest length the
 /// member can carry, which is what a client reads as "unlimited".
@@ -399,6 +401,13 @@ const SQLSTATE_UNDEFINED_FUNCTION: &str = "42883";
 /// name no database of the cluster answers to.
 const SQLSTATE_DUPLICATE_DATABASE: &str = "42P04";
 const SQLSTATE_INVALID_CATALOG_NAME: &str = "3D000";
+/// And the three the SCHEMA namespace has: a schema that is already there, a name no schema
+/// of the database answers to, and a schema whose own objects a plain drop cannot take.
+const SQLSTATE_DUPLICATE_SCHEMA: &str = "42P06";
+const SQLSTATE_INVALID_SCHEMA_NAME: &str = "3F000";
+const SQLSTATE_DEPENDENT_OBJECTS_REMAIN: &str = "2BP01";
+/// And the one an operation on an object its caller does not own is refused under.
+const SQLSTATE_INSUFFICIENT_PRIVILEGE: &str = "42501";
 /// And the one a value of the wrong type for its column is refused under (class 42,
 /// datatype mismatch).
 const SQLSTATE_DATATYPE_MISMATCH: &str = "42804";
@@ -429,9 +438,16 @@ const SQLSTATE_INVALID_TEXT_REPRESENTATION: &str = "22P02";
 /// decides the NAME of the violated constraint: PostgreSQL names a table's primary-key
 /// constraint `<table>_pkey` and a unique constraint over other columns
 /// `<table>_<column…>_key`.
+///
+/// `qualified` is what the statement's own clauses say about the references it QUALIFIES
+/// ([`qualified_names`]), which is what decides the fault a qualified reference nothing
+/// resolved is: PostgreSQL resolves `<qualifier>.<column>` against the relations those clauses
+/// make visible, so a qualifier none of them names is a missing `FROM`-clause entry for that
+/// qualifier and not a column of that name.
 pub(super) fn postgresql_diagnostic(
     engine_message: &str,
     primary_key_of: &dyn Fn(&str) -> Vec<String>,
+    qualified: &QualifiedNames,
 ) -> Option<String> {
     Some(match condition_of(engine_message)? {
         Condition::UniqueViolation { table, columns } => {
@@ -470,6 +486,27 @@ pub(super) fn postgresql_diagnostic(
             &format!("column \"{column}\" of relation \"{table}\" does not exist"),
             SQLSTATE_UNDEFINED_COLUMN,
         ),
+        // A reference the statement QUALIFIED: PostgreSQL resolves the qualifier against the
+        // relations the statement's own clauses make visible, and names the relation in
+        // either answer the way the statement put it in scope — by its own name, without the
+        // schema that holds it. One of them answers to it, so the fault is the column, named
+        // as PostgreSQL names a qualified reference. One that does not is the other fault
+        // entirely: the statement never put that relation in scope, which is what
+        // "missing FROM-clause entry" says, under the SQLSTATE of an undefined table.
+        Condition::UndefinedQualifiedColumn { qualifier, column } => {
+            let relation = relation_part(&qualifier);
+            if qualified.in_scope(&qualifier) {
+                postgresql_error(
+                    &format!("column {relation}.{column} does not exist"),
+                    SQLSTATE_UNDEFINED_COLUMN,
+                )
+            } else {
+                postgresql_error(
+                    &format!("missing FROM-clause entry for table \"{relation}\""),
+                    SQLSTATE_UNDEFINED_TABLE,
+                )
+            }
+        }
         // "function <name>() does not exist": PostgreSQL names the function the statement
         // called. The name is folded to lower case, because an undelimited identifier is
         // folded there — "key words and unquoted identifiers are case insensitive … folded
@@ -482,6 +519,18 @@ pub(super) fn postgresql_diagnostic(
             SQLSTATE_UNDEFINED_FUNCTION,
         ),
     })
+}
+
+/// The RELATION part of a qualifier: the name the statement put a relation in scope under,
+/// which is its own name without the schema that holds it ([`catalog::schema_qualified`]).
+///
+/// What PostgreSQL names a relation by in a diagnostic about a qualified reference, in both of
+/// its answers.
+fn relation_part(qualifier: &str) -> &str {
+    qualifier
+        .rsplit(SCHEMA_SEPARATOR)
+        .next()
+        .unwrap_or(qualifier)
 }
 
 /// What a value of a type is, as far as the `Field` union is concerned: the
@@ -691,6 +740,11 @@ pub struct Plan {
     /// The ONE table this statement reads or writes, when it names exactly one: the
     /// table a wildcard's columns come from.
     pub sole_table: Option<String>,
+    /// Every relation this statement's own clauses make VISIBLE to a qualified column
+    /// reference, and the qualified references it writes ([`qualified_names`]), which is what
+    /// decides the fault a reference the engine could not resolve is
+    /// (`postgresql_diagnostic`).
+    pub qualified: QualifiedNames,
     /// The sequence-carrying columns this statement declares, which the store
     /// remembers so a later read of them reports the type they were declared
     /// with.
@@ -934,6 +988,16 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
         ));
     }
     let mut statement = statements.remove(0);
+    // A statement about the database's own SCHEMAS is planned from what the database HOLDS,
+    // because the engine behind this data plane carries a schema as an object of its own
+    // ([`plan_schema`]) — so it is settled before the resolution below, which reads a name
+    // AGAINST those schemas.
+    if let Some(planned) = plan_schema(&statement, catalog)? {
+        return Ok(planned);
+    }
+    // A statement that DEFINES an object in a schema needs that schema to be there, which is
+    // the one thing only the database can say.
+    require_defined_schema(&statement, catalog)?;
     // The SCHEMA every name in the statement is qualified by is resolved FIRST, against the
     // one schema of stored objects this data plane has: a `public.` qualification selects
     // what the bare name does, and a relation of a catalog schema becomes the query over
@@ -954,6 +1018,10 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // diagnostic about one of those names reports.
     let named_columns = named_columns(&statement);
     let sole_table = sole_table(&statement);
+    // And the relations its own clauses make visible, which is what a diagnostic about a
+    // reference QUALIFIED by one of them reports: read from the statement as the caller wrote
+    // it, before the rewrites below add relations of their own.
+    let qualified = qualified_names(&statement);
     // A value the statement WRITES OUT as text has to be a value of the type it is
     // written as, which the database decides before it computes anything with it.
     require_valid_literals(&statement)?;
@@ -1002,6 +1070,7 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
         result_origins,
         named_columns,
         sole_table,
+        qualified,
         sequence_columns,
         starting_sequence,
         follow_on,
@@ -1114,6 +1183,101 @@ fn result_origins(statement: &Statement) -> Vec<Option<ColumnOrigin>> {
             }
         })
         .collect()
+}
+
+/// Every relation a qualified column reference in this statement could name: the ALIAS a
+/// `FROM` item is given where it carries one, else the relation's own name, together with the
+/// names a common table expression defines and the relation a write addresses.
+///
+/// What this is for: PostgreSQL resolves `<qualifier>.<column>` against the relations the
+/// statement's own clauses make visible, so a qualifier none of them names is the missing
+/// `FROM`-clause entry it reports rather than a column nothing declares
+/// ([`postgresql_diagnostic`]). An alias HIDES the relation's own name there — a reference
+/// qualified by the table of an aliased `FROM` item is that same missing entry — which is why
+/// the alias is the name this reports where there is one.
+///
+/// Read over the WHOLE statement rather than per clause, so a relation only a subquery reads
+/// counts as named: the reading of a reference that is then still unresolved is the column
+/// one, which is the answer that names what the engine itself could not find.
+///
+/// DEPTH: the walk descends the statement tree, which [`plan`] has already bounded before a
+/// tree exists at all, exactly as the walks beside it are ([`names`]).
+fn qualified_names(statement: &Statement) -> QualifiedNames {
+    let mut walk = QualifiedNames {
+        visible: Vec::new(),
+    };
+    // The visitor cannot break, so the walk always completes.
+    let _ = statement.visit(&mut walk);
+    walk
+}
+
+/// What one statement's own clauses say about the references it QUALIFIES.
+#[derive(Debug, Default)]
+pub struct QualifiedNames {
+    /// Every relation the statement makes visible to such a reference, in the order it names
+    /// them ([`qualified_names`]).
+    pub visible: Vec<String>,
+}
+
+impl QualifiedNames {
+    /// Whether the statement makes a relation the qualifier `qualifier` names visible.
+    ///
+    /// A qualifier naming a SCHEMA has to be in scope under that schema, which is what tells a
+    /// reference to another schema's relation of the same name from a reference to this one; a
+    /// bare qualifier names a relation by the name it is in scope under, whichever schema
+    /// holds it (`catalog::schema_qualified`).
+    fn in_scope(&self, qualifier: &str) -> bool {
+        self.visible
+            .iter()
+            .any(|named| match qualifier.contains(SCHEMA_SEPARATOR) {
+                true => named.eq_ignore_ascii_case(qualifier),
+                false => relation_part(named).eq_ignore_ascii_case(qualifier),
+            })
+    }
+}
+
+impl sqlparser::ast::Visitor for QualifiedNames {
+    type Break = ();
+
+    /// A `FROM` item: the name it is known by under this statement.
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Self::Break> {
+        let (name, alias) = match factor {
+            TableFactor::Table { name, alias, .. } => (bare_name(name), alias.as_ref()),
+            TableFactor::Derived { alias, .. }
+            | TableFactor::TableFunction { alias, .. }
+            | TableFactor::Function { alias, .. }
+            | TableFactor::UNNEST { alias, .. }
+            | TableFactor::NestedJoin { alias, .. } => (None, alias.as_ref()),
+            _ => (None, None),
+        };
+        match alias {
+            Some(alias) => self.visible.push(alias.name.value.clone()),
+            None => self.visible.extend(name),
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// The names a query gives the common table expressions it defines, which a reference may
+    /// be qualified by like a `FROM` item's own.
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        if let Some(with) = query.with.as_ref() {
+            for cte in &with.cte_tables {
+                self.visible.push(cte.alias.name.value.clone());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// The relation an INSERT addresses, which the statement carries as a table OBJECT rather
+    /// than as a `FROM` item.
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<Self::Break> {
+        if let Statement::Insert(insert) = statement {
+            if let TableObject::TableName(name) = &insert.table {
+                self.visible.extend(bare_name(name));
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// The ONE table a statement reads or writes, when it names exactly one.
@@ -1504,6 +1668,14 @@ pub struct Catalog<'a> {
     /// which is what gives an aggregate over that column its own type
     /// ([`function_type`]).
     pub column_type: &'a dyn Fn(&str) -> Option<String>,
+    /// Whether the database holds a SCHEMA of this name — one a `CREATE SCHEMA` defined —
+    /// which is what decides whether a statement about that schema, or about an object of
+    /// it, is one the database can carry out ([`plan_schema`]).
+    pub holds_schema: &'a dyn Fn(&str) -> bool,
+    /// The objects a schema HOLDS, each as the kind the engine holds it as and the name it
+    /// is held under: what a drop of that schema has to take with it, and what makes a drop
+    /// that would leave them behind a refusal.
+    pub schema_objects: &'a dyn Fn(&str) -> Vec<(String, String)>,
 }
 
 /// Tokenize and parse one statement as the dialect it is WRITTEN IN.
@@ -1604,17 +1776,46 @@ pub enum NamespaceStatement {
 /// bounded reader [`plan`] uses — so this path reaches the parser only for a statement
 /// whose tokens are inside the level bound.
 ///
+/// `engine` is the engine the addressed cluster RUNS, because the two families this API
+/// serves spell this namespace differently: the MySQL family documents `SCHEMA` as "a synonym
+/// for DATABASE" in these statements, so `CREATE SCHEMA` there creates a DATABASE of the
+/// cluster, while in PostgreSQL a schema is a namespace INSIDE one database and the statement
+/// belongs to that database ([`plan_schema`]).
+///
 /// `Err` is what that reader answers for a statement NEITHER dialect reads and for one
 /// past that bound. Such a statement is not one of these either, so a caller may read
 /// the error as "not a namespace statement" and hand the statement to [`plan`], which
 /// refuses it in exactly these words — on the path where a refusal also ends the
 /// transaction the statement ran in.
-pub fn namespace_statement(sql: &str) -> Result<Option<NamespaceStatement>, SqlError> {
+pub fn namespace_statement(
+    sql: &str,
+    engine: super::EngineFamily,
+) -> Result<Option<NamespaceStatement>, SqlError> {
     let (_, statements) = read(sql)?;
     let [statement] = statements.as_slice() else {
         return Ok(None);
     };
+    let names_a_database = matches!(engine, super::EngineFamily::MySql);
     Ok(match statement {
+        Statement::CreateSchema {
+            schema_name,
+            if_not_exists,
+            ..
+        } if names_a_database => schema_defined(schema_name).map(|name| {
+            NamespaceStatement::Create {
+                name,
+                if_not_exists: *if_not_exists,
+            }
+        }),
+        Statement::Drop {
+            object_type: ObjectType::Schema,
+            names,
+            if_exists,
+            ..
+        } if names_a_database => names.first().map(|name| NamespaceStatement::Drop {
+            name: database_name(name),
+            if_exists: *if_exists,
+        }),
         Statement::CreateDatabase {
             db_name,
             if_not_exists,
@@ -1634,6 +1835,239 @@ pub fn namespace_statement(sql: &str) -> Result<Option<NamespaceStatement>, SqlE
         }),
         _ => None,
     })
+}
+
+/// The plan of a statement about the database's own SCHEMAS, and `None` for every statement
+/// that is not one.
+///
+/// PostgreSQL holds every stored object IN a schema and resolves a qualified name through
+/// that namespace, so a database is a set of schemas: `CREATE SCHEMA` defines one, `DROP
+/// SCHEMA` removes it, and a name qualified by one names that schema's own object
+/// (`catalog`). The engine behind this data plane has a SINGLE namespace of stored objects, so
+/// both are carried out inside it — a schema is an object of its own there
+/// (`catalog::schema_marker`) and a schema's relations are held under the qualified name
+/// (`catalog::schema_qualified`) — which is why these are PLANNED, as statements of the
+/// database, rather than applied beside it: a schema defined inside a transaction then
+/// travels with that transaction's own copy of the database and lands when it commits, and
+/// one defined outside one is in the cluster's backing that every surface of it reads.
+///
+/// `Err` is the sentence PostgreSQL refuses the statement with, worded from what the database
+/// holds — a schema it already has, one it does not have, or one whose objects a plain drop
+/// cannot take with it.
+///
+/// The MySQL family spells a DATABASE this way ("CREATE SCHEMA is a synonym for CREATE
+/// DATABASE"), and such a statement is applied by the cluster that owns the namespace before
+/// it ever reaches here ([`namespace_statement`]).
+fn plan_schema(statement: &Statement, catalog: &Catalog<'_>) -> Result<Option<Plan>, SqlError> {
+    match statement {
+        Statement::CreateSchema {
+            schema_name,
+            if_not_exists,
+            ..
+        } => {
+            let Some(schema) = schema_defined(schema_name) else {
+                return Ok(None);
+            };
+            // A statement stating `IF NOT EXISTS` is the engine's own idempotent definition:
+            // the schema is defined where the database holds none and nothing happens where
+            // it does, which is what PostgreSQL answers with a notice rather than an error.
+            if !*if_not_exists && holds_schema(catalog, &schema) {
+                return Err(SqlError::Engine(schema_already_exists(&schema)));
+            }
+            Ok(Some(definition_plan(
+                define_schema(&schema, *if_not_exists),
+                Vec::new(),
+                Vec::new(),
+            )))
+        }
+        Statement::Drop {
+            object_type: ObjectType::Schema,
+            names,
+            if_exists,
+            cascade,
+            ..
+        } => {
+            let Some(schema) = names.first().and_then(bare_name) else {
+                return Ok(None);
+            };
+            // The schemas every PostgreSQL database is created with belong to the server
+            // rather than to the caller, which is what PostgreSQL refuses a drop of one of
+            // them with.
+            if catalog::is_a_builtin_schema(&schema) {
+                return Err(SqlError::Engine(must_own_schema(&schema)));
+            }
+            if !(catalog.holds_schema)(&schema) {
+                if *if_exists {
+                    return Ok(Some(definition_plan(
+                        forget_schema(&schema, true),
+                        Vec::new(),
+                        Vec::new(),
+                    )));
+                }
+                return Err(SqlError::Engine(schema_does_not_exist(&schema)));
+            }
+            let held = (catalog.schema_objects)(&schema);
+            // A schema's own objects depend on it, so a drop that does not say CASCADE is
+            // refused while it holds any — PostgreSQL's own reading of a dependent object.
+            if !*cascade && !held.is_empty() {
+                return Err(SqlError::Engine(schema_has_dependents(&schema)));
+            }
+            let dropped: Vec<String> = held
+                .iter()
+                .filter_map(|(kind, name)| forget_object(kind, name))
+                .collect();
+            Ok(Some(definition_plan(
+                forget_schema(&schema, *if_exists),
+                dropped,
+                held.iter()
+                    .map(|(_, name)| name.to_ascii_lowercase())
+                    .collect(),
+            )))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether the database holds the schema `schema`: one a `CREATE SCHEMA` defined, or one it
+/// was created with.
+fn holds_schema(catalog: &Catalog<'_>, schema: &str) -> bool {
+    catalog::is_a_builtin_schema(schema) || (catalog.holds_schema)(schema)
+}
+
+/// The name a `CREATE SCHEMA` defines, and `None` for one that names no schema of its own —
+/// `CREATE SCHEMA AUTHORIZATION <role>`, which names the schema after the role and is not a
+/// statement this data plane carries out.
+fn schema_defined(named: &sqlparser::ast::SchemaName) -> Option<String> {
+    match named {
+        sqlparser::ast::SchemaName::Simple(name)
+        | sqlparser::ast::SchemaName::NamedAuthorization(name, _) => bare_name(name),
+        _ => None,
+    }
+}
+
+/// The statement the ENGINE runs to define the schema `schema`: the object that IS that
+/// schema, carrying its own name as the catalog carries a schema's name.
+fn define_schema(schema: &str, if_not_exists: bool) -> String {
+    let already = if if_not_exists { "IF NOT EXISTS " } else { "" };
+    format!(
+        "CREATE VIEW {already}{} AS SELECT {} AS {SCHEMA_NAME_COLUMN}",
+        quoted(&catalog::schema_marker(schema)),
+        catalog::quoted_literal(schema)
+    )
+}
+
+/// And the one it runs to remove it.
+fn forget_schema(schema: &str, if_exists: bool) -> String {
+    let only_if_there = if if_exists { "IF EXISTS " } else { "" };
+    format!(
+        "DROP VIEW {only_if_there}{}",
+        quoted(&catalog::schema_marker(schema))
+    )
+}
+
+/// And the one that removes an object the dropped schema HELD, for the kind of object the
+/// engine holds it as — and nothing for one that goes with the relation it belongs to (an
+/// index, a trigger), which the engine drops with it.
+fn forget_object(kind: &str, name: &str) -> Option<String> {
+    match kind {
+        "table" => Some(format!("DROP TABLE IF EXISTS {}", quoted(name))),
+        "view" => Some(format!("DROP VIEW IF EXISTS {}", quoted(name))),
+        _ => None,
+    }
+}
+
+/// The column the object standing for a schema reports its name under, which is the column
+/// PostgreSQL's own catalog holds a schema's name in (`pg_namespace.nspname`).
+const SCHEMA_NAME_COLUMN: &str = "nspname";
+
+/// The plan of a statement that DEFINES something and reports nothing: the statement to run,
+/// the statements that complete it and the relations it takes with it. It has no result set,
+/// no row count and no names of its own to report a diagnostic about.
+fn definition_plan(sql: String, follow_on: Vec<String>, dropped_tables: Vec<String>) -> Plan {
+    Plan {
+        sql,
+        changes_rows: false,
+        result_types: Vec::new(),
+        result_origins: Vec::new(),
+        named_columns: Vec::new(),
+        sole_table: None,
+        qualified: QualifiedNames::default(),
+        sequence_columns: Vec::new(),
+        starting_sequence: None,
+        follow_on,
+        dropped_tables,
+        inserted_table: None,
+        assigned_table: None,
+        assigned_values: Vec::new(),
+        assigned_cells: Vec::new(),
+        cast_values: Vec::new(),
+    }
+}
+
+/// How PostgreSQL states that a schema a statement would define is already there, under the
+/// SQLSTATE of a duplicate schema.
+fn schema_already_exists(name: &str) -> String {
+    postgresql_error(
+        &format!("schema \"{name}\" already exists"),
+        SQLSTATE_DUPLICATE_SCHEMA,
+    )
+}
+
+/// And that a schema a statement names is not one the database holds, under the SQLSTATE of
+/// an invalid schema name.
+fn schema_does_not_exist(name: &str) -> String {
+    postgresql_error(
+        &format!("schema \"{name}\" does not exist"),
+        SQLSTATE_INVALID_SCHEMA_NAME,
+    )
+}
+
+/// And that a schema still holds objects of its own, which a drop takes with it only when it
+/// says so: PostgreSQL's own sentence, closed with the hint it closes it with.
+fn schema_has_dependents(name: &str) -> String {
+    postgresql_error(
+        &format!(
+            "cannot drop schema {name} because other objects depend on it; \
+             Hint: {DROP_CASCADE_HINT}"
+        ),
+        SQLSTATE_DEPENDENT_OBJECTS_REMAIN,
+    )
+}
+
+/// What PostgreSQL tells a caller whose drop leaves dependent objects behind.
+const DROP_CASCADE_HINT: &str = "Use DROP ... CASCADE to drop the dependent objects too.";
+
+/// And that an object belongs to somebody else, which is what a schema the SERVER created
+/// does: the database's own schemas are not the caller's to drop.
+fn must_own_schema(name: &str) -> String {
+    postgresql_error(
+        &format!("must be owner of schema {name}"),
+        SQLSTATE_INSUFFICIENT_PRIVILEGE,
+    )
+}
+
+/// Refuse a statement that DEFINES a stored object in a schema the database does not hold.
+///
+/// PostgreSQL resolves the schema a definition names BEFORE it defines anything, and a schema
+/// nothing created is not one an object can be created in: `CREATE SCHEMA` is what brings the
+/// namespace into being. A statement that only READS or WRITES such a relation is not one of
+/// these — the relation itself is then what the database does not hold, which is what the
+/// engine's own answer says ([`postgresql_diagnostic`]).
+fn require_defined_schema(statement: &Statement, catalog: &Catalog<'_>) -> Result<(), SqlError> {
+    let defined: Option<&ObjectName> = match statement {
+        Statement::CreateTable(create) => Some(&create.name),
+        Statement::CreateView { name, .. } => Some(name),
+        Statement::CreateIndex(create) => create.name.as_ref(),
+        Statement::CreateSequence { name, .. } => Some(name),
+        _ => None,
+    };
+    let Some((schema, _)) = defined.and_then(catalog::user_schema) else {
+        return Ok(());
+    };
+    match holds_schema(catalog, &schema) {
+        true => Ok(()),
+        false => Err(SqlError::Engine(schema_does_not_exist(&schema))),
+    }
 }
 
 /// Whether `sql` DEFINES OR MODIFIES a stored object of the database rather than reading

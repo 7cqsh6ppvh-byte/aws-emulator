@@ -10,10 +10,18 @@
 //! schema namespace of its own, so a statement that spells a name the way PostgreSQL does
 //! has to be read the same way:
 //!
-//! * `public.<relation>` is the relation itself — the schema the engine's objects are in,
+//! * `public.<relation>` is the relation itself — the schema the engine's bare names are in,
 //!   so the qualification selects exactly what the bare name does, in every position a
 //!   statement names a relation in (what a query reads from, what a definition, a delete or
 //!   an assignment addresses, and a column reference qualified by both);
+//! * a relation of a schema a `CREATE SCHEMA` DEFINED is held by the engine under the ONE
+//!   name that spells the qualification ([`schema_qualified`]), and the schema itself under
+//!   that name with no object part ([`schema_marker`]): the engine has a single namespace of
+//!   stored objects, so making the qualified name the stored name is what gives `a.t` and
+//!   `b.t` the two different relations they are in PostgreSQL, and what makes the schema a
+//!   stored object that travels with the database's own pages. The catalog relations below
+//!   report each object under the schema its stored name says it belongs to, so a schema is
+//!   read back where PostgreSQL reports one;
 //! * a relation of a CATALOG SCHEMA — `information_schema` or `pg_catalog`, which every
 //!   PostgreSQL database is created with — is a VIEW OF THE SCHEMA, so each one this module
 //!   serves is rewritten into the query over the engine's own schema that answers it. Every
@@ -50,8 +58,12 @@ use sqlparser::ast::{
 };
 
 /// The schema PostgreSQL creates every database with and resolves an unqualified name in
-/// first, and so the schema the engine's own objects are reported in.
+/// first, and so the schema the engine's own BARE names are reported in.
 pub(crate) const PUBLIC_SCHEMA: &str = "public";
+
+/// What separates the parts of a qualified name: the character PostgreSQL writes between a
+/// schema and the object it holds.
+pub(super) const SCHEMA_SEPARATOR: char = '.';
 
 /// The schema whose relations describe the database itself — "a schema named
 /// `information_schema` ... containing views that describe the objects of the current
@@ -91,6 +103,34 @@ const SCHEMA_TABLE: &str = "sqlite_master";
 /// itself and the sequence bookkeeping the engine keeps under the same reserved prefix.
 const ENGINE_OBJECT_PREFIX: &str = "sqlite_";
 
+/// The SCHEMA a stored object belongs to, as a SQL expression over the column holding its
+/// name: the part of the name before the qualification separator, and the schema the bare
+/// names are in for a name that carries none ([`schema_qualified`]).
+fn schema_of(name: &str) -> String {
+    format!(
+        "CASE WHEN instr({name}, '{SCHEMA_SEPARATOR}') > 0 \
+         THEN substr({name}, 1, instr({name}, '{SCHEMA_SEPARATOR}') - 1) \
+         ELSE '{PUBLIC_SCHEMA}' END"
+    )
+}
+
+/// And the object's own name within that schema: everything after the separator, and the
+/// whole name where there is none.
+fn relation_of(name: &str) -> String {
+    format!(
+        "CASE WHEN instr({name}, '{SCHEMA_SEPARATOR}') > 0 \
+         THEN substr({name}, instr({name}, '{SCHEMA_SEPARATOR}') + 1) \
+         ELSE {name} END"
+    )
+}
+
+/// Whether a stored object is a RELATION rather than a schema's own marker
+/// ([`schema_marker`]), as a SQL expression over the column holding its name: a marker names
+/// no object, so the catalog has no relation row for it.
+fn is_a_relation(name: &str) -> String {
+    format!("{name} NOT LIKE '%{SCHEMA_SEPARATOR}'")
+}
+
 /// Resolve the schema every name in `statement` is qualified by, against the one schema of
 /// stored objects this data plane has and the catalog relations it serves for `database`,
 /// whose objects `user` owns ([`Relation`]).
@@ -127,7 +167,7 @@ pub(super) fn resolve_schemas(
 }
 
 /// `text` as the body of a SQL string literal: the standard doubling of a quote.
-fn quoted_literal(text: &str) -> String {
+pub(super) fn quoted_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
@@ -169,7 +209,7 @@ impl VisitorMut for Schemas {
         // A derived table is addressed by the alias the caller gave it, else by the
         // relation's own name — which is what a reference to `tables.table_name` names.
         let named = alias.take().unwrap_or_else(|| TableAlias {
-            name: Ident::new(relation.name),
+            name: delimited(relation.name.to_string()),
             columns: Vec::new(),
         });
         *factor = TableFactor::Derived {
@@ -186,7 +226,7 @@ impl VisitorMut for Schemas {
     /// objects are in selects exactly what the bare name does, so the qualification is
     /// resolved away in every one of those positions.
     fn pre_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<Self::Break> {
-        resolve_public(relation);
+        resolve_schema(relation);
         ControlFlow::Continue(())
     }
 
@@ -198,7 +238,7 @@ impl VisitorMut for Schemas {
     ) -> ControlFlow<Self::Break> {
         if let sqlparser::ast::Statement::Insert(insert) = statement {
             if let TableObject::TableName(name) = &mut insert.table {
-                resolve_public(name);
+                resolve_schema(name);
             }
         }
         ControlFlow::Continue(())
@@ -206,26 +246,105 @@ impl VisitorMut for Schemas {
 
     /// A column reference qualified by the SCHEMA as well as by the relation
     /// (`public.t.c`, `information_schema.tables.table_name`): the schema is resolved
-    /// away, leaving the reference the relation itself answers.
+    /// away, leaving the reference the relation itself answers — and a reference qualified by
+    /// a schema a `CREATE SCHEMA` defined names the relation the engine holds that
+    /// qualification under, so the two parts become the one name it is stored as.
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Self::Break> {
         if let Expr::CompoundIdentifier(parts) = expr {
-            if parts.len() == 3 && is_resolved_schema(&parts[0]) {
-                parts.remove(0);
+            if parts.len() == 3 {
+                if is_resolved_schema(&parts[0]) {
+                    parts.remove(0);
+                } else {
+                    let qualified = schema_qualified(&parts[0].value, &parts[1].value);
+                    parts.splice(0..2, [delimited(qualified)]);
+                }
             }
         }
         ControlFlow::Continue(())
     }
 }
 
-/// Take the schema the engine's own objects are in off a relation qualified by it, leaving
-/// the name the engine resolves. A name qualified by any other schema is left as the caller
-/// wrote it.
-fn resolve_public(name: &mut ObjectName) {
-    if let Some((schema, relation)) = qualified(name) {
-        if schema == PUBLIC_SCHEMA {
-            *name = ObjectName(vec![ObjectNamePart::Identifier(Ident::new(relation))]);
-        }
+/// Resolve the schema a relation is qualified by, leaving the name the engine resolves.
+///
+/// The schema the engine's own bare names are in selects exactly what the bare name does, so
+/// that qualification is taken off. A name qualified by a schema a `CREATE SCHEMA` DEFINED is
+/// the object of that schema, which the engine holds under the one name that spells it
+/// ([`schema_qualified`]): the engine has a single namespace of stored objects, so the
+/// qualified name IS the name, and `a.t` and `b.t` are the two different relations they are in
+/// PostgreSQL. A name qualified by a CATALOG schema is left as the caller wrote it, for the
+/// reason the module docs give.
+fn resolve_schema(name: &mut ObjectName) {
+    let Some((schema, relation)) = written_parts(name) else {
+        return;
+    };
+    let folded = schema.to_ascii_lowercase();
+    if folded == PUBLIC_SCHEMA {
+        *name = ObjectName(vec![ObjectNamePart::Identifier(delimited(relation))]);
+    } else if folded != INFORMATION_SCHEMA && folded != PG_CATALOG {
+        *name = ObjectName(vec![ObjectNamePart::Identifier(delimited(schema_qualified(
+            &schema, &relation,
+        )))]);
     }
+}
+
+/// `value` as ONE DELIMITED identifier.
+///
+/// Every name this module rebuilds is delimited AS IT IS BUILT, never left for the render to
+/// decide: the parts it is built from are the caller's own, and a delimited name the caller
+/// wrote may hold the separator, a quote, a space or anything else a statement's syntax is
+/// spelled with. Delimited, the whole value is one name whatever it holds — the quote inside
+/// it doubled, as the grammar escapes one, which the parse's own rendering of a delimited
+/// identifier does. This is the identifier half of what [`quoted_literal`] is for values.
+fn delimited(value: String) -> Ident {
+    Ident::with_quote(IDENTIFIER_QUOTE, value)
+}
+
+/// The quote both the dialect this front end parses and the engine's own grammar delimit an
+/// identifier with, which [`super::names`] delimits every name of a statement with.
+const IDENTIFIER_QUOTE: char = '"';
+
+/// The ONE name the engine holds the object `relation` of the schema `schema` under.
+///
+/// The engine behind this data plane has one namespace of stored objects, so a schema's own
+/// objects are held under the name that spells the qualification — which is what makes a
+/// schema-qualified name resolve to that schema's object and to no other.
+pub(crate) fn schema_qualified(schema: &str, relation: &str) -> String {
+    format!("{schema}{SCHEMA_SEPARATOR}{relation}")
+}
+
+/// The name the engine holds the SCHEMA `schema` itself under: the qualified name with no
+/// object part, which is a name no relation of a schema can also be.
+///
+/// A schema is a stored object of the database, so it travels with the database's own pages:
+/// the copy a transaction writes into, the commit that installs that copy and the backing
+/// every surface of the cluster opens carry it with no bookkeeping of this module's own, and a
+/// database holding a schema and nothing else holds something.
+pub(crate) fn schema_marker(schema: &str) -> String {
+    format!("{schema}{SCHEMA_SEPARATOR}")
+}
+
+/// The SCHEMA a name is qualified by and the object it names, where it is qualified by a
+/// schema this data plane holds objects in — so neither the schema the bare names are in nor a
+/// catalog schema. Folded the way PostgreSQL folds an undelimited name.
+pub(super) fn user_schema(name: &ObjectName) -> Option<(String, String)> {
+    let (schema, relation) = qualified(name)?;
+    (schema != PUBLIC_SCHEMA && schema != INFORMATION_SCHEMA && schema != PG_CATALOG)
+        .then_some((schema, relation))
+}
+
+/// The two parts of a two-part name AS THE STATEMENT WROTE THEM, with no folding: the engine
+/// compares identifiers without regard to case ([`super::names`]), so a qualified name keeps
+/// the case it was written with exactly as a bare one does.
+fn written_parts(name: &ObjectName) -> Option<(String, String)> {
+    let [first, second] = &name.0[..] else {
+        return None;
+    };
+    let (ObjectNamePart::Identifier(schema), ObjectNamePart::Identifier(relation)) =
+        (first, second)
+    else {
+        return None;
+    };
+    Some((schema.value.clone(), relation.value.clone()))
 }
 
 impl Schemas {
@@ -259,12 +378,16 @@ impl Schemas {
     /// not hold is in no answer.
     fn tables_query(&self) -> String {
         format!(
-            "SELECT {catalog} AS table_catalog, '{PUBLIC_SCHEMA}' AS table_schema, \
-             name AS table_name, \
+            "SELECT {catalog} AS table_catalog, {schema} AS table_schema, \
+             {relation} AS table_name, \
              CASE type WHEN 'view' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type \
              FROM {SCHEMA_TABLE} \
-             WHERE type IN ('table', 'view') AND name NOT LIKE '{ENGINE_OBJECT_PREFIX}%'",
-            catalog = self.catalog_name
+             WHERE type IN ('table', 'view') AND name NOT LIKE '{ENGINE_OBJECT_PREFIX}%' \
+             AND {relations}",
+            catalog = self.catalog_name,
+            schema = schema_of("name"),
+            relation = relation_of("name"),
+            relations = is_a_relation("name"),
         )
     }
 
@@ -277,16 +400,20 @@ impl Schemas {
     /// in no answer either.
     fn columns_query(&self) -> String {
         format!(
-            "SELECT {catalog} AS table_catalog, '{PUBLIC_SCHEMA}' AS table_schema, \
-             relation.name AS table_name, declared.name AS column_name, \
+            "SELECT {catalog} AS table_catalog, {schema} AS table_schema, \
+             {relation} AS table_name, declared.name AS column_name, \
              declared.cid + 1 AS ordinal_position, \
              CASE declared.\"notnull\" WHEN 0 THEN 'YES' ELSE 'NO' END AS is_nullable, \
              lower(declared.type) AS data_type, declared.dflt_value AS column_default \
              FROM {SCHEMA_TABLE} AS relation \
              JOIN pragma_table_info(relation.name) AS declared \
              WHERE relation.type IN ('table', 'view') \
-             AND relation.name NOT LIKE '{ENGINE_OBJECT_PREFIX}%'",
-            catalog = self.catalog_name
+             AND relation.name NOT LIKE '{ENGINE_OBJECT_PREFIX}%' \
+             AND {relations}",
+            catalog = self.catalog_name,
+            schema = schema_of("relation.name"),
+            relation = relation_of("relation.name"),
+            relations = is_a_relation("relation.name"),
         )
     }
 
@@ -309,8 +436,8 @@ impl Schemas {
     /// table it was read from.
     fn pg_tables_query(&self) -> String {
         format!(
-            "SELECT '{PUBLIC_SCHEMA}' AS schemaname, \
-             CAST(relation.name AS TEXT) AS tablename, \
+            "SELECT {schema} AS schemaname, \
+             CAST({relation} AS TEXT) AS tablename, \
              {owner} AS tableowner, NULL AS tablespace, \
              (EXISTS (SELECT 1 FROM {SCHEMA_TABLE} AS held \
                WHERE held.type = 'index' AND held.tbl_name = relation.name) \
@@ -323,8 +450,12 @@ impl Schemas {
              FALSE AS rowsecurity \
              FROM {SCHEMA_TABLE} AS relation \
              WHERE relation.type = 'table' \
-             AND relation.name NOT LIKE '{ENGINE_OBJECT_PREFIX}%'",
-            owner = self.owner.as_deref().unwrap_or("NULL")
+             AND relation.name NOT LIKE '{ENGINE_OBJECT_PREFIX}%' \
+             AND {relations}",
+            owner = self.owner.as_deref().unwrap_or("NULL"),
+            schema = schema_of("relation.name"),
+            relation = relation_of("relation.name"),
+            relations = is_a_relation("relation.name"),
         )
     }
 }
@@ -496,9 +627,18 @@ fn selected_column(item: &sqlparser::ast::SelectItem) -> Option<String> {
 }
 
 /// Whether an identifier names a schema this module resolves away — the schema the engine's
-/// objects are in, or a catalog schema whose relations are rewritten.
+/// bare names are in, or a catalog schema whose relations are rewritten.
 fn is_resolved_schema(part: &Ident) -> bool {
-    let name = part.value.to_ascii_lowercase();
+    is_a_builtin_schema(&part.value)
+}
+
+/// Whether `schema` is one of the schemas every PostgreSQL database is CREATED with: the
+/// schema user objects are created in and the two catalog schemas that describe the database.
+///
+/// These belong to the server rather than to a caller: no `CREATE SCHEMA` brings one into
+/// being, and none of them is a caller's to drop.
+pub(super) fn is_a_builtin_schema(schema: &str) -> bool {
+    let name = schema.to_ascii_lowercase();
     name == PUBLIC_SCHEMA || name == INFORMATION_SCHEMA || name == PG_CATALOG
 }
 
