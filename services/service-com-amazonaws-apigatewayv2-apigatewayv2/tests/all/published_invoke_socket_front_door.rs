@@ -175,13 +175,34 @@ pub(crate) async fn request_with_body(
     body: &str,
 ) -> Answered {
     let port = dialable_port(case, authority);
-    let mut stream = tokio::time::timeout(
+    let stream = tokio::time::timeout(
         ANSWER_DEADLINE,
         TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
     )
     .await
     .unwrap_or_else(|_| panic!("case {case:?}: {authority} did not accept a connection in time"))
     .unwrap_or_else(|error| panic!("case {case:?}: {authority} refused a connection: {error}"));
+    exchanged(case, stream, authority, method, path, host, headers, body).await
+}
+
+/// [`request_with_body`] over a connection the caller already opened — in the clear, or with
+/// the encryption this address negotiates in band already negotiated on it.
+///
+/// `pub(crate)` with [`request`]: the half that writes one request and reads one answer is the
+/// same whichever of the two transports the one published address is dialled over, so a suite
+/// that drives the ENCRYPTED half reads an answer exactly as the plaintext one does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn exchanged<Conn: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    case: &str,
+    stream: Conn,
+    authority: &str,
+    method: &str,
+    path: &str,
+    host: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Answered {
+    let mut stream = stream;
     let mut wire = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if !body.is_empty() {
         wire.push_str(&format!("Content-Length: {}\r\n", body.len()));

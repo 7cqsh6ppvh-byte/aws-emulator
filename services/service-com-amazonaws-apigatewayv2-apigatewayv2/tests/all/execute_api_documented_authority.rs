@@ -24,8 +24,9 @@
 //! `$default` stage that serves the api's root, and a named one), and the authorities that
 //! reach no api (an api id the account does not hold, a host that is no `execute-api` endpoint
 //! at all, the api's name in a zone neither AWS publishes it in nor a resolver may point at
-//! this interface — which only somebody else's resolver could point at this address — and a
-//! path that would resolve out of the api); and
+//! this interface — which only somebody else's resolver could point at this address); the path
+//! whose own `..` syntax the front door resolves, which stays WITHIN the api and is answered by
+//! it; and
 //! the operation that MINTED the api (`CreateApi`, `ImportApi`, `ReimportApi`).
 //!
 //! What an api's endpoint member ANNOUNCES is a different question — an announced address is
@@ -71,6 +72,11 @@ const NAMED_STAGE: &str = "prod";
 
 /// What an `execute-api` front door answers a request it can place no `(api, stage)` for.
 const FORBIDDEN: u16 = 403;
+
+/// What the api itself answers a path it serves nothing at: a target whose `..` syntax the
+/// front door resolved to a path of the api's own that no route of it matches
+/// (`http_api_request_target_decoding` owns that reading).
+const NOT_FOUND: u16 = 404;
 
 /// One emulator served at [`ENDPOINT_BASE`], so an api's data plane is published on a socket
 /// of its own.
@@ -306,11 +312,16 @@ async fn the_published_address_serves_the_documented_execute_api_authority() {
             FORBIDDEN,
         ),
         (
-            "a path under the documented authority that would resolve out of the api"
+            // `..` is SYNTAX of a request target, which the front door resolves before it
+            // places the request: the resolution cannot climb past the api's own root, so
+            // what it names is a path of THIS api that no route matches, and the api answers
+            // it rather than the endpoint space refusing it.
+            "a path under the documented authority whose parent segment resolves within the \
+             api"
                 .to_string(),
             format!("{api}.execute-api.{REGION}.amazonaws.com"),
             format!("{ROUTE_PATH}/../v2/apis"),
-            FORBIDDEN,
+            NOT_FOUND,
         ),
     ];
 

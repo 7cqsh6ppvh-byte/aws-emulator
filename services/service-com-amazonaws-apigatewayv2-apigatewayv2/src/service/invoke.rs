@@ -1756,6 +1756,11 @@ const PERCENT: u8 = b'%';
 const SELF_SEGMENT: &str = ".";
 const PARENT_SEGMENT: &str = "..";
 
+/// The segment a REPEATED separator makes: `/a//b` carries one between its two named
+/// segments, and it addresses nothing of its own either — `//` is one separator written
+/// twice, so the path it spells is the path without it.
+const EMPTY_SEGMENT: &str = "";
+
 /// What no decoding pass can read a request target as: a `%` that begins no complete escape,
 /// or a decoded octet sequence that is not text.
 #[derive(Debug, Clone, Copy)]
@@ -1769,10 +1774,13 @@ struct MalformedTarget;
 ///
 /// * the target is split on the `/` characters it ARRIVED with, so a `/` that an escape
 ///   spells belongs to the segment it decoded in and separates nothing;
-/// * every `/`-separated segment counts, the EMPTY ones included, so a target ending in `/`
-///   carries one empty last segment and is therefore not the same path as the one without it;
-/// * the dot segments RFC 3986 §5.2.4 removes are removed, before anything is decoded: they
-///   are part of the target's syntax rather than text a segment carries.
+/// * a segment that ADDRESSES NOTHING is removed before anything is decoded, because it is
+///   part of the target's syntax rather than text a segment carries: the dot segments
+///   RFC 3986 §5.2.4 resolves away, and the empty segment a repeated separator makes;
+/// * a TRAILING empty segment is kept, because it is the trailing `/` of the path that ends in
+///   it rather than a separator written twice — so a target ending in `/` is not the same path
+///   as the one without it, and a route key's last path variable captures the empty value for
+///   it.
 ///
 /// Each remaining segment is then decoded [`TARGET_DECODE_PASSES`] times, so every reader of
 /// what the request addressed — the route key it is matched against ([`matching_route`]), the
@@ -1794,7 +1802,7 @@ impl Target {
     /// malformed escape is refused, while one that decodes twice to the same text is served.
     fn of(invoke_path: &str) -> Result<Self, MalformedTarget> {
         let mut segments = Vec::new();
-        for segment in without_dot_segments(arriving_segments(invoke_path)) {
+        for segment in addressing_segments(invoke_path) {
             segments.push(decoded_segment(segment)?);
         }
         Ok(Self { segments })
@@ -1832,19 +1840,20 @@ fn arriving_segments(path: &str) -> Vec<&str> {
     within.split('/').collect()
 }
 
-/// `segments` with the dot segments RFC 3986 §5.2.4 removes taken out: a "." segment stands
-/// for the path it is in and is dropped, and a ".." segment stands for the path above it and
-/// takes the preceding segment with it.
+/// `segments` with the ones that ADDRESS NOTHING taken out: a "." segment stands for the path
+/// it is in and is dropped, a ".." segment stands for the path above it and takes the
+/// preceding segment with it, and an empty segment is a separator written twice and is
+/// dropped — none of them is a segment a route key is matched against.
 ///
-/// A dot segment in LAST position leaves the path it resolved to ending in `/`, which is one
-/// empty segment — `/a/b/.` is `/a/b/` and `/a/b/..` is `/a/` — and a ".." with nothing above
-/// it removes nothing, since a path cannot climb past its own root.
-fn without_dot_segments(segments: Vec<&str>) -> Vec<&str> {
+/// Such a segment in LAST position leaves the path it resolved to ending in `/`, which is one
+/// empty segment — `/a/b/.` is `/a/b/` and `/a/b/..` is `/a/`, and `/a/b/` is itself — and a
+/// ".." with nothing above it removes nothing, since a path cannot climb past its own root.
+fn without_addressing_nothing(segments: Vec<&str>) -> Vec<&str> {
     let last = segments.len().saturating_sub(1);
     let mut kept: Vec<&str> = Vec::with_capacity(segments.len());
     for (position, segment) in segments.into_iter().enumerate() {
         match segment {
-            SELF_SEGMENT => {}
+            SELF_SEGMENT | EMPTY_SEGMENT => {}
             PARENT_SEGMENT => {
                 kept.pop();
             }
@@ -1853,13 +1862,34 @@ fn without_dot_segments(segments: Vec<&str>) -> Vec<&str> {
                 continue;
             }
         }
-        // The dot segment resolved to the path it stood in, and in last position that path is
+        // The segment resolved to the path it stood in, and in last position that path is
         // written with a trailing `/`.
         if position == last {
-            kept.push("");
+            kept.push(EMPTY_SEGMENT);
         }
     }
     kept
+}
+
+/// The segments of `path` that ADDRESS something, in order and still escaped: the path split
+/// on the separators it arrived with ([`arriving_segments`]), with the segments that address
+/// nothing resolved away ([`without_addressing_nothing`]).
+///
+/// The one reading of which segments a target names, shared by the serving ([`Target::of`])
+/// and by the socket an api's data plane is published on
+/// ([`super::invoke_plane_socket`]), which resolves the same syntax before it reads WHICH api
+/// a published path names.
+pub(super) fn addressing_segments(path: &str) -> Vec<&str> {
+    without_addressing_nothing(arriving_segments(path))
+}
+
+/// The path `path` ADDRESSES: its addressing segments ([`addressing_segments`]) spelled back
+/// as a path, with one leading `/`.
+///
+/// `pub(super)` for the socket this plane is published on: a path whose syntax resolves it
+/// onto another resource is one that socket refuses, and this is the resolution it compares.
+pub(super) fn addressed_path(path: &str) -> String {
+    format!("/{}", addressing_segments(path).join("/"))
 }
 
 /// One SEGMENT of the target, decoded [`TARGET_DECODE_PASSES`] times, or [`MalformedTarget`]
@@ -2623,8 +2653,10 @@ mod tests {
     fn an_invoke_target_is_split_decoded_and_normalised_before_a_route_is_selected() {
         // Rows differ along what the target carries: nothing to decode, one escaped layer,
         // two, three (the pass depth is two, so the third layer stays as text), a separator
-        // an escape spells (which separates nothing), a trailing slash (one empty segment),
-        // and the dot segments RFC 3986 §5.2.4 removes.
+        // an escape spells (which separates nothing), a trailing slash (one empty segment,
+        // which is part of the path), and the segments that address nothing — the dot
+        // segments RFC 3986 §5.2.4 resolves away and the empty one a repeated separator
+        // makes, in the middle of a path and at its end.
         let cases: &[(&str, &str, &[&str])] = &[
             ("the api's root", "/", &[]),
             ("a literal path", "/items/plain", &["items", "plain"]),
@@ -2637,6 +2669,11 @@ mod tests {
             ("a parent dot segment", "/a/../b", &["b"]),
             ("a parent dot segment at the root", "/..", &[""]),
             ("a trailing self dot segment", "/a/b/.", &["a", "b", ""]),
+            ("a repeated separator", "/a//b", &["a", "b"]),
+            ("several repeated separators", "/a///b", &["a", "b"]),
+            ("a repeated separator at the end", "/a//", &["a", ""]),
+            ("a repeated separator at the root", "//", &[""]),
+            ("a repeated separator around a dot segment", "/a/.//b", &["a", "b"]),
         ];
         for (case, path, expected) in cases {
             let target = Target::of(path)

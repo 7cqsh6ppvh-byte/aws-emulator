@@ -27,7 +27,8 @@
 //! documents, which a client that resolves such a name sends — is served by re-addressing it
 //! onto the api its leading label names ([`published_target`]). A request addressing anything
 //! else — the control plane, a host in a zone this plane serves no endpoint in, a
-//! path whose dot segment would resolve out of the plane — is refused here, in the envelope
+//! path whose own syntax would resolve it onto another resource — is refused here, in the
+//! envelope
 //! every answer of this service's data planes carries, and no service is asked about it.
 //! Everything the answer itself is — the stage, the deployment, the route, its authorization
 //! and its integration — is [`super::invoke`]'s, which serves the same request however it was
@@ -183,9 +184,18 @@ impl NativeHandler for ApiDataPlaneAddress {
 /// reserved data-plane path ([`readdressed`]), so it is answered by the same records.
 ///
 /// Refused here, and nothing else is: a request that addresses no api of this plane at all —
-/// neither in its host nor in its path — and one carrying a dot segment, which could resolve
-/// out of the path an api is published at, and that path is the only thing that says which api
-/// must answer.
+/// neither in its host nor in its path — and one whose own syntax resolves it ONTO ANOTHER
+/// RESOURCE, since the published path is the only thing that says which api must answer
+/// ([`stays_on_the_api_it_names`]).
+///
+/// A dot segment is not that by itself. `.`/`..` are SYNTAX of a request target, which an
+/// HTTP api resolves away before it matches anything of the api's against the target
+/// (`super::invoke::addressing_segments`), so a client that writes one addresses the path it
+/// resolves to and is served there; what must not happen is that resolution naming a resource
+/// other than the one the published path does, and what is refused beside it is a dot segment
+/// that appears only once the path's escapes are decoded, which no reader of this plane
+/// resolves and which the host-style addressing of the same api refuses too
+/// ([`stays_on_the_api_it_names`]).
 ///
 /// A request a browser sent from ANOTHER SITE is served on this address rather than refused,
 /// and recorded as having been, because what is refused here leaves nothing it carries but an
@@ -209,16 +219,45 @@ impl NativeHandler for ApiDataPlaneAddress {
 /// is what [`readdressed`] renders and reads back.
 fn published_target(parts: &::http::request::Parts) -> Addressed {
     let path = parts.uri.path();
-    if ::service_common::data_plane_addressing::carries_a_dot_segment(path) {
-        return Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE);
-    }
     if addresses_this_plane(path) {
+        if !stays_on_the_api_it_names(path) {
+            return Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE);
+        }
         return Addressed::AsSent;
     }
     match addressed_api_id(parts) {
         Some(api_id) => readdressed(&api_id, &parts.uri),
         None => Addressed::Refused(FORBIDDEN, FORBIDDEN_MESSAGE),
     }
+}
+
+/// Whether `path` still names the SAME api of this plane once the segments that address
+/// nothing are resolved away — the one thing a path the CLIENT chose must not be able to
+/// change.
+///
+/// The published path carries the api's own id ([`addresses_this_plane`]), and that id is all
+/// that says whose stages, routes and integrations answer the request. A target's `.`/`..`
+/// segments are syntax every reader of a path resolves, so the question is not whether the
+/// client wrote one but WHERE the path resolves to. Two readings together answer it, and a
+/// path either passes both or is refused here with no service asked about it:
+///
+/// * resolving the WHOLE published path's own segments (`super::invoke::addressing_segments`,
+///   the reading the serving applies too) still names the same api. This is what no reader
+///   downstream can undo: the serving resolves only the path WITHIN the api — it reads the api
+///   off the published prefix first, and that resolution clamps at the api's own root, so it
+///   can reach a different path OF THIS API than the whole-path resolution names but never a
+///   path of another api — and a reader that resolved the whole path instead lands exactly
+///   where this check looked;
+/// * no dot segment appears only once the path's ESCAPES are decoded. Such a segment is one no
+///   reader of this plane resolves at all — a `%2e` segment is split as text and decodes to a
+///   literal `.` segment — and it is what the tree's one reading of that question refuses
+///   (`service_common::data_plane_addressing::carries_a_dot_segment`, applied by the shared
+///   composer the HOST-style addressing of this same api goes through, [`readdressed`]), so
+///   refusing it here is what makes the two addresses of one api answer alike.
+fn stays_on_the_api_it_names(path: &str) -> bool {
+    let resolved = super::invoke::addressed_path(path);
+    plane_api_id(path).is_some_and(|named| plane_api_id(&resolved) == Some(named))
+        && !::service_common::data_plane_addressing::carries_a_dot_segment(&resolved)
 }
 
 /// The api id the HOST of `parts` names, or `None` for a request whose host is not an api's
@@ -269,6 +308,13 @@ fn addressed_api_id(parts: &::http::request::Parts) -> Option<String> {
 /// shares (`super::data_plane::readdressed_within`), which also reads the rendered target back
 /// and refuses one that does not stay UNDER the api's own path — the one thing a path the
 /// CLIENT chose must not be able to leave.
+///
+/// The invoke path is carried under the api's own path as the api READS it: the segments that
+/// address nothing are resolved away first (`super::invoke::addressed_path`), because `.`/`..`
+/// and a repeated separator are syntax of the target rather than text a route key is matched
+/// against, and that resolution cannot climb past the invoke path's own root — so what is
+/// composed is a path that stays under the api by construction and carries no segment a later
+/// reader could resolve out of it.
 fn readdressed(api_id: &str, target: &::http::Uri) -> Addressed {
     let query = target
         .query()
@@ -278,7 +324,7 @@ fn readdressed(api_id: &str, target: &::http::Uri) -> Addressed {
         super::data_plane::Readdressing {
             label: crate::state::EXECUTE_API_LABEL,
             resource_id: api_id,
-            within: target.path(),
+            within: &super::invoke::addressed_path(target.path()),
             query: &query,
         },
         (FORBIDDEN, FORBIDDEN_MESSAGE),
@@ -288,21 +334,29 @@ fn readdressed(api_id: &str, target: &::http::Uri) -> Addressed {
 /// Whether `path` addresses an api of this plane: the reserved data-plane marker, the endpoint
 /// label this service publishes an api behind
 /// ([`crate::state::invoke_plane_transport::announced_endpoint`]), and an api id after it.
+fn addresses_this_plane(path: &str) -> bool {
+    plane_api_id(path).is_some()
+}
+
+/// The api id `path` names on this plane — the segment behind the reserved data-plane marker
+/// and this service's endpoint label — or `None` for a path that addresses no api of this
+/// plane at all.
 ///
 /// Read with the tree's one reading of a path's segments
 /// (`service_common::data_plane_addressing`), so the address published and the address served
 /// cannot drift apart.
-fn addresses_this_plane(path: &str) -> bool {
-    let (marker, rest) =
-        ::service_common::data_plane_addressing::first_segment(path).unwrap_or_default();
+fn plane_api_id(path: &str) -> Option<&str> {
+    let (marker, rest) = ::service_common::data_plane_addressing::first_segment(path)?;
     if marker != crate::state::LOCAL_ENDPOINT_PREFIX {
-        return false;
+        return None;
     }
-    let (label, rest) =
-        ::service_common::data_plane_addressing::first_segment(rest).unwrap_or_default();
-    label == crate::state::EXECUTE_API_LABEL
-        && ::service_common::data_plane_addressing::first_segment(rest)
-            .is_some_and(|(api_id, _within)| !api_id.is_empty())
+    let (label, rest) = ::service_common::data_plane_addressing::first_segment(rest)?;
+    if label != crate::state::EXECUTE_API_LABEL {
+        return None;
+    }
+    ::service_common::data_plane_addressing::first_segment(rest)
+        .map(|(api_id, _within)| api_id)
+        .filter(|api_id| !api_id.is_empty())
 }
 
 #[cfg(test)]
@@ -339,18 +393,30 @@ mod tests {
         }
     }
 
-    /// RULE: a target that could resolve OUT of the path an api is published at is refused
-    /// here, whatever it would have reached — the path is the only thing that says which api
-    /// must answer.
+    /// RULE: a target whose own syntax resolves it ONTO ANOTHER RESOURCE is refused here,
+    /// whatever it would have reached — the published path is the only thing that says which
+    /// api must answer — and so is one carrying a dot segment that appears only once its
+    /// escapes are decoded, which is what the HOST-style addressing of the same api refuses
+    /// too; a target whose syntax resolves WITHIN the api the path names is served as sent,
+    /// because `.`/`..` and a repeated separator are syntax the api itself resolves before it
+    /// matches a route key.
     #[test]
-    fn a_target_carrying_a_dot_segment_is_refused() {
-        // The rows span the forms a dot segment is written in, each under a path that would
-        // otherwise address an api of this plane, against the plain path as the control.
+    fn a_target_whose_syntax_leaves_the_api_it_names_is_refused() {
+        // The rows span the forms that syntax is written in — a self dot segment, a parent one,
+        // a repeated separator — each WITHIN the api's own path, where the api still answers;
+        // the same forms at the api id's own segment, where the resolution would name another
+        // resource; and the escaped spellings, which no reader of this plane resolves; against
+        // the plain path as the control.
         let cases: &[(&str, bool)] = &[
             ("/_aws/execute-api/abc1230000/config", true),
+            ("/_aws/execute-api/abc1230000/./config", true),
+            ("/_aws/execute-api/abc1230000/a/../config", true),
+            ("/_aws/execute-api/abc1230000/a//config", true),
+            ("/_aws/execute-api/abc1230000/%2e/config", false),
             ("/_aws/execute-api/abc1230000/../v2/apis", false),
-            ("/_aws/execute-api/abc1230000/./config", false),
             ("/_aws/execute-api/abc1230000/%2e%2e/v2/apis", false),
+            ("/_aws/execute-api/abc1230000/a/../../v2/apis", false),
+            ("/_aws/execute-api/abc1230000/..", false),
         ];
         for (path, served) in cases {
             let request = ::http::Request::builder()
