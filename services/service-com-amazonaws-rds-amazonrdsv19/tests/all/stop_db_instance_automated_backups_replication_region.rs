@@ -10,16 +10,16 @@
 //! and a destination Region two different Regions of one emulator. The assertions read the XML
 //! the emulator answers with, so a handler that computed nothing could not pass them.
 //!
-//! The rule under test: an operation that acts on a relationship a Region holds resolves
-//! THAT relationship and nothing else. So a stop that names no replication into the Region of
-//! the call is refused the one modelled state fault,
-//! `InvalidDBInstanceStateFault`, awsQuery code `InvalidDBInstanceState`, HTTP 400, worded
-//! from the ARN the request carried, whether the replication was never enabled, has already
-//! been stopped, runs into another Region, or the ARN names an instance no Region holds at
-//! all — while the START leg, which has to read the source instance's own properties before
-//! it can replicate them, answers the modelled `DBInstanceNotFoundFault` (awsQuery code
-//! `DBInstanceNotFound`, HTTP 404) for that last ARN: the two legs resolve different things,
-//! which is why one ARN earns two answers.
+//! The rule under test: an operation that acts on a relationship a Region holds resolves the
+//! resource its request NAMES before it judges that relationship. So a stop whose source DB
+//! instance exists and that names no replication into the Region of the call is refused the
+//! one modelled state fault, `InvalidDBInstanceStateFault`, awsQuery code
+//! `InvalidDBInstanceState`, HTTP 400, worded from the ARN the request carried, whether the
+//! replication was never enabled, has already been stopped, or runs into another Region —
+//! while an ARN naming an instance no Region holds is refused the modelled
+//! `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP 404) first, by this
+//! leg exactly as by the START leg: the state of a resource is judged only once that resource
+//! has been resolved, so one unresolvable ARN earns one answer from both legs.
 //!
 //! The table below spans what the rule generalises over: an instance that exists and never
 //! replicated, a replication already stopped, a replication in force into ANOTHER Region, the
@@ -174,13 +174,12 @@ async fn a_stop_with_no_replication_into_this_region_is_refused_invalid_state() 
     );
 }
 
-/// RULE: the two legs of backup replication resolve DIFFERENT things, so one and the same ARN
-/// naming an instance that does not exist earns two answers: the start, which has to read that
-/// instance, is refused 404 `DBInstanceNotFound` with the Region-qualified sentence, and the
-/// stop, which asks only what the Region of the call holds, is refused 400
-/// `InvalidDBInstanceState` with its own sentence over the ARN the request carried.
+/// RULE: the two legs of backup replication both resolve the source DB instance their
+/// `SourceDBInstanceArn` names before anything else, so one and the same ARN naming an
+/// instance that does not exist earns the same answer from each: 404 `DBInstanceNotFound`
+/// with the Region-qualified sentence, never a judgement of a state nothing was resolved for.
 #[tokio::test]
-async fn the_start_and_the_stop_legs_answer_one_unresolvable_arn_for_what_each_resolves() {
+async fn both_legs_refuse_an_unresolvable_source_arn_with_the_not_found_fault() {
     let router = emulator();
     let destination = "us-east-1";
     // The rows differ in the Region the ARN points at and in the identifier it carries, which
@@ -208,14 +207,14 @@ async fn the_start_and_the_stop_legs_answer_one_unresolvable_arn_for_what_each_r
         let refused_stop = expect_error(
             case,
             stop_replication(&router, destination, &arn).await,
-            400,
-            INVALID_STATE,
+            404,
+            NOT_FOUND,
         );
         assert_eq!(
             text(&refused_stop, "Message"),
-            not_replicating_here(&arn),
-            "case {case:?}: the stop answers for the replication this Region holds none of, \
-             got {refused_stop}"
+            expected,
+            "case {case:?}: the stop resolves the source instance before any state, got \
+             {refused_stop}"
         );
     }
 }

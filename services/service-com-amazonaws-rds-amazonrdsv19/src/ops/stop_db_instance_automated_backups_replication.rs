@@ -12,14 +12,16 @@
 //!
 //! `SourceDBInstanceArn` names the SOURCE instance, in the Region that ARN carries, and what
 //! this call asks is about the Region it was MADE to: is that instance replicating its
-//! automated backups into THIS Region? So the Region of the call is where the answer is found
-//! and no source instance is looked up: a call that names no replication into this Region —
-//! one never enabled, one already stopped, one made in another Region, one whose ARN names an
-//! instance no Region holds — has nothing to stop, which is the modelled
+//! automated backups into THIS Region? The instance the ARN names is therefore RESOLVED
+//! first, in the Region that ARN carries — an identifier that "doesn't refer to an existing
+//! DB instance" is the modelled `DBInstanceNotFoundFault` (HTTP 404), worded with the
+//! Region-qualified sentence this service refuses a cross-Region source it cannot find with
+//! ([`crate::state::source_db_instance_not_found_message`]), exactly as the START leg of the
+//! pair refuses the same ARN — and only an instance that EXISTS has its replication state
+//! judged: a source that replicates nothing into this Region — never enabled, already
+//! stopped, or replicating into another Region — has nothing to stop, which is the modelled
 //! `InvalidDBInstanceStateFault` (HTTP 400) worded over the ARN the request carried
-//! ([`crate::state::backup_replication_not_to_this_region_message`]). The START leg, which
-//! has to read the source instance's own properties to replicate them, is the leg that
-//! answers `DBInstanceNotFoundFault` for an ARN naming no instance.
+//! ([`crate::state::backup_replication_not_to_this_region_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -190,15 +192,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.settle_due_transitions(&source.region);
         }
 
-        // What this operation RESOLVES is the replication into the Region of the call, and
-        // nothing else: the destination's own record carries the source instance's Region and
-        // identifier, so a Region that holds no replication from the instance the ARN names
-        // has none to stop. No source instance is looked up at all — the question is about
-        // THIS Region's replication, which an instance that does not exist has no more of
-        // than one that does — so a stop of a replication never enabled, one already
-        // stopped, one issued in the wrong destination Region, and one naming an instance no
-        // Region holds all read as "nothing to stop": the modelled
-        // `InvalidDBInstanceStateFault`.
+        // The source instance is resolved BEFORE its replication state is judged, in the
+        // Region its own ARN names: the operation models `DBInstanceNotFoundFault` for an
+        // identifier that "doesn't refer to an existing DB instance", and a state fault is a
+        // judgement OF an instance, so a name that resolves to nothing is answered as not
+        // found rather than as a state — the same precedence, and the same Region-qualified
+        // sentence, as the START leg of this pair.
+        if !store
+            .db_instances
+            .contains_key(&(source.region.clone(), source.identifier.clone()))
+        {
+            return Err(
+                StopDBInstanceAutomatedBackupsReplicationErrorModeled::DBInstanceNotFoundFault(
+                    DBInstanceNotFoundFault {
+                        message: Some(crate::state::source_db_instance_not_found_message(
+                            &input.source_db_instance_arn,
+                            &source.region,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // What this operation then RESOLVES is the replication into the Region of the call,
+        // and nothing else: the destination's own record carries the source instance's Region
+        // and identifier, so a Region that holds no replication from the instance the ARN
+        // names has none to stop — a replication never enabled, one already stopped and one
+        // issued in the wrong destination Region all read as "nothing to stop" for an
+        // instance that exists: the modelled `InvalidDBInstanceStateFault`.
         let replicating = store
             .replicated_instance_backup_from(&destination, &source)
             .filter(|backup| backup.is_replicating())
