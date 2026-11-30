@@ -15,7 +15,10 @@
 //! mapping templates, `code` with its `runtime`, `syncConfig`, `cachingConfig`,
 //! `maxBatchSize`, `metricsConfig`), the `ConflictHandlerType` crossed with the
 //! `ConflictDetectionType` a sync configuration names, the `ResolverKind` the definition
-//! is of, and whether the write carries a member at all. Every row is written twice — once
+//! is of, and whether the write carries a member at all. `maxBatchSize` is set to the
+//! member's own default here: a non-zero size is only served against a Lambda data source,
+//! which the seeded one is not, and that pairing is asserted in
+//! `crate::data_source_capability_members`. Every row is written twice — once
 //! on a resolver of its own and once in sequence on ONE resolver — so a lost write shows
 //! up either as a creation-time value surviving an update or as an earlier row's value
 //! surviving a later one.
@@ -120,12 +123,12 @@ fn rows() -> Vec<(String, Value)> {
             }),
         ),
         (
-            "a cached resolver at the maximum TTL and batch size".to_string(),
+            "a cached resolver at the maximum TTL".to_string(),
             json!({
                 "dataSourceName": DATA_SOURCE,
                 "requestMappingTemplate": "{\"version\": \"2018-05-29\"}",
                 "cachingConfig": {"ttl": state::CACHE_TTL_MAX_SECONDS},
-                "maxBatchSize": 2_000,
+                "maxBatchSize": 0,
                 "metricsConfig": "DISABLED",
             }),
         ),
@@ -167,7 +170,6 @@ fn created_body(field: &str) -> Value {
         "responseMappingTemplate": CREATED_RESPONSE_TEMPLATE,
         "syncConfig": sync_config(state::LAMBDA_CONFLICT_HANDLER, "VERSION"),
         "metricsConfig": "ENABLED",
-        "maxBatchSize": 7,
     })
 }
 

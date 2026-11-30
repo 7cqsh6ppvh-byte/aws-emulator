@@ -322,6 +322,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Two of the function's members configure something the BACKEND has to provide, so
+        // each is judged against the data source this function resolves against, in the
+        // order the request shape declares them: `syncConfig` detects and resolves conflicts
+        // on the item versions only a DynamoDB data source keeps
+        // (`crate::state::function_sync_config_refusal`), and a non-zero `maxBatchSize` asks
+        // for the batched invocation only a Lambda data source is called with
+        // (`crate::state::max_batch_size_refusal`). Either fault is refused before anything
+        // is written, so no function is created and a later listing reports none.
+        let unsupported = {
+            let data_source = api.data_sources.get(&input.data_source_name);
+            crate::state::function_sync_config_refusal(input.sync_config.as_ref(), data_source)
+                .or_else(|| {
+                    crate::state::max_batch_size_refusal(input.max_batch_size, data_source)
+                })
+        };
+        if let Some(message) = unsupported {
+            return Err(CreateFunctionErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // The store is bounded, so a repeated create cannot grow it without limit:
         // the per-API collection this create writes to is bounded by the AppSync
         // per-API quota of functions, the way the sibling creates in this crate bound

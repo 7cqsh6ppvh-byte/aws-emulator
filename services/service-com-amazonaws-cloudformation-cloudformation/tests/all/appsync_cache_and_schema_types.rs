@@ -843,16 +843,21 @@ const SHAPE_ROWS: &[ShapeRow] = &[
         resolver: Some(("Query", "ping", "PIPELINE")),
     },
     ShapeRow {
-        case: "a data source written out, named by a function and by a caching resolver",
+        case: "a Lambda data source written out, named by a batched function and by a caching \
+               resolver",
         stack: "sam-graphqlapi-declared-source",
         properties: concat!(
             "      DataSources:\n",
-            "        None:\n",
-            "          pingSource: {}\n",
+            "        Lambda:\n",
+            "          pingSource:\n",
+            "            FunctionArn: arn:aws:lambda:us-east-1:000000000000:function:ping\n",
+            "            ServiceRoleArn: arn:aws:iam::000000000000:role/service-role/appsync\n",
             "      Functions:\n",
             "        pingFn:\n",
             "          DataSource: pingSource\n",
             "          Description: the suite's function\n",
+            // A non-zero batch size asks for the batched invocation only a Lambda data
+            // source is called with, which is the data source this row declares.
             "          MaxBatchSize: 5\n",
             "          Runtime:\n",
             "            Name: APPSYNC_JS\n",

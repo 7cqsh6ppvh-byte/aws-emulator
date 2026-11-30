@@ -528,6 +528,45 @@ fn without_rejected_enum_values(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// The member path a request names a sync configuration's RESOLUTION STRATEGY by:
+/// `SyncConfig$conflictHandler` is reached as the `conflictHandler` member of the
+/// `syncConfig` every operation that writes a resolver or a function carries
+/// (`smithy_query(query="shape", shape="SyncConfig")`), and it targets the enumerated
+/// `ConflictHandlerType`.
+const CONFLICT_HANDLER_PATH: &str = "syncConfig.conflictHandler";
+
+/// The text AppSync states a `conflictHandler` outside that value set in: its own fixed
+/// sentence about the strategy, which names neither the member path, nor the permitted set,
+/// nor the rejected value.
+const CONFLICT_HANDLER_MESSAGE: &str =
+    "Conflict Handler specified must be a valid Conflict Handler type.";
+
+/// AppSync's own refusal for a `conflictHandler` outside the enumerated set
+/// `ConflictHandlerType` declares: its `BadRequestException` carrying
+/// [`CONFLICT_HANDLER_MESSAGE`] — the sentence the SERVICE states that member in, in place of
+/// the aggregated constraint report the framework's walk builds.
+///
+/// Unlike [`runtime_name_refusal`], which keeps the framework's sentence under the service's
+/// code, this member's recordings show a sentence of AppSync's own, so both the code and the
+/// text are the service's. Only `conflictHandler`: every other enumerated member of a sync
+/// configuration keeps the report ([`without_rejected_enum_values`]), which no recording
+/// words differently.
+///
+/// `None` when no violation is that member's value set, so every other refusal is left to
+/// the wordings the rest of this file states.
+fn conflict_handler_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .find(|violation| {
+            violation.path == CONFLICT_HANDLER_PATH
+                && matches!(violation.kind, ViolationKind::EnumValue(_))
+        })
+        .map(|_| Refused {
+            code: BAD_REQUEST_CODE.to_string(),
+            message: CONFLICT_HANDLER_MESSAGE.to_string(),
+        })
+}
+
 /// The member every tagging operation addresses its resource by.
 ///
 /// Source: `smithy_query(query="operation", operation="TagResource,UntagResource,
@@ -905,9 +944,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   the permitted values WITHOUT echoing the rejected value
         //   (`without_rejected_enum_values`), under the framework's own code — except
         //   for the `format` a report is asked in, which the service refuses by naming
-        //   the member and the rejected value (`format_refusal`), and the `runtime.name`
+        //   the member and the rejected value (`format_refusal`), the `runtime.name`
         //   a request names its code's runtime by, which keeps that sentence under the
-        //   service's own `BadRequestException` (`runtime_name_refusal`);
+        //   service's own `BadRequestException` (`runtime_name_refusal`), and a sync
+        //   configuration's `conflictHandler`, which the service states a sentence of its
+        //   own for (`conflict_handler_refusal`);
         // * a tag whose VALUE carries a character tags may not hold is its own
         //   `BadRequestException` stating the tag grammar (`tag_value_refusal`), the way the
         //   service states the grammar of a tag key;
@@ -926,6 +967,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 .or_else(|| member_refusal(violations))
                 .or_else(|| format_refusal(violations))
                 .or_else(|| runtime_name_refusal(violations))
+                .or_else(|| conflict_handler_refusal(violations))
                 .or_else(|| without_rejected_enum_values(violations))
                 .or_else(|| tag_value_refusal(violations))
                 .or_else(|| code_length_refusal(violations))

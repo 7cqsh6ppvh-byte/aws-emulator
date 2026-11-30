@@ -12,9 +12,11 @@
 //!    identity (its `functionId` and its ARN) is not settable and survives the update
 //!    unchanged, and `GetFunction` answers the updated record. Asserted over a table of
 //!    TRANSITIONS spanning both definition forms in both directions, the `description`
-//!    states, the published `maxBatchSize` bounds and the `SyncConfig` strategies,
+//!    states and the `maxBatchSize` the member's own default names,
 //!    including a transition that drops every optional member and one that takes them
-//!    all back up;
+//!    all back up. The two members a function may only carry against the data source
+//!    that provides them (`syncConfig`, a non-zero `maxBatchSize`) are updated against
+//!    those data sources in `crate::data_source_capability_members`;
 //! 2. `dataSourceName` names "The Function DataSource name", so an update may point a
 //!    function at any data source its own API holds, and a name no data source of that
 //!    API carries is a 404 `NotFoundException` that leaves the function as it was — a
@@ -42,7 +44,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::error_contract::{call, create_api, router, Answer};
 use super::functions::{
     assert_projects, create_data_source, create_function, get_function, request_body, rows, Row,
-    FUNCTION_VERSION, MAX_BATCH_SIZES, RUNTIME,
+    FUNCTION_VERSION, RUNTIME,
 };
 
 /// Update the function `function_id` of `api_id` to what `row` describes, against
@@ -79,32 +81,24 @@ fn minimal() -> Row {
 
 /// The transition table: the stored function to create, and the function the update
 /// asks for. The pairs differ along what the rule generalises over — the definition
-/// form (both directions), the `description` states, the `maxBatchSize` bounds and the
-/// `SyncConfig` strategies — rather than along the name alone.
+/// form (both directions), the `description` states and the batch size the member's own
+/// default names — rather than along the name alone.
 fn transitions() -> Vec<(Row, Row)> {
     let catalog = rows();
     vec![
         // A VTL function becomes an APPSYNC_JS one: the mapping templates and the
         // template version are gone, and `code` and `runtime` take their place.
-        (catalog[0].clone(), catalog[3].clone()),
+        (catalog[0].clone(), catalog[5].clone()),
         // ... and back the other way.
-        (catalog[3].clone(), catalog[0].clone()),
-        // One conflict-resolution strategy for another, at a different batch size.
+        (catalog[5].clone(), catalog[0].clone()),
+        // One VTL definition for another, under a different description.
         (catalog[1].clone(), catalog[2].clone()),
         // Every optional member dropped.
         (catalog[4].clone(), minimal()),
         // ... and every optional member taken back up.
         (minimal(), catalog[4].clone()),
-        // Only the batch size moves, from the published minimum to the published
-        // maximum.
-        (
-            catalog[0].clone(),
-            Row {
-                label: "a VTL function moved to the maximum batch size",
-                max_batch_size: Some(MAX_BATCH_SIZES[2]),
-                ..catalog[0].clone()
-            },
-        ),
+        // Only the templates move, to text outside ASCII.
+        (catalog[0].clone(), catalog[3].clone()),
     ]
 }
 

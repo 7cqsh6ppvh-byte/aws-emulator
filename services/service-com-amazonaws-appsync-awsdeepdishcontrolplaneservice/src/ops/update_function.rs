@@ -298,6 +298,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same two pairings the create enforces, over the same members and against the
+        // data source this update would point the function at: `syncConfig` needs the item
+        // versions only a DynamoDB data source keeps
+        // (`crate::state::function_sync_config_refusal`), and a non-zero `maxBatchSize` the
+        // batched invocation only a Lambda data source is called with
+        // (`crate::state::max_batch_size_refusal`). Either fault is refused before the
+        // stored record is touched, so the function — its `dataSourceName` and its
+        // `maxBatchSize` included — is left exactly as it was.
+        let unsupported = {
+            let data_source = api.data_sources.get(&input.data_source_name);
+            crate::state::function_sync_config_refusal(input.sync_config.as_ref(), data_source)
+                .or_else(|| {
+                    crate::state::max_batch_size_refusal(input.max_batch_size, data_source)
+                })
+        };
+        if let Some(message) = unsupported {
+            return Err(UpdateFunctionErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // Every settable member of the request is the function's new value, so the
         // update REPLACES what was stored rather than merging into it: a member the
         // request omits is gone from the function. The creation order, the id and the

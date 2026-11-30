@@ -45,9 +45,12 @@
 //! values, so they hold for every operation that writes a sync configuration
 //! (`CreateResolver`, `UpdateResolver`, `CreateFunction`, `UpdateFunction`); the third is
 //! about the data source a RESOLVER resolves against, which is the pairing AppSync's own
-//! sentence states, so it holds on the two calls that write a resolver. A refused call
-//! leaves the resolver or function it named exactly as it was — which is what a later read
-//! and a later listing report.
+//! sentence states, so it holds on the two calls that write a resolver. A FUNCTION's own
+//! write states that same pairing in AppSync's sentence for a function
+//! ([`function_sync_config_refusal`]), which names the data-source TYPE that keeps the
+//! versions instead of the versioning that type is configured for. A refused call leaves the
+//! resolver or function it named exactly as it was — which is what a later read and a later
+//! listing report.
 
 use crate::ops::types::SyncConfig;
 
@@ -160,10 +163,48 @@ pub fn versioned_data_source_refusal(
         .then(|| UNVERSIONED_DATA_SOURCE_MESSAGE.to_string())
 }
 
+/// The `DataSourceType` whose items carry VERSIONS, i.e. the one type conflict detection and
+/// resolution can be configured against: "Amazon DynamoDB settings"
+/// (`CreateDataSourceRequest$dynamodbConfig`) is the only configuration that declares
+/// versioning, so no other type can keep the versions a conflict is detected on. Source: the
+/// `DataSourceType` enum (`smithy_query(query="shape", shape="DataSourceType")`).
+pub const VERSIONED_ITEMS_DATA_SOURCE_TYPE: &str = "AMAZON_DYNAMODB";
+
+/// The text a `BadRequestException` (HTTP 400) carries for a FUNCTION that carries a sync
+/// configuration while resolving against a data source of another type: AppSync's fixed
+/// sentence, which names nothing of the request that broke the rule.
+pub const SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE: &str =
+    "SyncConfig can only be specified for a resolver attached to a DynamoDB data source.";
+
+/// The refusal text for a FUNCTION whose sync configuration has nothing to detect a conflict
+/// ON, or `None` when it has.
+///
+/// The same pairing [`versioned_data_source_refusal`] states for a resolver, judged where a
+/// function's write judges it: conflict detection and resolution work on the item versions a
+/// data source keeps, and only a data source of the type that declares versioning keeps any
+/// ([`VERSIONED_ITEMS_DATA_SOURCE_TYPE`]) — so a function configuring them against a data
+/// source of any other type, or against none, detects conflicts on nothing. The two calls that
+/// write a function state it with AppSync's own sentence for a function
+/// ([`SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE`]), which names the data-source TYPE the
+/// configuration needs, where the two that write a resolver state the sentence naming the
+/// versioning that type is configured for.
+///
+/// `data_source` is the data source the function resolves against as its API holds it, and
+/// `None` where that API holds none under the name the request gave.
+pub fn function_sync_config_refusal(
+    sync_config: Option<&SyncConfig>,
+    data_source: Option<&DataSourceRecord>,
+) -> Option<String> {
+    sync_config?;
+    (!data_source.is_some_and(|held| held.r#type == VERSIONED_ITEMS_DATA_SOURCE_TYPE))
+        .then(|| SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::types::{DynamodbDataSourceConfig, LambdaConflictHandlerConfig};
+    use crate::ops::types::DATA_SOURCE_TYPE_VALUES;
 
     /// One case of the handler table: what it exercises, the `conflictHandler` the
     /// configuration names (`None` where it names none), and the Lambda configuration it
@@ -360,5 +401,47 @@ mod tests {
                 "case {case:?}: expected no refusal, got {refusal:?}"
             );
         }
+    }
+
+    /// RULE: a FUNCTION's sync configuration needs a data source of the type that keeps item
+    /// versions, and is refused with AppSync's sentence for a function against every other
+    /// type — against no data source at all included.
+    ///
+    /// The rows cover EVERY `DataSourceType` the model declares, with and without a sync
+    /// configuration asked for, so the refusal is about the pairing rather than about the
+    /// member.
+    #[test]
+    fn a_functions_sync_configuration_needs_a_dynamodb_data_source() {
+        let sync_config = config(Some("OPTIMISTIC_CONCURRENCY"), None);
+        for r#type in DATA_SOURCE_TYPE_VALUES {
+            // Versioning is a setting of the DynamoDB configuration, so the row that names
+            // that type carries one; the rule reads the TYPE, so it is read with versioning
+            // turned off too.
+            let dynamodb_config =
+                (*r#type == VERSIONED_ITEMS_DATA_SOURCE_TYPE).then(|| dynamodb(false));
+            let held = data_source(r#type, dynamodb_config);
+            let refusal = function_sync_config_refusal(Some(&sync_config), Some(&held));
+            let expected = (*r#type != VERSIONED_ITEMS_DATA_SOURCE_TYPE)
+                .then_some(SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE);
+            assert_eq!(
+                refusal.as_deref(),
+                expected,
+                "case a function configuring conflict resolution against a {type} data \
+                 source: expected {expected:?}, got {refusal:?}"
+            );
+            let unasked = function_sync_config_refusal(None, Some(&held));
+            assert!(
+                unasked.is_none(),
+                "case a function on a {type} data source asking for no conflict resolution: \
+                 expected no refusal, got {unasked:?}"
+            );
+        }
+        let nameless = function_sync_config_refusal(Some(&sync_config), None);
+        assert_eq!(
+            nameless.as_deref(),
+            Some(SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE),
+            "case a function configuring conflict resolution against no data source: expected \
+             {SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE:?}, got {nameless:?}"
+        );
     }
 }

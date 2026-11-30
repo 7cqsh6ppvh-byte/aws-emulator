@@ -210,6 +210,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The `tags` this create would write are judged as the tags it ADDS, before the
+        // namespace exists: a key outside `TagKey`'s declared `@length` could address no tag
+        // of the created resource, so the create is refused and nothing is written
+        // (`crate::state::added_tags_refusal`, shared by every create that carries a
+        // `TagMap`). Judged AFTER the API this namespace would be created under is resolved,
+        // because the resource the URI addresses is what a request naming no such API is
+        // refused for, whatever its body carries.
+        if let Some(message) = crate::state::added_tags_refusal(input.tags.as_ref()) {
+            return Err(CreateChannelNamespaceErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                },
+            )
+            .into());
+        }
+
         // The namespace's authorization overrides have to name types the API's own
         // authorization providers set up; the rule is the API configuration's own and
         // lives in [`crate::state::channel_namespace_auth_modes_refusal`], which

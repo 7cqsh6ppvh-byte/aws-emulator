@@ -239,6 +239,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The `tags` this create would write are judged as the tags it ADDS, before the API
+        // exists: a key outside `TagKey`'s declared `@length` could address no tag of the
+        // created resource, so the create is refused and nothing is written
+        // (`crate::state::added_tags_refusal`, shared by every create that carries a
+        // `TagMap`).
+        if let Some(message) = crate::state::added_tags_refusal(input.tags.as_ref()) {
+            return Err(CreateGraphqlApiErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         let region = crate::state::request_region(ctx);
 
         // Minting the API's identifiers is all the store is held for here, in a block of

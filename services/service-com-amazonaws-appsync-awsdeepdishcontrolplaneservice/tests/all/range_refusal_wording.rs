@@ -204,10 +204,15 @@ async fn a_batch_size_outside_its_range_states_the_services_sentence() {
 
 /// RULE's other half: each published bound of `maxBatchSize` is served, so the rows above
 /// are refused for the value rather than for the operation.
+///
+/// Against a LAMBDA data source: a non-zero batch size asks for the batched invocation only
+/// that type is called with, so it is the data source every size inside the range is served
+/// on (`crate::data_source_capability_members` asserts that pairing itself).
 #[tokio::test]
 async fn a_batch_size_on_each_published_bound_is_served() {
     let router = router();
-    let (api_id, data_source) = fixture(&router, "Api_batch_size_bounds").await;
+    let (api_id, _unbatched) = fixture(&router, "Api_batch_size_bounds").await;
+    let data_source = batching_data_source(&router, &api_id).await;
 
     for value in [MAX_BATCH_SIZE_MIN, MAX_BATCH_SIZE_MAX, 1, 999] {
         let mut body = function_body(&data_source, value);
@@ -233,6 +238,36 @@ async fn a_batch_size_on_each_published_bound_is_served() {
              {answer:?}"
         );
     }
+}
+
+/// One `AWS_LAMBDA` data source under `api_id`, and its name: the type AppSync invokes in
+/// batches, which a non-zero `maxBatchSize` is served against.
+///
+/// `AWS_LAMBDA` is reached by assuming the data source's service role and is configured
+/// through `lambdaConfig` (`smithy_query(query="operation", operation="CreateDataSource")`),
+/// so the create carries both.
+async fn batching_data_source(router: &MultiServiceRouter, api_id: &str) -> String {
+    let name = "batched_orders".to_string();
+    let created = call(
+        router,
+        "POST",
+        &format!("/v1/apis/{api_id}/datasources"),
+        Some(json!({
+            "name": name,
+            "type": "AWS_LAMBDA",
+            "serviceRoleArn": "arn:aws:iam::000000000000:role/service-role/appsync-batching",
+            "lambdaConfig": {
+                "lambdaFunctionArn":
+                    "arn:aws:lambda:us-east-1:000000000000:function:resolve_orders",
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case seed the Lambda data source: expected 200, got {created:?}"
+    );
+    name
 }
 
 /// RULE: a `maxResults` outside its modelled range takes the service's sentence for that

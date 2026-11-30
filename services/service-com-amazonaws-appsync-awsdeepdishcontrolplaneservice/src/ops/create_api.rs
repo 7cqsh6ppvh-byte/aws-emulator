@@ -183,6 +183,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The `tags` this create would write are judged as the tags it ADDS, before the API
+        // exists: a key outside `TagKey`'s declared `@length` could address no tag of the
+        // created resource, so the create is refused and nothing is written
+        // (`crate::state::added_tags_refusal`, shared by every create that carries a
+        // `TagMap`). A map's KEYS are the one constraint class the request boundary does not
+        // walk, which is why the judgement is the handler's.
+        if let Some(message) = crate::state::added_tags_refusal(input.tags.as_ref()) {
+            return Err(CreateApiErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         let region = crate::state::request_region(ctx);
 
         // Minting the API's id is all the store is held for here, in a block of its own,

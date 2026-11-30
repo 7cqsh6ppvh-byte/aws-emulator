@@ -358,6 +358,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A non-zero `maxBatchSize` asks AppSync to invoke the data source for several field
+        // resolutions at once, which only a Lambda data source is called with, so a resolver
+        // asking for it against any other data source — or against none, as a pipeline
+        // resolver names none — asks for what that backend cannot do, and nothing is
+        // attached (`crate::state::max_batch_size_refusal`, shared with the calls that write
+        // a function).
+        if let Some(message) = crate::state::max_batch_size_refusal(
+            input.max_batch_size,
+            input
+                .data_source_name
+                .as_deref()
+                .and_then(|name| api.data_sources.get(name)),
+        ) {
+            return Err(CreateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // A resolver is attached to a FIELD of the type the request addresses, and the fields
         // a type has are the ones the API's active schema declares for it — so a field that
         // type does not declare is one no query can select, and the create is refused with

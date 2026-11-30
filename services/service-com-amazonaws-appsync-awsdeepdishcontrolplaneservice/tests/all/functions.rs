@@ -12,9 +12,11 @@
 //!    `functionVersion`, or `code` and `runtime`), its `syncConfig` and its
 //!    `maxBatchSize` as the request set them, and a `description` only where the
 //!    request carried a non-empty one — and `GetFunction` answers the same body.
-//!    Asserted over a table spanning both definition forms, both published
-//!    `maxBatchSize` bounds, the `description` states and the `SyncConfig`
-//!    strategies;
+//!    Asserted over a table spanning both definition forms, the `description` states
+//!    and the batch size the member's own default names; the two members a function may
+//!    only carry against the data source that provides them (`syncConfig`,
+//!    a non-zero `maxBatchSize`) are round-tripped against those data sources in
+//!    `crate::data_source_capability_members`;
 //! 2. the function NAME is not an identifier ("The function name does not have to be
 //!    unique"): two creates under one name are two functions, each with its own id
 //!    and ARN, and each is read back by its own id;
@@ -105,8 +107,13 @@ impl Row {
 
 /// The round-trip table: both definition forms a function can take (VTL mapping
 /// templates with a `functionVersion`, and `code` with a `runtime`), crossed with the
-/// `description` states, both published `maxBatchSize` bounds and a value between
-/// them, and the `SyncConfig` strategies.
+/// `description` states and the `maxBatchSize` the member's own default names.
+///
+/// No row asks for CONFLICT RESOLUTION or for BATCHING: `syncConfig` and a non-zero
+/// `maxBatchSize` are only served against the data source that provides them (a DynamoDB
+/// one and a Lambda one respectively), and these rows are created against whatever data
+/// source the suite reusing them seeded — so those two members are round-tripped, against
+/// the data sources that support them, in `crate::data_source_capability_members`.
 ///
 /// Source for the value sets: `smithy_query(query="shape",
 /// shape="FunctionConfiguration,AppSyncRuntime,SyncConfig,ConflictHandlerType,
@@ -125,7 +132,7 @@ pub(crate) fn rows() -> Vec<Row> {
             function_version: Some(FUNCTION_VERSION),
             description: Some("the pipeline step"),
             max_batch_size: Some(MAX_BATCH_SIZES[0]),
-            ..Row::bare("a VTL function at the minimum batch size", "fn_vtl_both")
+            ..Row::bare("a VTL function at the default batch size", "fn_vtl_both")
         },
         Row {
             request_template: Some("{\"version\": \"2018-05-29\"}"),
@@ -133,26 +140,15 @@ pub(crate) fn rows() -> Vec<Row> {
             function_version: Some(FUNCTION_VERSION),
             // An empty description describes nothing, so none is reported.
             description: Some(""),
-            max_batch_size: Some(MAX_BATCH_SIZES[2]),
-            sync_config: Some(json!({
-                "conflictDetection": "VERSION",
-                "conflictHandler": "OPTIMISTIC_CONCURRENCY",
-            })),
-            ..Row::bare("a VTL function at the maximum batch size", "fn_vtl_sync")
+            ..Row::bare("a VTL function with both templates", "fn_vtl_sync")
         },
         Row {
-            request_template: Some("{\"version\": \"2018-05-29\"}"),
+            // A mapping template is stored verbatim, whatever characters it carries:
+            // `MappingTemplate` constrains the length and `^.*$`, no character class.
+            request_template: Some("## héllo 世界 🎉 \"quoted\" \\backslash\\ Ω≈ç√"),
+            response_template: Some("$util.toJson($ctx.result) ## ✅"),
             function_version: Some(FUNCTION_VERSION),
-            max_batch_size: Some(MAX_BATCH_SIZES[1]),
-            sync_config: Some(json!({
-                "conflictDetection": "NONE",
-                "conflictHandler": "LAMBDA",
-                "lambdaConflictHandlerConfig": {
-                    "lambdaConflictHandlerArn":
-                        format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:resolve_conflicts"),
-                },
-            })),
-            ..Row::bare("a VTL function resolving conflicts with Lambda", "fn_vtl_lambda")
+            ..Row::bare("a VTL function whose templates carry non-ASCII text", "fn_vtl_utf8")
         },
         Row {
             code: Some("export function request(ctx) { return {}; }"),
@@ -163,12 +159,8 @@ pub(crate) fn rows() -> Vec<Row> {
         Row {
             code: Some("export function response(ctx) { return ctx.result; }"),
             runtime: Some(RUNTIME),
-            max_batch_size: Some(MAX_BATCH_SIZES[2]),
-            sync_config: Some(json!({
-                "conflictDetection": "NONE",
-                "conflictHandler": "NONE",
-            })),
-            ..Row::bare("an APPSYNC_JS function at the maximum batch size", "fn_js_batched")
+            max_batch_size: Some(MAX_BATCH_SIZES[0]),
+            ..Row::bare("an APPSYNC_JS function at the default batch size", "fn_js_batched")
         },
     ]
 }

@@ -354,6 +354,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same pairing the create enforces over the batching member: a non-zero
+        // `maxBatchSize` asks for an invocation only a Lambda data source is called with, so
+        // an update asking for it against any other data source — or against none — is
+        // refused and the stored resolver is left exactly as it was
+        // (`crate::state::max_batch_size_refusal`).
+        if let Some(message) = crate::state::max_batch_size_refusal(
+            input.max_batch_size,
+            input
+                .data_source_name
+                .as_deref()
+                .and_then(|name| api.data_sources.get(name)),
+        ) {
+            return Err(UpdateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // The same rule the create enforces, over the same pair: a resolver is attached to a
         // FIELD of the type the request addresses, and the fields a type has are the ones the
         // API's active schema declares for it, so an update addressing a field that type does

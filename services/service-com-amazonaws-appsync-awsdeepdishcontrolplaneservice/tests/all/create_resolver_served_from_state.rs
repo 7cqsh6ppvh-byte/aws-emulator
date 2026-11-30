@@ -23,9 +23,9 @@
 //!
 //! The rows span the definition surface rather than one recorded request: a request that
 //! names no `kind` and both `ResolverKind` values, a resolver defined by VTL mapping
-//! templates and one defined by `APPSYNC_JS` `code`, both published `maxBatchSize`
-//! bounds, both `ResolverLevelMetricsConfig` values, a cache at each published TTL bound
-//! and one past the maximum, and a `syncConfig`.
+//! templates and one defined by `APPSYNC_JS` `code`, the batch size the member's own
+//! default names, both `ResolverLevelMetricsConfig` values, a cache at each published TTL
+//! bound and one past the maximum, and a `syncConfig`.
 //!
 //! Every assertion goes through the router the production emulator mounts, so these
 //! exercise routing, restJson1 (de)serialization, the boundary validator, the handler and
@@ -47,9 +47,12 @@ use super::resolvers::{
 /// may take it: the operation is implemented, so every answer is a modelled one.
 const NOT_IMPLEMENTED: &str = "NotImplemented";
 
-/// The published bounds of `maxBatchSize` (`MaxBatchSize`, `@range` 0..2000). Source:
+/// The `maxBatchSize` the member's own default names (`MaxBatchSize`, `@range` 0..2000,
+/// default 0 — i.e. no batching asked for). A non-zero size is only served against a
+/// Lambda data source, which the seeded one is not, so batching is asserted in
+/// `crate::data_source_capability_members`. Source:
 /// `smithy_query(query="shape", shape="MaxBatchSize")`.
-const MAX_BATCH_SIZES: &[i64] = &[0, 2_000];
+const MAX_BATCH_SIZES: &[i64] = &[0];
 
 /// `ResolverLevelMetricsConfig`'s whole value set. Source:
 /// `smithy_query(query="shape", shape="ResolverLevelMetricsConfig")`.
@@ -102,14 +105,14 @@ fn rows() -> Vec<Row> {
             outcome: Outcome::Served,
         },
         Row {
-            label: "a UNIT resolver at the published maximum batch size",
+            label: "a UNIT resolver at the default batch size",
             body: |_| {
                 json!({
                     "kind": state::UNIT_KIND,
                     "dataSourceName": DATA_SOURCE,
                     "requestMappingTemplate": "{\"version\": \"2018-05-29\", \"payload\": {}}",
                     "responseMappingTemplate": "$util.toJson($ctx.result)",
-                    "maxBatchSize": MAX_BATCH_SIZES[1],
+                    "maxBatchSize": MAX_BATCH_SIZES[0],
                     "metricsConfig": METRICS_CONFIGS[0],
                 })
             },

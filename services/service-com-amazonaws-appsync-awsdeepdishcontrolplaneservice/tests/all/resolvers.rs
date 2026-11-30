@@ -34,10 +34,12 @@
 //!    no page of the list AppSync's fixed invalid-token text.
 //!
 //! The rows span the whole definition surface of a resolver: both `ResolverKind` values
-//! and a request that names none, VTL mapping templates and `code` with a `runtime`,
-//! both published `maxBatchSize` bounds, both `ResolverLevelMetricsConfig` values, a
-//! `cachingConfig` at its published TTL bounds, the `SyncConfig` strategies, and a
-//! template carrying non-ASCII text.
+//! and a request that names none, VTL mapping templates and `code` with a `runtime`, both
+//! `ResolverLevelMetricsConfig` values, a `cachingConfig` at its published TTL bounds, the
+//! `SyncConfig` strategies, and a template carrying non-ASCII text. A non-zero
+//! `maxBatchSize` is not among them: batching is only served against a Lambda data source,
+//! which no row here resolves against, so it is asserted in
+//! `crate::data_source_capability_members`.
 //!
 //! Every assertion goes through the router the production emulator mounts, so these
 //! exercise routing, restJson1 (de)serialization, the boundary validator, the handlers
@@ -82,9 +84,10 @@ const COUNTS: &[usize] = &[0, 1, 4, state::DEFAULT_PAGE_SIZE, state::DEFAULT_PAG
 /// i.e. unspecified, so `0` and an absent member select the same page).
 const PAGE_SIZES: &[Option<i32>] = &[None, Some(0), Some(1), Some(2), Some(7), Some(25)];
 
-/// The published bounds of `maxBatchSize` (`MaxBatchSize`, `@range` 0..2000) plus a value
-/// between them. Source: `smithy_query(query="shape", shape="MaxBatchSize")`.
-const MAX_BATCH_SIZES: &[i64] = &[0, 7, 2_000];
+/// The `maxBatchSize` the member's own default names (`MaxBatchSize`, `@range` 0..2000,
+/// default 0 — i.e. no batching asked for). Source:
+/// `smithy_query(query="shape", shape="MaxBatchSize")`.
+const MAX_BATCH_SIZES: &[i64] = &[0];
 
 /// The published bounds of a resolver cache's TTL: "Valid values are 1–3,600 seconds"
 /// (`CachingConfig$ttl`).
@@ -163,13 +166,13 @@ pub(crate) fn rows() -> Vec<Row> {
             response_template: Some("$util.toJson($ctx.result)"),
             max_batch_size: Some(MAX_BATCH_SIZES[0]),
             metrics_config: Some(METRICS_CONFIGS[1]),
-            ..Row::bare("a UNIT resolver at the minimum batch size")
+            ..Row::bare("a UNIT resolver at the default batch size")
         },
         Row {
             kind: Some(state::UNIT_KIND),
             data_source: true,
             code: Some("export function request(ctx) { return {}; }"),
-            max_batch_size: Some(MAX_BATCH_SIZES[2]),
+            max_batch_size: Some(MAX_BATCH_SIZES[0]),
             metrics_config: Some(METRICS_CONFIGS[0]),
             caching_config: Some(json!({
                 "ttl": CACHING_TTLS[1],
@@ -188,7 +191,6 @@ pub(crate) fn rows() -> Vec<Row> {
             data_source: true,
             request_template: Some("{\"version\": \"2018-05-29\"}"),
             response_template: Some("$util.toJson($ctx.result)"),
-            max_batch_size: Some(MAX_BATCH_SIZES[1]),
             caching_config: Some(json!({"ttl": CACHING_TTLS[0]})),
             sync_config: Some(json!({
                 "conflictDetection": "VERSION",

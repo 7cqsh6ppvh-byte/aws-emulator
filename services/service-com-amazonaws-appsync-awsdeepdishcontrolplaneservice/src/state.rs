@@ -114,6 +114,17 @@ pub use caching_config::*;
 mod sync_config;
 pub use sync_config::*;
 
+/// The BATCHING a resolver or a function is written with: the member that asks for it, and
+/// the refusal for a definition that asks for it against a data source that cannot be
+/// batched.
+mod batching;
+pub use batching::*;
+
+/// The tags a resource CREATE carries, judged as the tags the call ADDS: the key shape's
+/// declared length, and the report a key outside it is refused with.
+mod added_tags;
+pub use added_tags::*;
+
 /// The members whose modelled `@pattern` admits any text at all — mapping templates and
 /// descriptions — and the `@length` that is the only bound left on them.
 mod free_text;
