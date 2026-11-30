@@ -87,7 +87,10 @@ const AFTER_EVERY_WRITE: &str = "2030-01-01T00:00:00Z";
 /// `PUT /<bucket>/<key>` carrying `x-amz-copy-source` — `CopyObject`. The header is what
 /// separates this route from `PutObject` on the same method and path, so it is always
 /// sent.
-async fn copy_object(
+///
+/// `pub(crate)`: the copy fan-out suite ([`super::copy_fan_out_capacity`]) drives its
+/// copies through this one helper rather than standing up a second `CopyObject` request.
+pub(crate) async fn copy_object(
     router: &MultiServiceRouter,
     destination_bucket: &str,
     destination_key: &str,
