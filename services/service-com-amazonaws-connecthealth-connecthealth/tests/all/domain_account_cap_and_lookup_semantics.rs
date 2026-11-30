@@ -22,7 +22,10 @@
 //!    answer turns on what the Region HOLDS and on nothing about the id itself, which is
 //!    asserted by driving ONE AND THE SAME id with and without allocation history, and an
 //!    id the account was allocated keeps the modelled 404 for every later delete, all the
-//!    way through the purge the clock owes it.
+//!    way through the purge the clock owes it. That refusal is identified by the modelled
+//!    error in BOTH places a restJson1 answer names one — the `x-amzn-errortype` response
+//!    header and the body's `__type` — and never by a code this service's model declares
+//!    on no shape.
 //! 3. A Domain-not-found answer reports `Domain not found: <domainId>`, the requested id
 //!    verbatim, from whichever operation resolved the Domain.
 //! 4. `GetMedicalScribeListeningSession` resolves a session only under the exact
@@ -742,6 +745,236 @@ async fn every_domain_lookup_words_its_not_found_the_same_way() {
                 );
             }
         }
+    }
+}
+
+/// The modelled error every lookup of an absent Domain is refused with
+/// (`smithy_query(query="operation", operation="DeleteDomain")`: `errors` names
+/// `ResourceNotFoundException` and nothing else) and its modelled `httpError`.
+const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+const NOT_FOUND_STATUS: u16 = 404;
+
+/// The response header a restJson1 answer identifies an error in, beside the body's
+/// `__type` (`smithy_query(query="service_info")`: this service's protocol is
+/// `aws.protocols#restJson1`).
+const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
+
+/// The error code an `x-amzn-errortype` value names: the protocol lets that header carry
+/// the bare shape name, a namespaced one (`<namespace>#<Shape>`) or a shape name followed
+/// by `:<uri>`, so the NAME is what is read out of whichever form arrived.
+fn errortype_code(header_value: &str) -> String {
+    header_value
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .split('#')
+        .next_back()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Dispatch one request and report everything that IDENTIFIES its answer on the wire: the
+/// status, the code [`ERROR_TYPE_HEADER`] names (empty when no such header was sent, as on
+/// a success) and the parsed body.
+///
+/// The JSON-shaped helper the suites share reads the body only, so a rule about WHERE an
+/// answer names its error has to be driven through the byte-level half of the harness.
+async fn wire_answer(
+    emulator: &Emulator,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, String, Value) {
+    let payload = body
+        .map(|body| serde_json::to_vec(body).expect("a serializable body"))
+        .unwrap_or_default();
+    let response = emulator
+        .send_bytes(
+            method,
+            path,
+            &[("content-type", "application/json")],
+            payload,
+        )
+        .await;
+    let status = response.status().as_u16();
+    let stated = response
+        .headers()
+        .get(ERROR_TYPE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(errortype_code)
+        .unwrap_or_default();
+    let bytes = response.into_body();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, stated, parsed)
+}
+
+/// The requests that resolve the DOMAIN itself, each addressed at `domain_id`: the class
+/// the rule below covers, because each words its absence through the one constructor
+/// `service::error_detail::domain_not_found_message`.
+///
+/// A `DELETE` and a `GET` bind no body member, so only the operation that takes one is
+/// sent with a body.
+fn domain_resolving_requests(
+    domain_id: &str,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    vec![
+        ("GetDomain", "GET", format!("/domain/{domain_id}"), None),
+        (
+            "DeleteDomain",
+            "DELETE",
+            format!("/domain/{domain_id}"),
+            None,
+        ),
+        (
+            "ListSubscriptions",
+            "GET",
+            format!("/domains/{domain_id}/subscriptions"),
+            None,
+        ),
+        (
+            "CreateSubscription",
+            "POST",
+            format!("/domains/{domain_id}/subscriptions"),
+            Some(json!({})),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_unresolvable_domain_is_refused_under_the_modelled_error_in_both_wire_places() {
+    let emulator = Emulator::new("us-east-1");
+
+    // Every way a well-formed `domainId` resolves no domain in the Region a request is
+    // signed for, spanning what the modelled `DomainId` generalises over: both prefixes,
+    // both ends of the 20..25 length range, digits-only, letters-only and mixed bodies.
+    let mut rows: Vec<(String, String)> = vec![
+        (
+            "never minted, the shortest dom- id (20), letters only".to_string(),
+            unresolvable_domain_id("dom-", 'a', 20),
+        ),
+        (
+            "never minted, a digits-only dom- id (24)".to_string(),
+            unresolvable_domain_id("dom-", '4', 24),
+        ),
+        (
+            "never minted, the longest dom- id (25)".to_string(),
+            unresolvable_domain_id("dom-", 'z', 25),
+        ),
+        (
+            "never minted, a legacy hai- id (21)".to_string(),
+            unresolvable_domain_id("hai-", '0', 21),
+        ),
+        (
+            "never minted, a mixed dom- id (24)".to_string(),
+            "dom-9f8e7d6c5b4a3f2e1d0c".to_string(),
+        ),
+    ];
+    // An id this service DID mint and has since purged: the idempotent-cleanup path, which
+    // has to terminate in the modelled "already gone" rather than in an answer a client
+    // reads as a credential or authorizer fault.
+    let purged = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-purged" }))
+            .await,
+        "domainId",
+    );
+    let (status, _, deleted) =
+        wire_answer(&emulator, "DELETE", &format!("/domain/{purged}"), None).await;
+    assert_eq!(status, 200, "the first DeleteDomain got {status} {deleted:?}");
+    rows.push(("minted and since purged".to_string(), purged));
+    // And an id whose domain is LIVE in another Region: this Region's endpoint holds
+    // nothing under it, which is the same absence.
+    let elsewhere = string_at(
+        &emulator
+            .create_domain_in("eu-west-1", &json!({ "name": "clinic-elsewhere" }))
+            .await,
+        "domainId",
+    );
+    rows.push(("live in another Region".to_string(), elsewhere));
+
+    for (row, domain_id) in &rows {
+        for (operation, method, path, body) in domain_resolving_requests(domain_id) {
+            let case = format!("{operation}: {row} ({domain_id})");
+            let (status, stated, refused) =
+                wire_answer(&emulator, method, &path, body.as_ref()).await;
+            assert_eq!(
+                status, NOT_FOUND_STATUS,
+                "case {case:?}: expected the modelled {NOT_FOUND_STATUS}, got {status} \
+                 {refused:?}"
+            );
+            // The header half: a refusal names a shape the refused operation's own model
+            // declares, never a code authored beside the model.
+            assert_eq!(
+                stated, NOT_FOUND_CODE,
+                "case {case:?}: the {ERROR_TYPE_HEADER} header must name the operation's \
+                 one modelled error, got {stated:?} with {refused:?}"
+            );
+            // The body half: the same error, and the sentence AWS words for it, naming the
+            // id the request addressed.
+            assert_eq!(
+                error_code(&refused),
+                NOT_FOUND_CODE,
+                "case {case:?}: the body must name the same modelled error as the header, \
+                 got {refused:?}"
+            );
+            assert_eq!(
+                detail_text(&case, &refused),
+                format!("Domain not found: {domain_id}"),
+                "case {case:?}: the not-found must state its sentence naming the requested \
+                 id, got {refused:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_not_found_arm_covers_nothing_the_region_holds() {
+    let emulator = Emulator::new("ap-southeast-2");
+    // The control for the rule above: what the Region HOLDS is served, and a served answer
+    // names no error at all. The same request is then refused the modelled way once the
+    // record is gone, so what the arms turn on is the state at the time of the call.
+    let domain_id = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-control" }))
+            .await,
+        "domainId",
+    );
+    let path = format!("/domain/{domain_id}");
+
+    let (status, stated, deleted) = wire_answer(&emulator, "DELETE", &path, None).await;
+    assert_eq!(
+        (status, stated.as_str()),
+        (200, ""),
+        "a domain this Region holds is deleted and names no error, got {status} {deleted:?}"
+    );
+    assert_eq!(
+        string_at(&deleted, "domainId"),
+        domain_id,
+        "the delete reports the id it was addressed at, got {deleted:?}"
+    );
+
+    // The record this delete purged is gone, and the repeat — the model declares the
+    // operation `@idempotent`, so a client's cleanup makes exactly this call — is the
+    // modelled 404 in both wire places, three times over.
+    for attempt in 1..=3 {
+        let case = format!("delete after the purge, attempt {attempt}");
+        let (status, stated, refused) = wire_answer(&emulator, "DELETE", &path, None).await;
+        assert_eq!(
+            (status, stated.as_str()),
+            (NOT_FOUND_STATUS, NOT_FOUND_CODE),
+            "case {case:?}: expected the modelled not-found in the header too, got \
+             {status} {stated:?} with {refused:?}"
+        );
+        assert_eq!(
+            detail_text(&case, &refused),
+            format!("Domain not found: {domain_id}"),
+            "case {case:?}: the not-found must name the requested id, got {refused:?}"
+        );
     }
 }
 
