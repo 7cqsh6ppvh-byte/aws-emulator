@@ -2,11 +2,12 @@
 
 //! @op ListActionTypes
 //!
-//! Reports every action type this account can use, in one total order over the
-//! `ActionTypeId` members: the action types the service provides itself
-//! ([`crate::state::BUILT_IN_ACTION_TYPES`]) overlaid with the ones registered in
-//! this account's store, narrowed by `actionOwnerFilter` and `regionFilter`, and
-//! paged with the opaque cursor [`crate::state::encode_page_token`] mints.
+//! Reports every action type this account can use, in the order the service publishes
+//! them: the action types the service provides itself
+//! ([`crate::state::BUILT_IN_ACTION_TYPES`], in that catalog's own order) with the ones
+//! registered in this account's store after them, narrowed by `actionOwnerFilter` and
+//! `regionFilter`, and paged with the opaque cursor [`crate::state::encode_page_token`]
+//! mints.
 //!
 //! ## Shape of an operation
 //!
@@ -155,13 +156,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::require_state(&*self.engine)?;
 
-        // Where this page starts: the first action type whose id is at or after the
-        // one the caller's cursor names. A token this listing never issued, or one
-        // that does not name four `ActionTypeId` members, is refused with the error
-        // the model declares for exactly that ("The next token was specified in an
-        // invalid format").
-        let start = match input.next_token.as_deref() {
-            None => ::std::ops::Bound::Unbounded,
+        // Where this page starts: the position the caller's cursor names in the
+        // listing's order ([`crate::state::action_type_page_start`]). A token this
+        // listing never issued, or one that does not name four `ActionTypeId` members,
+        // is refused with the error the model declares for exactly that ("The next
+        // token was specified in an invalid format").
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
             Some(token) => {
                 let key = crate::state::decode_page_token(
                     crate::state::CURSOR_ACTION_TYPE,
@@ -180,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                     )
                 })?;
-                ::std::ops::Bound::Included(key)
+                Some(key)
             }
         };
 
@@ -196,10 +197,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| crate::state::request_region(&ctx.parts().headers));
 
         let catalog = state.lock().action_type_catalog(&region_filter);
+        let start = resume_at
+            .map(|resume_at| crate::state::action_type_page_start(&catalog, &resume_at))
+            .unwrap_or_default();
         let mut action_types = Vec::new();
         let mut next_token = None;
         for (key, record) in catalog
-            .range((start, ::std::ops::Bound::Unbounded))
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
             .filter(|(key, record)| {
                 owner_filter
                     .as_deref()

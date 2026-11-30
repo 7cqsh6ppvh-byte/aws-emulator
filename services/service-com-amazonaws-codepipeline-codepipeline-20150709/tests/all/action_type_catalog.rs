@@ -5,9 +5,9 @@
 //!
 //! The rule under test: the listing reports every action type the account can use —
 //! the ones the service provides itself plus the ones registered in this account's
-//! store — narrowed by `actionOwnerFilter` and `regionFilter`, in one total order
-//! over the `ActionTypeId` members, paged through an opaque `nextToken` that resumes
-//! exactly where the previous page stopped.
+//! store — narrowed by `actionOwnerFilter` and `regionFilter`, in the order the published
+//! catalog holds them, paged through an opaque `nextToken` that resumes exactly where the
+//! previous page stopped.
 //!
 //! Every read goes through the router, so nothing here can pass by reading a
 //! handler's internals.
@@ -271,19 +271,25 @@ async fn documented_action_types_are_listed_with_their_artifact_bounds() {
         );
     }
 
-    // The whole catalog is reported, exactly once each, in one ascending order.
+    // The whole catalog is reported, exactly once each, in the order the catalog
+    // PUBLISHES it rather than in one derived from the ids: the listing reports the
+    // table the service holds as that table holds it.
     let reported = ids(&response);
+    let published: Vec<(String, String, String, String)> = BUILT_IN_ACTION_TYPES
+        .iter()
+        .map(|entry| {
+            (
+                entry.category.to_string(),
+                entry.owner.to_string(),
+                entry.provider.to_string(),
+                entry.version.to_string(),
+            )
+        })
+        .collect();
     assert_eq!(
-        reported.len(),
-        BUILT_IN_ACTION_TYPES.len(),
-        "the listing reports every action type the service provides, got {reported:?}"
-    );
-    let mut sorted = reported.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(
-        reported, sorted,
-        "the reported order is ascending by ActionTypeId and free of duplicates, got {reported:?}"
+        reported, published,
+        "the listing reports every action type the service provides, once each, in the \
+         order the published catalog holds them, got {reported:?}"
     );
 }
 
@@ -504,8 +510,9 @@ async fn pages_walk_every_action_type_exactly_once() {
     unique.sort();
     unique.dedup();
     assert_eq!(
-        walked, unique,
-        "the pages together report each action type exactly once, in ascending order"
+        unique.len(),
+        walked.len(),
+        "the pages together report each action type exactly once, got {walked:?}"
     );
     assert_eq!(
         walked.len(),
@@ -556,8 +563,8 @@ async fn a_next_token_this_listing_never_issued_is_refused() {
     let second = emulator.list(&json!({"nextToken": token})).await;
     let (first_ids, second_ids) = (ids(&first), ids(&second));
     assert!(
-        !second_ids.is_empty() && second_ids[0] > first_ids[first_ids.len() - 1],
-        "the second page resumes after the first, got {second}"
+        !second_ids.is_empty() && second_ids.iter().all(|id| !first_ids.contains(id)),
+        "the second page resumes after the first rather than repeating any of it, got {second}"
     );
 }
 

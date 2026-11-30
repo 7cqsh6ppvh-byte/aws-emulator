@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHERE the deep link an action's state carries is announced.
+//! WHICH page the deep link an action's state carries names.
 //!
 //! The rule under test: `ActionState$entityUrl` is the action type's published
 //! `entityUrlTemplate` with every `{Config:<property>}` reference replaced by the action's
-//! configuration value for that property, published on the address the READING request
-//! reached this emulator at — so a caller can follow it — and an action type publishing no
-//! template reports no link at all.
+//! configuration value for that property, and nothing else about the template rewritten —
+//! so the link names the page that template names, on the host that template names (the
+//! console of the system the action acts on) — and an action type publishing no template
+//! reports no link at all.
 //!
 //! The rows span what the rule generalises over: the action type (a source, an invoke, a
 //! deploy, an approval gate that publishes no template, and ones the CALLER registered,
@@ -14,29 +15,17 @@
 //! scheme and a host, a host alone, and neither), the configuration values its references
 //! resolve to, the Region the state is read in, and the endpoint the reading request
 //! addressed (an address with a port, a loopback name, a bracketed IPv6 literal, an
-//! in-process caller on a served emulator, and an emulator served on no port at all).
+//! in-process caller on a served emulator, and an emulator served on no port at all) —
+//! which the link does NOT follow, because which page the member names is a fact about the
+//! action type and the action, not about the reader.
 //!
 //! Every assertion goes through the router, and every template is read back out of
 //! `ListActionTypes` rather than written out here: what is asserted is that the state
-//! resolves the PUBLISHED template onto this emulator's own address, not that the link
-//! equals one particular string.
+//! resolves the PUBLISHED template, not that the link equals one particular string.
 
 use serde_json::{json, Value};
 
 use crate::pipeline_lifecycle::{build_stage, source_stage, Emulator, ROLE_ARN};
-
-/// The base this emulator publishes for itself when it is served on no port at all —
-/// a host nothing resolves, which is the truth about such an emulator.
-const UNSERVED_AUTHORITY: &str = "emulator.invalid";
-
-/// Hosts a reported link may never name: this emulator neither serves them nor is reached
-/// on them, so a caller following a link there leaves the emulated environment.
-const FOREIGN_HOSTS: [&str; 4] = [
-    "console.aws.amazon.com",
-    "amazonaws.com",
-    "ci.example.test",
-    "github.com",
-];
 
 /// One row of the table.
 struct Row {
@@ -61,8 +50,6 @@ struct Row {
     /// `Custom` — the template text is the caller's, so the forms a `UrlTemplate` may take
     /// are a row's to vary. `None` for an action type the service publishes itself.
     registered_template: Option<&'static str>,
-    /// The `host[:port]` the reported link must carry.
-    authority: &'static str,
 }
 
 fn rows() -> Vec<Row> {
@@ -78,7 +65,6 @@ fn rows() -> Vec<Row> {
             configuration: json!({"RepositoryName": "etl-repo", "BranchName": "main"}),
             input_artifact: false,
             registered_template: None,
-            authority: "127.0.0.1:37915",
         },
         Row {
             case: "a Lambda invoke read through a loopback name",
@@ -91,7 +77,6 @@ fn rows() -> Vec<Row> {
             configuration: json!({"FunctionName": "transform", "UserParameters": "{}"}),
             input_artifact: false,
             registered_template: None,
-            authority: "localhost:9297",
         },
         // An action type the issue this suite was written for did not cite, whose template
         // carries its reference in a path segment and the Region in the query.
@@ -110,7 +95,6 @@ fn rows() -> Vec<Row> {
             }),
             input_artifact: true,
             registered_template: None,
-            authority: "[::1]:9297",
         },
         Row {
             case: "a Step Functions invoke on an emulator served at its data port",
@@ -125,7 +109,25 @@ fn rows() -> Vec<Row> {
             }),
             input_artifact: false,
             registered_template: None,
-            authority: "127.0.0.1:9443",
+        },
+        // A partner integration, whose published template names the PARTNER's own host
+        // rather than a console one: the same rule, one host further out.
+        Row {
+            case: "a GitHub source action, whose template names the partner's host",
+            base: None,
+            host: Some("127.0.0.1:37915"),
+            region: "us-east-2",
+            category: "Source",
+            owner: "ThirdParty",
+            provider: "GitHub",
+            configuration: json!({
+                "Owner": "an-org",
+                "Repo": "etl",
+                "Branch": "release",
+                "OAuthToken": "token",
+            }),
+            input_artifact: false,
+            registered_template: None,
         },
         Row {
             case: "an approval gate, whose action type publishes no template",
@@ -138,12 +140,11 @@ fn rows() -> Vec<Row> {
             configuration: json!({"CustomData": "ship it"}),
             input_artifact: false,
             registered_template: None,
-            authority: "127.0.0.1:41001",
         },
-        // The three forms a registered `UrlTemplate` can name its system in, which is
-        // what decides how much of the template is the HOST (RFC 3986): a scheme and an
-        // authority, an authority alone, and a reference with neither — which names a
-        // path, so all of it is the resource.
+        // The three forms a registered `UrlTemplate` can name its system in: a scheme and
+        // an authority, an authority alone, and a reference with neither. Each is reported
+        // as the caller registered it, with its references resolved and nothing else
+        // rewritten.
         Row {
             case: "a registered template naming a scheme and a host, served on no port",
             base: None,
@@ -155,7 +156,6 @@ fn rows() -> Vec<Row> {
             configuration: json!({"JobName": "nightly"}),
             input_artifact: false,
             registered_template: Some("https://ci.example.test/jobs/{Config:JobName}/runs"),
-            authority: UNSERVED_AUTHORITY,
         },
         Row {
             case: "a registered template naming a host and no scheme",
@@ -168,7 +168,6 @@ fn rows() -> Vec<Row> {
             configuration: json!({"JobName": "weekly"}),
             input_artifact: false,
             registered_template: Some("//ci.example.test/jobs/{Config:JobName}/runs"),
-            authority: "127.0.0.1:37915",
         },
         Row {
             case: "a registered template naming a path and no host at all",
@@ -181,10 +180,9 @@ fn rows() -> Vec<Row> {
             configuration: json!({"JobName": "hourly"}),
             input_artifact: false,
             registered_template: Some("jobs/{Config:JobName}/runs"),
-            authority: "localhost:9297",
         },
-        // A path reference whose QUERY carries a `://` of its own: the text before it is no
-        // scheme, so none of the reference is a host and all of it is the resource.
+        // A reference whose QUERY carries a `://` of its own, which no part of the rule
+        // reads as a host: the whole reference is reported as registered.
         Row {
             case: "a registered template carrying a scheme separator inside its query",
             base: None,
@@ -196,7 +194,6 @@ fn rows() -> Vec<Row> {
             configuration: json!({"JobName": "nightly-2"}),
             input_artifact: false,
             registered_template: Some("jobs/{Config:JobName}?callback=custom://run"),
-            authority: "127.0.0.1:41001",
         },
     ]
 }
@@ -255,54 +252,6 @@ fn declaration_of(row: &Row, name: &str) -> (Value, usize) {
     )
 }
 
-/// The part of `url` that names the RESOURCE, by RFC 3986's reading of the reference the
-/// template wrote: a reference carrying a scheme (`https://host/path`) or an authority
-/// alone (`//host/path`) names a HOST, so the resource is everything from the first `/`,
-/// `?` or `#` after it; a reference carrying neither names a PATH, so all of it is the
-/// resource — and text before a `://` is a scheme only if it is one
-/// (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`), so a `://` inside a path or query names
-/// no host.
-fn resource_of(url: &str) -> &str {
-    match url
-        .split_once("://")
-        .filter(|(scheme, _)| names_a_scheme(scheme))
-    {
-        Some((_, after_scheme)) => after_authority(after_scheme),
-        None => match url.strip_prefix("//") {
-            Some(after_prefix) => after_authority(after_prefix),
-            None => url,
-        },
-    }
-}
-
-/// Whether the text before a `://` is RFC 3986's `scheme` production.
-fn names_a_scheme(scheme: &str) -> bool {
-    let mut characters = scheme.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && characters.all(|next| next.is_ascii_alphanumeric() || matches!(next, '+' | '-' | '.'))
-}
-
-/// The resource part of a reference whose leading text is an authority.
-fn after_authority(reference: &str) -> &str {
-    reference
-        .find(['/', '?', '#'])
-        .map_or("/", |start| &reference[start..])
-}
-
-/// The link this emulator announces on `authority` for the resolved template `resolved`:
-/// the resource it names, under this emulator's own address.
-fn announced(authority: &str, resolved: &str) -> String {
-    let resource = resource_of(resolved);
-    let separator = if resource.starts_with(['/', '?', '#']) {
-        ""
-    } else {
-        "/"
-    };
-    format!("https://{authority}{separator}{resource}")
-}
-
 /// `template` with every `{Config:<property>}` reference replaced by `configuration`'s
 /// value for that property.
 fn resolved(template: &str, configuration: &Value) -> String {
@@ -344,8 +293,7 @@ async fn published_template(emulator: &Emulator, row: &Row) -> Option<String> {
 }
 
 /// Register the row's action type when the CALLER owns it, with the template the row
-/// names — the registration whose link this emulator still has to announce on an address
-/// a caller can reach.
+/// names.
 async fn register_if_custom(emulator: &Emulator, row: &Row) {
     let Some(template) = row.registered_template else {
         return;
@@ -377,7 +325,7 @@ async fn register_if_custom(emulator: &Emulator, row: &Row) {
 }
 
 #[tokio::test]
-async fn an_action_state_links_its_resource_on_the_address_this_emulator_is_reached_at() {
+async fn an_action_state_links_the_page_its_action_types_template_names() {
     for (index, row) in rows().into_iter().enumerate() {
         let emulator = Emulator::served_at(row.base);
         register_if_custom(&emulator, &row).await;
@@ -415,43 +363,36 @@ async fn an_action_state_links_its_resource_on_the_address_this_emulator_is_reac
             continue;
         };
 
-        let link = resolved(&template, &row.configuration);
+        let expected = resolved(&template, &row.configuration);
         assert!(
-            !link.contains("{Config:"),
+            !expected.contains("{Config:"),
             "case {:?}: every reference of the published template is resolved by the \
-             action's configuration, got {link:?}",
+             action's configuration, got {expected:?}",
             row.case
         );
-        let expected = announced(row.authority, &link);
         assert_eq!(
             reported,
             Some(expected.as_str()),
-            "case {:?}: expected the resource the action's configuration names, announced \
-             on the address the read came in on ({expected:?}), got {reported:?}",
+            "case {:?}: expected the published template resolved for this action \
+             ({expected:?}), got {reported:?}",
             row.case
         );
-        for foreign in FOREIGN_HOSTS {
-            assert!(
-                !expected.contains(foreign),
-                "case {:?}: the reported link names the host {foreign:?}, which this \
-                 emulator does not serve: {expected:?}",
-                row.case
-            );
-        }
     }
 }
 
 /// RULE (the same rule as an invariant): the link reported for ONE stored action names the
-/// same resource whichever endpoint it is read at, and is announced on that endpoint — so
-/// the authority follows the reader and the resource does not.
+/// same page whichever endpoint it is read at — the member names a page of the system the
+/// action acts on, so it follows the action type's template and the action's configuration
+/// and nothing about the reader.
 #[tokio::test]
-async fn one_stored_action_is_linked_on_each_endpoint_it_is_read_at() {
-    // The endpoints the same pipeline is read at, each with the authority its links carry.
-    let endpoints: [(Option<&str>, &str); 4] = [
-        (Some("127.0.0.1:37915"), "127.0.0.1:37915"),
-        (Some("localhost:9297"), "localhost:9297"),
-        (Some("[::1]:9297"), "[::1]:9297"),
-        (None, UNSERVED_AUTHORITY),
+async fn one_stored_action_is_linked_to_the_same_page_at_every_endpoint() {
+    // The endpoints the same pipeline is read at: an address with a port, two other host
+    // forms, and an in-process caller that addressed none.
+    let endpoints: [Option<&str>; 4] = [
+        Some("127.0.0.1:37915"),
+        Some("localhost:9297"),
+        Some("[::1]:9297"),
+        None,
     ];
     let emulator = Emulator::served_at(None);
     let row = Row {
@@ -465,7 +406,6 @@ async fn one_stored_action_is_linked_on_each_endpoint_it_is_read_at() {
         configuration: json!({"BucketName": "deploy-target", "Extract": "true"}),
         input_artifact: true,
         registered_template: None,
-        authority: UNSERVED_AUTHORITY,
     };
     let (declaration, stage_index) = declaration_of(&row, "read-anywhere");
     emulator
@@ -479,9 +419,9 @@ async fn one_stored_action_is_linked_on_each_endpoint_it_is_read_at() {
     let template = published_template(&emulator, &row)
         .await
         .unwrap_or_else(|| panic!("the S3 deploy action type publishes a template"));
-    let resolved_template = resolved(&template, &row.configuration);
+    let expected = resolved(&template, &row.configuration);
 
-    for (host, authority) in endpoints {
+    for host in endpoints {
         let state = emulator
             .ok_addressed(
                 row.region,
@@ -495,10 +435,73 @@ async fn one_stored_action_is_linked_on_each_endpoint_it_is_read_at() {
             .unwrap_or_default()
             .to_string();
         assert_eq!(
-            reported,
-            announced(authority, &resolved_template),
-            "case {host:?}: expected the stored action's resource announced on the endpoint \
-             the read came in on, got {reported:?}"
+            reported, expected,
+            "case {host:?}: expected the stored action's page as its action type's \
+             template names it ({expected:?}), got {reported:?}"
+        );
+    }
+}
+
+/// RULE (the same rule, read in the other direction): the Region the state is read FOR is
+/// the Region whose console the template names, so one stored action read in two Regions
+/// names that Region's console page — the Region is the template's own
+/// `{region}` substitution, not the reader's address.
+#[tokio::test]
+async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
+    let emulator = Emulator::served_at(None);
+    /// The row under test, read for `region`.
+    fn lambda_in(region: &'static str) -> Row {
+        Row {
+            case: "one pipeline read for two Regions",
+            base: None,
+            host: None,
+            region,
+            category: "Invoke",
+            owner: "AWS",
+            provider: "Lambda",
+            configuration: json!({"FunctionName": "transform"}),
+            input_artifact: false,
+            registered_template: None,
+        }
+    }
+
+    for region in ["us-west-2", "eu-central-1"] {
+        let in_region = lambda_in(region);
+        let pipeline = format!("regional-{region}");
+        let (declaration, stage_index) = declaration_of(&in_region, &pipeline);
+        emulator
+            .ok_addressed(
+                region,
+                None,
+                "CreatePipeline",
+                &json!({"pipeline": declaration}),
+            )
+            .await;
+        let template = published_template(&emulator, &in_region)
+            .await
+            .unwrap_or_else(|| panic!("case {region:?}: the Lambda action type publishes a template"));
+        let expected = resolved(&template, &in_region.configuration);
+        assert!(
+            expected.contains(region),
+            "case {region:?}: the template the listing publishes for this Region names it, \
+             got {expected:?}"
+        );
+        let state = emulator
+            .ok_addressed(
+                region,
+                None,
+                "GetPipelineState",
+                &json!({"name": pipeline}),
+            )
+            .await;
+        let reported = state["stageStates"][stage_index]["actionStates"][0]["entityUrl"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            reported, expected,
+            "case {region:?}: expected the page the Region's own template names \
+             ({expected:?}), got {reported:?}"
         );
     }
 }

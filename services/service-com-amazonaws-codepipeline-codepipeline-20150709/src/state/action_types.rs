@@ -241,3 +241,27 @@ fn validate_action_type_properties(properties: &[ActionTypeProperty]) -> Result<
 // The catalog of action types the service provides ITSELF — the entries and their
 // per-provider detail — lives in [`super::built_in_catalog`], beside this module rather
 // than in it, so neither file holds two concerns.
+
+/// Where a page resuming from the cursor `resume_at` starts in `catalog`, the listing's
+/// own order ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]).
+///
+/// A cursor names the identity of the entry the previous page stopped at, so the position
+/// it resumes at is that entry's own. An identity the order no longer holds — a
+/// registration deleted between two pages — resumes at the first registration AFTER it in
+/// id order, which is where the order still has a position: the registrations are the tail
+/// of the order and the only part of it that can lose an entry, because the catalog the
+/// service publishes itself is the same in every call. `catalog.len()` — a page with
+/// nothing left in it — when every registration sorts before the cursor.
+pub fn action_type_page_start(
+    catalog: &[(ActionTypeKey, ActionTypeRecord)],
+    resume_at: &ActionTypeKey,
+) -> usize {
+    if let Some(position) = catalog.iter().position(|(key, _)| key == resume_at) {
+        return position;
+    }
+    let registrations = BUILT_IN_ACTION_TYPES.len().min(catalog.len());
+    catalog[registrations..]
+        .iter()
+        .position(|(key, _)| key > resume_at)
+        .map_or(catalog.len(), |offset| registrations + offset)
+}

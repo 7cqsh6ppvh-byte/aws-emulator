@@ -94,7 +94,9 @@ pub use declaration_defaults::*;
 pub use job_records::*;
 // Named rather than a glob, so what `crate::state` publishes stays explicit — the same
 // way the re-exports below name what they take.
-pub use action_types::{validate_action_type_declaration, ActionTypeKey, ActionTypeRecord};
+pub use action_types::{
+    action_type_page_start, validate_action_type_declaration, ActionTypeKey, ActionTypeRecord,
+};
 pub use announced_address::announced_authority;
 pub use built_in_catalog::{
     BuiltInActionType, BuiltInConfigurationProperty, BUILT_IN_ACTION_TYPES,
@@ -1693,26 +1695,38 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
         self.action_types.len()
     }
 
-    /// Every action type this account can use, in one total order over the
-    /// `ActionTypeId` members: the catalog the service itself provides
-    /// ([`BUILT_IN_ACTION_TYPES`]) overlaid with the action types registered in this
-    /// store, so a registration of an id the catalog also names wins over it.
+    /// Every action type this account can use, in the order the service PUBLISHES
+    /// them: the catalog the service provides itself ([`BUILT_IN_ACTION_TYPES`], in
+    /// the order that table declares), with the action types this store registered
+    /// after it — a registration of an id the catalog also names taking that
+    /// catalog entry's own place, so one identity is reported once.
     ///
-    /// One order over both is what lets a listing page through them with an opaque
-    /// cursor that names a position rather than an offset.
+    /// The ORDER is the published catalog's own, not one derived from the
+    /// `ActionTypeId` members: the service publishes a catalog that a listing reports
+    /// as the catalog holds it, and nothing in the model binds that sequence to the
+    /// ids (`ListActionTypes` is `@paginated` with no sort member). The account's own
+    /// registrations follow it in id order, which is the order the store holds them
+    /// in; both halves are deterministic, so a listing pages through them with an
+    /// opaque cursor that names a position rather than an offset
+    /// ([`action_type_page_start`]).
     ///
     /// `region` is the Region the catalog is being read for: an action type the service
     /// provides publishes the deep links of THAT Region's console
     /// ([`CATALOG_REGION_PLACEHOLDER`]), so two callers reading the catalog from two
     /// Regions are each pointed at their own.
-    pub fn action_type_catalog(&self, region: &str) -> BTreeMap<ActionTypeKey, ActionTypeRecord> {
-        let mut catalog: BTreeMap<ActionTypeKey, ActionTypeRecord> = BUILT_IN_ACTION_TYPES
+    pub fn action_type_catalog(&self, region: &str) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
+        let mut registered = self.action_types.clone();
+        let mut catalog: Vec<(ActionTypeKey, ActionTypeRecord)> = BUILT_IN_ACTION_TYPES
             .iter()
-            .map(|entry| (entry.key(), entry.record(region)))
+            .map(|entry| {
+                let key = entry.key();
+                let record = registered
+                    .remove(&key)
+                    .unwrap_or_else(|| entry.record(region));
+                (key, record)
+            })
             .collect();
-        for (key, record) in &self.action_types {
-            catalog.insert(key.clone(), record.clone());
-        }
+        catalog.extend(registered);
         catalog
     }
 

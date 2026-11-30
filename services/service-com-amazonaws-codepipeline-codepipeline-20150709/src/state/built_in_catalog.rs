@@ -83,6 +83,20 @@
 //!   than a quotation, so a row of that kind is the place to correct first when a provider's
 //!   published wording turns out to differ.
 //!
+//! # The ORDER the entries are published in
+//!
+//! A listing reports this table as the table holds it ([`super::action_type_catalog`]),
+//! so the order below is the order a client reads the catalog in. That order is the
+//! CATALOG's, not one derived from the `ActionTypeId` members: `ListActionTypes` is
+//! `@paginated` with no sort member and neither the model nor the provider documentation
+//! states a sequence, while the service's own catalog is observed to publish one that no
+//! ordering of the ids produces — its `AWS` page leads with `Source/AWS/S3` and then
+//! `Invoke/AWS/Lambda`, and its `ThirdParty` page with `Test/ThirdParty/GhostInspector`.
+//! Those three entries therefore lead this table, in that order, and the rest follow
+//! grouped by `ActionCategory` and then by provider, which is this file's own arrangement
+//! for the positions no page publishes: a stable order a listing can page through, not a
+//! claim about where the service holds each of them.
+//!
 //! # The Region a deep link names
 //!
 //! A console deep link is a link into ONE Region's console, so the URL templates below
@@ -290,6 +304,73 @@ const fn entry(
 /// See this module's note for where every member of every entry comes from. Every version
 /// is `1`, the only version these actions publish.
 pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
+    // ---- The positions the published catalog is observed to report ------------------
+    BuiltInActionType {
+        // The console page for this action's resource is the Region's bucket list: the
+        // object the action polls is named by the action's own configuration, which the
+        // console reads from the pipeline rather than from the link.
+        entity_url_template: Some("https://console.aws.amazon.com/s3/home?region={region}#"),
+        configuration_properties: &[
+            property("S3Bucket", "The Amazon S3 Bucket", true, false),
+            property("S3ObjectKey", "The Amazon S3 object key", true, false),
+            property(
+                "PollForSourceChanges",
+                "The option to poll for source repository changes",
+                false,
+                false,
+            ),
+            property(
+                "AllowOverrideForS3ObjectKey",
+                "Whether S3 Object Key can be overridden during StartPipelineExecution",
+                false,
+                false,
+            ),
+        ],
+        ..entry("Source", "AWS", "S3", "1", (0, 0), (1, 1))
+    },
+    BuiltInActionType {
+        entity_url_template: Some(
+            "https://console.aws.amazon.com/lambda/home?region={region}#/functions/{Config:FunctionName}",
+        ),
+        configuration_properties: &[
+            property("FunctionName", "The AWS Lambda function to invoke", true, false),
+            property(
+                "UserParameters",
+                "Extra parameters for the AWS Lambda function",
+                false,
+                false,
+            ),
+        ],
+        ..entry("Invoke", "AWS", "Lambda", "1", (0, 5), (0, 5))
+    },
+    BuiltInActionType {
+        // A partner test integration: the account's pipeline calls the partner's service
+        // with the caller's own credential for it, which is why the token is secret. The
+        // partner's own pages are the deep links, and its sign-up page is where a user
+        // configures the integration.
+        entity_url_template: Some("https://app.ghostinspector.com/tests/{Config:TestId}"),
+        execution_url_template: Some(
+            "https://app.ghostinspector.com/results/{ExternalExecutionId}",
+        ),
+        third_party_configuration_url: Some("https://app.ghostinspector.com/code-pipeline"),
+        configuration_properties: &[
+            property("ClientId", "The user client id", true, false),
+            property("ClientToken", "The user client token", true, true),
+            property(
+                "TestId",
+                "The test id used by the Ghost Inspector tests",
+                true,
+                false,
+            ),
+            property(
+                "ExtraParams",
+                "A JSON-encoded string of extra parameters to provide to the test or suite at runtime.",
+                false,
+                false,
+            ),
+        ],
+        ..entry("Test", "ThirdParty", "GhostInspector", "1", (0, 1), (0, 0))
+    },
     // ---- Approval -------------------------------------------------------------------
     BuiltInActionType {
         // The manual-approval action takes and produces no artifact, and its three
@@ -685,21 +766,6 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/lambda/home?region={region}#/functions/{Config:FunctionName}",
-        ),
-        configuration_properties: &[
-            property("FunctionName", "The AWS Lambda function to invoke", true, false),
-            property(
-                "UserParameters",
-                "Extra parameters for the AWS Lambda function",
-                false,
-                false,
-            ),
-        ],
-        ..entry("Invoke", "AWS", "Lambda", "1", (0, 5), (0, 5))
-    },
-    BuiltInActionType {
-        entity_url_template: Some(
             "https://console.aws.amazon.com/states/home?region={region}#/statemachines/view/{Config:StateMachineArn}",
         ),
         configuration_properties: &[
@@ -831,29 +897,6 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         ..entry("Source", "AWS", "ECR", "1", (0, 0), (1, 1))
     },
     BuiltInActionType {
-        // The console page for this action's resource is the Region's bucket list: the
-        // object the action polls is named by the action's own configuration, which the
-        // console reads from the pipeline rather than from the link.
-        entity_url_template: Some("https://console.aws.amazon.com/s3/home?region={region}#"),
-        configuration_properties: &[
-            property("S3Bucket", "The Amazon S3 Bucket", true, false),
-            property("S3ObjectKey", "The Amazon S3 object key", true, false),
-            property(
-                "PollForSourceChanges",
-                "The option to poll for source repository changes",
-                false,
-                false,
-            ),
-            property(
-                "AllowOverrideForS3ObjectKey",
-                "Whether S3 Object Key can be overridden during StartPipelineExecution",
-                false,
-                false,
-            ),
-        ],
-        ..entry("Source", "AWS", "S3", "1", (0, 0), (1, 1))
-    },
-    BuiltInActionType {
         // The GitHub (OAuth) source action: the repository is the external system, so
         // every link is a github.com one and the token the caller hands over is secret.
         entity_url_template: Some("https://github.com/{Config:Owner}/{Config:Repo}/tree/{Config:Branch}"),
@@ -952,34 +995,6 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     BuiltInActionType {
         configuration_properties: INSPECTOR_SCAN_PROPERTIES,
         ..entry("Test", "AWS", "InspectorScan", "1", (1, 1), (0, 1))
-    },
-    BuiltInActionType {
-        // A partner test integration: the account's pipeline calls the partner's service
-        // with the caller's own credential for it, which is why the token is secret. The
-        // partner's own pages are the deep links, and its sign-up page is where a user
-        // configures the integration.
-        entity_url_template: Some("https://app.ghostinspector.com/tests/{Config:TestId}"),
-        execution_url_template: Some(
-            "https://app.ghostinspector.com/results/{ExternalExecutionId}",
-        ),
-        third_party_configuration_url: Some("https://app.ghostinspector.com/code-pipeline"),
-        configuration_properties: &[
-            property("ClientId", "The user client id", true, false),
-            property("ClientToken", "The user client token", true, true),
-            property(
-                "TestId",
-                "The test id used by the Ghost Inspector tests",
-                true,
-                false,
-            ),
-            property(
-                "ExtraParams",
-                "A JSON-encoded string of extra parameters to provide to the test or suite at runtime.",
-                false,
-                false,
-            ),
-        ],
-        ..entry("Test", "ThirdParty", "GhostInspector", "1", (0, 1), (0, 0))
     },
 ];
 
