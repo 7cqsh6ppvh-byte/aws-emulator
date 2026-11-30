@@ -561,6 +561,39 @@ pub fn ecs_service_recommendation(
     })
 }
 
+/// Does `recommendation` satisfy every `GetECSServiceRecommendations` filter?
+///
+/// A filter matches when the member its name selects on equals any of the filter's values —
+/// for the reason codes, which are a LIST, when any reported code is among them. Several
+/// filters are ANDed, and a filter carrying no values constrains nothing. A member the
+/// recommendation does not carry matches nothing. An unrecognised name never reaches here:
+/// [`ecs_filter_rejection`] refuses the request first.
+pub fn ecs_recommendation_matches_filters(
+    recommendation: &ECSServiceRecommendation,
+    filters: &[ECSServiceRecommendationFilter],
+) -> bool {
+    filters.iter().all(|filter| {
+        let Some(values) = filter.values.as_ref().filter(|values| !values.is_empty()) else {
+            return true;
+        };
+        match filter.name.as_deref() {
+            Some(ECS_FILTER_FINDING) => recommendation
+                .finding
+                .as_deref()
+                .is_some_and(|finding| values.iter().any(|value| value == finding)),
+            Some(ECS_FILTER_FINDING_REASON_CODE) => recommendation
+                .finding_reason_codes
+                .as_ref()
+                .is_some_and(|codes| {
+                    codes
+                        .iter()
+                        .any(|code| values.iter().any(|value| value == code))
+                }),
+            _ => false,
+        }
+    })
+}
+
 /// The `ECSServiceRecommendationFindingReasonCode` values
 /// (`crate::ops::types::E_C_S_SERVICE_RECOMMENDATION_FINDING_REASON_CODE_VALUES`): one per
 /// dimension that can be "sized up to enhance the performance of your workload" or "sized down

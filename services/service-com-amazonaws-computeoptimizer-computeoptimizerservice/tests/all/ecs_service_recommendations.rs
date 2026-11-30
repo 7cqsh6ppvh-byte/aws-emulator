@@ -1238,6 +1238,170 @@ async fn recommendations_are_paged_in_arn_order_and_filtered_by_finding() {
     }
 }
 
+/// One `filters` ENTRY is satisfied by any of the values it lists, and a request's entries
+/// all have to be satisfied: the entries are ANDed, so repeating a filter name narrows the
+/// answer rather than widening it, and a filter listing no value constrains nothing.
+///
+/// The rule every filtered reader of this service applies to its own filter list, and the one
+/// the export of these very recommendations applies to the same list — so one filter list
+/// selects the same recommendations whichever surface of this service reads them. The rows
+/// differ along what the rule generalises over: how many entries one name carries, whether
+/// their value sets are disjoint, intersecting or equal, how many values an entry lists, how
+/// many names the list mixes, and an entry carrying no value at all.
+#[tokio::test]
+async fn repeated_filter_entries_are_anded_rather_than_merged_into_one_value_set() {
+    let (router, engine) = enrolled_emulator().await;
+    let cluster = "conjunction";
+    create_cluster(&router, cluster, "setup").await;
+    let published_at = now_secs() - 3_600;
+
+    // Four services whose computed analyses differ in finding AND in reason codes, so a
+    // conjunction of two entries of one name can select some of them, all of them or none.
+    struct Analysed {
+        service: &'static str,
+        /// The task definition's task-level `cpu`/`memory`.
+        cpu: &'static str,
+        memory: &'static str,
+        /// The `CPUUtilization` and `MemoryUtilization` observations, as per cent.
+        cpu_values: [f64; 2],
+        memory_values: [f64; 2],
+    }
+    let services = [
+        // Overprovisioned: CPUOverprovisioned + MemoryOverprovisioned.
+        Analysed {
+            service: "alpha",
+            cpu: "1024",
+            memory: "2048",
+            cpu_values: [20.0, 40.0],
+            memory_values: [30.0, 40.0],
+        },
+        // Underprovisioned: CPUUnderprovisioned + MemoryUnderprovisioned.
+        Analysed {
+            service: "bravo",
+            cpu: "512",
+            memory: "1024",
+            cpu_values: [90.0, 99.0],
+            memory_values: [95.0, 99.0],
+        },
+        // Underprovisioned on the CPU side only: CPUUnderprovisioned.
+        Analysed {
+            service: "charlie",
+            cpu: "1024",
+            memory: "2048",
+            cpu_values: [60.0, 95.0],
+            memory_values: [40.0, 50.0],
+        },
+        // Optimized, which carries no reason code at all.
+        Analysed {
+            service: "delta",
+            cpu: "256",
+            memory: "512",
+            cpu_values: [50.0, 70.0],
+            memory_values: [60.0, 70.0],
+        },
+    ];
+    for analysed in &services {
+        let service = analysed.service;
+        let family = format!("{service}family");
+        register_task_definition(&router, &family, analysed.cpu, analysed.memory, service).await;
+        create_service(&router, cluster, service, &family, "FARGATE", 1, service).await;
+        publish(
+            &engine,
+            cluster,
+            service,
+            CPU_METRIC,
+            &analysed.cpu_values,
+            published_at,
+        );
+        publish(
+            &engine,
+            cluster,
+            service,
+            MEMORY_METRIC,
+            &analysed.memory_values,
+            published_at,
+        );
+    }
+
+    // (case, the filters the request carries, the services selected, in ARN order)
+    let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "one entry listing two findings, satisfied by either of them",
+            json!([{"name": "Finding", "values": ["Overprovisioned", "Optimized"]}]),
+            vec!["alpha", "delta"],
+        ),
+        (
+            "two entries of one name naming mutually exclusive findings",
+            json!([{"name": "Finding", "values": ["Overprovisioned"]},
+                   {"name": "Finding", "values": ["Underprovisioned"]}]),
+            Vec::new(),
+        ),
+        (
+            "two entries of one name naming the same finding",
+            json!([{"name": "Finding", "values": ["Overprovisioned"]},
+                   {"name": "Finding", "values": ["Overprovisioned"]}]),
+            vec!["alpha"],
+        ),
+        (
+            "two entries whose value sets intersect in one finding",
+            json!([{"name": "Finding", "values": ["Overprovisioned", "Underprovisioned"]},
+                   {"name": "Finding", "values": ["Underprovisioned", "Optimized"]}]),
+            vec!["bravo", "charlie"],
+        ),
+        (
+            "two reason-code entries, satisfied only where both codes are reported",
+            json!([{"name": "FindingReasonCode", "values": ["CPUUnderprovisioned"]},
+                   {"name": "FindingReasonCode", "values": ["MemoryUnderprovisioned"]}]),
+            vec!["bravo"],
+        ),
+        (
+            "three reason-code entries no service satisfies together",
+            json!([{"name": "FindingReasonCode", "values": ["CPUUnderprovisioned"]},
+                   {"name": "FindingReasonCode", "values": ["MemoryUnderprovisioned"]},
+                   {"name": "FindingReasonCode", "values": ["CPUOverprovisioned"]}]),
+            Vec::new(),
+        ),
+        (
+            "a repeated name beside an entry of the other name",
+            json!([{"name": "Finding", "values": ["Underprovisioned"]},
+                   {"name": "Finding", "values": ["Underprovisioned", "Optimized"]},
+                   {"name": "FindingReasonCode", "values": ["MemoryUnderprovisioned"]}]),
+            vec!["bravo"],
+        ),
+        (
+            "a repeated name one of whose entries lists no value",
+            json!([{"name": "Finding", "values": []},
+                   {"name": "Finding", "values": ["Optimized"]}]),
+            vec!["delta"],
+        ),
+    ];
+
+    for (case, filters, expected) in rows {
+        let (status, body) = call(
+            &router,
+            "GetECSServiceRecommendations",
+            json!({ "filters": filters.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading with {filters}: expected 200, got {status}: {body}"
+        );
+        let selected: Vec<String> = list(&body, "ecsServiceRecommendations", case)
+            .iter()
+            .map(|found| found["serviceArn"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|service| service_arn(cluster, service))
+            .collect();
+        assert_eq!(
+            selected, expected,
+            "case {case:?}: the filters {filters} select {expected:?}, got {selected:?}"
+        );
+    }
+}
+
 /// Compute Optimizer is a REGIONAL service: the region a request names (its SigV4
 /// credential scope) decides which Amazon ECS services are in scope, so a service is
 /// analysed only at the endpoint its own ARN names. The rows are other regions the same
@@ -3002,6 +3166,19 @@ async fn the_export_filters_select_what_the_ecs_service_reader_selects() {
             "a finding and a reason code no service carries together",
             json!([{"name": "Finding", "values": ["Underprovisioned"]},
                    {"name": "FindingReasonCode", "values": ["CPUOverprovisioned"]}]),
+        ),
+        (
+            // Two entries of ONE name, which are ANDed like entries of different names: the
+            // export selects what the reader selects for them too, so the file cannot hold
+            // the UNION of two findings the reader reports neither of.
+            "two entries of one filter name, whose findings exclude each other",
+            json!([{"name": "Finding", "values": ["Overprovisioned"]},
+                   {"name": "Finding", "values": ["Underprovisioned"]}]),
+        ),
+        (
+            "two entries of one filter name whose value sets intersect",
+            json!([{"name": "Finding", "values": ["Overprovisioned", "Optimized"]},
+                   {"name": "Finding", "values": ["Optimized", "Underprovisioned"]}]),
         ),
         (
             "a filter carrying no value, which constrains nothing",

@@ -263,7 +263,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(account_id) => account_id,
             Err(reason) => return Err(invalid(reason)),
         };
-        let filters = requested_filters(input.filters.as_deref())?;
+        // The filters select "a more specific list of Amazon ECS service recommendations":
+        // a name or a value outside the vocabulary the model declares is refused up front
+        // ([`ecs_filters`]), and the admitted list is applied entry by entry below.
+        let filters = ecs_filters(input.filters.as_deref())?;
         // Every `serviceArns` entry must be in the documented form,
         // `arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name`. An ARN
         // whose ACCOUNT field names an account other than the one this request is about
@@ -441,7 +444,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             ) {
                 Ok(recommendation) => {
-                    let reported = filters.matches(&recommendation);
+                    let reported =
+                        crate::state::ecs_recommendation_matches_filters(&recommendation, filters);
                     if reported {
                         recommendations.push(recommendation);
                     }
@@ -523,38 +527,6 @@ fn recommendation_error(
     }
 }
 
-/// The `Finding` / `FindingReasonCode` values one request filters on.
-///
-/// "An array of objects to specify a filter that returns a more specific list of Amazon ECS
-/// service recommendations": a filter name selects the member to match, and a
-/// recommendation is returned when it matches EVERY name the request filtered on, by ANY of
-/// the values listed for that name.
-#[derive(Default)]
-struct RequestedFilters {
-    /// The `Finding` values the request admits, or empty for every finding.
-    findings: Vec<String>,
-    /// The `FindingReasonCode` values the request admits, or empty for every code.
-    finding_reason_codes: Vec<String>,
-}
-
-impl RequestedFilters {
-    /// Whether one recommendation passes every filter the request carries.
-    fn matches(&self, recommendation: &ECSServiceRecommendation) -> bool {
-        let finding = self.findings.is_empty()
-            || recommendation
-                .finding
-                .as_ref()
-                .is_some_and(|finding| self.findings.contains(finding));
-        let codes = recommendation.finding_reason_codes.as_deref().unwrap_or(&[]);
-        let reasons = self.finding_reason_codes.is_empty()
-            || self
-                .finding_reason_codes
-                .iter()
-                .any(|wanted| codes.contains(wanted));
-        finding && reasons
-    }
-}
-
 /// The filters a request carries, or the modelled refusal for a filter the service does not
 /// define: an `ECSServiceRecommendationFilterName` outside the enum, or a value outside the
 /// enum the named member takes.
@@ -565,34 +537,19 @@ impl RequestedFilters {
 /// framework's constraint walk refuses it with a `ValidationException` before this handler
 /// runs. The VALUES, by contrast, are a plain `FilterValues` string list that nothing before
 /// this point constrains.)
-fn requested_filters(
+///
+/// The admitted list is applied ENTRY BY ENTRY and every entry has to be satisfied
+/// ([`crate::state::ecs_recommendation_matches_filters`], the rule every filtered reader and
+/// the export of this service apply to their own filter lists), so a request repeating one
+/// filter name narrows the answer instead of widening it.
+fn ecs_filters(
     filters: Option<&[ECSServiceRecommendationFilter]>,
-) -> Result<RequestedFilters, GetECSServiceRecommendationsError> {
+) -> Result<&[ECSServiceRecommendationFilter], GetECSServiceRecommendationsError> {
     let filters = filters.unwrap_or(&[]);
     if let Some(reason) = crate::state::ecs_filter_rejection(filters) {
         return Err(invalid(reason));
     }
-    let mut requested = RequestedFilters::default();
-    for filter in filters {
-        let values = match filter.name.as_deref() {
-            Some(crate::state::ECS_FILTER_FINDING) => &mut requested.findings,
-            Some(crate::state::ECS_FILTER_FINDING_REASON_CODE) => {
-                &mut requested.finding_reason_codes
-            }
-            // Unreachable: the check above admits only the two names the model declares. A
-            // name it ever admitted that this reader did not know how to apply would be
-            // REFUSED here rather than silently collected under the wrong member.
-            other => {
-                return Err(invalid(format!(
-                    "The value supplied for parameter filters is not valid: {} is not a filter \
-                     name this reader applies.",
-                    other.unwrap_or_default()
-                )))
-            }
-        };
-        values.extend(filter.values.iter().flatten().cloned());
-    }
-    Ok(requested)
+    Ok(filters)
 }
 
 // The RECOMMENDATION itself — which services the analysis has inputs for, what it reads for

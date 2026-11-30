@@ -173,6 +173,15 @@ const PINNED: &[PinnedVersion] = &[
 ];
 
 /// `CreateDBInstance` pinned to `version`, with the members the recorded flows carry.
+///
+/// The instance is created with a PREFERRED MAINTENANCE WINDOW whose next occurrence is days
+/// away, whatever day and hour the suite runs at
+/// ([`crate::pending_modified_values::window_days_ahead`], the one calendar walk this test
+/// target stages a closed window with): a modification the caller did not ask to apply
+/// immediately is owed as soon as the instance's window is OPEN, so an instance left on the
+/// account-default window has a change staged against it applied at once for the half hour
+/// that window comes round every week — and whether a staged change is still pending would
+/// then depend on when the suite happened to run.
 async fn create_pinned(
     router: &MultiServiceRouter,
     identifier: &str,
@@ -182,14 +191,18 @@ async fn create_pinned(
         router,
         "CreateDBInstance",
         &[
-            ("DBInstanceIdentifier", identifier),
-            ("Engine", ENGINE),
-            ("EngineVersion", version),
-            ("DBInstanceClass", "db.t3.micro"),
-            ("AllocatedStorage", "20"),
-            ("StorageType", "gp2"),
-            ("MasterUsername", "emuadmin"),
-            ("MasterUserPassword", "emu-password-1"),
+            ("DBInstanceIdentifier", identifier.to_string()),
+            ("Engine", ENGINE.to_string()),
+            ("EngineVersion", version.to_string()),
+            ("DBInstanceClass", "db.t3.micro".to_string()),
+            ("AllocatedStorage", "20".to_string()),
+            ("StorageType", "gp2".to_string()),
+            ("MasterUsername", "emuadmin".to_string()),
+            ("MasterUserPassword", "emu-password-1".to_string()),
+            (
+                "PreferredMaintenanceWindow",
+                crate::pending_modified_values::window_days_ahead(),
+            ),
         ],
     )
     .await
