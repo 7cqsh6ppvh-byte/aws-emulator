@@ -103,7 +103,10 @@
 //!   device, and standard input from one — and the standard output of a whole COMPOUND
 //!   command, which is how such a script writes one file out of several lines;
 //! * arithmetic expansion ([`super::posix_shell_arithmetic`]), which is how such a program
-//!   computes what it writes — performed by every session that works over a tree.
+//!   computes what it writes — performed by every session that works over a tree;
+//! * the command the machine's INIT SYSTEM is asked to run as a transient unit
+//!   ([`TRANSIENT_UNIT_WRAPPER`]), which is how a program started from inside a machine is left
+//!   running past the command that started it.
 //!
 //! None of that reaches a host path, a process or a socket: the tree is in memory, every
 //! entry of it was put there by the service that owns the machine, and a path it does not
@@ -911,6 +914,87 @@ const PRESERVE_STATUS_OPTION: &str = "--preserve-status";
 /// What [`DURATION_WRAPPER`] answers for a command it ended: "if the command times out, and
 /// --preserve-status is not specified, then exit with status 124" (`timeout(1)`).
 const TIMED_OUT_STATUS: i32 = 124;
+
+/// The command that runs another one AS A TRANSIENT UNIT of the machine's init system:
+/// `systemd-run` — "create and start a transient .service or .scope unit and run the specified
+/// COMMAND in it", which is how a program started from inside a machine is left RUNNING past
+/// the command that started it (a server it leaves listening) or is held to a property the init
+/// system enforces.
+///
+/// It is a wrapper of the same kind as [`COMMAND_WRAPPERS`] with options of its own, which is
+/// why it is read apart from them: the words it consumes are its own, and the command it names
+/// IS the command performed, with the words after it as that command's own
+/// ([`ShellSession::run_simple_command`]). One naming no command at all runs nothing, which is
+/// its own usage failure.
+///
+/// What differs from the wrappers above is what the INVOCATION answers for that command, which
+/// is the unit's own contract: a transient SERVICE is started and left to run, so the
+/// invocation answers whether it STARTED rather than what the command inside it came to, and
+/// what that command writes reaches the init system's journal rather than this session's
+/// streams. An invocation that WAITS for the unit answers the command's own status
+/// ([`TRANSIENT_UNIT_WAITING_OPTIONS`]), and one that CONNECTS the unit's streams to the caller
+/// — a scope, which runs the command in the caller's own context — writes what the command
+/// wrote ([`TRANSIENT_UNIT_CONNECTED_OPTIONS`]).
+///
+/// Only a session that works in a MACHINE's tree performs it: the init system is part of a
+/// machine, as the forms of [`ShellSession::in_volume`] are, and a session that is not in one
+/// has no init system to hand a job to.
+///
+/// What the unit the job ran under is CALLED is not reported: the name the init system mints
+/// for an invocation that names none, and the resources it accounts to a unit that has ended,
+/// are values of that one run, so nothing of them is invented here.
+const TRANSIENT_UNIT_WRAPPER: &str = "systemd-run";
+
+/// The options of [`TRANSIENT_UNIT_WRAPPER`] whose VALUE is the next word, so both words are
+/// the wrapper's own rather than the command's (`systemd-run(1)`: the unit, the properties, the
+/// description, the slice, the service type, the identity, the niceness, the working directory,
+/// the environment, the schedules a timer is made for and the manager the job is sent to). The
+/// `--option=value` spelling of each is one word and needs no entry.
+const TRANSIENT_UNIT_VALUE_OPTIONS: &[&str] = &[
+    "-u",
+    "--unit",
+    "-p",
+    "--property",
+    "--description",
+    "--slice",
+    "--service-type",
+    "--uid",
+    "--gid",
+    "--nice",
+    "--working-directory",
+    "-E",
+    "--setenv",
+    "--expand-environment",
+    "--on-active",
+    "--on-boot",
+    "--on-startup",
+    "--on-unit-active",
+    "--on-unit-inactive",
+    "--on-calendar",
+    "--timer-property",
+    "--path-property",
+    "--socket-property",
+    "-H",
+    "--host",
+    "-M",
+    "--machine",
+];
+
+/// The options of [`TRANSIENT_UNIT_WRAPPER`] that make the invocation WAIT for the unit, and so
+/// answer the status the command inside it ended on: `--wait` — "synchronously wait for the
+/// transient service to terminate", which propagates what it exited with — and the three forms
+/// that run the command in the caller's own place rather than as a service left running
+/// (`--scope`, `--pty`, `--pipe`, and the shell `--shell` starts, which is a pty).
+const TRANSIENT_UNIT_WAITING_OPTIONS: &[&str] = &[
+    "--wait", "--scope", "-t", "--pty", "-P", "--pipe", "-S", "--shell",
+];
+
+/// The options of [`TRANSIENT_UNIT_WRAPPER`] that CONNECT the unit's streams to the caller, so
+/// what the command wrote is what the invocation wrote: a `--scope`, whose command runs in the
+/// caller's own context, and the two that attach its streams (`--pty`, `--pipe`, `--shell`).
+/// Every other invocation leaves the command's output to the journal.
+const TRANSIENT_UNIT_CONNECTED_OPTIONS: &[&str] =
+    &["--scope", "-t", "--pty", "-P", "--pipe", "-S", "--shell"];
 
 /// The SECONDS a duration word states — `None` for a word that states no duration at all, or
 /// one no finite number of seconds can hold.
@@ -2896,6 +2980,12 @@ impl ShellSession {
         // to keep that command's own answer.
         let mut bounded: Option<::std::time::Duration> = None;
         let mut preserve_status = false;
+        // Whether the command is one the init system was asked to run as a TRANSIENT UNIT
+        // ([`TRANSIENT_UNIT_WRAPPER`]), and what that invocation asked of the unit: whether it
+        // waits for it, and whether the unit's streams are connected to the caller.
+        let mut transient = false;
+        let mut waits = false;
+        let mut connected = false;
         loop {
             match name.as_deref() {
                 Some(wrapper) if COMMAND_WRAPPERS.contains(&wrapper) => {}
@@ -2966,6 +3056,36 @@ impl ShellSession {
                         }
                     }
                 }
+                // The transient-unit wrapper carries OPTIONS of its own before the command it
+                // names ([`TRANSIENT_UNIT_WRAPPER`]), and those options are also what the
+                // invocation asks of the unit, so they are read here rather than taken for the
+                // command's name or its arguments. A session that is not in a machine's tree
+                // has no init system, so the name resolves like any other there.
+                Some(TRANSIENT_UNIT_WRAPPER) if self.volume.is_some() => {
+                    transient = true;
+                    while let Some(first) = words.first().cloned() {
+                        if !first.starts_with('-') {
+                            break;
+                        }
+                        words.remove(0);
+                        if TRANSIENT_UNIT_WAITING_OPTIONS.contains(&first.as_str()) {
+                            waits = true;
+                        }
+                        if TRANSIENT_UNIT_CONNECTED_OPTIONS.contains(&first.as_str()) {
+                            connected = true;
+                        }
+                        // `--` ends the wrapper's own options: the word after it is the
+                        // command, whatever it starts with.
+                        if first == "--" {
+                            break;
+                        }
+                        if TRANSIENT_UNIT_VALUE_OPTIONS.contains(&first.as_str())
+                            && !words.is_empty()
+                        {
+                            words.remove(0);
+                        }
+                    }
+                }
                 _ => break,
             }
             if words.is_empty() {
@@ -3017,6 +3137,20 @@ impl ShellSession {
                 ..Capture::default()
             });
         }
+        // What a transient unit nothing CONNECTED writes goes to the init system's journal
+        // rather than to this session's streams ([`TRANSIENT_UNIT_WRAPPER`]), so what the
+        // command inside it writes is collected and dropped — which is also what a redirection
+        // of such an invocation finds: the file is opened and the unit's output never reaches
+        // it. A DIAGNOSTIC this session writes for a command it performed nothing of is not a
+        // line the program wrote, so it stays where this session's diagnostics go: a caller is
+        // never left unable to tell a command this emulator does not have from one that ran.
+        let journalled = transient && !connected;
+        if journalled {
+            self.captures.push(Capture {
+                limit: self.config.bounds.file_bytes,
+                ..Capture::default()
+            });
+        }
         // What the command took before it ran, so a wrapper that bounds it by a duration can
         // tell whether it ran out of that duration ([`DURATION_WRAPPER`]).
         let taken_before = self.slept;
@@ -3034,6 +3168,9 @@ impl ShellSession {
                 .take()
                 .unwrap_or(self.config.statuses.success),
         };
+        if journalled {
+            let _ = self.captures.pop();
+        }
         // A command the wrapper's duration ran out on is one the wrapper ENDED, so it answers
         // the status that says so rather than what the command itself came to.
         let status = match bounded {
@@ -3041,6 +3178,15 @@ impl ShellSession {
                 TIMED_OUT_STATUS
             }
             _ => status,
+        };
+        // A transient unit nothing asked to WAIT for is left running, so the invocation answers
+        // whether the init system STARTED it rather than what the command inside it came to —
+        // the status `systemd-run` answers for a job it handed over
+        // ([`TRANSIENT_UNIT_WRAPPER`]).
+        let status = if transient && !waits {
+            self.config.statuses.success
+        } else {
+            status
         };
         if let Some((path, append)) = redirected {
             // The file a redirection names is written whatever the command answered, the way
