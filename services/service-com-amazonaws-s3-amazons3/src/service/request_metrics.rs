@@ -644,6 +644,16 @@ pub fn serve_metered<Eng: Send + Sync + 'static>(
         crate::ops::head_object::HeadObject::new(Arc::clone(engine)),
         RequestKind::Head,
     );
+    // The read of ONE PART of a multipart upload: an HTTP `GET` whose response carries the
+    // part's bytes, so it counts where every other object read does — "the number of HTTP GET
+    // requests made for objects in an Amazon S3 bucket" and the bytes it downloads.
+    meter(
+        table,
+        engine,
+        data_events,
+        crate::ops::get_part::GetPart::new(Arc::clone(engine)),
+        RequestKind::Get,
+    );
     meter(
         table,
         engine,

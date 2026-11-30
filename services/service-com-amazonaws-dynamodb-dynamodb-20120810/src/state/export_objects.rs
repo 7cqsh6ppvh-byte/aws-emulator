@@ -386,6 +386,8 @@ pub fn write_exported_objects<Eng: Send + Sync + 'static>(
             acl: None,
             // It is written whole rather than assembled from parts.
             parts: Vec::new(),
+            // And no multipart upload assembled it, so no upload id addresses its bytes.
+            completed_upload_id: None,
             // And nothing replicated it: S3's own store settles a replication record when
             // it records a write through its own data plane.
             replication: None,

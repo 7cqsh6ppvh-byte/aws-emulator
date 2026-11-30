@@ -967,6 +967,8 @@ fn stored_object(
         annotations: ::std::collections::BTreeMap::new(),
         acl: None,
         parts: Vec::new(),
+        // And no multipart upload assembled it, so no upload id addresses its bytes.
+        completed_upload_id: None,
         replication: None,
     }
 }

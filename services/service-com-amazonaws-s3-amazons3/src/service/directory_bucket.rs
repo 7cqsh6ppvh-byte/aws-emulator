@@ -66,7 +66,7 @@ pub const UNSUPPORTED_NOTE: &str = "This operation is not supported for director
 /// request can reach their refusal — the routing seam asks this catalog only once it has
 /// resolved the addressed bucket and found a directory bucket. They are still here because the
 /// operation list is the model's and nothing else.
-pub const UNSUPPORTED_BY_A_DIRECTORY_BUCKET: [(&str, &str, &str); 59] = [
+pub const UNSUPPORTED_BY_A_DIRECTORY_BUCKET: [(&str, &str, &str); 61] = [
     ("DeleteBucketAnalyticsConfiguration", "@directory-bucket-unsupported-DeleteBucketAnalyticsConfiguration", ANALYTICS),
     ("DeleteBucketCors", "@directory-bucket-unsupported-DeleteBucketCors", CORS),
     ("DeleteBucketIntelligentTieringConfiguration", "@directory-bucket-unsupported-DeleteBucketIntelligentTieringConfiguration", INTELLIGENT_TIERING),
@@ -80,6 +80,7 @@ pub const UNSUPPORTED_BY_A_DIRECTORY_BUCKET: [(&str, &str, &str); 59] = [
     ("GetBucketAcl", "@directory-bucket-unsupported-GetBucketAcl", ACL),
     ("GetBucketAnalyticsConfiguration", "@directory-bucket-unsupported-GetBucketAnalyticsConfiguration", ANALYTICS),
     ("GetBucketCors", "@directory-bucket-unsupported-GetBucketCors", CORS),
+    ("GetBucketDefaultStorageClass", "@directory-bucket-unsupported-GetBucketDefaultStorageClass", DEFAULT_STORAGE_CLASS),
     ("GetBucketIntelligentTieringConfiguration", "@directory-bucket-unsupported-GetBucketIntelligentTieringConfiguration", INTELLIGENT_TIERING),
     ("GetBucketLocation", "@directory-bucket-unsupported-GetBucketLocation", "GetBucketLocation"),
     ("GetBucketLogging", "@directory-bucket-unsupported-GetBucketLogging", LOGGING),
@@ -107,6 +108,7 @@ pub const UNSUPPORTED_BY_A_DIRECTORY_BUCKET: [(&str, &str, &str); 59] = [
     ("PutBucketAcl", "@directory-bucket-unsupported-PutBucketAcl", ACL),
     ("PutBucketAnalyticsConfiguration", "@directory-bucket-unsupported-PutBucketAnalyticsConfiguration", ANALYTICS),
     ("PutBucketCors", "@directory-bucket-unsupported-PutBucketCors", CORS),
+    ("PutBucketDefaultStorageClass", "@directory-bucket-unsupported-PutBucketDefaultStorageClass", DEFAULT_STORAGE_CLASS),
     ("PutBucketIntelligentTieringConfiguration", "@directory-bucket-unsupported-PutBucketIntelligentTieringConfiguration", INTELLIGENT_TIERING),
     ("PutBucketLogging", "@directory-bucket-unsupported-PutBucketLogging", LOGGING),
     ("PutBucketNotificationConfiguration", "@directory-bucket-unsupported-PutBucketNotificationConfiguration", NOTIFICATIONS),
@@ -165,6 +167,10 @@ pub const PUBLIC_ACCESS_BLOCK: &str = "Public Access Block";
 pub const OBJECT_OWNERSHIP: &str = "Object Ownership";
 /// See [`OBJECT_TAGS`].
 pub const OBJECT_LOCK: &str = "Object Lock";
+/// See [`OBJECT_TAGS`] — the plane a general purpose bucket's default storage class belongs
+/// to, published as "the default storage class for a bucket" (Amazon S3 User Guide, *Setting
+/// the default storage class for a bucket*).
+pub const DEFAULT_STORAGE_CLASS: &str = "Default Storage Class";
 /// The ENCRYPTION form a directory bucket does not serve, named in the refusal a write asking
 /// one to store an object under a customer-provided key earns
 /// (`crate::service::object_write::directory_bucket_customer_key_refusal`).
@@ -212,10 +218,14 @@ pub const CREATE_BUCKET_CONFIGURATION_ELEMENT: &str = "CreateBucketConfiguration
 /// `PutBucketAcl` is deliberately NOT here even though it is catalogued: its
 /// `AccessControlPolicy` payload is optional, so a canned-ACL request submits no document for
 /// such a refusal to name.
-pub const CONFIGURATION_DOCUMENT_PUTS: [(&str, &str); 13] = [
+pub const CONFIGURATION_DOCUMENT_PUTS: [(&str, &str); 14] = [
     ("PutBucketAccelerateConfiguration", "AccelerateConfiguration"),
     ("PutBucketAnalyticsConfiguration", "AnalyticsConfiguration"),
     ("PutBucketCors", "CORSConfiguration"),
+    (
+        "PutBucketDefaultStorageClass",
+        "DefaultStorageClassConfiguration",
+    ),
     (
         "PutBucketIntelligentTieringConfiguration",
         "IntelligentTieringConfiguration",
@@ -288,11 +298,12 @@ pub fn not_a_create_bucket_configuration_message(element: &str) -> String {
 /// for a method at an address, and the refusal of a subresource method is recorded for the read
 /// alone. A recording of such a delete is what would move it, and then it moves by joining a
 /// table here rather than by a case of its own.
-pub const SUBRESOURCE_READS: [&str; 20] = [
+pub const SUBRESOURCE_READS: [&str; 21] = [
     "GetBucketAccelerateConfiguration",
     "GetBucketAcl",
     "GetBucketAnalyticsConfiguration",
     "GetBucketCors",
+    "GetBucketDefaultStorageClass",
     "GetBucketIntelligentTieringConfiguration",
     "GetBucketLocation",
     "GetBucketLogging",

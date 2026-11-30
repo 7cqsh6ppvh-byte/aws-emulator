@@ -2221,6 +2221,8 @@ impl ComAmazonawsS3Amazons3State {
                     checksum: None,
                     // Nor parts: a published object is stored whole.
                     parts: Vec::new(),
+                    // And no multipart upload assembled it.
+                    completed_upload_id: None,
                     // And no replication: a published bucket carries no replication
                     // configuration, so nothing replicates its objects.
                     replication: None,

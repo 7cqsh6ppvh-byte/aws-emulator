@@ -11,6 +11,11 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3-amazons3.json");
 
+#[smithy_macros::smithy(shape = "com.amazonaws.s3#NoSuchUpload")]
+#[derive(Debug, Clone, Default)]
+pub struct NoSuchUpload {
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#Tag")]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
@@ -133,6 +138,12 @@ pub struct CORSRule {
     pub allowed_origins: Vec<String>,
     pub expose_headers: Option<Vec<String>>,
     pub max_age_seconds: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3#DefaultStorageClassConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct DefaultStorageClassConfiguration {
+    pub default_storage_class: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#ServerSideEncryptionConfiguration")]
@@ -635,6 +646,13 @@ pub struct Redirect {
     pub replace_key_with: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.s3#InvalidObjectState")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidObjectState {
+    pub storage_class: Option<String>,
+    pub access_tier: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.s3#ObjectLockLegalHold")]
 #[derive(Debug, Clone, Default)]
 pub struct ObjectLockLegalHold {
@@ -782,6 +800,10 @@ pub const BUCKET_ACCELERATE_STATUS_VALUES: &[&str] = &["Enabled", "Suspended"];
 pub const BUCKET_CANNED_A_C_L_VALUES: &[&str] = &["authenticated-read", "private", "public-read", "public-read-write"];
 
 
+/// The values `BucketDefaultStorageClass` accepts on the wire.
+pub const BUCKET_DEFAULT_STORAGE_CLASS_VALUES: &[&str] = &["INTELLIGENT_TIERING", "STANDARD"];
+
+
 /// The values `BucketLocationConstraint` accepts on the wire.
 pub const BUCKET_LOCATION_CONSTRAINT_VALUES: &[&str] = &["EU", "af-south-1", "ap-east-1", "ap-east-2", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7", "ca-central-1", "ca-west-1", "cn-north-1", "cn-northwest-1", "eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1", "mx-central-1", "sa-east-1", "us-east-2", "us-gov-east-1", "us-gov-west-1", "us-west-1", "us-west-2"];
 
@@ -838,7 +860,7 @@ pub const ENCRYPTION_TYPE_VALUES: &[&str] = &["NONE", "SSE-C"];
 
 
 /// The values `Event` accepts on the wire.
-pub const EVENT_VALUES: &[&str] = &["s3:IntelligentTiering", "s3:LifecycleExpiration:*", "s3:LifecycleExpiration:Delete", "s3:LifecycleExpiration:DeleteMarkerCreated", "s3:LifecycleTransition", "s3:ObjectAcl:Put", "s3:ObjectAnnotation:*", "s3:ObjectAnnotation:Delete", "s3:ObjectAnnotation:Put", "s3:ObjectCreated:*", "s3:ObjectCreated:CompleteMultipartUpload", "s3:ObjectCreated:Copy", "s3:ObjectCreated:Post", "s3:ObjectCreated:Put", "s3:ObjectRemoved:*", "s3:ObjectRemoved:Delete", "s3:ObjectRemoved:DeleteMarkerCreated", "s3:ObjectRestore:*", "s3:ObjectRestore:Completed", "s3:ObjectRestore:Delete", "s3:ObjectRestore:Post", "s3:ObjectRetention:Put", "s3:ObjectTagging:*", "s3:ObjectTagging:Delete", "s3:ObjectTagging:Put", "s3:ReducedRedundancyLostObject", "s3:Replication:*", "s3:Replication:OperationFailedReplication", "s3:Replication:OperationMissedThreshold", "s3:Replication:OperationNotTracked", "s3:Replication:OperationReplicatedAfterThreshold"];
+pub const EVENT_VALUES: &[&str] = &["s3:IntelligentTiering", "s3:LifecycleExpiration:*", "s3:LifecycleExpiration:Delete", "s3:LifecycleExpiration:DeleteMarkerCreated", "s3:LifecycleTransition", "s3:MultipartUpload:*", "s3:MultipartUpload:Aborted", "s3:MultipartUpload:PartCopied", "s3:MultipartUpload:PartUploaded", "s3:ObjectAcl:Put", "s3:ObjectAnnotation:*", "s3:ObjectAnnotation:Delete", "s3:ObjectAnnotation:Put", "s3:ObjectCreated:*", "s3:ObjectCreated:CompleteMultipartUpload", "s3:ObjectCreated:Copy", "s3:ObjectCreated:Post", "s3:ObjectCreated:Put", "s3:ObjectRemoved:*", "s3:ObjectRemoved:Delete", "s3:ObjectRemoved:DeleteMarkerCreated", "s3:ObjectRestore:*", "s3:ObjectRestore:Completed", "s3:ObjectRestore:Delete", "s3:ObjectRestore:Post", "s3:ObjectRetention:Put", "s3:ObjectTagging:*", "s3:ObjectTagging:Delete", "s3:ObjectTagging:Put", "s3:ReducedRedundancyLostObject", "s3:Replication:*", "s3:Replication:OperationFailedReplication", "s3:Replication:OperationMissedThreshold", "s3:Replication:OperationNotTracked", "s3:Replication:OperationReplicatedAfterThreshold"];
 
 
 /// The values `ExistingObjectReplicationStatus` accepts on the wire.
@@ -915,6 +937,10 @@ pub const METADATA_DIRECTIVE_VALUES: &[&str] = &["COPY", "REPLACE"];
 
 /// The values `MetricsStatus` accepts on the wire.
 pub const METRICS_STATUS_VALUES: &[&str] = &["Disabled", "Enabled"];
+
+
+/// The values `MultipartUploadStatus` accepts on the wire.
+pub const MULTIPART_UPLOAD_STATUS_VALUES: &[&str] = &["COMPLETED", "IN_PROGRESS"];
 
 
 /// The values `ObjectAttributes` accepts on the wire.

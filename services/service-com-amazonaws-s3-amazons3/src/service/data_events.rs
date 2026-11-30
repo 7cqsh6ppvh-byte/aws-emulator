@@ -208,6 +208,11 @@ pub const DATA_EVENT_OPERATIONS: &[(&str, CallKind, AddressedObjects)] = &[
         AddressedObjects::AddressedKey,
     ),
     (
+        "GetPart",
+        CallKind::Reporting,
+        AddressedObjects::AddressedKey,
+    ),
+    (
         "HeadObject",
         CallKind::Reporting,
         AddressedObjects::AddressedKey,

@@ -72,6 +72,18 @@ pub struct Object {
     /// them), but the object remembers how it was assembled, which is the only way that
     /// collection can be reported at all.
     pub parts: Vec<ObjectPartRecord>,
+    /// The id of the multipart upload a completion assembled this version from, or `None` for
+    /// a version one write stored whole.
+    ///
+    /// A completed multipart upload is still ADDRESSABLE by its id: "retrieves a single part
+    /// of an in-progress or completed multipart upload" (`GetPart`'s own documentation), whose
+    /// `MultipartUploadStatus` tells the two apart — `COMPLETED` meaning
+    /// "CompleteMultipartUpload has been called. The part data is immutable, and the full
+    /// object exists". The parts of such an upload ARE the version's bytes
+    /// ([`Self::parts`] records how they were laid out), so the id the completion consumed is
+    /// kept on the version it wrote rather than in a second index beside it, and a read by
+    /// that id reaches the part data for exactly as long as the version holding it exists.
+    pub completed_upload_id: Option<String>,
     /// The Object Lock retention in force on this stored version — see
     /// [`ObjectRetention`] — or `None` while no retention is associated with it, which is
     /// the state a write leaves a version in.
@@ -1336,6 +1348,7 @@ impl Object {
             checksum,
             // Nor is it assembled from parts: one write stored it whole.
             parts: Vec::new(),
+            completed_upload_id: None,
             // Replication is settled by the store once the version is recorded (see
             // [`ComAmazonawsS3Amazons3State::replicate_write`]), not by the writer.
             replication: None,

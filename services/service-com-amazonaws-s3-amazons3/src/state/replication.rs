@@ -555,6 +555,11 @@ pub fn replica_of(
         restore: None,
         annotations: std::collections::BTreeMap::new(),
         acl: source_version.acl.clone(),
+        // The upload id a completion consumed addresses that upload in the bucket it was
+        // initiated in ("the specified multipart upload does not exist", `NoSuchUpload`), and
+        // no multipart upload was ever initiated against the destination, so the replica
+        // carries none — its layout in parts still travels with it ([`Object::parts`]).
+        completed_upload_id: None,
         ..source_version.clone()
     }
 }

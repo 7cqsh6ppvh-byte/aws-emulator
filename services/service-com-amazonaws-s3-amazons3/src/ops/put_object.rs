@@ -1026,6 +1026,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         let storage_class = input
             .storage_class
             .clone()
+            // "Amazon S3 uses the default storage class for new objects that you write to the
+            // bucket without the `x-amz-storage-class` request header. A storage class that
+            // you specify on the write request takes precedence over the bucket default"
+            // (`PutBucketDefaultStorageClass`'s own documentation), so the class is read off
+            // the addressed bucket's configuration rather than fixed here
+            // ([`crate::state::Bucket::default_storage_class`]).
             .unwrap_or_else(|| bucket_record.default_storage_class().to_string());
         let body = match input.write_offset_bytes {
             None => ::std::mem::take(&mut input.body),
@@ -1220,6 +1226,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             // assembled from parts" unless `CompleteMultipartUpload` assembled it, which is
             // also what AWS reports for an object a single `PutObject` wrote.
             parts: Vec::new(),
+            // And no multipart upload assembled it, so no upload id addresses its bytes.
+            completed_upload_id: None,
             // Replication is settled by the store once this version is recorded (see
             // `crate::state::ComAmazonawsS3Amazons3State::replicate_write`), from the
             // bucket's own replication configuration — so this write claims nothing about

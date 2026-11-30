@@ -52,6 +52,8 @@ fn object(size: usize) -> Object {
         checksum: None,
         // Nor parts: this object is stored whole.
         parts: Vec::new(),
+        // And no multipart upload assembled it.
+        completed_upload_id: None,
         // And no replication: `replicate_write` is what settles one, from the bucket's
         // own replication configuration.
         replication: None,

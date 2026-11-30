@@ -126,6 +126,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind)] = &[
     ("GetBucketAcl", CallKind::Reporting),
     ("GetBucketAnalyticsConfiguration", CallKind::Reporting),
     ("GetBucketCors", CallKind::Reporting),
+    ("GetBucketDefaultStorageClass", CallKind::Reporting),
     ("GetBucketEncryption", CallKind::Reporting),
     (
         "GetBucketIntelligentTieringConfiguration",
@@ -168,6 +169,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind)] = &[
     ("PutBucketAcl", CallKind::Mutating),
     ("PutBucketAnalyticsConfiguration", CallKind::Mutating),
     ("PutBucketCors", CallKind::Mutating),
+    ("PutBucketDefaultStorageClass", CallKind::Mutating),
     ("PutBucketEncryption", CallKind::Mutating),
     (
         "PutBucketIntelligentTieringConfiguration",
@@ -387,6 +389,7 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_bucket_acl::GetBucketAcl,
         get_bucket_analytics_configuration::GetBucketAnalyticsConfiguration,
         get_bucket_cors::GetBucketCors,
+        get_bucket_default_storage_class::GetBucketDefaultStorageClass,
         get_bucket_encryption::GetBucketEncryption,
         get_bucket_intelligent_tiering_configuration::GetBucketIntelligentTieringConfiguration,
         get_bucket_inventory_configuration::GetBucketInventoryConfiguration,
@@ -419,6 +422,7 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         put_bucket_acl::PutBucketAcl,
         put_bucket_analytics_configuration::PutBucketAnalyticsConfiguration,
         put_bucket_cors::PutBucketCors,
+        put_bucket_default_storage_class::PutBucketDefaultStorageClass,
         put_bucket_encryption::PutBucketEncryption,
         put_bucket_intelligent_tiering_configuration::PutBucketIntelligentTieringConfiguration,
         put_bucket_lifecycle_configuration::PutBucketLifecycleConfiguration,

@@ -1272,17 +1272,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             &encryption,
         );
         let last_modified = now;
+        // The class the copy is stored in: the one the request named, and otherwise the
+        // DESTINATION bucket's own default — "Amazon S3 uses the default storage class for new
+        // objects that you write to the bucket without the `x-amz-storage-class` request
+        // header. A storage class that you specify on the write request takes precedence over
+        // the bucket default" (`PutBucketDefaultStorageClass`'s own documentation, which names
+        // `CopyObject` as one of the writes it governs). Read off the bucket this copy writes
+        // into, through the one reading every write of this service makes
+        // ([`crate::state::Bucket::default_storage_class`]).
+        let destination_storage_class = input.storage_class.clone().unwrap_or_else(|| {
+            store.bucket(&input.bucket).map_or_else(
+                || crate::state::DEFAULT_STORAGE_CLASS.to_string(),
+                |bucket| bucket.default_storage_class().to_string(),
+            )
+        });
         let mut object = crate::state::Object {
             etag: etag.clone(),
             last_modified,
-            // "If the x-amz-storage-class header is not used, the copied object will be
-            // stored in the STANDARD Storage Class by default" — the copy does NOT
-            // inherit the source's class, which is why `CopyObject` is the documented way
-            // to change it.
-            storage_class: input
-                .storage_class
-                .clone()
-                .unwrap_or_else(|| crate::state::DEFAULT_STORAGE_CLASS.to_string()),
+            // The copy does NOT inherit the SOURCE's class, which is why `CopyObject` is the
+            // documented way to change it; what it takes when the request names none is the
+            // destination bucket's default, settled above.
+            storage_class: destination_storage_class,
             // `COPY`, the default: the source's metadata, replaced wholesale below when
             // the directive says `REPLACE`.
             content_type: source_object.content_type.clone(),
@@ -1355,6 +1365,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             // A copy is one write of the whole object, so the destination is not assembled
             // from parts even when the SOURCE was: its bytes arrive as one object.
             parts: Vec::new(),
+            // And no multipart upload assembled it, so no upload id addresses its bytes.
+            completed_upload_id: None,
             // Replication is settled by the store once this version is recorded, from the
             // DESTINATION bucket's own replication configuration — the copy is a write into
             // that bucket, so it is replicated like any other write into it.

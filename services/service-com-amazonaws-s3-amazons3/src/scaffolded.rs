@@ -487,6 +487,15 @@ pub const DOCUMENTED_ERROR_MESSAGES: &[(&str, &str)] = &[
         crate::state::NO_SUCH_KEY_MESSAGE,
     ),
     (
+        "NoSuchPart",
+        // The sentence the shape states for itself
+        // (`smithy_query(query="shape",shape="NoSuchPart")`), which declares no message
+        // member of its own: the part a read addressed is not there, and the two ways that
+        // comes about.
+        "The specified multipart upload part does not exist. Either the part has not been \
+         uploaded, or the part number exceeds the number of parts in the completed object.",
+    ),
+    (
         "NoSuchUpload",
         // The sentence S3 sends on the wire for this code. It states the same condition as
         // the `ErrorCodeList` entry and the model's own prose for the shape, which both

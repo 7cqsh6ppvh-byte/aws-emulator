@@ -29,8 +29,3 @@ pub struct AbortMultipartUploadOutput {
     pub version_id: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.s3#NoSuchUpload")]
-#[derive(Debug, Clone, Default)]
-pub struct NoSuchUpload {
-}
-

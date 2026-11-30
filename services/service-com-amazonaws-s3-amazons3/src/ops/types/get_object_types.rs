@@ -88,10 +88,3 @@ pub struct GetObjectOutput {
     pub object_lock_event_hold_duration_years: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.s3#InvalidObjectState")]
-#[derive(Debug, Clone, Default)]
-pub struct InvalidObjectState {
-    pub storage_class: Option<String>,
-    pub access_tier: Option<String>,
-}
-

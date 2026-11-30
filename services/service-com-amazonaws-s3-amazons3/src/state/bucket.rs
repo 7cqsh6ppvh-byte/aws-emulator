@@ -81,6 +81,19 @@ pub struct Bucket {
     ///
     /// Private, like `tags`, so the accessor pair below is the only way in or out.
     pub(super) request_payment: Option<String>,
+    /// The `DefaultStorageClass` the last `PutBucketDefaultStorageClass` set on the bucket,
+    /// or `None` while no put has set one.
+    ///
+    /// `None` is NOT "no default": "if you haven't set a default storage class for the
+    /// bucket, Amazon S3 returns STANDARD" (`GetBucketDefaultStorageClass`'s own
+    /// documentation), which is the class every general purpose bucket starts out writing
+    /// objects into. Keeping that case as `None` rather than as a stored copy of the default
+    /// is what lets a read of a never-configured bucket report it without writing — the same
+    /// distinction [`Self::request_payment`] keeps above.
+    ///
+    /// Private, like `tags`, so the accessor pair below ([`Self::default_storage_class`] and
+    /// [`Self::set_default_storage_class`]) is the only way in or out.
+    pub(super) default_storage_class: Option<String>,
     /// The attribute-based access control (ABAC) status `PutBucketAbac` last set on the
     /// bucket, or `None` while no put has set one.
     ///
@@ -985,15 +998,40 @@ impl Bucket {
 
     /// The storage class an object written into this bucket is stored in when the write
     /// names none: the S3 Express One Zone class for a directory bucket
-    /// ([`EXPRESS_ONEZONE_STORAGE_CLASS`]) and [`DEFAULT_STORAGE_CLASS`] for a general
-    /// purpose one — "if you don't specify, S3 Standard is the default storage class"
+    /// ([`EXPRESS_ONEZONE_STORAGE_CLASS`]), and for a general purpose one the class its
+    /// default-storage-class configuration names — [`DEFAULT_STORAGE_CLASS`] while no put has
+    /// set one, since "if you don't specify, S3 Standard is the default storage class"
     /// (`PutObjectRequest$StorageClass`).
-    pub fn default_storage_class(&self) -> &'static str {
+    ///
+    /// "Amazon S3 uses the default storage class for new objects that you write to the bucket
+    /// without the `x-amz-storage-class` request header. A storage class that you specify on
+    /// the write request takes precedence over the bucket default"
+    /// (`PutBucketDefaultStorageClass`'s own documentation) — so this is read by every write
+    /// that names no class of its own, and by nothing else: "changing the default storage
+    /// class applies only to objects that you write after you change it", which is why
+    /// nothing re-reads it for an object already stored.
+    pub fn default_storage_class(&self) -> &str {
         if self.is_directory() {
-            EXPRESS_ONEZONE_STORAGE_CLASS
-        } else {
-            DEFAULT_STORAGE_CLASS
+            return EXPRESS_ONEZONE_STORAGE_CLASS;
         }
+        self.default_storage_class
+            .as_deref()
+            .unwrap_or(DEFAULT_STORAGE_CLASS)
+    }
+
+    /// Associate `class` with the bucket as its whole default-storage-class configuration.
+    ///
+    /// A replacement, not a merge: `DefaultStorageClassConfiguration` is the container a
+    /// `PutBucketDefaultStorageClass` carries as its payload and it holds that one REQUIRED
+    /// member (`smithy_query(query="shape",shape="DefaultStorageClassConfiguration")`), so
+    /// what the request names becomes the bucket's configuration in full — the way
+    /// [`Bucket::set_payer`] replaces the request payment configuration. "There is no
+    /// operation to delete the default storage class. To revert the bucket to its original
+    /// default, set the storage class to STANDARD" (`PutBucketDefaultStorageClass`'s own
+    /// documentation), so nothing here ever takes the configuration away again.
+    pub fn set_default_storage_class(&mut self, class: &str) {
+        self.record_configuration_write();
+        self.default_storage_class = Some(class.to_string());
     }
 
     /// The ARN of this bucket, held under the name `name` it is recorded in the store by:
@@ -2310,6 +2348,28 @@ impl Bucket {
     /// that sees every ceiling.
     pub fn multipart_uploads(&self) -> &BTreeMap<String, MultipartUpload> {
         &self.multipart_uploads
+    }
+
+    /// The stored object version a completion of the upload `upload_id` wrote at `key`, or
+    /// `None` when no version the bucket holds there was assembled by that upload.
+    ///
+    /// What makes a COMPLETED multipart upload still addressable by its id — "retrieves a
+    /// single part of an in-progress or completed multipart upload" (`GetPart`'s own
+    /// documentation) — where [`Self::multipart_upload`] answers only the uploads still in
+    /// progress. The version is searched for by the id the completion recorded on it
+    /// ([`Object::completed_upload_id`]) rather than through an index of its own, so a read by
+    /// that id reaches part data for exactly as long as the version holding those bytes
+    /// exists; newest version first, which is the order the chain is held in.
+    ///
+    /// An upload that was ABORTED wrote no version, and so is answered by neither seam: its
+    /// parts are gone ("the specified multipart upload does not exist. The upload ID might be
+    /// invalid, or the multipart upload might have been aborted or completed",
+    /// `NoSuchUpload`).
+    pub fn completed_multipart_upload(&self, key: &str, upload_id: &str) -> Option<&Object> {
+        self.object_versions(key)
+            .iter()
+            .filter_map(StoredVersion::as_object)
+            .find(|object| object.completed_upload_id.as_deref() == Some(upload_id))
     }
 
     /// Record that the bucket's upload at `(key, upload_id)` is GONE: a completion or an

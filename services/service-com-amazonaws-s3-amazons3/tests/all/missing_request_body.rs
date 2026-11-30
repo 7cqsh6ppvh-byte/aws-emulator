@@ -195,6 +195,12 @@ fn rows(bucket: &str) -> Vec<Row> {
             member: "requestPaymentConfiguration",
         },
         Row {
+            case: "PutBucketDefaultStorageClass",
+            method: "PUT",
+            target: subresource("default-storage-class"),
+            member: "defaultStorageClassConfiguration",
+        },
+        Row {
             case: "PutBucketAccelerateConfiguration",
             method: "PUT",
             target: subresource("accelerate"),

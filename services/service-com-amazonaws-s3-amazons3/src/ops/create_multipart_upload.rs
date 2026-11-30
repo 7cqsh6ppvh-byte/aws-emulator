@@ -900,17 +900,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        let storage_class = match input.storage_class.clone() {
+            Some(named) => named,
+            // Read under its own short guard, like every other thing this initiation takes
+            // off the addressed bucket: a bucket this emulator does not hold is answered by
+            // the initiation below, which is where the address is reported.
+            None => {
+                let store = state.lock();
+                store.bucket(&input.bucket).map_or_else(
+                    || crate::state::DEFAULT_STORAGE_CLASS.to_string(),
+                    |bucket| bucket.default_storage_class().to_string(),
+                )
+            }
+        };
+
         let upload = crate::state::MultipartUpload {
             key: input.key.clone(),
             // Read here, where the upload comes into being, so `Initiated` is the moment
             // the store accepted it.
             initiated_at: ::std::time::SystemTime::now(),
-            // "By default, Amazon S3 uses the STANDARD Storage Class to store newly
-            // created objects" — the same default a one-shot write takes.
-            storage_class: input
-                .storage_class
-                .clone()
-                .unwrap_or_else(|| crate::state::DEFAULT_STORAGE_CLASS.to_string()),
+            // The class the finished object is stored in: the one this initiation named, and
+            // otherwise the addressed bucket's own default — "Amazon S3 uses the default
+            // storage class for new objects that you write to the bucket without the
+            // `x-amz-storage-class` request header. A storage class that you specify on the
+            // write request takes precedence over the bucket default"
+            // (`PutBucketDefaultStorageClass`'s own documentation), which is the same reading
+            // a one-shot write of the same object makes
+            // ([`crate::state::Bucket::default_storage_class`]).
+            storage_class,
             // The same default a one-shot write takes: S3 never infers a type from the
             // key, so an upload that names no `Content-Type` becomes an object stored as
             // `binary/octet-stream`.

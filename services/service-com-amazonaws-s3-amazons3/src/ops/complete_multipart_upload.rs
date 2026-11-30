@@ -783,6 +783,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             acl: None,
             checksum,
             parts,
+            // The upload this completion consumed, kept with the version its parts became:
+            // "retrieves a single part of an in-progress or completed multipart upload"
+            // (`GetPart`'s own documentation), so the id stays addressable once the upload
+            // itself is gone, and the status such a read reports for it is `COMPLETED`.
+            completed_upload_id: Some(input.upload_id.clone()),
             // Replication is settled by the store once this version is recorded, from the
             // bucket's own replication configuration — the same seam a one-shot write goes
             // through.

@@ -47,6 +47,7 @@ pub mod get_bucket_accelerate_configuration_types;
 pub mod get_bucket_acl_types;
 pub mod get_bucket_analytics_configuration_types;
 pub mod get_bucket_cors_types;
+pub mod get_bucket_default_storage_class_types;
 pub mod get_bucket_encryption_types;
 pub mod get_bucket_intelligent_tiering_configuration_types;
 pub mod get_bucket_inventory_configuration_types;
@@ -74,6 +75,7 @@ pub mod get_object_retention_types;
 pub mod get_object_tagging_types;
 pub mod get_object_torrent_types;
 pub mod get_object_types;
+pub mod get_part_types;
 pub mod get_public_access_block_types;
 pub mod head_bucket_types;
 pub mod head_object_types;
@@ -94,6 +96,7 @@ pub mod put_bucket_accelerate_configuration_types;
 pub mod put_bucket_acl_types;
 pub mod put_bucket_analytics_configuration_types;
 pub mod put_bucket_cors_types;
+pub mod put_bucket_default_storage_class_types;
 pub mod put_bucket_encryption_types;
 pub mod put_bucket_intelligent_tiering_configuration_types;
 pub mod put_bucket_inventory_configuration_types;
@@ -197,6 +200,8 @@ pub use get_bucket_analytics_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_bucket_cors_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_bucket_default_storage_class_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_bucket_encryption_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_bucket_intelligent_tiering_configuration_types::*;
@@ -251,6 +256,8 @@ pub use get_object_torrent_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_object_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_part_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_public_access_block_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use head_bucket_types::*;
@@ -290,6 +297,8 @@ pub use put_bucket_acl_types::*;
 pub use put_bucket_analytics_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_bucket_cors_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_bucket_default_storage_class_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_bucket_encryption_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

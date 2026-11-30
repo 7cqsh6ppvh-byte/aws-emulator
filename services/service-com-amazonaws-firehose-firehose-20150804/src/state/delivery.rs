@@ -2660,6 +2660,8 @@ fn write_objects<Eng: Send + Sync + 'static>(
             acl: None,
             // Nor is it assembled from parts: a delivered object is written whole.
             parts: Vec::new(),
+            // And no multipart upload assembled it, so no upload id addresses its bytes.
+            completed_upload_id: None,
             // And nothing replicated it: S3's own store settles a replication record from
             // the bucket's replication configuration when it records a write through its
             // own data plane.

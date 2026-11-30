@@ -83,6 +83,8 @@ fn sized_object(length: usize) -> Object {
         checksum: None,
         // Nor is it assembled from parts: one write stored it whole.
         parts: Vec::new(),
+        // And no multipart upload assembled it.
+        completed_upload_id: None,
         // And nothing replicated it: the store settles a replication record from the
         // bucket's own configuration.
         replication: None,

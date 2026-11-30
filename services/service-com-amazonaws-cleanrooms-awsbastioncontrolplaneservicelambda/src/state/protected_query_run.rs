@@ -816,6 +816,8 @@ fn write_object<Eng: Send + Sync + 'static>(
         annotations: BTreeMap::new(),
         acl: None,
         parts: Vec::new(),
+        // And no multipart upload assembled it, so no upload id addresses its bytes.
+        completed_upload_id: None,
         replication: None,
     };
     if !matches!(
