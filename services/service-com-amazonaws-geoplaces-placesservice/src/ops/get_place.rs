@@ -257,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the operation models no not-found error, so it is a client-input failure.
         // The id is `@sensitive`, so the refusal names the member, not the value.
         let place_id = input.place_id.trim();
-        let Some(place) = state.place(place_id) else {
+        let Some((place, handle_view)) = state.resolve_place(place_id) else {
             return Err(GetPlaceErrorModeled::ValidationException(
                 crate::state::validation_exception(
                     crate::state::REASON_CANNOT_PARSE,
@@ -283,10 +283,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(GetPlaceErrorModeled::ValidationException(invalid).into())
             }
         };
+        // A handle names the place AS ATTRIBUTED under a political view, so a
+        // handle captured from a result served under one re-fetches that view's
+        // attribution; a view the request names of its own is the view it asked
+        // for.
+        let political_view =
+            political_view.or_else(|| handle_view.map(str::to_string));
         let view = political_view.as_deref();
 
         Ok(GetPlaceOutput {
-            place_id: place.place_id.clone(),
+            place_id: place.place_id_in(view).to_string(),
             place_type: place.place_type.clone(),
             // The result text is rendered in the requested `Language`, falling back
             // to the entry's own.

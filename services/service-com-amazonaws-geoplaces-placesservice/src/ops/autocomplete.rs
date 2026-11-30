@@ -390,7 +390,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let title = place.title_modeled_in(view, language);
                 let address = place.address_modeled_in(view, language);
                 AutocompleteResultItem {
-                    place_id: place.place_id.clone(),
+                    // The handle identifies the result as it was SERVED: a place a
+                    // requested political view reattributes is reported under that
+                    // view's own handle.
+                    place_id: place.place_id_in(view).to_string(),
                     place_type: place.place_type.clone(),
                     distance: candidate.distance,
                     highlights: highlights(&title, &address, &query_tokens),

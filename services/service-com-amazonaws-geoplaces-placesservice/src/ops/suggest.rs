@@ -391,7 +391,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 SuggestResultItem {
                     suggest_result_item_type: crate::state::SUGGEST_ITEM_PLACE.to_string(),
                     place: Some(SuggestPlaceResult {
-                        place_id: Some(place.place_id.clone()),
+                        // The handle identifies the result as it was SERVED: a
+                        // place a requested political view reattributes is
+                        // reported under that view's own handle.
+                        place_id: Some(place.place_id_in(view).to_string()),
                         place_type: Some(place.place_type.clone()),
                         position: Some(place.position_modeled()),
                         distance: candidate.distance,

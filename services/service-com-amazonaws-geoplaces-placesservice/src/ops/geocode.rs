@@ -359,7 +359,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // every result the query matched.
                 let explanation = place.explain_match(candidate.score, &query, &components);
                 GeocodeResultItem {
-                    place_id: place.place_id.clone(),
+                    // The handle identifies the result as it was SERVED: a place a
+                    // requested political view reattributes is reported under that
+                    // view's own handle.
+                    place_id: place.place_id_in(political_view.as_deref()).to_string(),
                     place_type: place.place_type.clone(),
                     // The result text is rendered in the requested `Language`,
                     // falling back to the entry's own.

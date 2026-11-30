@@ -29,6 +29,10 @@ sha2 = { workspace = true }
 # Hex, for rendering those digests and tokens as opaque ASCII.
 hex = { workspace = true }
 
+[dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a suite needs no declaration.
+automod = { workspace = true }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 

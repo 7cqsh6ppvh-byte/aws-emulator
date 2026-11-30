@@ -1408,6 +1408,24 @@ pub struct CategoryRecord {
     pub primary: bool,
 }
 
+/// What a place IS under one political view: the handle that identifies the place
+/// as that view attributes it, and the address that attribution gives it.
+///
+/// A view-attributed place is a record in its own right — "the political view
+/// applies to the results of the request to represent unresolved territorial
+/// claims through the point of view of the specified country" (`CountryCode`) — so
+/// it carries its OWN handle beside its own address, and a client that persists,
+/// de-duplicates or re-reads a handle keeps the two attributions of a disputed
+/// place apart.
+#[derive(Debug, Clone)]
+pub struct PoliticalAttribution {
+    /// The opaque handle of the place AS ATTRIBUTED under this view: a handle of
+    /// the same token class as every other ([`synthesize_place_id`]), distinct
+    /// from the record's default-view [`PlaceRecord::place_id`].
+    pub place_id: String,
+    pub address: AddressRecord,
+}
+
 /// A place's time zone: the modeled `TimeZone`.
 #[derive(Debug, Clone)]
 pub struct TimeZoneRecord {
@@ -1446,7 +1464,7 @@ pub struct PlaceRecord {
     /// view of the specified country" (`CountryCode`). A place over which no
     /// claim is unresolved carries none of these, so every view reports the same
     /// [`Self::address`].
-    pub political_attributions: BTreeMap<String, AddressRecord>,
+    pub political_attributions: BTreeMap<String, PoliticalAttribution>,
     /// `[longitude, latitude]`, WGS 84, as the modeled `Position` orders them, at
     /// the precision the service reports a coordinate to
     /// ([`COORDINATE_DECIMALS`]).
@@ -1563,8 +1581,32 @@ impl PlaceRecord {
 
     /// The attribution this place carries under one political view, named by that
     /// view's alpha-3 country code: see [`PlaceRecord::political_attributions`].
-    fn with_political_attribution(mut self, view: &str, address: AddressRecord) -> Self {
-        self.political_attributions.insert(view.to_string(), address);
+    ///
+    /// The attribution's handle is the one [`synthesize_political_place_id`]
+    /// derives for the place under that view, which is what a row whose place data
+    /// names no handle for its view-attributed self carries.
+    fn with_political_attribution(self, view: &str, address: AddressRecord) -> Self {
+        let place_id = synthesize_political_place_id(&self.title, self.position, view);
+        self.with_political_attribution_named(view, &place_id, address)
+    }
+
+    /// As [`Self::with_political_attribution`], for a view whose attribution the
+    /// place data names its own handle for — the handle belonging to the place as
+    /// that view attributes it, named on the row beside that view's address the way
+    /// [`Self::with_place_id`] names the default view's.
+    fn with_political_attribution_named(
+        mut self,
+        view: &str,
+        place_id: &str,
+        address: AddressRecord,
+    ) -> Self {
+        self.political_attributions.insert(
+            view.to_string(),
+            PoliticalAttribution {
+                place_id: place_id.to_string(),
+                address,
+            },
+        );
         self
     }
 
@@ -1705,9 +1747,29 @@ impl PlaceRecord {
     /// gives it, or its default attribution when that view leaves it unchanged
     /// (which is every view, for a place no claim is unresolved over).
     pub fn address_in(&self, political_view: Option<&str>) -> &AddressRecord {
-        political_view
-            .and_then(|view| self.political_attributions.get(view))
-            .unwrap_or(&self.address)
+        self.attribution_in(political_view)
+            .map_or(&self.address, |attribution| &attribution.address)
+    }
+
+    /// This place's handle under a political view: the handle of the place AS THAT
+    /// VIEW ATTRIBUTES IT, and the record's own where the view leaves the place
+    /// unchanged (which is every view, for a place no claim is unresolved over).
+    ///
+    /// A handle identifies the result a client got, so a result served under a view
+    /// that reattributes the place carries that attribution's handle rather than
+    /// the default view's: the two attributions of a disputed place are distinct
+    /// records, each resolvable on its own handle.
+    pub fn place_id_in(&self, political_view: Option<&str>) -> &str {
+        self.attribution_in(political_view)
+            .map_or(self.place_id.as_str(), |attribution| {
+                attribution.place_id.as_str()
+            })
+    }
+
+    /// The attribution a political view gives this place, or `None` when that view
+    /// leaves the place as its default attribution records it.
+    fn attribution_in(&self, political_view: Option<&str>) -> Option<&PoliticalAttribution> {
+        political_view.and_then(|view| self.political_attributions.get(view))
     }
 
     /// This place's address under a political view, rendered in the requested
@@ -2176,7 +2238,27 @@ fn place_id_token(bytes: &[u8]) -> String {
 /// resolves in another, while the header and the length class make every id the
 /// same shape whatever place it names.
 fn synthesize_place_id(title: &str, position: [f64; 2]) -> String {
-    let seed = format!("{title}|{:.6}|{:.6}", position[0], position[1]);
+    place_id_from_seed(&format!("{title}|{:.6}|{:.6}", position[0], position[1]))
+}
+
+/// A derived opaque `PlaceId` for a place AS ATTRIBUTED under one political view,
+/// where the place data names no handle for that attribution.
+///
+/// The view is part of what the handle names, so it is part of the seed: the
+/// attributed place is a record of its own and its handle is therefore a different
+/// token of the same class as the record's default-view one
+/// ([`synthesize_place_id`]).
+fn synthesize_political_place_id(title: &str, position: [f64; 2], view: &str) -> String {
+    place_id_from_seed(&format!(
+        "{title}|{:.6}|{:.6}|{view}",
+        position[0], position[1]
+    ))
+}
+
+/// One opaque handle of the service's token class for `seed`: the version header
+/// followed by a payload derived from the seed, as one base64url token of a fixed
+/// length class.
+fn place_id_from_seed(seed: &str) -> String {
     let mut bytes = PLACE_ID_VERSION.to_vec();
     // The payload is longer than one digest, so it is expanded a digest at a time,
     // each block keyed by its own index.
@@ -2995,13 +3077,30 @@ pub fn take_page(
 // The state
 // ---------------------------------------------------------------------------
 
+/// What a `PlaceId` names: the catalog record the handle belongs to, and the
+/// political view it identifies that record UNDER.
+///
+/// A record has one handle per attribution it carries — its default one and one
+/// for each political view that reattributes it — so resolving a handle answers
+/// both questions at once: which place, and under which view's attribution.
+#[derive(Debug, Clone)]
+pub struct PlaceHandle {
+    /// Index into [`ComAmazonawsGeoplacesPlacesserviceState::places`].
+    pub index: usize,
+    /// The political view the handle names the place under, as an alpha-3 country
+    /// code; `None` for the place's default attribution.
+    pub political_view: Option<String>,
+}
+
 /// Per-service state for com-amazonaws-geoplaces-placesservice. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsGeoplacesPlacesserviceState {
     /// The seeded catalog: the single source of truth for every operation.
     pub places: Vec<PlaceRecord>,
-    /// `PlaceId` to its index in [`Self::places`], for GetPlace's lookup.
-    pub place_index: BTreeMap<String, usize>,
+    /// Every handle the catalog hands out — each record's own and each of its
+    /// political-view attributions' — to the place and view it names, for
+    /// GetPlace's lookup.
+    pub place_index: BTreeMap<String, PlaceHandle>,
     /// The `PricingBucket` each operation reports, keyed by operation name and —
     /// for the storage-priced variant — `"<operation>/Storage"`. The values are
     /// pricing TIERS ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_STORAGE`]).
@@ -3017,9 +3116,19 @@ impl Default for ComAmazonawsGeoplacesPlacesserviceState {
 impl ComAmazonawsGeoplacesPlacesserviceState {
     /// The record a `PlaceId` names, or `None` when the catalog holds no such place.
     pub fn place(&self, place_id: &str) -> Option<&PlaceRecord> {
-        self.place_index
-            .get(place_id)
-            .and_then(|index| self.places.get(*index))
+        self.resolve_place(place_id).map(|(place, _)| place)
+    }
+
+    /// The record a `PlaceId` names and the political view the handle names it
+    /// UNDER, or `None` when the catalog holds no such place.
+    ///
+    /// A handle issued for a view-attributed result resolves back to that view's
+    /// attribution, so a client that persists the handle it got re-reads the place
+    /// as it was reported to it.
+    pub fn resolve_place(&self, place_id: &str) -> Option<(&PlaceRecord, Option<&str>)> {
+        let handle = self.place_index.get(place_id)?;
+        let place = self.places.get(handle.index)?;
+        Some((place, handle.political_view.as_deref()))
     }
 
     /// The `PricingBucket` for one call.
@@ -4426,7 +4535,14 @@ fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         )
         .with_map_view([33.526_92, 45.343_03, 34.122_77, 45.809_53])
         .with_alternate_names(&["Pervomaiske", "Первомайский район"])
-        .with_political_attribution("RUS", pervomaiske_russia)
+        // The handle the place data carries for this locality AS THE RUSSIAN VIEW
+        // ATTRIBUTES IT: a record of its own, so the data names a handle of its own
+        // for it beside that view's address.
+        .with_political_attribution_named(
+            "RUS",
+            "AQAAADgAaka_5tvGNEUE87w-SQyqJwsExU8izfcRz4f1-vNHdwoqACA5oTDsEA4mw55RSWwL1b4uAWrvgSPF4FcSFMAvDiCVirKjrJnNJgq3hbLIDEmRF17D1DPh6g",
+            pervomaiske_russia,
+        )
         .in_time_zone(EASTERN_EUROPEAN),
         PlaceRecord::new(
             "Україна",
@@ -4452,11 +4568,27 @@ fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
             .count();
     }
 
-    let place_index = places
-        .iter()
-        .enumerate()
-        .map(|(index, place)| (place.place_id.clone(), index))
-        .collect();
+    // Every handle the catalog hands out: each record's own, and one per political
+    // view that reattributes it, each resolving back to the attribution it names.
+    let mut place_index: BTreeMap<String, PlaceHandle> = BTreeMap::new();
+    for (index, place) in places.iter().enumerate() {
+        place_index.insert(
+            place.place_id.clone(),
+            PlaceHandle {
+                index,
+                political_view: None,
+            },
+        );
+        for (view, attribution) in &place.political_attributions {
+            place_index.insert(
+                attribution.place_id.clone(),
+                PlaceHandle {
+                    index,
+                    political_view: Some(view.clone()),
+                },
+            );
+        }
+    }
 
     let mut pricing_buckets = BTreeMap::new();
     for operation in PRICED_OPERATIONS {
@@ -4478,15 +4610,23 @@ fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
 mod tests {
     use super::*;
 
-    /// Every seeded record is reachable by its own `PlaceId`, and no two records
-    /// share one: GetPlace resolves what the search operations hand out.
+    /// Every handle the catalog hands out is indexed, and no two attributions
+    /// share one: GetPlace resolves what the search operations hand out, for the
+    /// default attribution of every record and for each political view that
+    /// reattributes one.
     #[test]
     fn every_seeded_place_is_indexed_under_a_unique_id() {
         let state = ComAmazonawsGeoplacesPlacesserviceState::default();
+        let handles: usize = state
+            .places
+            .iter()
+            .map(|place| 1 + place.political_attributions.len())
+            .sum();
         assert_eq!(
             state.place_index.len(),
-            state.places.len(),
-            "case index-size: expected one index entry per place, got {} for {} places",
+            handles,
+            "case index-size: expected one index entry per attribution, got {} for \
+             {handles} attributions of {} places",
             state.place_index.len(),
             state.places.len()
         );
@@ -4498,6 +4638,25 @@ mod tests {
                 place.title,
                 found.map(|record| record.title.clone())
             );
+        }
+        // A view handle resolves back to the attribution it names, not merely to
+        // the record: that is the round trip a client makes with a handle it
+        // captured from a result served under a political view.
+        for place in &state.places {
+            for (view, attribution) in &place.political_attributions {
+                let found = state.resolve_place(&attribution.place_id);
+                assert!(
+                    found.is_some_and(|(record, resolved)| record.title == place.title
+                        && resolved == Some(view.as_str())),
+                    "case {}-{view}: expected the view's handle to resolve to that \
+                     view's attribution of the place, got {:?}",
+                    place.title,
+                    found.map(|(record, resolved)| (
+                        record.title.clone(),
+                        resolved.map(str::to_string)
+                    ))
+                );
+            }
         }
     }
 
