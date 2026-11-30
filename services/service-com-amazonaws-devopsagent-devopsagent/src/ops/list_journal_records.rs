@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListJournalRecords
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListJournalRecords`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListJournalRecords::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: lists what [`crate::state`] has recorded about one execution of an
+//! AgentSpace — the execution's journal — filtered by `recordType`, in the order
+//! `order` asks, a page at a time.
 //!
 //! ## Shape of an operation
 //!
@@ -124,6 +118,9 @@ impl From<ListJournalRecordsErrorModeled> for ListJournalRecordsError {
     }
 }
 
+/// The page size `limit` defaults to, from the member's `@default(100)`.
+const DEFAULT_LIMIT: usize = 100;
+
 /// The `ListJournalRecords` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -160,18 +157,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListJournalRecords` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListJournalRecordsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListJournalRecords"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListJournalRecordsErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `limit` carries `@default(100)` and `@range(1..100)`, so a value outside
+        // the range is refused before this handler runs and the only way to see a
+        // non-positive value here is an absent member whose default was not applied.
+        let page_size = if input.limit > 0 {
+            input.limit as usize
+        } else {
+            DEFAULT_LIMIT
+        };
+
+        // A `nextToken` this service did not issue cannot name a position in the
+        // listing: refuse it with the modelled client error, in the words this
+        // service words that refusal in. The refusal names no member and echoes no
+        // value: the token is not a violation of a modelled constraint on the
+        // member, so there is no field to report one against.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_journal_token(token).ok_or_else(|| {
+                ListJournalRecordsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::JOURNAL_INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    field_list: None,
+                })
+            })?),
+        };
+
+        // The listing is computed from state and writes nothing.
+        let store = state.lock();
+
+        // An execution's journal is reachable only through the agent space that owns
+        // the execution, and the caller is authorised against that space before
+        // anything inside it can be known, so an `agentSpaceId` that resolves to no
+        // space fails CLOSED rather than disclosing which spaces exist.
+        let space = store.agent_spaces.get(&input.agent_space_id).ok_or_else(|| {
+            ListJournalRecordsErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+            })
+        })?;
+
+        // Inside that space the listing reports the records the journal HOLDS for the
+        // `executionId` it was given: it is a query over records, not a read of the
+        // execution, so an identifier nothing has recorded anything under selects no
+        // record rather than being refused — which is how the recorded service answers
+        // a listing for an execution that does not exist.
+        let empty = crate::state::ExecutionJournal::default();
+        let journal = space
+            .chats
+            .get(&input.execution_id)
+            .map_or(&empty, |execution| &execution.journal);
+
+        // What `recordType` selects, in the order `order` names, resuming after the
+        // cursor — the journal itself owns that rule, so a page here cannot disagree
+        // with the order the records were written in.
+        let selected =
+            journal.selected(&input.record_type, &input.order, resume_after.as_deref());
+        let records: Vec<JournalRecord> = selected
+            .iter()
+            .take(page_size)
+            .map(|entry| entry.to_api(&input.agent_space_id, &input.execution_id))
+            .collect();
+
+        // A `nextToken` is issued only when a record follows the page just served,
+        // so the last page of a listing carries none.
+        let next_token = records
+            .last()
+            .filter(|_| selected.len() > records.len())
+            .map(|last| crate::state::encode_next_token(&last.record_id));
+
+        Ok(ListJournalRecordsOutput {
+            records,
+            next_token,
+        })
     }
 }

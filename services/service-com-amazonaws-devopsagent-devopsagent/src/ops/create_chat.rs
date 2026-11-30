@@ -2,7 +2,9 @@
 
 //! @op CreateChat
 //! IMPLEMENTED: mints a chat execution in one AgentSpace in [`crate::state`] — the
-//! resource `GetChat` reads, `UpdateChat` changes and `ListChats` enumerates.
+//! resource `GetChat` reads, `UpdateChat` changes and `ListChats` enumerates — and
+//! opens that execution's journal with the record of its creation, which
+//! `ListJournalRecords` lists.
 //!
 //! ## Shape of an operation
 //!
@@ -153,7 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateChatErrorModeled::InternalServerException(InternalServerException {
                 message: "the DevOps Agent state store is unavailable".to_string(),
@@ -206,7 +207,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let execution_id = store.mint_chat_execution_id();
-        let record = crate::state::ChatRecord::new(execution_id.clone(), now);
+        let mut record = crate::state::ChatRecord::new(execution_id.clone(), now);
+
+        // Creating the execution is the first thing this service records about it,
+        // so it is the record that opens the execution's journal: what the created
+        // execution carries (its archive status — a created chat has no summary
+        // yet), stamped at the instant it was created and attributed to the
+        // identity whose request created it.
+        let record_id = store.mint_journal_record_id();
+        record.journal.record(crate::state::JournalEntryRecord {
+            record_id,
+            record_type: crate::state::JOURNAL_RECORD_TYPE_EXECUTION_CREATED.to_string(),
+            content: crate::state::journal_content([(
+                "archiveStatus",
+                record.archive_status.clone(),
+            )]),
+            created_at: now,
+            user: Some(crate::state::journal_user_reference(ctx.parts())),
+        });
+
         let space = store
             .agent_spaces
             .get_mut(&input.agent_space_id)

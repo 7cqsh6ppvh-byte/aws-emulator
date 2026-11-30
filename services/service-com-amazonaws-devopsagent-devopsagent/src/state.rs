@@ -21,6 +21,12 @@ use crate::ops::types::{
     ScheduleCondition, ScheduleSpec, Task, Trigger, TriggerCondition,
 };
 
+/// What an execution's journal holds, and how one page of it is selected: the
+/// records this service writes about an execution, kept with that execution.
+mod journal;
+
+pub use journal::*;
+
 /// The most AgentSpaces this emulator stores for the account before
 /// `CreateAgentSpace` answers its modelled `ServiceQuotaExceededException`.
 ///
@@ -876,11 +882,17 @@ pub struct ChatRecord {
     pub archive_status: String,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+    /// What this service has recorded about this execution, oldest first. An
+    /// execution's journal is reachable only through the execution it belongs to,
+    /// so deleting the chat — or the space that owns it — takes its journal with
+    /// it. Bounded by [`MAX_JOURNAL_RECORDS_PER_EXECUTION`].
+    pub journal: ExecutionJournal,
 }
 
 impl ChatRecord {
     /// A chat execution as `CreateChat` mints it: in the default chat list, with
-    /// no summary yet, created and last updated at the same instant.
+    /// no summary yet, created and last updated at the same instant, and nothing
+    /// recorded about it yet.
     pub fn new(execution_id: String, now: SystemTime) -> Self {
         Self {
             execution_id,
@@ -888,6 +900,7 @@ impl ChatRecord {
             archive_status: CHAT_ARCHIVE_STATUS_ACTIVE.to_string(),
             created_at: now,
             updated_at: now,
+            journal: ExecutionJournal::default(),
         }
     }
 
@@ -1937,6 +1950,17 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     /// is what [`decode_chat_token`] resumes a page of the chat list at.
     pub fn mint_chat_execution_id(&mut self) -> String {
         self.mint_id(CHAT_EXECUTION_ID_KIND)
+    }
+
+    /// Mint a fresh journal `recordId`.
+    ///
+    /// Drawn from the journal plane's own monotonic sequence
+    /// ([`JOURNAL_RECORD_ID_KIND`]), so no two records of one store share an
+    /// identifier and the records of one execution sort in the order they were
+    /// written — which is what [`decode_journal_token`] resumes a page of a
+    /// journal at.
+    pub fn mint_journal_record_id(&mut self) -> String {
+        self.mint_id(JOURNAL_RECORD_ID_KIND)
     }
 
     /// The id a previous `@idempotent` create recorded for `client_token`, when

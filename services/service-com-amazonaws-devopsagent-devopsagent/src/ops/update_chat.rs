@@ -2,7 +2,8 @@
 
 //! @op UpdateChat
 //! IMPLEMENTED: patches one stored chat execution in [`crate::state`] — its
-//! summary, and whether it is in the default chat list.
+//! summary, and whether it is in the default chat list — and records the change it
+//! applied in that execution's journal, which `ListJournalRecords` lists.
 //!
 //! ## Shape of an operation
 //!
@@ -160,7 +161,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateChatErrorModeled::InternalServerException(InternalServerException {
                 message: "the DevOps Agent state store is unavailable".to_string(),
@@ -223,11 +223,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // out stays as it was. A request that names neither changes nothing at all, so
         // it does not move `updatedAt` either.
         let changed = !replayed && (input.summary.is_some() || input.archive_status.is_some());
+        // The members this update SET, which is what the journal record it writes
+        // carries: the values come from the request, so a record reports the change
+        // that actually applied.
+        let mut applied: Vec<(&'static str, String)> = Vec::new();
         if changed {
             if let Some(summary) = input.summary {
+                applied.push(("summary", summary.clone()));
                 chat.summary = Some(summary);
             }
             if let Some(archive_status) = input.archive_status {
+                applied.push(("archiveStatus", archive_status.clone()));
                 chat.archive_status = archive_status;
             }
             chat.updated_at = now;
@@ -238,6 +244,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: crate::state::to_date_time(chat.updated_at),
             archive_status: chat.archive_status.clone(),
         };
+
+        // A change to the execution is an event in its journal: ONE record naming the
+        // members this update set, stamped at the instant it applied and attributed to
+        // the identity whose request applied it. Written only once the update was
+        // accepted AND applied, so a refused request and an ignored repeat add nothing.
+        // The chat is resolved a second time because minting the record's identifier
+        // needs the store itself.
+        if !applied.is_empty() {
+            let record_id = store.mint_journal_record_id();
+            let entry = crate::state::JournalEntryRecord {
+                record_id,
+                record_type: crate::state::JOURNAL_RECORD_TYPE_EXECUTION_UPDATED.to_string(),
+                content: crate::state::journal_content(applied),
+                created_at: now,
+                user: Some(crate::state::journal_user_reference(ctx.parts())),
+            };
+            if let Some(chat) = store
+                .agent_spaces
+                .get_mut(&input.agent_space_id)
+                .and_then(|space| space.chats.get_mut(&input.execution_id))
+            {
+                chat.journal.record(entry);
+            }
+        }
 
         // The token names the chat this update applied to, so a repeat carrying it is
         // recognised as the same request. Recorded only once the update was accepted:
