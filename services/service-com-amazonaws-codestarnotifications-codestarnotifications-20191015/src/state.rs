@@ -897,11 +897,27 @@ pub fn over_tag_limit() -> String {
     format!("A notification rule holds at most {MAX_TAGS_PER_RULE} tags")
 }
 
+/// How this service states that a target did not carry one of its two members: ONE text
+/// for the class, naming the MEMBER the target is missing and nothing of the request.
+///
+/// The missing member is the whole of what a caller acts on, and the submitted values are
+/// no part of it: `Target$TargetAddress` targets the `TargetAddress` shape, which the
+/// model marks `@sensitive` (`smithy_query(query="shape",shape="Target")`), so echoing a
+/// target's address would put a value the model says not to disclose into every client log
+/// that records an error body — which is the same rule the framework refusal of that
+/// member's own `@length` already applies (`crate::service::validation`). Stating both
+/// members through one function is what keeps the two refusals of this class from drifting
+/// apart.
+pub fn incomplete_target(member: &str) -> String {
+    format!("Target.{member} is required for every target")
+}
+
 /// Turn the wire `Target` list into the rule's stored targets: every target must carry
 /// both of its members, and an address appears once (a repeated address is one
 /// subscription, with the type last given for it).
 ///
-/// `Err` carries the reason, which each handler words in its own modelled error.
+/// `Err` carries the reason ([`incomplete_target`]), which each handler words in its own
+/// modelled error.
 pub fn rule_targets_from(
     targets: &[crate::ops::types::Target],
 ) -> Result<Vec<RuleTarget>, String> {
@@ -911,14 +927,12 @@ pub fn rule_targets_from(
             .target_address
             .as_deref()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| "Target.TargetAddress is required for every target".to_string())?;
+            .ok_or_else(|| incomplete_target("TargetAddress"))?;
         let target_type = target
             .target_type
             .as_deref()
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                format!("Target.TargetType is required for every target (address {address})")
-            })?;
+            .ok_or_else(|| incomplete_target("TargetType"))?;
         match normalized
             .iter_mut()
             .find(|existing| existing.target_address == address)

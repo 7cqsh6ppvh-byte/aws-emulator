@@ -167,6 +167,134 @@ async fn a_boundary_refusal_withholds_a_sensitive_members_value_and_advertises_t
     }
 }
 
+/// RULE: a refusal over a `Target` that did not carry both of its members states the
+/// MEMBER that is missing and no submitted value — `Target$TargetAddress` targets the
+/// `TargetAddress` shape, which the model marks `@sensitive`
+/// (`smithy_query(query="shape",shape="Target")`), so the address stays out of the error
+/// body on this path exactly as it does when the framework refuses that member's own
+/// `@length`.
+///
+/// The rows differ along what the rule generalises over: which of the two members the
+/// target omits (either, and both at once), the form and length of the submitted address
+/// (a topic ARN, a chat-client ARN, and one at the member's modelled 320-character
+/// maximum), and which of the three operations that store a target carried it.
+#[tokio::test]
+async fn an_incomplete_target_names_the_missing_member_and_never_the_address() {
+    const TOPIC_PREFIX: &str = "arn:aws:sns:us-east-1:123456789012:";
+    // `Target$TargetAddress` is `@length(min: 1, max: 320)`, so 320 characters is the
+    // longest address a caller can submit at all.
+    let longest = format!("{TOPIC_PREFIX}{}", "t".repeat(320 - TOPIC_PREFIX.len()));
+    let addresses: [(&str, String); 3] = [
+        ("a topic address", format!("{TOPIC_PREFIX}a-topic")),
+        (
+            "a chat-client address",
+            "arn:aws:chatbot::123456789012:chat-configuration/slack-channel/confidential"
+                .to_string(),
+        ),
+        ("an address at the modelled maximum", longest),
+    ];
+
+    let emulator = Emulator::new();
+
+    // One complete target on a stored rule, so a refused request can be shown to leave
+    // the rule it addressed alone.
+    let kept = format!("{TOPIC_PREFIX}kept");
+    let mut host_body = create_body("incomplete-target-host");
+    host_body["Targets"] = json!([{ "TargetType": "SNS", "TargetAddress": kept }]);
+    let host = emulator
+        .ok("the host rule", "/createNotificationRule", &host_body)
+        .await;
+    let host_arn = string(&host, "Arn");
+
+    let mut row = 0usize;
+    for (address_case, address) in addresses {
+        // (case, the target a request submits, the member the refusal must name)
+        let incomplete: [(&str, Value, &str); 3] = [
+            (
+                "no TargetType",
+                json!({ "TargetAddress": address }),
+                "TargetType",
+            ),
+            (
+                "no TargetAddress",
+                json!({ "TargetType": "SNS" }),
+                "TargetAddress",
+            ),
+            ("neither member", json!({}), "TargetAddress"),
+        ];
+
+        for (target_case, target, member) in incomplete {
+            let expected = format!("Target.{member} is required for every target");
+
+            let mut created = create_body(&format!("incomplete-target-{row}"));
+            created["Targets"] = json!([target.clone()]);
+            row += 1;
+
+            // (the operation, its path, its request)
+            let calls: [(&str, &str, Value); 3] = [
+                ("CreateNotificationRule", "/createNotificationRule", created),
+                (
+                    "Subscribe",
+                    "/subscribe",
+                    json!({ "Arn": host_arn, "Target": target.clone() }),
+                ),
+                (
+                    "UpdateNotificationRule",
+                    "/updateNotificationRule",
+                    json!({ "Arn": host_arn, "Targets": [target.clone()] }),
+                ),
+            ];
+
+            for (operation, path, request) in calls {
+                let case = format!("{address_case} / {target_case} on {operation}");
+                let (status, body) = emulator.post(path, &request).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: an incomplete target is a 400, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ConfigurationException",
+                    "case {case:?}: got {body}"
+                );
+                let stated = message(&body);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+                assert!(
+                    !stated.contains(&address),
+                    "case {case:?}: the sensitive address must not be echoed, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    // A refused request stored nothing: the host rule still carries the one target it was
+    // created with.
+    let described = emulator
+        .ok(
+            "the host rule after the refusals",
+            "/describeNotificationRule",
+            &json!({ "Arn": host_arn }),
+        )
+        .await;
+    let targets = described
+        .get("Targets")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let addresses_held: Vec<String> = targets
+        .iter()
+        .map(|target| string(target, "TargetAddress"))
+        .collect();
+    assert_eq!(
+        addresses_held,
+        vec![kept.clone()],
+        "case \"the host rule after the refusals\": expected only {kept:?}, got {described}"
+    );
+}
+
 /// RULE: the name-already-taken refusal is the service's fixed text — it names neither the
 /// submitted name (`NotificationRuleName` is `@sensitive`) nor the rule that holds it.
 ///
