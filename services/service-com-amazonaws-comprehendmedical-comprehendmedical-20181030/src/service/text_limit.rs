@@ -32,9 +32,8 @@ use crate::scaffolded::Scaffolded;
 /// The most characters `operation` analyses, or `None` for an operation that takes no
 /// clinical text at all.
 ///
-/// Counted as this service counts the characters of submitted text — in UTF-16 code units
-/// ([`crate::ops::infer_icd10_cm::text_characters`]) — so the limit and the character
-/// count a response reports agree about what one character is.
+/// Counted in CHARACTERS of the submitted text, one per Unicode code point
+/// ([`limit_characters`]), which is the unit the published limit is a number of.
 ///
 /// Where the limit equals the modelled `@length` maximum of the operation's `Text` member
 /// (`smithy_query(query="operation",operation="DetectPHI,InferRxNorm")` shows
@@ -86,6 +85,26 @@ impl CarriesTextSizeLimitExceeded for crate::ops::infer_snomedct::InferSNOMEDCTE
     }
 }
 
+/// How many CHARACTERS of submitted text an operation's limit is a number of: the Unicode
+/// code points of that text, one per character.
+///
+/// The limit is on the text a request submits — "A UTF-8 text string containing the clinical
+/// content being examined for PHI entities" (`DetectPHIRequest$Text`) — and a character of
+/// such a string is one code point however many bytes encode it and however many UTF-16 code
+/// units an SDK runtime indexes it as. So text of as many code points as the limit allows is
+/// analysed whatever is in it, and the character PAST the limit is what the refusal is about:
+/// an astral symbol counts once here, not twice.
+///
+/// Deliberately not the count a reported character OFFSET advances by
+/// ([`crate::ops::infer_icd10_cm::text_characters`], which counts UTF-16 code units because
+/// slicing the UTF-16 encoding of the text between a reported `BeginOffset` and `EndOffset` is
+/// what reproduces that span): which text is ACCEPTED and where a span inside it is REPORTED
+/// are two separate behaviours of this service, and only the second is about indexing the
+/// text.
+fn limit_characters(text: &str) -> i64 {
+    i64::try_from(text.chars().count()).unwrap_or(i64::MAX)
+}
+
 /// The refusal `operation` answers `text` with when it is longer than that operation
 /// analyses, or `None` when it is within the limit.
 ///
@@ -96,7 +115,7 @@ pub fn refuse_over_limit<E: CarriesTextSizeLimitExceeded>(
     text: &str,
 ) -> Option<Scaffolded<E>> {
     let limit = text_limit(operation)?;
-    if crate::ops::infer_icd10_cm::text_characters(text) <= limit {
+    if limit_characters(text) <= i64::from(limit) {
         return None;
     }
     Some(Scaffolded::Modeled(E::text_size_limit_exceeded(
@@ -136,7 +155,8 @@ mod tests {
 
     /// RULE: text at the limit is accepted and text one character past it is refused,
     /// whichever operation's limit it is and however the characters are encoded — the
-    /// characters counted are UTF-16 code units, so an astral symbol counts as two.
+    /// characters counted are Unicode code points, so an astral symbol counts as one and so
+    /// does a character several bytes encode.
     #[test]
     fn text_is_refused_only_past_the_limit_of_the_operation_asked() {
         // (case, operation, the text, whether it must be refused)
@@ -158,16 +178,35 @@ mod tests {
             ("RxNorm at its limit", "InferRxNorm", "a".repeat(10_000), false),
             ("RxNorm one past it", "InferRxNorm", "a".repeat(10_001), true),
             (
-                "SNOMED CT at its limit in astral characters",
+                "SNOMED CT at its limit in astral characters, twice that in UTF-16 code units \
+                 and four times it in bytes",
                 "InferSNOMEDCT",
-                "\u{1f321}".repeat(2_500),
+                "\u{1f321}".repeat(5_000),
                 false,
             ),
             (
                 "SNOMED CT one astral character past it",
                 "InferSNOMEDCT",
-                "\u{1f321}".repeat(2_501),
+                "\u{1f321}".repeat(5_001),
                 true,
+            ),
+            (
+                "identifier detection at its limit in three-byte characters",
+                "DetectPHI",
+                "\u{4e2d}".repeat(20_000),
+                false,
+            ),
+            (
+                "identifier detection one three-byte character past it",
+                "DetectPHI",
+                "\u{4e2d}".repeat(20_001),
+                true,
+            ),
+            (
+                "identifier detection at its limit in two-byte characters",
+                "DetectPHI",
+                "\u{e9}".repeat(20_000),
+                false,
             ),
             ("the shortest text there is", "InferSNOMEDCT", "a".to_string(), false),
         ];

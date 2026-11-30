@@ -309,8 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the requested instant, and run in whole PERIODS from it — the one anchor rule every read
         // of this service that lays period windows uses ([`crate::state::rounded_start`], shared
         // with `GetMetricData`'s fold), so the same window over the same range is stamped alike
-        // whichever operation asked for it. WHICH datapoints it answers is the range the request
-        // named, not this grid ([`crate::state::windows_by_unit`]).
+        // whichever operation asked for it. The first of those windows opens at that rounded
+        // instant, so it answers every observation it covers
+        // ([`crate::state::windows_by_unit`]).
         let start = crate::state::rounded_start(requested_start, input.period, now);
         // How many data points this call ASKED for: the whole periods of the window the caller
         // named, at the period the caller named — the two numbers the refusal states come from
@@ -352,10 +353,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &[][..]
             };
 
-        // `StartTime` inclusive, `EndTime` exclusive — the range the REQUEST named, whatever the
-        // grid its windows are stamped on — folded by the one shared helper every reader of a
-        // series uses ([`crate::state::windows_by_unit`]), which also decides, by the one retention
-        // rule, what a read at this period can still see.
+        // `StartTime` inclusive, `EndTime` exclusive — the range the read answers, which opens at
+        // the instant the requested start rounds onto — folded by the one shared helper every
+        // reader of a series uses ([`crate::state::windows_by_unit`]), which also decides, by the
+        // one retention rule, what a read at this period can still see.
         let buckets = crate::state::windows_by_unit(
             series,
             requested_start,

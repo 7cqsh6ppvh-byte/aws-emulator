@@ -7,18 +7,19 @@
 //! monitoring state selects — one minute while detailed monitoring is in force ("Detailed
 //! monitoring | You can get metrics in 1-minute periods") and five minutes while it is off ("All
 //! other metrics are available in 5-minute periods"; Amazon EC2 User Guide, instance monitoring) —
-//! and a read of a window 300 seconds long answers the observations stamped INSIDE that window,
-//! "The value specified is inclusive" for its start against "The value specified is exclusive" for
-//! its end (`GetMetricStatisticsInput$StartTime`/`$EndTime`). So one 300-second window holds FIVE
-//! readings of a 1-minute series and exactly ONE of a 5-minute series, wherever the client opened
-//! it: the two cadences are what tells a detailed instance from a basic twin, and no phase of the
-//! window the client happens to ask about can hide the difference or invent a second reading of the
-//! coarse series.
+//! and a read of a window 300 seconds long answers the observations stamped inside the range it
+//! answers: from the instant its start rounds DOWN onto, "Start time less than 15 days ago - Round
+//! down to the nearest whole minute", up to the end it named, "The value specified is exclusive"
+//! (`GetMetricStatisticsInput$StartTime`/`$EndTime`). So one 300-second window opened ON a minute
+//! holds FIVE readings of a 1-minute series and exactly ONE of a 5-minute series, and one opened
+//! part way into a minute reaches back to that whole minute and so holds one more of each: the two
+//! cadences are what tells a detailed instance from a basic twin, and no phase of the window the
+//! client happens to ask about can hide that difference.
 //!
 //! The sibling `monitoring_cadence_switch` suite reads windows that open exactly on a five-minute
-//! boundary; this one opens the same window at every phase of a minute, which is where a window
-//! longer than the one the client asked for would show — a basic twin answering the readings of
-//! two 5-minute periods, and the comparison against the detailed twin reaching no verdict.
+//! boundary; this one opens the same window at every phase of a minute, which is where the
+//! documented rounding of a start time shows — the window the client asked about is answered from
+//! the minute behind it, the same answer the client that asked from that minute gets.
 //!
 //! The rows span what the rule generalises over: the phase the window opens at (the boundary
 //! itself, its first second, a few seconds in, the middle of a minute and its last second), the
@@ -54,7 +55,8 @@ const WINDOW_MINUTE: i64 = 10;
 /// opens a window lands on), the middle of a minute and its last second.
 const PHASES: [i64; 5] = [0, 1, 6, 37, 59];
 
-/// How many readings one 300-second window holds of a series published every minute.
+/// How many readings one 300-second window opened ON a minute holds of a series published every
+/// minute.
 const DETAILED_READINGS: usize = 5;
 
 /// How many it holds of one published every five minutes.
@@ -78,23 +80,39 @@ async fn window_readings(
     datapoints(router, case, instance_id, metric, from, from + FIVE_MINUTES).await
 }
 
-/// The stamps a series published every `cadence` seconds carries inside `[from, from + 300)`: the
-/// cadence boundaries at or after the window's start and strictly before its end, which is the
-/// rule's own two ends.
+/// The stamps a series published every `cadence` seconds carries inside the range a 300-second
+/// window opened at `from` answers: the cadence boundaries at or after the instant that start
+/// rounds onto ([`rounded`]) and strictly before the window's own end, which is the rule's own two
+/// ends.
 fn stamps_inside(cadence: i64, from: i64) -> Vec<i64> {
-    let first = from.div_euclid(cadence) * cadence;
+    let opens = rounded(from);
+    let first = opens.div_euclid(cadence) * cadence;
     (0..)
         .map(|step| first + step * cadence)
         .take_while(|at| *at < from + FIVE_MINUTES)
-        .filter(|at| *at >= from)
+        .filter(|at| *at >= opens)
         .collect()
 }
 
+/// The instant a read opened at `from` answers from: the whole minute it rounds down onto, every
+/// window here being read at a one-minute period and inside the "less than 15 days ago" band.
+fn rounded(from: i64) -> i64 {
+    from.div_euclid(MINUTE) * MINUTE
+}
+
+/// How many readings a window opened `phase` seconds past a minute holds of a series that gives
+/// `on_the_minute` of them to a window opened on one: one more, the reading of the minute the start
+/// rounds back onto being answered too.
+fn readings_at(on_the_minute: usize, phase: i64) -> usize {
+    on_the_minute + usize::from(phase > 0)
+}
+
 /// Rule: over ONE 300-second window, opened at any phase of a minute, the instance
-/// `MonitorInstances` named answers the five readings of its 1-minute periods and the twin it did
-/// not name answers the single reading of its 5-minute period.
+/// `MonitorInstances` named answers the readings of its 1-minute periods and the twin it did not
+/// name answers the reading of its 5-minute period — each from the minute the window's start rounds
+/// onto, so a window opened part way into a minute answers one more of each.
 #[tokio::test]
-async fn one_window_at_any_phase_holds_five_detailed_readings_and_one_basic_reading() {
+async fn one_window_at_any_phase_holds_the_readings_from_the_minute_its_start_rounds_onto() {
     let case = "twins from one launch, one of them monitored";
     let (router, engine) = emulator();
     let ids = launch(&router, case, 2).await;
@@ -120,7 +138,7 @@ async fn one_window_at_any_phase_holds_five_detailed_readings_and_one_basic_read
     for phase in PHASES {
         let from = base + WINDOW_MINUTE * MINUTE + phase;
         for (metric, unit) in COMPARED {
-            for (instance_id, cadence, expected_count) in [
+            for (instance_id, cadence, on_the_minute) in [
                 (&named, MINUTE, DETAILED_READINGS),
                 (&twin, FIVE_MINUTES, BASIC_READINGS),
             ] {
@@ -131,17 +149,19 @@ async fn one_window_at_any_phase_holds_five_detailed_readings_and_one_basic_read
                 let readings = window_readings(&router, &case, instance_id, metric, from).await;
                 let stamps: Vec<i64> = readings.iter().map(|reading| reading.at).collect();
                 let expected = stamps_inside(cadence, from);
+                let expected_count = readings_at(on_the_minute, phase);
                 assert_eq!(
                     expected.len(),
                     expected_count,
-                    "case {case:?}: one {FIVE_MINUTES}-second window holds {expected_count} \
-                     readings of a {cadence}-second series, so the table expects that many, got \
-                     {expected:?}"
+                    "case {case:?}: one {FIVE_MINUTES}-second window answered from the minute its \
+                     start rounds onto holds {expected_count} readings of a {cadence}-second \
+                     series, so the table expects that many, got {expected:?}"
                 );
                 assert_eq!(
                     stamps, expected,
-                    "case {case:?}: expected the readings of [{from}, {}) stamped {expected:?}, \
-                     got {readings:?}",
+                    "case {case:?}: expected the readings of [{}, {}) stamped {expected:?}, got \
+                     {readings:?}",
+                    rounded(from),
                     from + FIVE_MINUTES
                 );
                 for reading in &readings {

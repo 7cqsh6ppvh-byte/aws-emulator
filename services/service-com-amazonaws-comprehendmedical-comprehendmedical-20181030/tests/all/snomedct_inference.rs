@@ -833,8 +833,16 @@ async fn a_text_outside_the_accepted_length_is_refused() {
             over_the_limit_message(),
         ),
         (
-            "one astral character past the limit, which counts as two",
+            "an astral character at the limit, which counts as ONE code point however many \
+             bytes or UTF-16 code units encode it",
             format!("{}\u{1f321}", "a".repeat(TEXT_LIMIT - 1)),
+            200,
+            "",
+            String::new(),
+        ),
+        (
+            "one astral character past the limit",
+            format!("{}\u{1f321}", "a".repeat(TEXT_LIMIT)),
             400,
             "TextSizeLimitExceededException",
             over_the_limit_message(),

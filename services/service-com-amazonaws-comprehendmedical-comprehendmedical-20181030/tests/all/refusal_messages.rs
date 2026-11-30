@@ -635,6 +635,81 @@ async fn a_value_at_a_published_bound_is_accepted() {
     }
 }
 
+/// RULE: the text-size limit of an operation is a number of CHARACTERS of the submitted
+/// text, one per Unicode code point — so text of as many code points as the limit allows is
+/// analysed however many bytes encode it and however many UTF-16 code units an SDK runtime
+/// indexes it as, and only the code point PAST the limit is refused, with
+/// `TextSizeLimitExceededException` naming that operation's own limit.
+///
+/// The rows span the class the rule generalises over: the encoded width of the character the
+/// text is made of (two bytes and one UTF-16 code unit, three bytes and one code unit, and
+/// four bytes and TWO code units, which is the case a UTF-16 count refuses early), the
+/// operation and so the limit (20 000 characters for identifier detection, 10 000 for
+/// ontology linking against RxNorm, 5 000 for SNOMED CT), and each side of that limit.
+#[tokio::test]
+async fn the_text_size_limit_counts_code_points_whatever_encodes_them() {
+    // The characters a row's text is made of: a two-byte Latin letter, a three-byte CJK
+    // ideograph, and an astral symbol, which is four bytes and two UTF-16 code units.
+    let characters: [(&str, &str); 3] = [
+        ("a two-byte character", "\u{e9}"),
+        ("a three-byte character", "\u{4e2d}"),
+        ("an astral character", "\u{1f321}"),
+    ];
+    // (operation, the limit it publishes, the status it answers an accepted text with)
+    let operations: [(&str, usize, u16); 3] = [
+        ("DetectPHI", 20_000, 200),
+        ("InferRxNorm", 10_000, 200),
+        ("InferSNOMEDCT", 5_000, 200),
+    ];
+
+    let router = router();
+    for (character_case, character) in characters {
+        for (operation, limit, accepted) in operations {
+            // Text of exactly `limit` code points is analysed.
+            let case = format!("{operation} at its limit in {character_case}");
+            let (status, answer) = call(
+                &router,
+                operation,
+                &json!({"Text": character.repeat(limit)}),
+            )
+            .await;
+            assert_eq!(
+                status, accepted,
+                "case {case:?}: expected {accepted} for text of {limit} code points, got \
+                 {status} {answer}"
+            );
+
+            // One code point past it is refused, in this service's own text-size class.
+            let case = format!("{operation} one {character_case} past its limit");
+            let (status, answer) = call(
+                &router,
+                operation,
+                &json!({"Text": character.repeat(limit + 1)}),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 for text of {} code points, got {status} {answer}",
+                limit + 1
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("TextSizeLimitExceededException"),
+                "case {case:?}: expected TextSizeLimitExceededException, got {answer}"
+            );
+            let expected = one_error(
+                "text",
+                &format!("Member must have length less than or equal to {limit}"),
+            );
+            assert_eq!(
+                error_message(&answer),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {answer}"
+            );
+        }
+    }
+}
+
 /// RULE: a data-access role ARN the caller provided outside the modelled IAM role ARN
 /// shape is refused with the service's own reason tag — whichever of that member's
 /// constraints it broke and whichever job family's start call carried it — while a

@@ -1216,10 +1216,14 @@ pub fn retention_secs_at_period(period: i32) -> f64 {
 /// range selects is every datapoint whose OWN TIME STAMP falls in it: "The value specified is
 /// inclusive; results include data points with the specified time stamp"
 /// (`GetMetricStatisticsInput$StartTime`) against "The value specified is exclusive"
-/// (`$EndTime`). So a datapoint stamped before the start or at or after the end of the range the
-/// request named is no datapoint of that range, whatever span it is STORED in and wherever the
-/// start time rounds onto: the rounding decides the grid the windows of the range are stamped on,
-/// not which observations the read answers.
+/// (`$EndTime`). The instant the range OPENS at is the one the requested start rounds onto
+/// ([`rounded_start`]) — "CloudWatch rounds the specified time stamp" — because the windows of
+/// the read run in whole periods FROM that instant: the first of them covers the span from it,
+/// so it is answered by every observation inside it rather than by the part of it that happens
+/// to follow the instant the caller wrote. That is what the rounding means to a client: a start
+/// moved inside one window answers the same window, with the same datapoints in it. A datapoint
+/// stamped before the rounded start, or at or after the end of the range, is no datapoint of
+/// that range, whatever span it is STORED in.
 ///
 /// The window a selected datapoint is reported in is still the one its STORED instant falls in
 /// ([`StoredDatum::aggregated_instant`]): a regular-resolution datapoint is stored at 1-minute
@@ -1291,11 +1295,12 @@ pub fn windows_by_unit<'a>(
     let grid = rounded_start(start, period, now);
     let mut windows: BTreeMap<(i64, &str), Vec<&StoredDatum>> = BTreeMap::new();
     for datum in data {
-        // Whether this observation is IN the range: its own time stamp against the two ends the
-        // request named, the start inclusive and the end exclusive. The span it is stored in says
+        // Whether this observation is IN the range: its own time stamp against the two ends of
+        // the range the read answers — the rounded start inclusive, since that is where the first
+        // window of the grid opens, and the requested end exclusive. The span it is stored in says
         // where it is REPORTED (below), not whether the read answers it — an observation taken
         // outside the window a caller asked about is none of that window's.
-        if datum.timestamp_secs < start || datum.timestamp_secs >= end {
+        if datum.timestamp_secs < grid || datum.timestamp_secs >= end {
             continue;
         }
         if unit.is_some_and(|wanted| datum.unit() != wanted) {
@@ -1307,12 +1312,15 @@ pub fn windows_by_unit<'a>(
             continue;
         }
         // The window the STORED instant falls in, which is where the datapoint is REPORTED. A
-        // selected datapoint is stamped at or after the range's start and the grid is that start
-        // rounded DOWN, so the index is never negative: the earliest window a datapoint can land
-        // in is the first one of the grid, whose own stamp may precede the requested start. A
-        // period finer than the datapoint's own storage resolution reports it at that stored
-        // instant all the same — the whole minute a regular-resolution datapoint is aggregated in,
-        // and the second a high-resolution one was published at: "Setting this to 1 specifies this
+        // selected datapoint is stamped at or after the instant the range opens at, so its own
+        // window is one of the grid's; the SPAN it is stored in can still begin earlier than that
+        // instant — a regular-resolution datapoint read at a sub-minute period is aggregated in a
+        // whole minute, which precedes a grid rounded onto a 10-, 20- or 30-second division of one
+        // — and such a datapoint is reported in the window its stored span begins in, whose stamp
+        // then precedes the instant the range opens at. A period finer than the datapoint's own
+        // storage resolution reports it at that stored instant all the same — the whole minute a
+        // regular-resolution datapoint is aggregated in, and the second a high-resolution one was
+        // published at: "Setting this to 1 specifies this
         // metric as a high-resolution metric, so that CloudWatch stores the metric with
         // sub-minute resolution down to one second. Setting this to 60 specifies this metric as
         // regular resolution, which CloudWatch stores at 1-minute resolution."
@@ -1412,9 +1420,9 @@ const START_TIME_ROUNDING_PERIODS: [i32; 4] = [5, 10, 20, 30];
 /// 15:02:15.
 ///
 /// Shared by every read that lays period windows over a range, so the windows of one instant
-/// are the same whichever operation reads them. It decides where the GRID of a read is stamped
-/// from and nothing else: which observations the read answers is the range the request named
-/// ([`windows_by_unit`]).
+/// are the same whichever operation reads them. It decides where the grid of a read is stamped
+/// from, and with it where the range that read answers OPENS: the first window runs from this
+/// instant, so the observations inside it are the ones that window reports ([`windows_by_unit`]).
 pub fn rounded_start(requested_start: f64, period: i32, now: f64) -> f64 {
     let interval = if START_TIME_ROUNDING_PERIODS.contains(&period) {
         f64::from(period)

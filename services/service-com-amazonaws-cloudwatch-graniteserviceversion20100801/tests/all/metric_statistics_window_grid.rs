@@ -270,9 +270,9 @@ async fn a_wider_read_folds_the_windows_it_covers() {
     );
 
     // Read at five minutes, from an instant in the MIDDLE of the third minute: the grid opens on
-    // that whole minute, so the first window holds the minutes of [2, 7) — of which the
-    // observation of minute 2, published before the requested start, is not in range — and the
-    // second window the rest.
+    // that whole minute, so the first window holds the minutes of [2, 7) — the observation of
+    // minute 2, published before the requested start but inside the window the rounded start
+    // opens, included — and the second window the rest.
     let case = "the same ten minutes read five minutes at a time from the third minute";
     let folded = read_windows(
         &router,
@@ -285,7 +285,7 @@ async fn a_wider_read_folds_the_windows_it_covers() {
     .await;
     assert_eq!(
         folded,
-        vec![(base + 2.0 * MINUTE, 4.0), (base + 7.0 * MINUTE, 3.0)],
+        vec![(base + 2.0 * MINUTE, 5.0), (base + 7.0 * MINUTE, 3.0)],
         "case {case:?}: expected the minutes folded five to a window laid from the rounded start \
          {}, got {folded:?}",
         base + 2.0 * MINUTE

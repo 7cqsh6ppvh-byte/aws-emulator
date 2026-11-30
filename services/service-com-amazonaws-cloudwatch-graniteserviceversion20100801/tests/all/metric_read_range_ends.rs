@@ -3,19 +3,21 @@
 //! The two ENDS of the range a metric read answers: WHICH observations of a series a requested
 //! range holds.
 //!
-//! THE RULE: a read answers the observations whose OWN TIME STAMP falls inside the range the
-//! request named — "The value specified is inclusive; results include data points with the
+//! THE RULE: a read answers the observations whose OWN TIME STAMP falls inside the range it
+//! answers — "The value specified is inclusive; results include data points with the
 //! specified time stamp" (`GetMetricStatisticsInput$StartTime`) against "The value specified is
-//! exclusive; results include data points up to the specified time stamp" (`$EndTime`). The
-//! documented rounding of the start time — "Start time less than 15 days ago - Round down to the
-//! nearest whole minute" (`$StartTime`) — decides the GRID those observations are reported on and
-//! nothing about which of them the read answers, so a range that opens part way into a minute
-//! holds no observation of the minute behind it.
+//! exclusive; results include data points up to the specified time stamp" (`$EndTime`) — and that
+//! range OPENS at the instant the requested start rounds DOWN onto, "Start time less than 15 days
+//! ago - Round down to the nearest whole minute" (`$StartTime`), because the windows the read
+//! answers run in whole periods from there. So a range opened part way into a minute reaches back
+//! to that whole minute and answers the observation of it too, while the end it named is the one
+//! it closes at.
 //!
-//! What a client gets from it: a window as long as a series' publication cadence holds exactly ONE
-//! of that series' observations, wherever the client opened the window — so two series published at
-//! different cadences can be told apart by counting the observations one identical window holds,
-//! and a window of N cadence periods never holds N + 1 of them.
+//! What a client gets from it: a window of N publication cadences opened ON a rounding boundary
+//! holds exactly N of a series' observations, so two series published at different cadences can be
+//! told apart by counting the observations one identical window holds; a window opened part way
+//! into a minute holds the observation of the minute it rounds back onto as well, which is the
+//! same answer as the window that starts on that minute gives.
 //!
 //! The rows span what the rule generalises over: the cadence the series is published at (one minute
 //! and five minutes), the phase the requested window opens at inside the minute its start rounds
@@ -121,9 +123,17 @@ async fn stamps(router: &MultiServiceRouter, metric: &str, start: f64, end: f64)
     points
 }
 
+/// The instant a requested `start` of this suite opens its range at: the whole minute it rounds
+/// down onto. Every row's start is less than 15 days old and names a period of a whole minute or
+/// more, which is the band and the period the minute rounding covers.
+fn rounded(start: f64) -> f64 {
+    (start / MINUTE).floor() * MINUTE
+}
+
 /// The observations of a series published every `cadence` seconds from [`anchor`] that the range
 /// `[start, end)` holds, by the rule's own two ends: the cadence boundaries at or after `start` and
-/// strictly before `end`.
+/// strictly before `end`. `start` is the instant the range OPENS at, which is where the requested
+/// one rounds onto ([`rounded`]).
 fn held_by(cadence: f64, start: f64, end: f64) -> Vec<f64> {
     #[allow(clippy::cast_precision_loss)]
     (0..PERIODS_PUBLISHED)
@@ -132,12 +142,22 @@ fn held_by(cadence: f64, start: f64, end: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Rule: a window as long as the series' publication cadence holds exactly ONE observation of it,
-/// whatever phase of a minute that window opens at — the observation of the cadence period the
-/// window reaches, and not also the one behind its own start that the start-time rounding stamps a
-/// window on.
+/// How many observations a window of `periods` cadences holds when it opens `phase` seconds past a
+/// cadence boundary: that many, and one more when the phase puts the window's own start inside a
+/// minute it rounds back onto — the observation of that minute is answered too.
+fn held_count(periods: usize, phase: f64) -> usize {
+    if phase == 0.0 {
+        periods
+    } else {
+        periods + 1
+    }
+}
+
+/// Rule: a window as long as the series' publication cadence holds exactly ONE observation of it
+/// when it opens on a cadence boundary, and the one of the minute it rounds back onto as well when
+/// it opens part way into a minute.
 #[tokio::test]
-async fn a_window_as_long_as_the_cadence_holds_one_observation_whatever_phase_it_opens_at() {
+async fn a_window_as_long_as_the_cadence_holds_the_observations_from_the_minute_it_rounds_onto() {
     let router = build_router();
     for (index, cadence) in CADENCES.iter().enumerate() {
         let metric = format!("OnePeriod{index}");
@@ -149,28 +169,31 @@ async fn a_window_as_long_as_the_cadence_holds_one_observation_whatever_phase_it
             // well inside the published span.
             let start = anchor() + 4.0 * cadence + phase;
             let end = start + cadence;
-            let expected = held_by(*cadence, start, end);
+            let expected = held_by(*cadence, rounded(start), end);
             assert_eq!(
                 expected.len(),
-                1,
+                held_count(1, *phase),
                 "case {case:?}: one cadence period of a series published every {cadence} s holds \
-                 one observation, so the table expects one, got {expected:?}"
+                 one observation, and one more when the start rounds back into the minute behind \
+                 it, so the table expects {}, got {expected:?}",
+                held_count(1, *phase)
             );
             let got = stamps(&router, &metric, start, end).await;
             assert_eq!(
                 got, expected,
-                "case {case:?}: expected the observations of [{start}, {end}) as {expected:?}, \
-                 got {got:?}"
+                "case {case:?}: expected the observations of [{}, {end}) as {expected:?}, got \
+                 {got:?}",
+                rounded(start)
             );
         }
     }
 }
 
 /// Rule, over a window of several cadence periods: it holds one observation per period of the
-/// cadence and no more, wherever it opened — so a client counting the datapoints of one identical
-/// window reads the cadence the series is published at.
+/// cadence, plus the one of the minute its start rounds back onto — so a client counting the
+/// datapoints of a window opened on a boundary reads the cadence the series is published at.
 #[tokio::test]
-async fn a_window_of_five_cadence_periods_holds_five_observations_whatever_phase_it_opens_at() {
+async fn a_window_of_five_cadence_periods_holds_five_observations_from_the_minute_it_rounds_onto() {
     let router = build_router();
     for (index, cadence) in CADENCES.iter().enumerate() {
         let metric = format!("FivePeriods{index}");
@@ -180,18 +203,21 @@ async fn a_window_of_five_cadence_periods_holds_five_observations_whatever_phase
                 format!("a {cadence}-second series read over five periods opened {phase} s in");
             let start = anchor() + cadence + phase;
             let end = start + 5.0 * cadence;
-            let expected = held_by(*cadence, start, end);
+            let expected = held_by(*cadence, rounded(start), end);
             assert_eq!(
                 expected.len(),
-                5,
+                held_count(5, *phase),
                 "case {case:?}: five cadence periods of a series published every {cadence} s hold \
-                 five observations, so the table expects five, got {expected:?}"
+                 five observations, and one more when the start rounds back into the minute behind \
+                 it, so the table expects {}, got {expected:?}",
+                held_count(5, *phase)
             );
             let got = stamps(&router, &metric, start, end).await;
             assert_eq!(
                 got, expected,
-                "case {case:?}: expected the observations of [{start}, {end}) as {expected:?}, \
-                 got {got:?}"
+                "case {case:?}: expected the observations of [{}, {end}) as {expected:?}, got \
+                 {got:?}",
+                rounded(start)
             );
         }
     }
@@ -200,7 +226,7 @@ async fn a_window_of_five_cadence_periods_holds_five_observations_whatever_phase
 /// Rule, read at the two ends themselves: the requested start is INCLUSIVE, so a window opening
 /// exactly on an observation answers it, and the requested end is EXCLUSIVE, so a window closing
 /// exactly on the next one does not — while a window moved one second past that first observation
-/// leaves it behind and reaches the next instead.
+/// rounds back onto it, so it answers that observation AND reaches the next.
 #[tokio::test]
 async fn the_requested_start_is_inclusive_and_the_requested_end_exclusive() {
     let router = build_router();
@@ -224,9 +250,9 @@ async fn the_requested_start_is_inclusive_and_the_requested_end_exclusive() {
         let got = stamps(&router, &metric, at + 1.0, next + 1.0).await;
         assert_eq!(
             got,
-            vec![next],
-            "case {case:?}: a range opening one second past the observation at {at} leaves it \
-             behind and reaches the one at {next}, got {got:?}"
+            vec![at, next],
+            "case {case:?}: a range opening one second past the observation at {at} rounds back \
+             onto it, so it answers that one and reaches the one at {next}, got {got:?}"
         );
     }
 }

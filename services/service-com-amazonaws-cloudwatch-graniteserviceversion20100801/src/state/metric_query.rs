@@ -298,9 +298,9 @@ pub fn folded_series(
         return Vec::new();
     }
     let start = super::rounded_start(requested_start, period_secs, now);
-    // `StartTime` inclusive, `EndTime` exclusive, over the range the REQUEST named; the windows
-    // that range is folded into are `Period` seconds wide and stamped from the rounded start
-    // time, folded by the one shared helper every reader of a series uses
+    // `StartTime` inclusive, `EndTime` exclusive; the windows the range is folded into are
+    // `Period` seconds wide and run from the rounded start time, so the first of them answers
+    // every observation it covers \u2014 folded by the one shared helper every reader of a series uses
     // ([`super::windows_of`]).
     let stored = store.metrics.get(key).map_or(&[][..], Vec::as_slice);
     let windows = super::windows_of(stored, requested_start, end, period_secs, unit, now);
