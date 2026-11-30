@@ -322,21 +322,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // And, by the same rule as at create, which configuration members the
-        // resource type the policy TARGETS admits: a request may state none that
-        // the target admits nowhere, so an accepted policy cannot be mutated
-        // into a shape AWS would never have created. The target is the policy's
-        // own — a custom policy's `ResourceTypes` as the replacement restates
-        // it, or the kind of default policy the record holds, which an update
-        // cannot change — and the members are read wherever this request stated
-        // them, the request body's `Exclusions` included. Judged before the
-        // first write, so a refused update leaves the stored policy exactly as
-        // it was.
-        if let Some(refusal) = (crate::state::TargetedConfiguration {
+        // policy this update writes may state at all: a request may state none
+        // that the resource type the policy TARGETS or the type it MANAGES
+        // admits nowhere ("the set of valid parameters depends on the
+        // combination of policy type and target resource type"), so an accepted
+        // policy cannot be mutated into a shape AWS would never have created.
+        // Both facts are the policy's OWN, neither of which an update can change
+        // — a custom policy's `ResourceTypes` and `PolicyType` as the
+        // replacement restates them (the type was carried onto a replacement
+        // stating none above), or the kind of default policy the record holds,
+        // which decides both — and the members are read wherever this request
+        // stated them, the request body's `Exclusions` included. The target is
+        // judged first, as at create. Judged before the first write, so a
+        // refused update leaves the stored policy exactly as it was.
+        let configuration = crate::state::WrittenConfiguration {
             default_policy_resource_type: policy.default_policy_type.as_deref(),
             body_exclusions: input.exclusions.as_ref(),
             details: input.policy_details.as_ref(),
-        })
-        .violation()
+        };
+        if let Some(refusal) = configuration
+            .target_resource_type_violation()
+            .or_else(|| configuration.policy_type_violation())
         {
             return Err(
                 UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),

@@ -72,17 +72,22 @@
 //! a different member of the configuration (`PolicyDetails$PolicyType`, and
 //! whether the policy is a default one) and is not judged here: this module
 //! judges the target resource type alone, which is the fact the refusal names.
-//! The members a policy of one KIND may not state at all are judged by
-//! [`custom_policy_only_violation`](super::custom_policy_only_violation) and
+//! The type a policy manages is judged by
+//! [`WrittenConfiguration::policy_type_violation`] (in [`super::policy_type`])
+//! after this rule runs, and the members a policy of one KIND may not state at
+//! all by [`custom_policy_only_violation`](super::custom_policy_only_violation)
+//! and
 //! [`DefaultPolicyOnlyRequest::violation`](super::DefaultPolicyOnlyRequest::violation)
-//! before this rule runs.
+//! before it. The configuration itself, the predicates that read a member out
+//! of it, the table walk and the refusal wording are the ones every dimension
+//! shares ([`super::configuration_members`]).
 //!
 //! A configuration that states no target has none to judge a member against —
 //! an event-based policy configures an `EventSource` and `Actions` instead — so
 //! nothing is refused for one.
 
+use super::configuration_members::*;
 use super::*;
-use crate::ops::types::Parameters;
 
 /// The resource type a policy targets to "create snapshots of individual
 /// volumes" (`smithy_query(query="shape", shape="ResourceTypeValues")`, whose
@@ -101,27 +106,18 @@ const VOLUME_TARGET: &str = "VOLUME";
 /// AMIs".
 const INSTANCE_TARGET: &str = "INSTANCE";
 
-/// One configuration member whose documentation admits one target resource type.
-struct TargetRestrictedMember {
-    /// The member's own wire name, which is how the refusal names it.
-    name: &'static str,
-    /// The resource type its documentation admits.
-    admitted_target: &'static str,
-    /// Whether a request states it, wherever the request carries it.
-    stated: fn(&TargetedConfiguration<'_>) -> bool,
-}
+/// The target a member documented for instances admits, as the one-element set
+/// of admitted values its table entry carries.
+const INSTANCES_ONLY: &[&str] = &[INSTANCE_TARGET];
 
-impl TargetRestrictedMember {
-    /// Whether a policy targeting `targets` may state this member: EVERY target
-    /// it states has to be the one this member's documentation admits, so a
-    /// configuration is judged on everything it really targets rather than on
-    /// one of several types it names.
-    fn admits(&self, targets: &[&str]) -> bool {
-        targets
-            .iter()
-            .all(|target| *target == self.admitted_target)
-    }
-}
+/// The same for a member documented for volumes.
+const VOLUMES_ONLY: &[&str] = &[VOLUME_TARGET];
+
+/// The member of the policy's configuration this dimension is judged on, as the
+/// refusal names it: `PolicyDetails$ResourceTypes` for a custom policy and the
+/// identically spelled kind of default policy for a default one, which are two
+/// spellings of the resource type the policy targets.
+const DECIDING_MEMBER: &str = "Resource Type";
 
 /// Every configuration member documented for one target resource type only, in
 /// the order the configuration declares them: the `Schedules` members first,
@@ -129,144 +125,62 @@ impl TargetRestrictedMember {
 /// declares `Schedules` before `Parameters` before `Exclusions`), each in the
 /// order its own shape declares it — which is the order the refusal names them
 /// in.
-const TARGET_RESTRICTED_MEMBERS: [TargetRestrictedMember; 8] = [
-    TargetRestrictedMember {
+///
+/// No entry of this table contains another: every member it judges is stated
+/// inside a structure whose own documentation names no target, so none of them
+/// is reported through a container instead.
+const TARGET_RESTRICTED_MEMBERS: [RestrictedMember; 8] = [
+    RestrictedMember {
         name: "VariableTags",
-        admitted_target: INSTANCE_TARGET,
+        admitted: INSTANCES_ONLY,
+        container: None,
         stated: variable_tags_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "Scripts",
-        admitted_target: INSTANCE_TARGET,
+        admitted: INSTANCES_ONLY,
+        container: None,
         stated: scripts_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "ArchiveRule",
-        admitted_target: VOLUME_TARGET,
+        admitted: VOLUMES_ONLY,
+        container: None,
         stated: archive_rule_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "ExcludeBootVolume",
-        admitted_target: INSTANCE_TARGET,
+        admitted: INSTANCES_ONLY,
+        container: None,
         stated: exclude_boot_volume_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "ExcludeDataVolumeTags",
-        admitted_target: INSTANCE_TARGET,
+        admitted: INSTANCES_ONLY,
+        container: None,
         stated: exclude_data_volume_tags_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "ExcludeBootVolumes",
-        admitted_target: VOLUME_TARGET,
+        admitted: VOLUMES_ONLY,
+        container: None,
         stated: exclude_boot_volumes_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "ExcludeVolumeTypes",
-        admitted_target: VOLUME_TARGET,
+        admitted: VOLUMES_ONLY,
+        container: None,
         stated: exclude_volume_types_stated,
     },
-    TargetRestrictedMember {
+    RestrictedMember {
         name: "ExcludeTags",
-        admitted_target: INSTANCE_TARGET,
+        admitted: INSTANCES_ONLY,
+        container: None,
         stated: exclude_tags_stated,
     },
 ];
 
-/// True when any of the configuration's schedules states `VariableTags`.
-///
-/// Judged on EVERY element of `Schedules` (`@length(min: 1, max: 4)`), as every
-/// other schedule rule is, so a policy is refused for whichever of its schedules
-/// carries the member.
-fn variable_tags_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .schedules()
-        .any(|schedule| schedule.variable_tags.is_some())
-}
-
-/// True when any of the configuration's schedules states `Scripts` on its
-/// creation rule.
-///
-/// Judged on every element of `Schedules`, as the other schedule members are,
-/// and on the `CreateRule` each one carries, which is the structure that
-/// declares the member.
-fn scripts_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration.schedules().any(|schedule| {
-        schedule
-            .create_rule
-            .as_ref()
-            .is_some_and(|create_rule| create_rule.scripts.is_some())
-    })
-}
-
-/// True when any of the configuration's schedules states an `ArchiveRule`.
-fn archive_rule_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .schedules()
-        .any(|schedule| schedule.archive_rule.is_some())
-}
-
-/// True when the configuration's `Parameters` states `ExcludeBootVolume`.
-fn exclude_boot_volume_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .parameters()
-        .is_some_and(|parameters| parameters.exclude_boot_volume.is_some())
-}
-
-/// True when the configuration's `Parameters` states `ExcludeDataVolumeTags`.
-fn exclude_data_volume_tags_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .parameters()
-        .is_some_and(|parameters| parameters.exclude_data_volume_tags.is_some())
-}
-
-/// True when the configuration's `Exclusions` states `ExcludeBootVolumes`.
-fn exclude_boot_volumes_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .exclusions()
-        .is_some_and(|exclusions| exclusions.exclude_boot_volumes.is_some())
-}
-
-/// True when the configuration's `Exclusions` states `ExcludeVolumeTypes`.
-fn exclude_volume_types_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .exclusions()
-        .is_some_and(|exclusions| exclusions.exclude_volume_types.is_some())
-}
-
-/// True when the configuration's `Exclusions` states `ExcludeTags`.
-fn exclude_tags_stated(configuration: &TargetedConfiguration<'_>) -> bool {
-    configuration
-        .exclusions()
-        .is_some_and(|exclusions| exclusions.exclude_tags.is_some())
-}
-
-/// The configuration ONE request states for the policy it writes, beside what
-/// that policy TARGETS — the input to [`TargetedConfiguration::violation`].
-///
-/// A request states its configuration in two places, and which one carries a
-/// member depends on the kind of policy: a custom policy's configuration is the
-/// `PolicyDetails` structure alone, while a default policy's `[Default policies
-/// only]` members may be stated in the request body instead. Both places are
-/// read here, so one member is judged wherever the request stated it. One
-/// request may not state a member in both
-/// ([`super::DefaultPolicyOnlyRequest::violation`], which runs first).
-pub struct TargetedConfiguration<'request> {
-    /// The resource type a DEFAULT policy targets: the kind of default policy
-    /// the request asks for, already resolved from the member that named it
-    /// ([`default_policy_kind`](super::default_policy_kind)) for a create, and
-    /// the kind the addressed policy holds — which an update cannot change —
-    /// for an update.
-    ///
-    /// `None` for a request writing a CUSTOM policy, whose target its
-    /// `PolicyDetails$ResourceTypes` states instead.
-    pub default_policy_resource_type: Option<&'request str>,
-    /// `Exclusions` as the request BODY states it.
-    pub body_exclusions: Option<&'request Exclusions>,
-    /// The configuration structure the request states, if any.
-    pub details: Option<&'request PolicyDetails>,
-}
-
-impl TargetedConfiguration<'_> {
+impl WrittenConfiguration<'_> {
     /// Why Amazon Data Lifecycle Manager refuses the configuration this request
     /// states for what the policy TARGETS, or `None` when every member it
     /// states is one the target resource type admits.
@@ -279,17 +193,14 @@ impl TargetedConfiguration<'_> {
     ///
     /// Both write paths run it before the first write, so neither an accepted
     /// create nor an accepted update can leave a policy carrying such a member.
-    pub fn violation(&self) -> Option<InvalidRequestException> {
+    pub fn target_resource_type_violation(&self) -> Option<InvalidRequestException> {
         let targets = self.targets();
         if targets.is_empty() {
             return None;
         }
-        let refused: Vec<String> = TARGET_RESTRICTED_MEMBERS
-            .iter()
-            .filter(|member| (member.stated)(self) && !member.admits(&targets))
-            .map(|member| member.name.to_string())
-            .collect();
-        (!refused.is_empty()).then(|| parameters_invalid_for_target(&targets, &refused))
+        let refused = self.refused(&TARGET_RESTRICTED_MEMBERS, &targets);
+        (!refused.is_empty())
+            .then(|| parameters_invalid_for(DECIDING_MEMBER, &targets, &refused))
     }
 
     /// Every resource type the policy this request writes targets: the one kind
@@ -306,42 +217,4 @@ impl TargetedConfiguration<'_> {
             .map(|types| types.iter().map(String::as_str).collect())
             .unwrap_or_default()
     }
-
-    /// The schedules this request's configuration carries, none for a request
-    /// that states no `Schedules`.
-    fn schedules(&self) -> impl Iterator<Item = &Schedule> {
-        self.details
-            .into_iter()
-            .flat_map(|details| details.schedules.iter().flatten())
-    }
-
-    /// The optional parameters this request's configuration carries.
-    fn parameters(&self) -> Option<&Parameters> {
-        self.details.and_then(|details| details.parameters.as_ref())
-    }
-
-    /// The exclusion parameters this request states, in whichever of the two
-    /// places it stated them.
-    fn exclusions(&self) -> Option<&Exclusions> {
-        self.body_exclusions
-            .or_else(|| self.details.and_then(|details| details.exclusions.as_ref()))
-    }
-}
-
-/// How Amazon Data Lifecycle Manager states the refusal of parameters that the
-/// resource type a policy targets does not admit: the fixed text below, the
-/// target the request stated wrapped in braces, and the members refused.
-///
-/// The message is built from the request — the target is the one the request
-/// stated for the policy and the list holds the members it actually stated — so
-/// it names the fields the caller has to correct.
-fn parameters_invalid_for_target(
-    targets: &[&str],
-    parameters: &[String],
-) -> InvalidRequestException {
-    invalid_request(format!(
-        "The following parameter(s) are invalid for Resource Type {{{}}}: {}",
-        targets.join(", "),
-        parameters.join(", ")
-    ))
 }
