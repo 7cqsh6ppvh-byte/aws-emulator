@@ -8,22 +8,25 @@
 //! there — asserted over tables rather than over one request:
 //!
 //! 1. The refusal CLASS follows the surface the call acts on. The grant for a call
-//!    on the surface clients REACH a cluster over — the multi-VPC private
-//!    connectivity surface a cluster's own resource-based policy is attached for —
+//!    that MANAGES a client connection made over the multi-VPC private connectivity
+//!    surface — the surface a cluster's own resource-based policy is attached for —
 //!    can rest on a document that lives ON the target cluster, and a cluster this
 //!    endpoint holds no record of carries no document at all: such a call reaches no
 //!    grant and is refused by the IAM layer (HTTP 403, `AccessDeniedException`, the
 //!    sentence naming the calling principal, the action and the ARN as submitted,
 //!    closing on the clause for a decision no resource-based policy allowed). Every
-//!    other cluster-scoped call rests on the caller's own identity-based documents,
+//!    other cluster-scoped call — the connectivity CONFIGURATION among them, which no
+//!    cluster policy grants — rests on the caller's own identity-based documents,
 //!    which are in force whether or not the cluster exists, so it reports the
 //!    absence as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
-//!    reader models it: HTTP 404 `NotFoundException` whose whole message is the
-//!    service's single fixed sentence, with the input member that carried the
-//!    reference named in `invalidParameter` — the member the model declares for that
-//!    attribution ("The parameter that caused the error") — and no part of the
-//!    request in the text. No family states the attribution twice. (The
+//!    reader models it: HTTP 404 `NotFoundException` whose message is the
+//!    service's single fixed sentence — introduced, on the REPLICATOR surface, by
+//!    the `Invalid parameter <member>: ` framing that surface states every
+//!    parameter fault with — with the input member that carried the
+//!    reference named in `invalidParameter`, the member the model declares for that
+//!    attribution ("The parameter that caused the error"), and no part of the
+//!    request's own value in the text. No family states the attribution twice. (The
 //!    CONFIGURATION family is the one this does not cover: its readers answer that
 //!    surface's own recorded parameter refusal, which `configuration_*` suites
 //!    pin.)
@@ -89,13 +92,24 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
     format!("arn:aws:kafka:{region}:{account}:{resource_type}/{name}/{identifier}")
 }
 
-/// Assert `reply` reported an absence: the one fixed sentence as the WHOLE message,
-/// `member` named in `invalidParameter`, and nothing of `reference` in the text.
+/// The whole message a call that resolved nothing for `member` answers: the one fixed
+/// sentence, behind the `Invalid parameter <member>: ` framing the REPLICATOR surface
+/// states a parameter at fault with and every other family states nothing in front of.
+fn absence_message(member: &str) -> String {
+    if member == "replicatorArn" {
+        return format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}");
+    }
+    RESOURCE_NOT_FOUND.to_string()
+}
+
+/// Assert `reply` reported an absence: the fixed sentence for `member` as the WHOLE
+/// message, `member` named in `invalidParameter`, and nothing of `reference` in the text.
 fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
+    let expected = absence_message(member);
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (NOT_FOUND_STATUS, NOT_FOUND_CODE, RESOURCE_NOT_FOUND),
-        "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {RESOURCE_NOT_FOUND:?}, \
+        (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),
+        "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {expected:?}, \
          got {} {}",
         reply.status,
         reply.body
@@ -138,9 +152,9 @@ struct ClusterCall {
     grant_can_rest_on_the_targets_own_policy: bool,
 }
 
-/// The calls rule 1 is driven over: the two that act on the connectivity surface —
-/// the one that CONFIGURES it and the one that manages a client connection made
-/// over it — against mutations and reads of every other part of a cluster.
+/// The calls rule 1 is driven over: the one that manages a client connection made
+/// over the multi-VPC connectivity surface, against the configuration of that
+/// surface and the mutations and reads of every other part of a cluster.
 fn cluster_calls() -> Vec<ClusterCall> {
     vec![
         ClusterCall {
@@ -151,7 +165,7 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            grant_can_rest_on_the_targets_own_policy: true,
+            grant_can_rest_on_the_targets_own_policy: false,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",
@@ -203,8 +217,8 @@ fn cluster_calls() -> Vec<ClusterCall> {
 }
 
 /// RULE 1: for one and the same absent target, the refusal class follows the surface
-/// the call acts on — no grant for the connectivity surface, the reported absence
-/// for every other part of the cluster.
+/// the call acts on — no grant for the client-connection surface a cluster policy
+/// governs, the reported absence for every other part of the cluster.
 #[tokio::test]
 async fn the_refusal_for_an_absent_cluster_follows_the_surface_the_call_acts_on() {
     let emulator = Emulator::new();

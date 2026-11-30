@@ -31,7 +31,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    invalid_page_token_message, service_state, ImageSetState,
+    service_state, ImageSetState, INVALID_PAGE_TOKEN_MESSAGE,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator};
@@ -621,48 +621,43 @@ async fn a_clause_about_a_uri_member_or_a_location_echoes_no_value() {
 // ---------------------------------------------------------------------------
 
 /// The sentence this service refuses an unissued `nextToken` with, written out as the
-/// literal the wire must carry: the operation whose cursor namespace the token failed in,
-/// and the wrapping schema the token claims.
-fn pagination_exception(operation: &str, schema: i32) -> String {
-    format!(
-        "Pagination token exception in operation '{operation}': invalid payload wrapping \
-         schema {schema}"
-    )
+/// literal the wire must carry: wholly fixed text, carrying neither the operation asked
+/// for nor anything of the token.
+fn pagination_exception() -> String {
+    "Failed to perform requested operation due to invalid NextToken. Please try again.".to_string()
 }
 
 /// RULE: a `nextToken` the service never issued is refused with HTTP 400
-/// `ValidationException` whose message names the operation and the wrapping schema the
-/// token itself claims — the leading two bytes of its base64 payload as a big-endian
-/// SIGNED integer — and nothing else of the token.
+/// `ValidationException` carrying the service's ONE sentence for that condition, which
+/// echoes nothing of the token and names no operation.
 ///
 /// The rows span both axes: the operation whose cursor namespace the token failed in
 /// (`ListImageSetVersions` and `SearchImageSets`, the two paginated readers of the
-/// image-set plane), and the schema the token claims — five tokens spanning a positive
-/// schema (the cursor the issue's walk supplied), zero, and a negative one read over two
-/// bytes and over none at all.
+/// image-set plane), and the FORM of the token — five tokens spanning a cursor-shaped
+/// base64 payload, an all-zero one, an all-ones one, one of this emulator's own hex shape
+/// carrying another collection's marker, and a value that is no base64 at all.
 #[tokio::test]
-async fn an_unissued_pagination_token_names_the_operation_and_the_schema() {
+async fn an_unissued_pagination_token_is_refused_with_the_services_one_sentence() {
     let emulator = Emulator::new();
     let datastore_id = emulator.active_datastore("cursor.store", "cursor-store").await;
     let image_set_id = seed_image_set(&emulator, &datastore_id, 3);
 
-    // (the token, the schema its leading payload bytes spell)
-    let tokens: [(&str, i32); 5] = [
-        // The cursor the issue's walk supplied: base64 for "sim2real-never-issued", whose
-        // first two bytes are 0x73 0x69.
-        ("c2ltMnJlYWwtbmV2ZXItaXNzdWVk", 29_545),
-        // "AAAA" decodes to three zero bytes, so the schema is zero.
-        ("AAAA", 0),
-        // "////" decodes to three 0xff bytes: -1 in two's complement over two bytes.
-        ("////", -1),
-        // A token of this emulator's own hex shape, carrying another collection's marker:
-        // base64 reads `6161` as 0xeb 0x5e.
-        ("6161616161616161", -5_282),
-        // Not base64 at all, so there is no payload to read a schema out of.
-        ("not-a-token", 0),
+    // The forms a value a client submits can take, none of them a token this service
+    // issued.
+    let tokens: [&str; 5] = [
+        // base64 for "sim2real-never-issued".
+        "c2ltMnJlYWwtbmV2ZXItaXNzdWVk",
+        // "AAAA" decodes to three zero bytes.
+        "AAAA",
+        // "////" decodes to three 0xff bytes.
+        "////",
+        // A token of this emulator's own hex shape, carrying another collection's marker.
+        "6161616161616161",
+        // Not base64 at all.
+        "not-a-token",
     ];
 
-    for (token, schema) in tokens {
+    for token in tokens {
         let listed = list_versions(
             &emulator,
             &datastore_id,
@@ -675,7 +670,7 @@ async fn an_unissued_pagination_token_names_the_operation_and_the_schema() {
             &listed,
             400,
             "ValidationException",
-            &pagination_exception("ListImageSetVersions", schema),
+            &pagination_exception(),
         );
         assert!(
             listed.field(&["imageSetPropertiesList"]).is_null(),
@@ -694,14 +689,14 @@ async fn an_unissued_pagination_token_names_the_operation_and_the_schema() {
             &searched,
             400,
             "ValidationException",
-            &pagination_exception("SearchImageSets", schema),
+            &pagination_exception(),
         );
 
-        // The sentence the service words is the one its own helper states, so every
-        // listing of this service words the refusal the one way.
+        // The sentence the service words is its own constant, so every listing of this
+        // service words the refusal the one way and echoes nothing of the token.
         assert_eq!(
             listed.string(&["message"]),
-            invalid_page_token_message("ListImageSetVersions", token),
+            INVALID_PAGE_TOKEN_MESSAGE,
             "case {token:?}: expected the service's own sentence for this token"
         );
     }

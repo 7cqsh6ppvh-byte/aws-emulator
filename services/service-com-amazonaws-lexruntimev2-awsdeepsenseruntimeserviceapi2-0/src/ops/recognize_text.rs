@@ -313,9 +313,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // map THIS request carried, reported back exactly as it arrived —
             // the member is "request-specific information passed between the
             // client application and Amazon Lex V2", so a request that carried
-            // none is answered with none rather than with what an earlier turn
-            // of the conversation sent.
-            request_attributes: input.request_attributes,
+            // none is answered with none of an earlier turn's. RECORDED
+            // behaviour: the body member is always PRESENT, so a request that
+            // carried no attributes is answered with the empty map rather than
+            // with no member at all.
+            request_attributes: Some(input.request_attributes.unwrap_or_default()),
             session_id: Some(turn.session_id),
             // A bot member is recognized only for a bot in a network of bots,
             // which this runtime holds no definition of.

@@ -225,22 +225,36 @@ pub fn prompt_router_not_found_message(prompt_router_arn: &str) -> String {
 /// more is refused with that error rather than stored.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
-/// The ONE sentence this service answers as its `TooManyTagsException` message, for every
-/// call refused on the per-resource tag quota: a create whose own `tags` list is longer than
-/// one resource may hold, a tagging call that submits more than that in one go, and a call
-/// whose own list is INSIDE the bound but whose RESULTANT tag set would leave it.
+/// The sentence this service answers as its `TooManyTagsException` message for a call whose
+/// OWN `tags` list is longer than one resource may hold: a create carrying more pairs than
+/// the quota, and a tagging call that submits more than that in one go.
 ///
 /// RECORDED behaviour: Amazon Bedrock states the BOUND and nothing about the request — no
 /// member path, no submitted tag count and no resource — so the one variable part is the
 /// bound itself, read off [`MAX_TAGS_PER_RESOURCE`] rather than spelled into the sentence.
-/// The error shape documents ONE rule for the whole quota — "The maximum number of tags
-/// includes both existing tags and those included in your current request" — so which HALF
-/// of it a call broke, and which operation carried the tags, change nothing: a client reads
-/// ONE wording for "that is more tags than a resource may be assigned", whichever call it
-/// sent them on.
+///
+/// A call whose own list is INSIDE the bound and whose RESULTANT set would leave it is the
+/// other half of the quota and is worded differently
+/// ([`resultant_tag_set_too_large_message`]), as this service's recordings of the two cases
+/// show: the request-level check reports what a request may carry, the resultant-set check
+/// what a resource may end up holding.
 #[must_use]
 pub fn too_many_tags_message() -> String {
     format!("You can assign a maximum of {MAX_TAGS_PER_RESOURCE} tags to a resource")
+}
+
+/// The sentence this service answers as its `TooManyTagsException` message for a call whose
+/// own `tags` list is within the per-resource quota but whose RESULTANT tag set — the tags
+/// the resource already carries plus the ones the request adds — would exceed it.
+///
+/// RECORDED behaviour: Amazon Bedrock states the rule over the resultant SET, with the bound
+/// read off [`MAX_TAGS_PER_RESOURCE`] and nothing of the request in it — not the resource,
+/// not the submitted count, not a tag key. The error shape documents one quota counting
+/// "both existing tags and those included in your current request"; which HALF of it a call
+/// broke is what picks between this sentence and [`too_many_tags_message`].
+#[must_use]
+pub fn resultant_tag_set_too_large_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags.")
 }
 
 /// What a tagging call whose `resourceARN` names no resource of this account answers as its

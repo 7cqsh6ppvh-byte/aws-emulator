@@ -107,6 +107,7 @@ pub mod purchase_offering_types;
 pub mod reboot_input_device_types;
 pub mod reject_input_device_transfer_types;
 pub mod restart_channel_pipelines_types;
+pub mod sdi_source_types;
 pub mod shared_types;
 pub mod start_channel_types;
 pub mod start_delete_monitor_deployment_types;
@@ -325,6 +326,8 @@ pub use reboot_input_device_types::*;
 pub use reject_input_device_transfer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use restart_channel_pipelines_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use sdi_source_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

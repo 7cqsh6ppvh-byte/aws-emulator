@@ -7,17 +7,14 @@
 //! Two rules, each asserted over a table of inputs — the recorded
 //! `medialive-sdi-source-lifecycle` case (an untagged SINGLE source) is ONE row:
 //!
-//! 1. An operation answers the members its output shape declares and no others.
-//!    `SdiSource` declares `Arn`, `Id`, `Inputs`, `Mode`, `Name`, `State` and
-//!    `Type` and no `Tags` member
-//!    (`smithy_query(query="shape",shape="SdiSource",
-//!    model_path="services/service-com-amazonaws-medialive-medialive/smithy-model/com-amazonaws-medialive-medialive.json")`),
-//!    so no operation that reports one (`CreateSdiSource`, `DescribeSdiSource`,
-//!    `UpdateSdiSource`, `DeleteSdiSource`) carries a tag set in that body —
-//!    while the tag set `CreateSdiSource` ACCEPTS is still stored, and is read
-//!    back through the one operation the model binds it on,
-//!    `ListTagsForResource`, where it tracks what the tag writers have since
-//!    stored.
+//! 1. An operation that reports an SdiSource reports the source's TAG SET with it,
+//!    as a map that is always PRESENT — the empty map for a source carrying none —
+//!    read out of the STORE rather than echoed from the request that created the
+//!    source, so it tracks what the tag writers (`CreateTags`, `DeleteTags`) have
+//!    since stored and agrees with `ListTagsForResource`, the operation the model
+//!    binds a tag set on. RECORDED behaviour: the responses of this family carry
+//!    `tags` where the shipped model's `SdiSource` declares no such member, so the
+//!    member is in the model this crate serves from.
 //! 2. `CreateSdiSource` answers `201 Created` and `DeleteSdiSource` answers
 //!    `200 OK`: the recorded success statuses, where the model's `@http` codes
 //!    say 200 and 202.
@@ -75,22 +72,93 @@ fn expected_map(pairs: &[(String, String)]) -> Map<String, Value> {
         .collect()
 }
 
-/// The `tags` member an SdiSource body must NOT carry: the shape declares none,
-/// so an operation that reports a source answers no tag set in that body. A body
-/// that carries the key fails here, naming the case and what was found.
-fn no_projected_tags(case: &str, who: &str, source: &Value) {
-    assert!(
-        source.get("tags").is_none(),
-        "case {case:?}: {who}: `SdiSource` declares no Tags member, so the body must \
-         carry no tags key, got {:?} in {source}",
+/// The `tags` member an SdiSource body carries: the map the source holds, always
+/// present — `{}` for a source carrying none. A body that omits the key, or
+/// reports another set, fails here naming the case and what was found.
+fn projected_tags(case: &str, who: &str, source: &Value, expected: &Map<String, Value>) {
+    assert_eq!(
+        source.get("tags"),
+        Some(&Value::Object(expected.clone())),
+        "case {case:?}: {who}: a reported source carries its stored tag set as a map that \
+         is always present, expected {expected:?}, got {:?} in {source}",
         source.get("tags")
     );
 }
 
 /// Every member `SdiSource` declares, as the model spells the wire keys
-/// (`smithy_query(query="shape",shape="SdiSource")`). A reported source may carry
-/// any subset of these and nothing else.
-const SDI_SOURCE_MEMBERS: [&str; 7] = ["arn", "id", "inputs", "mode", "name", "state", "type"];
+/// (`smithy_query(query="shape",shape="SdiSource")`, `tags` being the member the
+/// recorded responses carry and the one the overlay model
+/// `smithy-model/local-additions.json` adds — see `smithy-model/LOCAL-ADDITIONS.md`).
+/// A reported source may carry any subset of these and nothing else.
+const SDI_SOURCE_MEMBERS: [&str; 8] =
+    ["arn", "id", "inputs", "mode", "name", "state", "tags", "type"];
+
+/// The member the overlay adds to the snapshot's `SdiSource`, by its model name.
+const LOCAL_MEMBER: &str = "Tags";
+
+/// The `SdiSource` shape id both models declare.
+const SDI_SOURCE_SHAPE: &str = "com.amazonaws.medialive#SdiSource";
+
+/// The members one model file declares for `SDI_SOURCE_SHAPE`, each with the target
+/// and `jsonName` it declares them under.
+fn declared_members(model: &str) -> Map<String, Value> {
+    let parsed: Value = serde_json::from_str(model).expect("the model file parses as JSON");
+    parsed["shapes"][SDI_SOURCE_SHAPE]["members"]
+        .as_object()
+        .cloned()
+        .unwrap_or_else(|| panic!("{SDI_SOURCE_SHAPE} must be declared, got {parsed:?}"))
+}
+
+/// RULE: the overlay the `SdiSource` type is generated from restates the published
+/// snapshot's own member list in full — same targets, same `jsonName`s — and adds
+/// exactly the one member AWS answers with that the snapshot does not declare. A
+/// snapshot refreshed with another member, a changed target or a changed wire key
+/// fails here, which is where the local declaration should give way to the modelled
+/// shape.
+#[test]
+fn the_overlay_restates_the_snapshot_and_adds_only_the_recorded_member() {
+    let snapshot = declared_members(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-medialive-medialive.json"
+    )));
+    let overlay = declared_members(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/local-additions.json"
+    )));
+
+    for (member, declared) in &snapshot {
+        let restated = overlay.get(member).unwrap_or_else(|| {
+            panic!("case {member:?}: the overlay must restate every member the snapshot declares")
+        });
+        assert_eq!(
+            restated.get("target"),
+            declared.get("target"),
+            "case {member:?}: the overlay must restate the snapshot's target, got {restated:?} \
+             against {declared:?}"
+        );
+        assert_eq!(
+            restated["traits"]["smithy.api#jsonName"],
+            declared["traits"]["smithy.api#jsonName"],
+            "case {member:?}: the overlay must restate the snapshot's wire key, got {restated:?} \
+             against {declared:?}"
+        );
+    }
+
+    let added: Vec<&String> = overlay
+        .keys()
+        .filter(|member| !snapshot.contains_key(*member))
+        .collect();
+    assert_eq!(
+        added,
+        vec![&LOCAL_MEMBER.to_string()],
+        "the overlay must add exactly the member the recorded responses carry, got {added:?}"
+    );
+    assert!(
+        !snapshot.contains_key(LOCAL_MEMBER),
+        "the snapshot declares {LOCAL_MEMBER} itself now, so the local declaration should give \
+         way to the modelled shape"
+    );
+}
 
 /// Every key a reported SdiSource carries is one its shape declares.
 fn only_modelled_members(case: &str, who: &str, source: &Value) {
@@ -233,13 +301,12 @@ fn tag_rows() -> Vec<(String, TagPairs)> {
     ]
 }
 
-/// Rule 1: an operation that reports an SdiSource answers the members the shape
-/// declares and no tag set, because `SdiSource` declares none — while the tag set
-/// the create accepted is stored and read back through `ListTagsForResource`,
-/// where it tracks what the tag writers have since stored, because it is read out
-/// of the store rather than echoed from any one request.
+/// Rule 1: an operation that reports an SdiSource reports the source's stored tag
+/// set with it, as a map that is always present — read out of the store rather than
+/// echoed from any one request, so it tracks what the tag writers have since stored
+/// and agrees with `ListTagsForResource`.
 #[tokio::test]
-async fn an_sdi_source_body_carries_no_tag_set_and_the_stored_one_is_listed() {
+async fn an_sdi_source_body_carries_the_stored_tag_set_and_so_does_the_listing() {
     for (case, pairs) in tag_rows() {
         let router = medialive();
 
@@ -250,9 +317,9 @@ async fn an_sdi_source_body_carries_no_tag_set_and_the_stored_one_is_listed() {
         let stored = pairs.clone().unwrap_or_default();
         let at_birth = expected_map(&stored);
 
-        // The create stores the tag set and reports no tag member for it.
+        // The create stores the tag set and reports it back.
         let created = create(&router, &case, request).await;
-        no_projected_tags(&case, "CreateSdiSource", &created);
+        projected_tags(&case, "CreateSdiSource", &created, &at_birth);
         only_modelled_members(&case, "CreateSdiSource", &created);
         let id = created["id"].as_str().unwrap_or_default().to_string();
         let arn = created["arn"].as_str().unwrap_or_default().to_string();
@@ -264,14 +331,14 @@ async fn an_sdi_source_body_carries_no_tag_set_and_the_stored_one_is_listed() {
 
         // So does the read.
         let described = describe(&router, &case, &id).await;
-        no_projected_tags(&case, "DescribeSdiSource", &described);
+        projected_tags(&case, "DescribeSdiSource", &described, &at_birth);
         only_modelled_members(&case, "DescribeSdiSource", &described);
 
         // `UpdateSdiSource` carries no `Tags` member of its own
         // (`smithy_query(query="operation", operation="UpdateSdiSource")`), so an
-        // update leaves the stored set alone — and still reports none in its body.
+        // update leaves the stored set alone — and reports that same set.
         let updated = update(&router, &case, &id, json!({ "name": "renamed" })).await;
-        no_projected_tags(&case, "UpdateSdiSource", &updated);
+        projected_tags(&case, "UpdateSdiSource", &updated, &at_birth);
         only_modelled_members(&case, "UpdateSdiSource", &updated);
         assert_eq!(
             listed_tags(&router, &case, &arn).await,
@@ -302,13 +369,25 @@ async fn an_sdi_source_body_carries_no_tag_set_and_the_stored_one_is_listed() {
             after_write,
             "case {case:?}: expected the written tag in the listed map"
         );
+        // And the source's own projection follows the STORE, so the tag the writer
+        // added is in it too.
         let described = describe(&router, &case, &id).await;
-        no_projected_tags(&case, "DescribeSdiSource after CreateTags", &described);
+        projected_tags(
+            &case,
+            "DescribeSdiSource after CreateTags",
+            &described,
+            &after_write,
+        );
         let updated = update(&router, &case, &id, json!({ "type": "QUAD" })).await;
-        no_projected_tags(&case, "UpdateSdiSource after CreateTags", &updated);
+        projected_tags(
+            &case,
+            "UpdateSdiSource after CreateTags",
+            &updated,
+            &after_write,
+        );
 
-        // Emptying the resource of tags leaves a map in the listing, not an
-        // absent member.
+        // Emptying the resource of tags leaves a map in the listing and in the
+        // source's own projection, not an absent member.
         let keys: Vec<String> = after_write.keys().cloned().collect();
         delete_tags(&router, &case, &arn, &keys).await;
         assert_eq!(
@@ -316,15 +395,22 @@ async fn an_sdi_source_body_carries_no_tag_set_and_the_stored_one_is_listed() {
             Map::new(),
             "case {case:?}: expected an emptied tag set to list as {{}}"
         );
+        let described = describe(&router, &case, &id).await;
+        projected_tags(
+            &case,
+            "DescribeSdiSource after DeleteTags",
+            &described,
+            &Map::new(),
+        );
 
-        // And the delete, which reports the source it deleted, carries no tag
-        // member either.
+        // And the delete, which reports the source it deleted, carries the tag set
+        // that source was left with.
         let (status, deleted) = delete(&router, &id).await;
         assert_eq!(
             status, DELETED_OK,
             "case {case:?}: DeleteSdiSource: expected {DELETED_OK}, got {status}: {deleted}"
         );
-        no_projected_tags(&case, "DeleteSdiSource", &deleted);
+        projected_tags(&case, "DeleteSdiSource", &deleted, &Map::new());
         only_modelled_members(&case, "DeleteSdiSource", &deleted);
         assert_eq!(
             deleted["state"],
@@ -468,7 +554,12 @@ async fn a_source_in_use_is_still_refused_rather_than_answered_with_the_success_
     // The refused delete changed nothing — the source is still there, reporting
     // the members its shape declares, and its stored tag set is still listed.
     let described = describe(&router, case, &id).await;
-    no_projected_tags(case, "DescribeSdiSource after a refused delete", &described);
+    projected_tags(
+        case,
+        "DescribeSdiSource after a refused delete",
+        &described,
+        &expected_map(&[("owner".to_string(), "video".to_string())]),
+    );
     only_modelled_members(case, "DescribeSdiSource after a refused delete", &described);
     assert_eq!(
         listed_tags(&router, case, &arn).await,

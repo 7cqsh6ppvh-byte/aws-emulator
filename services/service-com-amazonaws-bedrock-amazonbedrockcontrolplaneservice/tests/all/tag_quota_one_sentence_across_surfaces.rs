@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! One wording for the whole per-resource tag quota, over every surface that can reach it.
+//! One wording per half of the per-resource tag quota, over every surface that can reach it.
 //!
 //! The rule under test, one sentence: **a call refused on the per-resource tag quota is
-//! answered with HTTP 400 `TooManyTagsException` carrying ONE fixed sentence stating the
-//! per-resource tag maximum and nothing of the request, whichever surface carried the tags
-//! (a create's own `tags` list or a tagging call's merge into what the resource holds),
-//! whichever resource family they were carried for, and whichever half of the quota the call
-//! crossed** — its own list being longer than a resource may hold, or only the resultant set
-//! (the keys the resource already carries together with the ones the call brings) being
-//! longer. The error shape states the quota as one rule over both halves ("The request
-//! contains more tags than can be associated with a resource (50 tags per resource). The
-//! maximum number of tags includes both existing tags and those included in your current
-//! request.", `smithy_query(query="shape",shape="TooManyTagsException")`), so one rule has
-//! one sentence.
+//! answered with HTTP 400 `TooManyTagsException` carrying a FIXED sentence stating the
+//! per-resource tag maximum and nothing of the request, the same sentence whichever surface
+//! carried the tags (a create's own `tags` list or a tagging call's merge into what the
+//! resource holds) and whichever resource family they were carried for, chosen by the HALF
+//! of the quota the call crossed** — what a REQUEST may carry when its own list is longer
+//! than a resource may hold, and what a RESOURCE may hold when only the resultant set (the
+//! keys the resource already carries together with the ones the call brings) is longer. The
+//! error shape states the quota as one rule over both halves ("The request contains more
+//! tags than can be associated with a resource (50 tags per resource). The maximum number of
+//! tags includes both existing tags and those included in your current request.",
+//! `smithy_query(query="shape",shape="TooManyTagsException")`); which half a call broke is
+//! what the recorded refusals word differently.
 //!
 //! The rows differ along what the rule generalises over:
 //!
@@ -36,7 +37,8 @@
 //!
 //! `crate::tag_quota_refusal_wording` holds the refusal's remaining wire contract and
 //! `crate::tag_quota_names_the_bound_it_broke` the two halves of the quota over the merging
-//! surface; this suite is about the surfaces reading ONE sentence. All of them drive the
+//! surface; this suite is about the surfaces reading the SAME sentence for the same half.
+//! All of them drive the
 //! shared harness and setup helpers (`crate::support`, `crate::tagging`,
 //! `crate::automated_reasoning_policy_tagging`) rather than a second copy of them.
 
@@ -48,11 +50,28 @@ use crate::tagging::{
     given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, MAX_TAGS,
 };
 
-/// The one sentence a call past the per-resource tag quota is refused with. Spelled out here
-/// rather than read off the handler, so a re-wording of it fails every row: its only
-/// variable part is the bound `TooManyTagsException` documents ("50 tags per resource").
-fn quota_sentence() -> String {
+/// The sentence a call whose own `tags` list is longer than one resource may hold is refused
+/// with, and the one a call inside that bound whose resultant set would leave it is refused
+/// with. Spelled out here rather than read off the handler, so a re-wording of either fails
+/// every row: the only variable part of each is the bound `TooManyTagsException` documents
+/// ("50 tags per resource").
+fn request_list_sentence() -> String {
     format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
+}
+
+/// See [`request_list_sentence`].
+fn resultant_set_sentence() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
+}
+
+/// The sentence a call carrying `submitted` pairs of its own earns: the half of the quota
+/// the call broke picks it.
+fn quota_sentence(submitted: usize) -> String {
+    if submitted > MAX_TAGS {
+        request_list_sentence()
+    } else {
+        resultant_set_sentence()
+    }
 }
 
 /// How a row reaches the quota.
@@ -122,10 +141,13 @@ const ROWS: &[Row] = &[
 #[tokio::test]
 async fn every_surface_refused_on_the_tag_quota_reads_one_sentence() {
     let emu = emulator();
-    let expected = quota_sentence();
 
     for (index, row) in ROWS.iter().enumerate() {
         let case = format!("{} / {:?}", row.case, row.surface);
+        // WHICH sentence this row earns: every surface states the bound, and the half of the
+        // quota the call broke — its own list, or only the set it would leave behind — picks
+        // the wording.
+        let expected = quota_sentence(row.carried);
         let refused = match row.surface {
             Surface::CreateGuardrail => {
                 let name = format!("tag-quota-surface-{index}");

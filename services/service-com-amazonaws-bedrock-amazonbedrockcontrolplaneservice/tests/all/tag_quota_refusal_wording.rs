@@ -4,16 +4,16 @@
 //!
 //! The rule under test, one sentence: **every call Amazon Bedrock refuses on the
 //! per-resource tag quota — a merge into a resource's existing tags and a create's own
-//! over-long `tags` list alike — carries ONE fixed sentence, which states the bound and
-//! nothing of the request, so the optional `TooManyTagsException$resourceName` is left
-//! UNSET.**
+//! over-long `tags` list alike — states the BOUND and nothing of the request, so the
+//! optional `TooManyTagsException$resourceName` is left UNSET.**
 //!
-//! The sentence states the bound (`MAX_TAGS_PER_RESOURCE`, the "50 tags per resource"
+//! Each sentence states the bound (`MAX_TAGS_PER_RESOURCE`, the "50 tags per resource"
 //! `TooManyTagsException` documents) and nothing else: no ARN, no tag key, no submitted
-//! count. Which HALF of the quota the call broke — its own over-long list, or only the
-//! resultant set it would have left behind — does not change the wording, because the error
-//! shape states one rule over existing and requested tags together
-//! (`crate::tag_quota_names_the_bound_it_broke` holds that rule over the two halves).
+//! count. WHICH of the two sentences a call earns follows the HALF of the quota it broke —
+//! a request whose own list is longer than a resource may hold is told what a request may
+//! carry, and one inside the bound whose resultant set would leave it is told what a
+//! resource may end up holding (`crate::tag_quota_names_the_bound_it_broke` holds that
+//! rule over the two halves).
 //! `TooManyTagsException$resourceName` is modelled optional
 //! (`smithy_query(query="shape",shape="TooManyTagsException")`: members `message` and
 //! `resourceName`, neither `@required`), and this service leaves it out.
@@ -43,11 +43,28 @@ use crate::tagging::{
     given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, MAX_TAGS,
 };
 
-/// The one sentence Amazon Bedrock refuses a call past the per-resource tag quota with.
-/// Spelled here rather than read off the handler, so a re-wording of it is caught: the bound
-/// is the one `TooManyTagsException` documents ("50 tags per resource").
-fn quota_sentence() -> String {
+/// The sentence Amazon Bedrock refuses a call whose OWN `tags` list is longer than one
+/// resource may hold with. Spelled here rather than read off the handler, so a re-wording of
+/// it is caught: the bound is the one `TooManyTagsException` documents ("50 tags per
+/// resource").
+fn request_list_sentence() -> String {
     format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
+}
+
+/// The sentence it refuses a call whose own list is INSIDE the bound but whose resultant
+/// tag set would leave it with, likewise spelled out here.
+fn resultant_set_sentence() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
+}
+
+/// The sentence a refused call earns, for a call whose own `tags` list carries `submitted`
+/// pairs: the half of the quota the call broke picks it.
+fn quota_sentence(submitted: usize) -> String {
+    if submitted > MAX_TAGS {
+        request_list_sentence()
+    } else {
+        resultant_set_sentence()
+    }
 }
 
 /// The resource family a merging row addresses, each an alternative `TaggableResourcesArn`
@@ -173,9 +190,10 @@ async fn a_resultant_set_past_the_bound_is_refused_with_the_quota_sentence() {
             row.held + row.fresh
         );
 
-        // The sentence this row earns: the quota's one wording, whether the batch is itself
-        // longer than one resource may hold or only the set it would leave behind is.
-        let expected_message = quota_sentence();
+        // The sentence this row earns: the half of the quota the call broke picks it — what
+        // a request may carry when the batch is itself longer than one resource may hold,
+        // and what a resource may hold when only the set it would leave behind is.
+        let expected_message = quota_sentence(batch.len());
 
         let refused = tag(&emu, &arn, owned_tag_list(&batch)).await;
         assert_eq!(
@@ -279,10 +297,10 @@ const CREATE_ROWS: &[CreateRow] = &[
 #[tokio::test]
 async fn a_creates_own_tag_list_past_the_bound_is_refused_over_that_list() {
     let emu = emulator();
-    // A create is evaluated against the list it CARRIES, and the quota refusal it reads is
-    // the service's one sentence for the quota: a client reads the same wording whichever
-    // set the quota was reached through.
-    let expected_message = quota_sentence();
+    // A create is evaluated against the list it CARRIES, and every row's list is itself
+    // longer than one resource may hold, so the quota refusal it reads is the sentence for
+    // that half of the bound.
+    let expected_message = request_list_sentence();
 
     for (index, row) in CREATE_ROWS.iter().enumerate() {
         let case = row.case;

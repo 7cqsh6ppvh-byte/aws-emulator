@@ -3,13 +3,14 @@
 //! Putting a web ACL in front of a protected resource the service that OWNS that resource
 //! does not hold, on the emulator as it is ASSEMBLED.
 //!
-//! RULE: **every WAFv2 operation addressed by a protected resource's ARN —
-//! `AssociateWebACL` as much as the reads `GetWebACLForResource` and `DisassociateWebACL` —
-//! answers a well-formed ARN of a documented resource form whose owning service holds no
-//! such resource with `WAFNonexistentItemException` (HTTP 400) and that exception's one
-//! sentence, and binds nothing; `WAFUnavailableEntityException` is WAF's class for an entity
-//! that IS there and cannot be used yet, so it is never the answer for a resource that was
-//! never created.**
+//! RULE: **every WAFv2 operation addressed by a protected resource's ARN answers a
+//! well-formed ARN of a documented resource form whose owning service holds no such resource
+//! with HTTP 400 and that answer's one fixed sentence, and binds nothing — the ASSOCIATION
+//! (`AssociateWebACL`), which is the call that has to RETRIEVE the resource itself, with
+//! `WAFUnavailableEntityException` ("WAF couldn't retrieve a resource that you specified for
+//! this operation"), and the reads of a binding this service holds
+//! (`GetWebACLForResource`, `DisassociateWebACL`) with `WAFNonexistentItemException`, the
+//! binding being what does not exist for them.**
 //!
 //! The existence of a protected resource is the owning service's answer and nobody else's,
 //! so only a cross-service suite can pin this: the web ACL and the binding are WAFv2's
@@ -44,6 +45,12 @@ const REGION: &str = "us-west-2";
 const NONEXISTENT_ITEM: &str = "WAFNonexistentItemException";
 const NONEXISTENT_ITEM_SENTENCE: &str =
     "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
+
+/// The same, for `WAFUnavailableEntityException` — the class the ASSOCIATION answers for a
+/// resource it could not retrieve.
+const UNAVAILABLE_ENTITY: &str = "WAFUnavailableEntityException";
+const UNAVAILABLE_ENTITY_SENTENCE: &str =
+    "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
 
 /// The Availability Zones the load balancers below are placed across: "specify subnets from
 /// at least two Availability Zones" (`CreateLoadBalancerInput$Subnets`).
@@ -318,21 +325,28 @@ struct Kind {
 }
 
 /// Every operation of the association surface that is addressed by a protected resource's
-/// ARN, and the request body it takes for one — the association write beside the two reads,
-/// so the refusal class is pinned across the surface rather than on one handler.
-fn addressed_by_resource(web_acl_arn: &str, resource_arn: &str) -> Vec<(&'static str, Value)> {
+/// ARN, the request body it takes for one, and the refusal class it answers an ARN whose
+/// owner holds nothing with — the association write beside the two reads, so the classes are
+/// pinned across the surface rather than on one handler.
+fn addressed_by_resource(
+    web_acl_arn: &str,
+    resource_arn: &str,
+) -> Vec<(&'static str, Value, &'static str)> {
     vec![
         (
             "AssociateWebACL",
             json!({ "ResourceArn": resource_arn, "WebACLArn": web_acl_arn }),
+            UNAVAILABLE_ENTITY,
         ),
         (
             "GetWebACLForResource",
             json!({ "ResourceArn": resource_arn }),
+            NONEXISTENT_ITEM,
         ),
         (
             "DisassociateWebACL",
             json!({ "ResourceArn": resource_arn }),
+            NONEXISTENT_ITEM,
         ),
     ]
 }
@@ -362,13 +376,19 @@ async fn listed_resources(
         .collect()
 }
 
-/// Assert that `operation` refuses `body` with the nonexistent-item class and its sentence.
-async fn refused_as_nonexistent(
+/// Assert that `operation` refuses `body` with the class `expected_code` and that class's own
+/// fixed sentence.
+async fn refused_as(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
     body: Value,
+    expected_code: &str,
 ) {
+    let expected_sentence = match expected_code {
+        UNAVAILABLE_ENTITY => UNAVAILABLE_ENTITY_SENTENCE,
+        _ => NONEXISTENT_ITEM_SENTENCE,
+    };
     let (status, refusal) = waf(router, operation, body).await;
     assert_eq!(
         status, 400,
@@ -376,22 +396,22 @@ async fn refused_as_nonexistent(
     );
     assert_eq!(
         error_code(&refusal),
-        NONEXISTENT_ITEM,
-        "case {case:?}: {operation} must answer {NONEXISTENT_ITEM}, got {refusal}"
+        expected_code,
+        "case {case:?}: {operation} must answer {expected_code}, got {refusal}"
     );
     assert_eq!(
         refusal["Message"].as_str(),
-        Some(NONEXISTENT_ITEM_SENTENCE),
-        "case {case:?}: {operation} must carry WAF's nonexistent-item sentence, got {refusal}"
+        Some(expected_sentence),
+        "case {case:?}: {operation} must carry that class's own sentence, got {refusal}"
     );
 }
 
 /// Across three kinds of protected resource, each owned by a different service: the resource
-/// its owner holds is bound, and an ARN of the same kind naming no resource is refused with
-/// the nonexistent-item class by the association write and by both reads alike — leaving the
-/// web ACL in front of exactly the resources that were bound.
+/// its owner holds is bound, and an ARN of the same kind naming no resource is refused by the
+/// association write as a resource WAF could not retrieve and by both reads as a binding that
+/// does not exist — leaving the web ACL in front of exactly the resources that were bound.
 #[tokio::test]
-async fn an_arn_no_owning_service_holds_is_a_nonexistent_item_across_the_association_surface() {
+async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surface() {
     let router = emulator();
     let web_acl = given_web_acl(&router, "fronting-acl").await;
 
@@ -461,10 +481,10 @@ async fn an_arn_no_owning_service_holds_is_a_nonexistent_item_across_the_associa
              got {reported}"
         );
 
-        // The ghost ARN: every operation addressed by a protected resource's ARN refuses it
-        // as a resource that doesn't exist.
-        for (operation, body) in addressed_by_resource(&web_acl, &kind.ghost) {
-            refused_as_nonexistent(&router, case, operation, body).await;
+        // The ghost ARN: every operation addressed by a protected resource's ARN refuses it,
+        // each in the class its own standpoint calls for.
+        for (operation, body, expected) in addressed_by_resource(&web_acl, &kind.ghost) {
+            refused_as(&router, case, operation, body, expected).await;
         }
 
         // Nothing was bound to the ghost: the web ACL is in front of exactly the resource of
@@ -480,10 +500,11 @@ async fn an_arn_no_owning_service_holds_is_a_nonexistent_item_across_the_associa
 }
 
 /// Which identifier of the ARN names nothing does not change the answer: a load balancer ARN
-/// with an unused name, an unused id, or both is refused as a resource that doesn't exist,
-/// and the load balancer that really exists keeps its binding across every refusal.
+/// with an unused name, an unused id, or both is refused by the association as a resource WAF
+/// could not retrieve, and the load balancer that really exists keeps its binding across every
+/// refusal.
 #[tokio::test]
-async fn any_unused_identifier_in_a_load_balancer_arn_is_a_nonexistent_item() {
+async fn any_unused_identifier_in_a_load_balancer_arn_is_refused_the_same_way() {
     let router = emulator();
     let web_acl = given_web_acl(&router, "identifier-acl").await;
     let case = "an Application Load Balancer";
@@ -512,11 +533,12 @@ async fn any_unused_identifier_in_a_load_balancer_arn_is_a_nonexistent_item() {
             ghost, held,
             "case {row:?}: the ghost ARN must name another load balancer than the held one"
         );
-        refused_as_nonexistent(
+        refused_as(
             &router,
             row,
             "AssociateWebACL",
             json!({ "ResourceArn": &ghost, "WebACLArn": &web_acl }),
+            UNAVAILABLE_ENTITY,
         )
         .await;
         // The refusal changed nothing: the binding the held load balancer carries is still

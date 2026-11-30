@@ -3,19 +3,18 @@
 //! What the `ResourceType` member of Connector for SCEP's 404 carries, over every operation
 //! that answers it.
 //!
-//! RULE under test: **`ResourceNotFoundException`'s `ResourceType` carries a resource KIND out
-//! of the whole domain that member's own doc states (`smithy_query(query="doc",
-//! shape="ResourceNotFoundException", member="ResourceType")` — "The resource type, which can
-//! be either `Connector` or `Challenge`"), read off the ARN the call was handed, while the
-//! required `Message` is the word the refusal NAMES, the fixed words `" was not found: "`, the
-//! `ResourceId` and a terminating `.`.** The NAME of the input member the ARN arrived in is not
-//! a value that domain holds, so no operation reports one in that member — not a read addressed
-//! AT a resource, and not a CREATE refusing a reference it could not resolve, whether that
-//! reference names a resource this service owns (`CreateChallenge`'s `ConnectorArn`) or one
-//! ANOTHER service owns (`CreateConnector`'s `CertificateAuthorityArn`, a private CA Amazon Web
-//! Services Private CA holds). What each SENTENCE names is the other half of the rule: a read
-//! names the kind it was asked about, and a create the request member that carried the
-//! reference, so a caller is told which parameter of its own call named nothing.
+//! RULE under test: **`ResourceNotFoundException`'s `ResourceType` carries what the call could
+//! not resolve: for a read addressed AT a resource, the resource KIND out of the domain that
+//! member's own doc states (`smithy_query(query="doc", shape="ResourceNotFoundException",
+//! member="ResourceType")` — "The resource type, which can be either `Connector` or
+//! `Challenge`"), read off the ARN the call was handed; for a CREATE refusing a reference it
+//! could not resolve, the request MEMBER that carried that reference, which is what the
+//! recorded create refusals carry. The required `Message` names the same word, then the fixed
+//! words `" was not found: "`, the `ResourceId` and a terminating `.`.** So the two halves of
+//! one answer agree: a read is told the kind it asked about, and a create the parameter of its
+//! own call that named nothing — whether that reference names a resource this service owns
+//! (`CreateChallenge`'s `ConnectorArn`) or one ANOTHER service owns (`CreateConnector`'s
+//! `CertificateAuthorityArn`, a private CA Amazon Web Services Private CA holds).
 //!
 //! `CreateConnector` resolves that reference against the service that owns it, so the rows
 //! below mount Private CA beside Connector for SCEP on ONE shared engine — what the assembled
@@ -27,8 +26,8 @@
 //! `ChallengeArn`), which of the two kinds the ARN names, the Region the call is signed for,
 //! and the resource ids — so no assertion can pass by echoing one value. The second test is
 //! the positive control: the SAME ARN forms, for resources that DO exist, are served, and the
-//! sibling ARN that names nothing is the 404 whose kind follows from the ARN rather than from
-//! the operation.
+//! sibling ARN that names nothing is the 404 whose reported word follows from what the call
+//! could not resolve rather than from the operation.
 //!
 //! Each case drives the emulator the way a client does: one HTTP request per call through a
 //! `MultiServiceRouter`. The suite lives here because it mounts two services, and because this
@@ -291,7 +290,7 @@ fn cases() -> Vec<Case> {
             region: "eu-west-2",
             arn: ca_arn("eu-west-2", "11111111-2222-3333-4444-555555555555"),
             names: ca_member,
-            kind: connector,
+            kind: ca_member,
         },
         Case {
             name: "CreateConnector over another absent CA, in another Region",
@@ -299,7 +298,7 @@ fn cases() -> Vec<Case> {
             region: "ap-southeast-2",
             arn: ca_arn("ap-southeast-2", "0123456f-89ab-cdef-0123-456789abcdef"),
             names: ca_member,
-            kind: connector,
+            kind: ca_member,
         },
         Case {
             // The Region this emulator serves by default, so nothing passes by a default
@@ -312,7 +311,7 @@ fn cases() -> Vec<Case> {
                 "deadbeef-0000-1111-2222-333344445555",
             ),
             names: ca_member,
-            kind: connector,
+            kind: ca_member,
         },
         Case {
             name: "CreateChallenge over a connector that was never created",
@@ -320,7 +319,7 @@ fn cases() -> Vec<Case> {
             region: "eu-west-2",
             arn: connector_arn("eu-west-2", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
             names: connector_member,
-            kind: connector,
+            kind: connector_member,
         },
         Case {
             name: "GetConnector on a connector that was never created",
@@ -364,9 +363,9 @@ fn cases() -> Vec<Case> {
 }
 
 /// The whole refusal the rule requires: the modelled 404 under its own code, the supplied ARN
-/// as `ResourceId`, the sentence naming what the call could not resolve, and a resource KIND
-/// out of the documented domain as `ResourceType` — never the name of the input member the ARN
-/// arrived in.
+/// as `ResourceId`, and the word the call could not resolve carried BOTH in the sentence and
+/// in `ResourceType` — a resource kind out of the documented domain for a read addressed at a
+/// resource, the input member the reference arrived in for a create.
 fn assert_not_found_reports_a_kind(
     answer: &Answer,
     case: &str,
@@ -383,20 +382,23 @@ fn assert_not_found_reports_a_kind(
     );
     let answered = answer.member("ResourceType").unwrap_or_default();
     assert!(
-        RESOURCE_TYPE_DOMAIN.contains(&answered),
-        "case {case:?}: ResourceType must be one of {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
+        RESOURCE_TYPE_DOMAIN.contains(&answered) || INPUT_MEMBER_NAMES.contains(&answered),
+        "case {case:?}: ResourceType must be a resource kind ({RESOURCE_TYPE_DOMAIN:?}) or the \
+         member a reference arrived in ({INPUT_MEMBER_NAMES:?}), got {answered:?}"
     );
-    for member in INPUT_MEMBER_NAMES {
-        assert_ne!(
-            answered, *member,
-            "case {case:?}: an input member name is outside ResourceType's domain, got \
-             {answered:?}"
-        );
-    }
     assert_eq!(
         (answer.member("ResourceType"), answer.member("ResourceId")),
         (Some(kind), Some(arn)),
-        "case {case:?}: expected the kind the ARN names and the supplied ARN, got {:?}",
+        "case {case:?}: expected the word the call could not resolve and the supplied ARN, got \
+         {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.member("ResourceType"),
+        answer.member("Message").and_then(|message| {
+            message.split(" was not found: ").next()
+        }),
+        "case {case:?}: the sentence and ResourceType must name the same word, got {:?}",
         answer.body
     );
     assert_eq!(
@@ -407,9 +409,10 @@ fn assert_not_found_reports_a_kind(
     );
 }
 
-/// Every operation that answers the modelled 404 discriminates on a documented resource kind,
-/// the creates on the kind of the reference they could not resolve just as the reads do on the
-/// kind of the resource they were asked about — whatever each sentence names.
+/// Every operation that answers the modelled 404 discriminates on the word the call could not
+/// resolve: the reads on the documented kind of the resource they were asked about, the creates
+/// on the request member the reference they could not resolve arrived in — the same word each
+/// sentence names.
 #[tokio::test]
 async fn not_found_reports_a_documented_resource_kind_whichever_operation_answers_it() {
     for case in cases() {
@@ -449,9 +452,9 @@ fn release_pending(engine: &engine::InMemoryEngine, arn: &str) {
 }
 
 /// The positive control: the ARN forms the rows above are refused over are the forms a LIVE
-/// resource is served under, and the kind a 404 reports follows from the ARN it was handed
-/// rather than from the operation that answered — the same operation reports `Connector` for a
-/// connector ARN and `Challenge` for a challenge ARN.
+/// resource is served under, and the word a 404 reports follows from what the call could not
+/// resolve — the same read reports `Connector` for a connector ARN and `Challenge` for a
+/// challenge ARN, while the create reports the member its reference arrived in.
 #[tokio::test]
 async fn a_live_resource_is_served_under_the_same_arn_form_its_absent_sibling_is_refused_for() {
     const REGION: &str = "eu-west-2";
@@ -514,9 +517,9 @@ async fn a_live_resource_is_served_under_the_same_arn_form_its_absent_sibling_is
         );
     }
 
-    // And the sibling ARN that names nothing is the 404, whose kind is the one the ARN names
-    // whichever operation answered, while the sentence names what that call could not resolve:
-    // the SAME request shape, one id apart.
+    // And the sibling ARN that names nothing is the 404, whose reported word is the kind the
+    // ARN names for a read and the member the reference arrived in for the create, the sentence
+    // naming the same word: the SAME request shape, one id apart.
     let absent_connector = connector_arn(REGION, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     let absent_challenge = challenge_arn(&connector, "33333333-4444-5555-6666-777777777777");
     for (case, op, arn, names, kind) in [
@@ -532,7 +535,7 @@ async fn a_live_resource_is_served_under_the_same_arn_form_its_absent_sibling_is
             Op::CreateChallenge,
             absent_connector.as_str(),
             scep::state::MEMBER_CONNECTOR_ARN,
-            scep::state::RESOURCE_TYPE_CONNECTOR,
+            scep::state::MEMBER_CONNECTOR_ARN,
         ),
         (
             "GetChallengeMetadata on a challenge of the live connector",

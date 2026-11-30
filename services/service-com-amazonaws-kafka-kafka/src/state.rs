@@ -1031,15 +1031,28 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
     }
 }
 
-/// The same refusal for a REPLICATOR reference, which is the same refusal: this
-/// family answers a reference it resolves nothing for exactly as every other
-/// resource family of this service does ([`resource_not_found`]).
+/// The same refusal for a REPLICATOR reference: the same CONDITION as every other
+/// resource family's ([`resource_not_found`]) and the same fixed sentence about the
+/// resource, stated the way the REPLICATOR surface states a parameter at fault.
+///
+/// RECORDED behaviour: that surface prefixes its refusals with
+/// `Invalid parameter <member>: ` ([`parameter_fault_sentence`], which the stale
+/// version of a replicator is reported through too), so a replicator reference this
+/// endpoint resolves nothing for names the member in the SENTENCE as well as in the
+/// modelled `invalidParameter` member. No part of the submitted value reaches the
+/// text; only the member's wire name and the service's one not-found sentence do.
 ///
 /// Kept as the replicator surface's own name for that condition so the three
 /// operations that resolve a replicator by ARN cannot word it three ways, and so
 /// the member they name is spelled once.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    resource_not_found(REPLICATOR_ARN_MEMBER)
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            RESOURCE_NOT_FOUND_MESSAGE,
+        )),
+    }
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR

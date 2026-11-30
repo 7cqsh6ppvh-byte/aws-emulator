@@ -211,19 +211,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is this service's own opaque handle, marked with the data store, the
         // ORDER and the FILTERS the position belongs to; only one this service minted for
         // that collection can be honoured, and anything else is a client error rather
-        // than an empty page. The refusal names THIS operation's token namespace and the
-        // wrapping schema the supplied token claims
-        // ([`crate::state::invalid_page_token_message`]).
+        // than an empty page. The refusal is the service's one fixed sentence for a token
+        // it did not issue ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
         let filters_marker = page_token_filters_segment(&predicates);
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 sort.decode_page_token(&input.datastore_id, &filters_marker, token)
                     .ok_or_else(|| {
-                        invalid_request(crate::state::invalid_page_token_message(
-                            <Self as smithy_server_runtime::Operation>::NAME,
-                            token,
-                        ))
+                        invalid_request(crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string())
                     })?,
             ),
         };

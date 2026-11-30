@@ -4,20 +4,17 @@
 //! cluster ARN this endpoint holds no cluster for, driven end to end over the same
 //! `MultiServiceRouter` the emulator serves from (the shared `kafka_harness`).
 //!
-//! RULE under test: the grant for a call that acts on the surface clients REACH a
-//! cluster over — the multi-VPC private connectivity surface a cluster's own
-//! resource-based policy is attached for — can rest on a document that lives ON the
-//! target cluster, and a cluster this endpoint holds no record of carries no
-//! document at all. Such a call therefore reaches no grant, and the answer is the
-//! IAM-layer authorization refusal — HTTP 403, `AccessDeniedException`, the sentence
-//! naming the calling principal, the operation's IAM action and the ARN exactly as
-//! the request submitted it, closing on the clause for a decision no resource-based
-//! policy allowed — rather than a report of what this registry holds. A call that
-//! changes or reports any OTHER part of a cluster rests on the caller's own
-//! identity-based documents, which are in force whether or not the cluster exists,
-//! so it reports that absence as the absence it is (HTTP 404 `NotFoundException`,
-//! the service's one fixed sentence, the member that carried the reference in
-//! `invalidParameter`).
+//! RULE under test: `kafka:UpdateConnectivity` is granted by the CALLER's own
+//! identity-based documents — it is not one of the actions a cluster's own
+//! resource-based policy governs — and those documents are in force whether or not
+//! the cluster exists, so a permitted call against a cluster ARN this endpoint holds
+//! no record of reports that absence as the absence it is: HTTP 404
+//! `NotFoundException`, the service's one fixed sentence, and the member that carried
+//! the reference in `invalidParameter`. That is the same answer every other mutation
+//! and every reader of a cluster gives such an ARN; what the IAM layer answers
+//! instead is a caller its own documents do not permit
+//! (`cluster_mutation_authorization_order.rs`), and a target of ANOTHER account,
+//! which nothing this account holds carries a policy over.
 //!
 //! The rows differ along what the rule generalises over: the way this endpoint comes
 //! to hold no cluster under the submitted ARN (a name never created, an ARN of the
@@ -36,7 +33,6 @@
 //! the target rather than about the caller or the request.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
 use service_com_amazonaws_kafka_kafka::state::{CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::kafka_harness::{
@@ -49,30 +45,10 @@ use crate::kafka_harness::{
 const NOT_FOUND_STATUS: u16 = 404;
 const NOT_FOUND_CODE: &str = "NotFoundException";
 
-/// The status and wire code an authorization refusal carries, likewise spelled out.
-const ACCESS_DENIED_STATUS: u16 = 403;
-const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
-
-/// The IAM action a `UpdateConnectivity` call asks for, as MSK publishes this
-/// service's control-plane actions: `kafka:` plus the API name.
-const UPDATE_CONNECTIVITY_ACTION: &str = "kafka:UpdateConnectivity";
-
 /// The status and wire code of the parameter refusal `UpdateConnectivity` answers a
 /// value that is no cluster ARN at all with, which the control below pins.
 const BAD_REQUEST_STATUS: u16 = 400;
 const BAD_REQUEST_CODE: &str = "BadRequestException";
-
-/// The whole sentence AWS refuses a request no RESOURCE-based policy allows with:
-/// fixed text around the calling principal, the action asked for and the resource
-/// the decision was taken over. Written out here rather than read from the service,
-/// so an assertion cannot agree with a wording that is wrong.
-fn no_resource_policy_message(action: &str, resource: &str) -> String {
-    format!(
-        "User: {} is not authorized to perform: {action} on resource: {resource} \
-         because no resource-based policy allows the {action} action",
-        caller_principal()
-    )
-}
 
 /// `UpdateConnectivity` against `target`, as the endpoint of `region` serves it.
 async fn update_connectivity_in(
@@ -89,25 +65,6 @@ async fn update_connectivity_in(
             Some(body.clone()),
         )
         .await
-}
-
-/// Assert `reply` refused the call over `target` as unauthorized: the status and
-/// code the IAM layer answers, and the one sentence for a decision no
-/// resource-based policy allowed, naming the ARN exactly as the request carried it.
-fn assert_reaches_no_grant(reply: &Reply, case: &str, target: &str) {
-    let expected = no_resource_policy_message(UPDATE_CONNECTIVITY_ACTION, target);
-    assert_eq!(
-        (reply.status, reply.error_code(), reply.error_message()),
-        (
-            ACCESS_DENIED_STATUS,
-            ACCESS_DENIED_CODE,
-            expected.as_str()
-        ),
-        "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE} {expected:?}, \
-         got {} {}",
-        reply.status,
-        reply.body
-    );
 }
 
 /// Assert `reply` reported the absence of the target as the absence it is, naming the
@@ -217,10 +174,10 @@ fn other_cluster_mutations(version: &str) -> Vec<(&'static str, &'static str, &'
 }
 
 /// RULE: a connectivity mutation handed a well-formed cluster ARN this endpoint
-/// holds no cluster for reaches no grant and is refused as unauthorized — whatever
-/// the body carries and however the endpoint came to hold no cluster under it.
+/// holds no cluster for reports that absence — whatever the body carries and however
+/// the endpoint came to hold no cluster under it.
 #[tokio::test]
-async fn an_absent_cluster_reaches_no_grant_for_a_connectivity_mutation() {
+async fn an_absent_cluster_is_reported_absent_by_a_connectivity_mutation() {
     let emulator = Emulator::new();
     // A cluster this endpoint really holds, so the version the rows quote is one a
     // request could otherwise be accepted at, and the controls at the end have a
@@ -287,7 +244,7 @@ async fn an_absent_cluster_reaches_no_grant_for_a_connectivity_mutation() {
     for (case, target, region) in &targets {
         for (body_case, body) in connectivity_bodies(&version) {
             let reply = update_connectivity_in(&emulator, region, target, &body).await;
-            assert_reaches_no_grant(&reply, &format!("{case}/{body_case}"), target);
+            assert_reported_absent(&reply, &format!("{case}/{body_case}"));
         }
     }
 
@@ -321,9 +278,9 @@ async fn an_absent_cluster_reaches_no_grant_for_a_connectivity_mutation() {
     }
 
     // CONTROL (the boundary beside the rule): a mutation of any other part of the
-    // same clusters rests on the caller's own documents, which are in force whether
-    // or not the cluster exists, so it reports the same ARNs as absent — the rule
-    // above is about the surface the call acts on, not about this one operation.
+    // same clusters rests on the caller's own documents too, so it reports the same
+    // ARNs as absent in the same words — the answer is about the TARGET, not about
+    // which part of the cluster the call changes.
     for (case, target, region) in &targets {
         for (operation, method, suffix, body) in other_cluster_mutations(&version) {
             let reply = emulator

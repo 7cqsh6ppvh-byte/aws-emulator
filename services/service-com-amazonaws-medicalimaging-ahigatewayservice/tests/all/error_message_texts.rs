@@ -43,7 +43,7 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::{
 };
 use service_com_amazonaws_medicalimaging_ahigatewayservice::scaffolded::Scaffolded;
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    enum_value_error, invalid_page_token_message, DATASTORE_DELETION_DELAY,
+    enum_value_error, DATASTORE_DELETION_DELAY, INVALID_PAGE_TOKEN_MESSAGE,
 };
 use service_com_amazonaws_medicalimaging_ahigatewayservice::EmulatedService;
 
@@ -624,7 +624,7 @@ async fn an_unissued_pagination_token_is_refused_with_the_services_fixed_text() 
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
         let message = answer.string(&["message"]);
-        let expected = invalid_page_token_message("ListDatastores", token);
+        let expected = INVALID_PAGE_TOKEN_MESSAGE.to_string();
         assert_eq!(
             message, expected,
             "case {case:?}: expected message {expected:?}, got {message:?}"

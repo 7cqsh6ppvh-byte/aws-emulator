@@ -18,11 +18,11 @@
 //! ([`crate::state::tagging_resource_not_found_message`]), and a
 //! request that would leave the resource carrying more than the 50 tags
 //! `TooManyTagsException` documents is refused in full, before any pair is applied, so a
-//! refused call changes nothing. That refusal reads the service's ONE quota sentence
-//! ([`crate::state::too_many_tags_message`], the one a create's over-long list earns too):
-//! the bound counts "both existing tags and those included in your current request", so a
-//! request whose own `tags` list is over it and one inside it whose RESULTANT set would be
-//! over it are the same refusal, worded the same way.
+//! refused call changes nothing. Which HALF of that bound the call broke picks the sentence:
+//! a request whose own `tags` list is over it is told what a request may carry
+//! ([`crate::state::too_many_tags_message`], the one a create's over-long list earns too),
+//! and one inside it whose RESULTANT set would be over it is told what a resource may hold
+//! ([`crate::state::resultant_tag_set_too_large_message`]).
 //!
 //! The one resolution of a tagging ARN lives in `crate::state` (`tagged_resource`), shared
 //! with `ops/list_tags_for_resource.rs` and `ops/untag_resource.rs`.
@@ -174,19 +174,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already carry grow it. The whole request is refused before a single pair is
         // applied, so a refused call leaves the resource's tags exactly as they were.
         //
-        // The quota is ONE rule over that merged count, so it has one refusal and one
-        // wording ([`crate::state::too_many_tags_message`]): whether the request's own list
-        // is longer than a resource may hold, or only the set it would leave behind is,
-        // changes nothing a caller is told.
+        // WHICH half of that one bound the call broke is what the sentence reports: a
+        // request whose own `tags` list is longer than a resource may hold is told what a
+        // request may carry ([`crate::state::too_many_tags_message`], the sentence a
+        // create's over-long list earns too), and one inside the bound whose RESULTANT set
+        // would leave it is told what a resource may end up holding
+        // ([`crate::state::resultant_tag_set_too_large_message`]).
         //
         // The refusal carries no part of the request: `resourceName` is left unset, as this
-        // service leaves it on every `TooManyTagsException` it answers, and the sentence
-        // states the bound alone.
+        // service leaves it on every `TooManyTagsException` it answers, and both sentences
+        // state the bound alone.
         let merged = crate::state::tag_count_after(held, &input.tags);
         if merged > crate::state::MAX_TAGS_PER_RESOURCE {
+            let message = if input.tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+                crate::state::too_many_tags_message()
+            } else {
+                crate::state::resultant_tag_set_too_large_message()
+            };
             return Err(TagResourceErrorModeled::TooManyTagsException(
                 TooManyTagsException {
-                    message: Some(crate::state::too_many_tags_message()),
+                    message: Some(message),
                     resource_name: None,
                 },
             )

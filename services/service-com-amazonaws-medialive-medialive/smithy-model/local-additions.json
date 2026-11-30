@@ -1,0 +1,95 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.medialive#SdiSource": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "arn" }
+        },
+        "Id": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "id" }
+        },
+        "Inputs": {
+          "target": "com.amazonaws.medialive#__listOf__string",
+          "traits": { "smithy.api#jsonName": "inputs" }
+        },
+        "Mode": {
+          "target": "com.amazonaws.medialive#SdiSourceMode",
+          "traits": { "smithy.api#jsonName": "mode" }
+        },
+        "Name": {
+          "target": "com.amazonaws.medialive#__string",
+          "traits": { "smithy.api#jsonName": "name" }
+        },
+        "State": {
+          "target": "com.amazonaws.medialive#SdiSourceState",
+          "traits": { "smithy.api#jsonName": "state" }
+        },
+        "Tags": {
+          "target": "com.amazonaws.medialive#Tags",
+          "traits": { "smithy.api#jsonName": "tags" }
+        },
+        "Type": {
+          "target": "com.amazonaws.medialive#SdiSourceType",
+          "traits": { "smithy.api#jsonName": "type" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#SdiSourceMode": {
+      "type": "enum",
+      "members": {
+        "QUADRANT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "QUADRANT" }
+        },
+        "INTERLEAVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INTERLEAVE" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#SdiSourceState": {
+      "type": "enum",
+      "members": {
+        "IDLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "IDLE" }
+        },
+        "IN_USE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "IN_USE" }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETED" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#SdiSourceType": {
+      "type": "enum",
+      "members": {
+        "SINGLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SINGLE" }
+        },
+        "QUAD": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "QUAD" }
+        }
+      }
+    },
+    "com.amazonaws.medialive#Tags": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.medialive#__string" },
+      "value": { "target": "com.amazonaws.medialive#__string" }
+    },
+    "com.amazonaws.medialive#__listOf__string": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.medialive#__string" }
+    },
+    "com.amazonaws.medialive#__string": { "type": "string" }
+  }
+}

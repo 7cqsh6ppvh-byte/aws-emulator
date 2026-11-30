@@ -9,16 +9,17 @@ use super::*;
 /// missing or null, SCRIPT is assigned as the default value" (`CreateJob$JobMode`).
 pub const DEFAULT_JOB_MODE: &str = "SCRIPT";
 
-/// The `JobCommand$PythonVersion` a stored job definition carries when the command the write
-/// submitted named none and the write itself named no `GlueVersion`: "The Python version
-/// being used to run a Python shell job. Allowed values are 2 or 3."
+/// The `JobCommand$PythonVersion` a stored job definition carries when the CREATE that
+/// submitted the command named none and stated no `GlueVersion` of its own: "The Python
+/// version being used to run a Python shell job. Allowed values are 2 or 3."
 ///
 /// RECORDED: a write that sent a command without a Python version reads back with one INSIDE
-/// the command structure it sent, and a write that stated no Glue version of its own is given
+/// the command structure it sent, and a CREATE that stated no Glue version of its own is given
 /// the LOWER of the two values the member allows — the historical default — whatever Glue
 /// version the stored definition ends up on ([`DEFAULT_GLUE_VERSION`]). A write that DID state
 /// a Glue version is given the version that runtime has instead ([`default_python_version`]),
-/// and a command that named a version keeps the one it named.
+/// an UPDATE that states none is given the version the runtime the definition RETAINS has
+/// ([`JobEntry::apply_update`]), and a command that named a version keeps the one it named.
 pub const DEFAULT_PYTHON_VERSION: &str = "2";
 
 /// The other value `JobCommand$PythonVersion` allows: the version filled into a command that
@@ -278,23 +279,24 @@ pub fn script_location_defect(command: &JobCommand) -> Option<String> {
 /// command that named one keeps it, whichever of the allowed values it is. The exception is a
 /// Ray job, whose versions its `Runtime` states (see [`RAY_COMMAND`]).
 ///
-/// WHICH version is filled in follows the Glue version the WRITE ITSELF STATED
-/// (`stated_glue_version`, the request's own `GlueVersion` member and `None` where it carried
-/// none): a write that stated a version is given the version that runtime has
-/// ([`default_python_version`]), and a write that stated none is given the historical default
+/// WHICH version is filled in follows `glue_version`, the Glue version the write leaves the
+/// definition ON: a write that states one is given the version that runtime has
+/// ([`default_python_version`]), and a CREATE that states none is given the historical default
 /// ([`DEFAULT_PYTHON_VERSION`]) rather than the version the Glue version the service fills in
-/// for it would call for.
+/// for it would call for — which is what `None` here means.
 ///
 /// `CreateJob` and `UpdateJob` submit the same structure under the same documentation, so
-/// both store it through here, each with the `GlueVersion` its own request stated.
+/// both store it through here: the create passes the `GlueVersion` its own request stated, and
+/// the update the version the definition it writes is left on — the one it states, else the
+/// one the definition retains ([`JobEntry::apply_update`]).
 pub(super) fn stored_command(
     command: &JobCommand,
-    stated_glue_version: Option<&str>,
+    glue_version: Option<&str>,
 ) -> JobCommand {
     let mut stored = command.clone();
     if stored.python_version.is_none() && command.name.as_deref() != Some(RAY_COMMAND) {
-        let filled = match stated_glue_version {
-            Some(stated) => default_python_version(stated),
+        let filled = match glue_version {
+            Some(version) => default_python_version(version),
             None => DEFAULT_PYTHON_VERSION,
         };
         stored.python_version = Some(filled.to_string());
@@ -757,12 +759,13 @@ impl JobEntry {
             .unwrap_or_else(|| self.glue_version.clone());
         let max_concurrent_runs = max_concurrent_runs_of(update.execution_property.as_ref());
         // The command the update submitted, stored with the members the service fills in
-        // ([`stored_command`]) under the Glue version THIS REQUEST stated — the one the
-        // update names, and none where it names none, whatever version the definition
-        // retains.
+        // ([`stored_command`]) under the Glue version THE UPDATED DEFINITION IS LEFT ON —
+        // the one this request states, and the one the definition retains where it states
+        // none ("retains the value from the existing job definition",
+        // `JobUpdate$GlueVersion`), since that is the runtime the job it writes will run on.
         let command = stored_command(
             &update.command.clone().unwrap_or_default(),
-            update.glue_version.as_deref(),
+            Some(glue_version.as_str()),
         );
         let (worker_type, number_of_workers, max_capacity) = capacity_members(
             update.max_capacity,

@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::JOB_STATUS_VALUES;
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    invalid_page_token_message, IMPORT_JOB_COMPLETION_DELAY,
+    IMPORT_JOB_COMPLETION_DELAY, INVALID_PAGE_TOKEN_MESSAGE,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
@@ -677,12 +677,9 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: known.clone(),
             status: 400,
             error_code: "ValidationException",
-            // `-` is outside the base64 alphabet, so the token carries no payload to
-            // read a schema out of and the refusal states zero.
-            message: Some(invalid_page_token_message(
-                "ListDICOMImportJobs",
-                "not-a-token",
-            )),
+            // `-` is outside the base64 alphabet, so the value is no token of this
+            // service however it is read.
+            message: Some(INVALID_PAGE_TOKEN_MESSAGE.to_string()),
         },
         RefusalCase {
             // Well-formed hex that decodes to UTF-8 but carries no marker of this
@@ -692,7 +689,7 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: known.clone(),
             status: 400,
             error_code: "ValidationException",
-            message: Some(invalid_page_token_message("ListDICOMImportJobs", "6161")),
+            message: Some(INVALID_PAGE_TOKEN_MESSAGE.to_string()),
         },
         RefusalCase {
             case: "a nextToken issued for another data store's jobs",
@@ -700,10 +697,7 @@ async fn unknown_datastores_and_malformed_listing_inputs_are_refused() {
             datastore_id: known.clone(),
             status: 400,
             error_code: "ValidationException",
-            message: Some(invalid_page_token_message(
-                "ListDICOMImportJobs",
-                &other_token,
-            )),
+            message: Some(INVALID_PAGE_TOKEN_MESSAGE.to_string()),
         },
     ];
 

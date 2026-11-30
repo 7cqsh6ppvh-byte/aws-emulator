@@ -243,15 +243,15 @@ async fn a_ray_command_is_stored_with_its_runtime_and_no_python_version() {
 
 /// The write that OVERWRITES a definition fills the Python version in exactly as the create
 /// does — "the previous job definition is completely overwritten by this information"
-/// (`UpdateJob`) — and WHICH version it fills in follows the Glue version THE UPDATE ITSELF
-/// STATES: an update that states none carries the historical default, whatever version the
-/// definition retains (`JobUpdate$GlueVersion`: it "retains the value from the existing job
-/// definition").
+/// (`UpdateJob`) — and WHICH version it fills in follows the Glue version THE UPDATED
+/// DEFINITION IS LEFT ON: the one the update states, and the one the definition RETAINS where
+/// it states none (`JobUpdate$GlueVersion`: it "retains the value from the existing job
+/// definition"), that being the runtime the job the update writes will run on.
 ///
 /// The rows differ along the version the submitted command named (none, and each value the
 /// member admits) and along the Glue version the update states beside it.
 #[tokio::test]
-async fn an_update_fills_the_version_the_glue_version_it_states_calls_for() {
+async fn an_update_fills_the_version_the_definitions_glue_version_calls_for() {
     let router = emulator();
     let job = "updated-command";
     ok(
@@ -273,13 +273,14 @@ async fn an_update_fills_the_version_the_glue_version_it_states_calls_for() {
     // states, the version the stored definition must then report).
     let rows: Vec<(&str, Option<&str>, Option<&str>, &str)> = vec![
         (
-            // The update states no Glue version of its own, so the command it submitted is
-            // filled in with the historical default — the definition retaining the version
-            // the create was stored on does not move it.
+            // The update states no Glue version of its own, so the definition retains the
+            // one the create left it on — the service's own current version, whose runtime
+            // carries Python 3 alone — and the command it submitted is filled in with that
+            // runtime's version.
             "an update naming neither version",
             None,
             None,
-            DEFAULT_PYTHON_VERSION,
+            PYTHON_VERSION_3,
         ),
         (
             "an update stating a Glue version that runs no Python 2",

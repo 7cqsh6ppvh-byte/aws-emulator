@@ -17,8 +17,10 @@
 //!   [`crate::state::PROTECTED_RESOURCE_FORMS`], the catalogue of the ARN formats
 //!   this parameter documents — and that resource has to BE there: the service
 //!   that owns it is asked for it ([`crate::service::protected_resources`]), and an
-//!   ARN it holds nothing for is `WAFNonexistentItemException`, the same refusal
-//!   `DisassociateWebACL` and `GetWebACLForResource` make about such an ARN.
+//!   ARN it holds nothing for is a resource WAF could not retrieve,
+//!   `WAFUnavailableEntityException`, where the READS of a binding
+//!   (`DisassociateWebACL`, `GetWebACLForResource`) report the binding's own
+//!   absence as `WAFNonexistentItemException`.
 //! * `WebACLArn` must name a web ACL this service holds, which it can show, so an
 //!   ARN naming none is `WAFNonexistentItemException`; and its `Scope` must be the
 //!   one the protected resource's KIND takes — the global namespace for a resource
@@ -228,14 +230,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A protected resource belongs to another service, so WAF asks THAT service
         // for it before it writes a binding against it
         // (`crate::service::protected_resources`) — a web ACL cannot be put in front
-        // of a resource nobody holds. An ARN whose owner holds nothing names a
-        // resource that was never created, which is "WAF couldn't perform the
-        // operation because your resource doesn't exist"
-        // (`WAFNonexistentItemException`, recorded behaviour) and not the
-        // unavailable-entity class, which is WAF's answer for an entity that IS
-        // there and cannot be used yet — the same judgement `DisassociateWebACL` and
-        // `GetWebACLForResource` make about such an ARN. Asked with no store guard
-        // held, since the hop awaits.
+        // of a resource nobody holds. An ARN whose owner holds nothing is a resource
+        // WAF could not RETRIEVE, which is "WAF couldn't retrieve a resource that you
+        // specified for this operation" (`WAFUnavailableEntityException`, the class
+        // the recorded association refusal carries): the association is the call that
+        // has to reach the resource itself, where the reads of a binding this service
+        // holds report the binding's own absence
+        // (`WAFNonexistentItemException`). Asked with no store guard held, since the
+        // hop awaits.
         if crate::service::protected_resources::retrieved(ctx, &input.resource_arn)
             .await
             .is_absent()
@@ -245,10 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "",
                 "",
                 "",
-                "WAFNonexistentItemException",
+                "WAFUnavailableEntityException",
             );
-            return Err(AssociateWebACLErrorModeled::WAFNonexistentItemException(
-                crate::state::nonexistent_item_exception(),
+            return Err(AssociateWebACLErrorModeled::WAFUnavailableEntityException(
+                crate::state::unavailable_entity_exception(),
             )
             .into());
         }

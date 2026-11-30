@@ -21,7 +21,9 @@
 //!    the map ITS OWN request carried — the one collection here that is read off
 //!    the request rather than off what the conversation holds, since the member
 //!    is "request-specific information passed between the client application and
-//!    Amazon Lex V2" (`RecognizeTextRequest$requestAttributes`).
+//!    Amazon Lex V2" (`RecognizeTextRequest$requestAttributes`) — and the member
+//!    is always PRESENT in the body, so a turn that carried none reports the
+//!    empty map.
 //! 4. The alternatives of a RECOGNITION's response carry the locale's fallback
 //!    intent, which Amazon Lex V2 INSERTS among them rather than scores
 //!    (`Interpretation$nluConfidence`: "determines the threshold where Amazon
@@ -392,7 +394,8 @@ async fn every_session_state_reports_its_active_contexts() {
 }
 
 /// Rule 3: every turn of a conversation reports the request attributes ITS OWN
-/// request sent and nothing else, over a table of what the turns of one session
+/// request sent and nothing else — the empty map for a turn that sent none, the
+/// member being always present — over a table of what the turns of one session
 /// carried.
 #[tokio::test]
 async fn a_turn_reports_the_request_attributes_its_own_request_sent() {
@@ -400,7 +403,7 @@ async fn a_turn_reports_the_request_attributes_its_own_request_sent() {
     //  for a turn that sends the member not at all — and what that same turn
     //  must then report, by position)
     let rows: [(&str, &[Value], &[Value]); 6] = [
-        ("a turn that sends none", &[Value::Null], &[Value::Null]),
+        ("a turn that sends none", &[Value::Null], &[json!({})]),
         (
             "a turn that sends an empty map",
             &[json!({})],
@@ -424,7 +427,7 @@ async fn a_turn_reports_the_request_attributes_its_own_request_sent() {
         (
             "a second turn that sends none after a first that sent some",
             &[json!({"canal": "t\u{e9}l\u{e9}phone"}), Value::Null],
-            &[json!({"canal": "t\u{e9}l\u{e9}phone"}), Value::Null],
+            &[json!({"canal": "t\u{e9}l\u{e9}phone"}), json!({})],
         ),
     ];
 

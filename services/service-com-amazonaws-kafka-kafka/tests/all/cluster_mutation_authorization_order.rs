@@ -157,16 +157,17 @@ fn mutations() -> Vec<Mutation> {
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
             grant_can_rest_on_the_targets_own_policy: false,
         },
-        // The call that CONFIGURES the surface clients REACH the cluster over is the
-        // row on the other side of that reading: the document that can grant it
-        // lives on the target cluster, so a target this endpoint holds none of
-        // reaches no grant even for a permitted caller.
+        // The call that CONFIGURES the surface clients REACH the cluster over is a
+        // mutation like the others on this reading: `kafka:UpdateConnectivity` is not
+        // one of the actions a cluster POLICY governs, so the grant rests on the
+        // caller's own documents and a target this endpoint holds none of is
+        // reported absent to a permitted caller.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
             suffix: "/connectivity",
             members: json!({ "connectivityInfo": { "publicAccess": { "type": "DISABLED" } } }),
-            grant_can_rest_on_the_targets_own_policy: true,
+            grant_can_rest_on_the_targets_own_policy: false,
         },
     ]
 }

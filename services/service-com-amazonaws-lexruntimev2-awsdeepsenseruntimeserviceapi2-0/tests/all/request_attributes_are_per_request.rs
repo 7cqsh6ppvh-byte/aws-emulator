@@ -14,9 +14,9 @@
 //!
 //! THE RULE this suite pins, over a table of call sequences rather than one
 //! conversation: a call that reports `requestAttributes` reports exactly the map
-//! ITS OWN request carried — nothing for a request that carried none — whatever
-//! an earlier call of the same session carried, and whichever of the three doors
-//! the call came through. That is what separates it from
+//! ITS OWN request carried — the empty map for a request that carried none —
+//! whatever an earlier call of the same session carried, and whichever of the
+//! three doors the call came through. That is what separates it from
 //! `sessionState.sessionAttributes`, the map the model documents as carried
 //! across the turns of a conversation.
 //!
@@ -240,13 +240,20 @@ async fn a_call_reports_the_request_attributes_its_own_request_carried() {
                 door.name()
             );
 
-            // A request that carried no attributes is answered with no
-            // attributes at all, not with a map some earlier call left.
+            // A request that carried no attributes is answered with nothing an
+            // earlier call left. HOW that absence is spelled is the door's: the
+            // JSON-bodied door always carries the member, so it reports the
+            // empty map, while an empty collection has no header form at all.
             if attributes.is_none() {
-                assert!(
-                    reported.is_none(),
+                let expected = match door {
+                    Door::RecognizeText => Some(none()),
+                    _ => None,
+                };
+                assert_eq!(
+                    reported,
+                    expected,
                     "case {case:?} call {position} through {}: a request that carried no \
-                     attributes must report none, got {reported:?}",
+                     attributes must report {expected:?}, got {reported:?}",
                     door.name()
                 );
             }
@@ -304,11 +311,13 @@ async fn request_attributes_are_not_part_of_the_session_a_later_call_reads() {
         "case {case:?}: the session still reports the dialog the turns reached, got {session}"
     );
 
-    // And a turn carrying none, after four that carried some, reports none.
+    // And a turn carrying none, after four that carried some, reports the empty
+    // map rather than any of theirs.
     let bare = call(&emulator, Door::RecognizeText, &path, case, None).await;
-    assert!(
-        bare.is_none(),
-        "case {case:?}: a turn carrying no attributes reports none after turns that did, \
-         got {bare:?}"
+    assert_eq!(
+        bare,
+        Some(none()),
+        "case {case:?}: a turn carrying no attributes reports the empty map after turns \
+         that carried some, got {bare:?}"
     );
 }

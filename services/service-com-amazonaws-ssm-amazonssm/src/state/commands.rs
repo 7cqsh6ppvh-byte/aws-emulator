@@ -319,13 +319,29 @@ fn cut_to(written: &str, ceiling: usize) -> String {
 
 /// `at` as the ISO-8601 instant a command invocation's execution times are written in:
 /// "date and time are written in ISO-8601 format"
-/// (`GetCommandInvocationResult$ExecutionStartDateTime`), rendered by the one timestamp
-/// writer this tree formats a modelled instant with.
+/// (`GetCommandInvocationResult$ExecutionStartDateTime`), at the MILLISECOND the instant
+/// falls in, with the fraction always three digits wide: `2026-11-30T06:50:21.180Z`.
+///
+/// RECORDED behaviour: Systems Manager writes these string instants the way every AWS
+/// renderer writes a JSON timestamp — a full millisecond fraction, never a trimmed one — so
+/// the width of the fraction does not vary with the instant. The instant is truncated to the
+/// millisecond by the crate's one timestamp writer ([`wire_instant`]) rather than rounded, so
+/// a reported instant never names one later than the call that stamped it.
 pub fn iso8601(at: SystemTime) -> String {
-    wire_instant(at)
+    let stamped = wire_instant(at);
+    let whole = ::aws_smithy_types::DateTime::from_secs(stamped.secs())
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let milliseconds = stamped.subsec_nanos() / super::NANOS_PER_MILLISECOND;
+    match whole.strip_suffix(UTC_DESIGNATOR) {
+        Some(seconds) => format!("{seconds}.{milliseconds:03}{UTC_DESIGNATOR}"),
+        None => whole,
+    }
 }
+
+/// The designator an ISO-8601 instant of UTC closes on, which is what this service's
+/// rendered instants carry.
+const UTC_DESIGNATOR: &str = "Z";
 
 /// How long the invocation took, as an ISO-8601 duration: the span between the instant the
 /// agent took the command and the instant its run was owed to have finished

@@ -34,7 +34,7 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::ops::types::{
     DATASTORE_STATUS_VALUES, JOB_STATUS_VALUES,
 };
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    invalid_page_token_message, service_state, DatastoreStatus, JobStatus,
+    service_state, DatastoreStatus, JobStatus, INVALID_PAGE_TOKEN_MESSAGE,
     DATASTORE_ACTIVATION_DELAY,
 };
 
@@ -79,8 +79,7 @@ fn filter_axis(catalog: &'static [&'static str]) -> Vec<Option<&'static str>> {
 
 /// Assert that `answer` is this service's refusal of the token `token`, which is not a
 /// position in the walk the request asked for: HTTP 400, `ValidationException`, the
-/// sentence naming `operation` and the wrapping schema the token claims, and NO page
-/// beside it.
+/// service's one fixed sentence for a token it did not issue, and NO page beside it.
 fn assert_refused(case: &str, operation: &str, token: &str, answer: &Answer, list: &str) {
     assert_eq!(
         answer.status, 400,
@@ -92,8 +91,13 @@ fn assert_refused(case: &str, operation: &str, token: &str, answer: &Answer, lis
     );
     assert_eq!(
         answer.string(&["message"]),
-        invalid_page_token_message(operation, token),
-        "case {case}: expected the service's pagination-token sentence, got {answer:?}"
+        INVALID_PAGE_TOKEN_MESSAGE,
+        "case {case} on {operation}: expected the service's pagination-token sentence, got \
+         {answer:?}"
+    );
+    assert!(
+        !answer.string(&["message"]).contains(token),
+        "case {case} on {operation}: the token must not be echoed, got {answer:?}"
     );
     assert!(
         answer.field(&[list]).is_null(),

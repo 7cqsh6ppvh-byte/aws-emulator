@@ -4,10 +4,11 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's one fixed not-found sentence — the WHOLE message, the same
-//! sentence every other resource family of this service answers — with the input member that
-//! carried the reference in `invalidParameter`, which is where the model puts that
-//! attribution, and nothing of the request in the text. How a well-formed replicator ARN
+//! whose message is the service's one fixed not-found sentence behind the
+//! `Invalid parameter <member>: ` framing this surface states a parameter at fault with — the
+//! framing its stale-version refusal carries too — with that same input member in
+//! `invalidParameter`, which is where the model puts the attribution, and nothing of the
+//! request's own value in the text. How a well-formed replicator ARN
 //! SPELLS the replicator it names — the name segment, the identifier segment, the Region and
 //! the account it names — is not read, and neither is whether this endpoint ever HELD a
 //! replicator under it: a reference this endpoint resolves no replicator for is answered the
@@ -58,9 +59,10 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 }
 
 /// The whole message every one of these refusals carries: the service's one fixed sentence,
-/// with the member at fault carried in `invalidParameter` rather than in the text.
+/// introduced by the `Invalid parameter <member>: ` framing the REPLICATOR surface states a
+/// parameter at fault with, with that member carried in `invalidParameter` as well.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault

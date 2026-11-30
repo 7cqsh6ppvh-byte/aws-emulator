@@ -2868,17 +2868,10 @@ pub struct SdiSourceMapping {
     pub sdi_source: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.medialive#SdiSource")]
-#[derive(Debug, Clone, Default)]
-pub struct SdiSource {
-    pub arn: Option<String>,
-    pub id: Option<String>,
-    pub inputs: Option<Vec<String>>,
-    pub mode: Option<String>,
-    pub name: Option<String>,
-    pub state: Option<String>,
-    pub r#type: Option<String>,
-}
+// `com.amazonaws.medialive#SdiSource` is declared in
+// `src/ops/types/sdi_source_types.rs` instead, against the overlay model
+// `smithy-model/local-additions.json`: AWS answers with a `Tags` member the published
+// snapshot does not declare. See `smithy-model/LOCAL-ADDITIONS.md`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MediaResource")]
 #[derive(Debug, Clone, Default)]

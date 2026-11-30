@@ -387,9 +387,9 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 //    [`IMPORT_JOB_NOT_FOUND_MESSAGE`]) — including on the ARN-keyed tagging routes,
 //    whose lookup reports the absent kind rather than the ARN it was named by
 //    ([`MissingResource`]).
-// 2. A continuation token this service did not issue is refused with the sentence that
-//    names the OPERATION whose token namespace it failed in and the wrapping schema read
-//    out of the token itself ([`invalid_page_token_message`]).
+// 2. A continuation token this service did not issue is refused with ONE fixed sentence,
+//    which carries nothing of the request — not the operation, not the token
+//    ([`INVALID_PAGE_TOKEN_MESSAGE`]).
 // 3. An input-constraint violation is stated in the AWS envelope over the framework's
 //    own clauses, with every `@pattern` quoted WITHOUT the anchors the model spells it
 //    with — and with the rejected value withheld for the members this service does not
@@ -572,73 +572,18 @@ pub const DATASTORE_STILL_HOLDS_IMAGE_SETS_MESSAGE: &str =
 /// tier a new one is created in.
 pub const DEFAULT_STORAGE_TIER: &str = "FREQUENT_ACCESS";
 
-/// The fixed halves of the sentence this service refuses a `nextToken` it did not issue
-/// with: the operation whose token namespace the cursor failed in, and the WRAPPING SCHEMA
-/// it read out of the token — the big-endian SIGNED 16-bit integer the first two bytes of
-/// the decoded token spell.
+/// The sentence this service refuses a `nextToken` it did not issue with.
 ///
-/// A page token is base64 over a payload that opens with that schema number, so a token
-/// this service never minted is one whose payload is wrapped in a schema it does not know,
-/// and the refusal states exactly that: which operation's cursor namespace the token failed
-/// in (variable, from the request) and which schema it claimed (variable, from the token).
-/// Nothing else of the token reaches the message.
-const PAGE_TOKEN_EXCEPTION_PREFIX: &str = "Pagination token exception in operation '";
-const PAGE_TOKEN_SCHEMA_INFIX: &str = "': invalid payload wrapping schema ";
-
-/// The text `operation` refuses the `nextToken` `token` with.
+/// RECORDED behaviour: AWS HealthImaging states that the operation could not be performed
+/// and which input was at fault, and asks the caller to try again — wholly FIXED text. It
+/// carries nothing of the request: not the operation whose listing was asked for, not the
+/// token, not a reading of the token's bytes, so a caller cannot read anything of a value it
+/// did not already hold back out of the refusal.
 ///
-/// Lives here, like the token codec below, because every paginated listing refuses a token
-/// it did not issue the one way: `operation` is the one thing that varies between them, so
-/// a listing passes its own name and the sentence is spelled once.
-pub fn invalid_page_token_message(operation: &str, token: &str) -> String {
-    format!(
-        "{PAGE_TOKEN_EXCEPTION_PREFIX}{operation}{PAGE_TOKEN_SCHEMA_INFIX}{}",
-        page_token_wrapping_schema(token)
-    )
-}
-
-/// How many bytes of a pagination token's payload carry the schema its body is wrapped in.
-const PAGE_TOKEN_SCHEMA_BYTES: usize = 2;
-
-/// The wrapping schema `token` claims: its leading [`PAGE_TOKEN_SCHEMA_BYTES`] payload
-/// bytes read as a big-endian SIGNED integer, so the number a caller sees is a function of
-/// the token it submitted and of nothing else.
-///
-/// Bytes the decoding does not yield are absent rather than assumed: a token carrying no
-/// readable payload at all, or fewer than two bytes of one, states the number its bytes
-/// spell, which for an empty payload is zero.
-fn page_token_wrapping_schema(token: &str) -> i32 {
-    let payload = page_token_payload(token);
-    let head = &payload[..payload.len().min(PAGE_TOKEN_SCHEMA_BYTES)];
-    let magnitude = head
-        .iter()
-        .fold(0_i32, |value, byte| (value << 8) | i32::from(*byte));
-    // Two's complement over the bytes that were actually read: the leading bit of the
-    // first of them is the sign.
-    match head.first() {
-        Some(leading) if leading & 0x80 != 0 => magnitude - (1_i32 << (8 * head.len())),
-        _ => magnitude,
-    }
-}
-
-/// The bytes `token` carries as a pagination token's payload: its base64 decoding with
-/// padding optional and trailing bits ignored, or no bytes at all when the value is not
-/// base64 and so carries no payload to read.
-///
-/// This is the refusal's own reading of a value a CLIENT submitted, not the reading of a
-/// token this service minted — the tokens it mints are hex ([`encode_page_token`]), and
-/// one it minted never reaches this refusal.
-fn page_token_payload(token: &str) -> Vec<u8> {
-    use ::base64::Engine as _;
-
-    static PAYLOAD_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::GeneralPurpose::new(
-        &::base64::alphabet::STANDARD,
-        ::base64::engine::GeneralPurposeConfig::new()
-            .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true),
-    );
-    PAYLOAD_BASE64.decode(token).unwrap_or_default()
-}
+/// ONE sentence for every paginated listing of this service, stated here beside the token
+/// codec: a listing has nothing of its own to add to it.
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str =
+    "Failed to perform requested operation due to invalid NextToken. Please try again.";
 
 /// The words that join a constraint clause's subject to its requirement. The framework
 /// renders `Value '<v>' at '<path>'` before it and the requirement after it, so it is

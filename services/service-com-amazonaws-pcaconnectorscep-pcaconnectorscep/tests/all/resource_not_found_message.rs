@@ -16,11 +16,13 @@
 //! (`CreateChallenge`'s `ConnectorArn`, `CreateConnector`'s `CertificateAuthorityArn`),
 //! telling a caller which parameter of its own request named nothing.
 //!
-//! What the error DISCRIMINATES on is a different question, and `ResourceType`'s own doc
-//! states its whole domain: it "can be either `Connector` or `Challenge`" (smithy_query: doc
-//! shape ResourceNotFoundException member ResourceType). A request member's name is not a
-//! value that domain holds, so EVERY answer — a read's and a create's alike — reports in that
-//! member the resource KIND the `ResourceId` ARN names, whatever its sentence names.
+//! What the error DISCRIMINATES on is the same question read off a field: `ResourceType`
+//! carries the SAME word the sentence opens with — the resource KIND for a call addressed at
+//! a resource, whose domain that member's own doc states ("can be either `Connector` or
+//! `Challenge`", smithy_query: doc shape ResourceNotFoundException member ResourceType), and
+//! the reference MEMBER for a create whose input resolved to nothing, which is what the
+//! recorded refusals of those creates carry. So a client that parses the `Message` and one
+//! that branches on `ResourceType` are told the same thing.
 //!
 //! Every case drives the service the way a client does, one HTTP request per call through the
 //! same `MultiServiceRouter` the emulator boots. The rows differ along what the rule
@@ -51,19 +53,15 @@ const RESOURCE_TYPE_CHALLENGE: &str = state::RESOURCE_TYPE_CHALLENGE;
 /// name in their sentence (smithy_query: operations CreateChallenge, CreateConnector).
 const CONNECTOR_REFERENCE_MEMBER: &str = state::MEMBER_CONNECTOR_ARN;
 
-/// Every word a 404 of this service can open its SENTENCE with: the two resource kinds a call
-/// addressed at a resource names, and the two reference members a create names.
+/// Every word a 404 of this service can open its SENTENCE with, and carry as its
+/// `ResourceType`: the two resource kinds a call addressed at a resource names, and the two
+/// reference members a create names.
 const SENTENCE_WORDS: &[&str] = &[
     RESOURCE_TYPE_CONNECTOR,
     RESOURCE_TYPE_CHALLENGE,
     CONNECTOR_REFERENCE_MEMBER,
     state::MEMBER_CERTIFICATE_AUTHORITY_ARN,
 ];
-
-/// The WHOLE domain of the `ResourceType` member, as its own doc states it: the two resource
-/// kinds and nothing else. A reference member's name is not in it, so no answer may carry one
-/// there.
-const RESOURCE_TYPE_DOMAIN: &[&str] = &[RESOURCE_TYPE_CONNECTOR, RESOURCE_TYPE_CHALLENGE];
 
 /// Private-CA ARNs matching `CertificateAuthorityArn`'s own pattern. Rows name different CAs,
 /// so no assertion can pass by echoing one recorded value.
@@ -197,13 +195,12 @@ const CONNECTOR_OPS: &[(Op, &str, &str)] = &[
         RESOURCE_TYPE_CONNECTOR,
     ),
     // The create is handed that ARN as a REFERENCE rather than as the resource it is addressed
-    // at, so its SENTENCE names the request member the reference arrived in; the kind it
-    // discriminates on is the one that ARN names, the member being outside that member's
-    // documented domain.
+    // at, so its SENTENCE names the request member the reference arrived in — and so does the
+    // value it discriminates on, which is what the recorded refusal of this case carries.
     (
         Op::CreateChallenge,
         CONNECTOR_REFERENCE_MEMBER,
-        RESOURCE_TYPE_CONNECTOR,
+        CONNECTOR_REFERENCE_MEMBER,
     ),
 ];
 
@@ -414,7 +411,9 @@ async fn tear_down_connector(
 }
 
 /// Assert one answer is the 404 the rule requires: the sentence naming what the call could not
-/// resolve, the `ResourceId` it was handed, and a resource KIND in `ResourceType`.
+/// resolve, the `ResourceId` it was handed, and `kind` in `ResourceType` — a resource KIND for
+/// a call addressed AT a resource, the reference MEMBER for a create that could not resolve
+/// one of its inputs.
 fn assert_not_found(
     answer: &Answer,
     case: &str,
@@ -441,12 +440,6 @@ fn assert_not_found(
         answer.body["ResourceType"],
         json!(kind),
         "case {case:?} on {operation}: expected ResourceType {kind:?}, got {:?}",
-        answer.body
-    );
-    assert!(
-        RESOURCE_TYPE_DOMAIN.contains(&answer.body["ResourceType"].as_str().unwrap_or_default()),
-        "case {case:?} on {operation}: ResourceType must be one of {RESOURCE_TYPE_DOMAIN:?}, got \
-         {:?}",
         answer.body
     );
     assert_eq!(
@@ -702,13 +695,12 @@ const DOMAIN_ROWS: &[ArnRow] = &[
     },
 ];
 
-/// Whichever operation answers this error, the `ResourceType` it carries is the resource KIND
-/// the ARN it was handed names — that member's own doc admitting the two kinds and nothing
-/// else — while the SENTENCE names what the call itself could not resolve: that same kind for a
-/// READ, which is addressed at the resource, and the REFERENCE MEMBER for a create, which is
-/// not.
+/// Whichever operation answers this error, the `ResourceType` it carries is what the call
+/// could not resolve: the resource KIND the ARN names for a READ, which is addressed at the
+/// resource, and the REFERENCE MEMBER for a create, which is not — the same word its SENTENCE
+/// opens with either way.
 #[tokio::test]
-async fn resource_type_names_the_kind_the_arn_names_whichever_operation_answers() {
+async fn resource_type_names_what_the_call_could_not_resolve_whichever_operation_answers() {
     for row in DOMAIN_ROWS {
         let case = row.name;
         let arn = row.arn();
@@ -726,13 +718,17 @@ async fn resource_type_names_the_kind_the_arn_names_whichever_operation_answers(
             assert_not_found(&answer, case, &operation, &arn, names, kind);
 
             let answered = answer.body["ResourceType"].as_str().unwrap_or_default();
-            // The kind follows the ARN's own form, never the operation that was called: the
-            // create handed the same ARN as a reference discriminates on it exactly as the
-            // reads addressed at it do.
+            // For a call ADDRESSED at the resource the kind follows the ARN's own form, never
+            // the operation that was called; the create, handed the same ARN as a reference,
+            // reports the member that carried it.
+            let expected_type = if *op == Op::CreateChallenge {
+                CONNECTOR_REFERENCE_MEMBER
+            } else {
+                addressed_kind
+            };
             assert_eq!(
-                answered, addressed_kind,
-                "case {case:?} on {operation}: expected the kind {addressed_kind:?} the ARN \
-                 names, got {answered:?}"
+                answered, expected_type,
+                "case {case:?} on {operation}: expected {expected_type:?}, got {answered:?}"
             );
             // And the create is still the one answer whose sentence names a parameter rather
             // than a kind.
@@ -766,9 +762,9 @@ async fn resource_type_names_the_kind_the_arn_names_whichever_operation_answers(
 /// The create's half of the rule, independent of everything else the request carries and of
 /// what the store holds: `CreateChallenge` handed a `ConnectorArn` that resolves to no
 /// connector WORDS ITS SENTENCE with that member, carries the supplied ARN as `ResourceId` and
-/// the kind that ARN names as `ResourceType` — while the READS handed that same ARN in that
-/// same store word their sentence with the kind they were asked about, each from its own
-/// standpoint, and discriminate on the same kind the create does.
+/// that same member as `ResourceType` — while the READS handed that same ARN in that
+/// same store word their sentence with the kind they were asked about and discriminate on that
+/// kind, each from its own standpoint.
 ///
 /// The rows differ along what the rule generalises over: the other input members the create
 /// models (a `ClientToken`, which makes the call retryable, and `Tags`), the partition, Region
@@ -832,12 +828,12 @@ async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() 
             "CreateChallenge",
             &arn,
             CONNECTOR_REFERENCE_MEMBER,
-            RESOURCE_TYPE_CONNECTOR,
+            CONNECTOR_REFERENCE_MEMBER,
         );
 
         // The same ARN, in the same store, handed to the calls that ARE addressed at that
         // connector: those name the kind they were asked about, where the create named the
-        // parameter of its own request — two sentences, one `ResourceType` to branch on.
+        // parameter of its own request — two sentences, and two values to branch on.
         for op in [Op::GetConnector, Op::ListChallengeMetadata] {
             let answer = op.call(&router, &arn).await;
             assert_not_found(
@@ -855,12 +851,11 @@ async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() 
                  references it, so the two sentences name different words, got {:?} for both",
                 refused.message()
             );
-            assert_eq!(
+            assert_ne!(
                 answer.body["ResourceType"],
                 refused.body["ResourceType"],
-                "case {case:?}: both answers discriminate on the kind the ARN names, got {:?} \
-                 and {:?}",
-                answer.body["ResourceType"],
+                "case {case:?}: the read discriminates on the kind it was asked about and the \
+                 create on the member its reference arrived in, got {:?} for both",
                 refused.body["ResourceType"]
             );
         }
@@ -883,10 +878,10 @@ async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() 
 
 /// Whichever operation answers this error, and whichever ARN it was handed, the sentence opens
 /// with a word this service's vocabulary holds — a resource kind for a call addressed at a
-/// resource, a reference member for a create — and closes on the `ResourceId` field, while
-/// `ResourceType` stays inside its own documented domain, so a client that parses the
-/// `Message` and a client that branches on `ResourceType` are each told something the model
-/// admits.
+/// resource, a reference member for a create — and closes on the `ResourceId` field, with
+/// `ResourceType` carrying that same word, so a client that parses the
+/// `Message` and a client that branches on `ResourceType` are each told what the call could
+/// not resolve.
 #[tokio::test]
 async fn every_404_states_its_sentence_from_the_word_the_call_could_not_resolve() {
     for row in DOMAIN_ROWS {
@@ -913,13 +908,13 @@ async fn every_404_states_its_sentence_from_the_word_the_call_could_not_resolve(
 
             let answered = answer.body["ResourceType"].as_str().unwrap_or_default();
             assert!(
-                RESOURCE_TYPE_DOMAIN.contains(&answered),
+                SENTENCE_WORDS.contains(&answered),
                 "case {case:?} on {operation}: ResourceType must be one of \
-                 {RESOURCE_TYPE_DOMAIN:?}, got {answered:?}"
+                 {SENTENCE_WORDS:?}, got {answered:?}"
             );
             assert_eq!(
                 answered, *kind,
-                "case {case:?} on {operation}: expected the kind {kind:?}, got {answered:?}"
+                "case {case:?} on {operation}: expected {kind:?}, got {answered:?}"
             );
             assert!(
                 SENTENCE_WORDS.contains(names),

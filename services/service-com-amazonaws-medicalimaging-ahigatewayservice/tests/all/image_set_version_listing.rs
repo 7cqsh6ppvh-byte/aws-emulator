@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    invalid_page_token_message, FIRST_IMAGE_SET_VERSION_ID, IMAGE_SET_COPY_DELAY,
+    FIRST_IMAGE_SET_VERSION_ID, IMAGE_SET_COPY_DELAY, INVALID_PAGE_TOKEN_MESSAGE,
     MAX_LIST_PAGE_SIZE, MIN_LIST_PAGE_SIZE,
 };
 
@@ -62,14 +62,10 @@ const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";
 /// which covers an absent image set and an absent version of one alike.
 const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
 
-/// The service's sentence for a `nextToken` it did not issue: it names this operation's
-/// cursor namespace and the wrapping schema the token claims — the leading two payload
-/// bytes as a big-endian signed integer, zero for a token carrying no readable payload.
-fn pagination_token_exception(schema: i32) -> String {
-    format!(
-        "Pagination token exception in operation 'ListImageSetVersions': invalid payload \
-         wrapping schema {schema}"
-    )
+/// The service's one sentence for a `nextToken` it did not issue: wholly fixed text,
+/// carrying nothing of the operation asked for and nothing of the token submitted.
+fn pagination_token_exception() -> String {
+    INVALID_PAGE_TOKEN_MESSAGE.to_string()
 }
 
 /// A well-formed `[0-9a-z]{32}` resource id no call ever mints (the ids the service mints
@@ -409,28 +405,26 @@ async fn a_token_this_listing_did_not_issue_is_refused() {
 
     let cases: Vec<(&str, String, String)> = vec![
         (
-            // Not base64 at all (`-` is outside the alphabet), so the token carries no
-            // payload to read a schema out of and the refusal states zero.
+            // Not base64 at all (`-` is outside the alphabet), so the value is no token
+            // of this service however it is read.
             "not this service's encoding",
             "not-a-token".to_string(),
-            pagination_token_exception(0),
+            pagination_token_exception(),
         ),
         (
             "well-formed hex holding no position",
             ::hex::encode("some other payload"),
-            // `::hex::encode` writes `736f…`; base64 reads `736f` as 0xef, 0x7e, …, so
-            // the schema the token claims is 0xef7e as a signed 16-bit integer.
-            pagination_token_exception(-4226),
+            pagination_token_exception(),
         ),
         (
             "another image set's versions",
             other_collection_token.clone(),
-            invalid_page_token_message("ListImageSetVersions", &other_collection_token),
+            pagination_token_exception(),
         ),
         (
             "another collection of the same data store",
             other_listing_token.clone(),
-            invalid_page_token_message("ListImageSetVersions", &other_listing_token),
+            pagination_token_exception(),
         ),
     ];
 

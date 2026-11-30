@@ -967,20 +967,28 @@ pub fn resource_not_found(
 }
 
 /// The `ResourceNotFoundException` a CREATE of this service answers a REFERENCE it cannot
-/// resolve with: the ARN the request supplied as `ResourceId`, the request member that carried
-/// it ([`MEMBER_CERTIFICATE_AUTHORITY_ARN`], [`MEMBER_CONNECTOR_ARN`]) as the word its
-/// `Message` opens with, and the KIND that ARN names ([`resource_type_of`]) as `ResourceType`.
+/// resolve with: the ARN the request supplied as `ResourceId`, and the request member that
+/// carried it ([`MEMBER_CERTIFICATE_AUTHORITY_ARN`], [`MEMBER_CONNECTOR_ARN`]) both as the
+/// word its `Message` opens with and as its `ResourceType`.
 ///
 /// The one place this service words that case, for every operation that creates a resource
 /// from a reference to another — `CreateConnector`'s `CertificateAuthorityArn` and
 /// `CreateChallenge`'s `ConnectorArn` — so two creates cannot report one failed resolution two
 /// ways. Such a call is not addressed AT the resource that was missing: the resource it is
-/// about is the one it would have created, and what resolves to nothing is one of its inputs,
-/// which is why the SENTENCE names the member. `ResourceType` still reports a kind, that
-/// member's domain holding the two resource kinds and nothing else: one refusal carries the
-/// parameter to fix in its sentence and a value a client can branch on in its field.
+/// about is the one it would have created, and what resolves to nothing is one of its inputs.
+///
+/// RECORDED behaviour for `ResourceType`: this case reports the request MEMBER, not a resource
+/// kind. The member's own documentation states its domain as this service's two resource kinds
+/// ("either `Connector` or `Challenge`"), which is what a call ADDRESSED at a resource reports
+/// ([`resource_not_found`]); for a reference one of a create's OTHER members carried, the
+/// recorded refusal names that member instead, so a caller handing a create several references
+/// can branch on which parameter of its own request named nothing.
 pub fn reference_not_found(member: &str, resource_arn: &str) -> ResourceNotFoundException {
-    not_found(member, resource_type_of(resource_arn), resource_arn)
+    ResourceNotFoundException {
+        message: format!("{member} was not found: {resource_arn}."),
+        resource_id: resource_arn.to_string(),
+        resource_type: member.to_string(),
+    }
 }
 
 /// The opening of every sentence this service refuses a PRECONDITION with: a request whose

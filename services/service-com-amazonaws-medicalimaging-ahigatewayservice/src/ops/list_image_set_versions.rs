@@ -150,18 +150,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is this service's own opaque handle, marked with the image set the
         // position belongs to; only one this service minted against THAT image set can be
         // honoured, and anything else is a client error rather than an empty page. The
-        // refusal names THIS operation's token namespace and the wrapping schema the
-        // supplied token claims ([`crate::state::invalid_page_token_message`]).
+        // refusal is the service's one fixed sentence for a token it did not issue
+        // ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 decode_page_token(&input.datastore_id, &input.image_set_id, token).ok_or_else(
                     || {
                         ListImageSetVersionsErrorModeled::ValidationException(ValidationException {
-                            message: crate::state::invalid_page_token_message(
-                                <Self as smithy_server_runtime::Operation>::NAME,
-                                token,
-                            ),
+                            message: crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string(),
                         })
                     },
                 )?,

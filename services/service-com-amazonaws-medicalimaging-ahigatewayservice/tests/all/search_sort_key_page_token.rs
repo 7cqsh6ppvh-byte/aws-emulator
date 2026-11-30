@@ -44,7 +44,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    invalid_page_token_message, service_state,
+    service_state, INVALID_PAGE_TOKEN_MESSAGE,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator};
@@ -301,8 +301,8 @@ fn well_spelled_key_before_everything(key: &str, shape: KeyShape, order: &str) -
 }
 
 /// Assert that `answer` is this service's refusal of the token `token` it did not issue:
-/// HTTP 400, `ValidationException`, the sentence naming this operation and the wrapping
-/// schema the token claims, and no page beside it.
+/// HTTP 400, `ValidationException`, the service's one fixed sentence for such a token, which
+/// echoes nothing of it, and no page beside it.
 fn assert_refused(case: &str, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
@@ -315,8 +315,12 @@ fn assert_refused(case: &str, token: &str, answer: &Answer) {
     );
     assert_eq!(
         answer.string(&["message"]),
-        invalid_page_token_message("SearchImageSets", token),
+        INVALID_PAGE_TOKEN_MESSAGE,
         "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
+    );
+    assert!(
+        !answer.string(&["message"]).contains(token),
+        "case {case:?}: the token must not be echoed, got {answer:?}"
     );
     assert!(
         answer.field(&["imageSetsMetadataSummaries"]).is_null(),

@@ -412,10 +412,11 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             case,
             "CreateChallenge",
             &connector_arn,
-            RESOURCE_TYPE_CONNECTOR,
+            CONNECTOR_REFERENCE_MEMBER,
         );
-        // The create was handed that ARN as a REFERENCE, so its sentence names the member it
-        // arrived in, where the reads above name the kind they were asked about.
+        // The create was handed that ARN as a REFERENCE, so both its sentence and the value
+        // it discriminates on name the member it arrived in, where the reads above name the
+        // kind they were asked about.
         assert!(
             refused_create
                 .message()

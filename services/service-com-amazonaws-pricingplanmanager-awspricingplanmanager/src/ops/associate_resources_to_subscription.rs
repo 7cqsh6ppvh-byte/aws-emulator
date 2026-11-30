@@ -6,6 +6,11 @@
 //! `resourceArns` grows by the ones it does not cover yet, in the order the request named
 //! them, and the answer is the stored record plus its new `ETag`.
 //!
+//! The call is ADDRESSED AT a subscription, so the order of its refusals is: the `arn`'s
+//! own syntax, then the subscription that value names — a value naming none is reported
+//! absent before any member of the BODY is weighed — then the request's own members, then
+//! what the subscription would be left covering.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -190,22 +195,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: _,
         } = input;
 
-        // The resources this request would add have to be the same kind of set
-        // `CreateSubscription` admits a subscription's own over: distinct resources, each
-        // written as the ARN of a resource. The member is the same one, so the same rules
-        // answer it — the set first, then each entry's form, both out of the request alone
-        // and before the record is weighed or anything is written. The plan whose resource
-        // kinds the forms belong to is the STORED subscription's here, not a member of this
-        // request, so nothing has to resolve before the forms are read
-        // ([`crate::state::requested_resources`]).
-        if let Some(refusal) = crate::state::duplicate_resource_refusal(&resource_arns)
-            .or_else(|| crate::state::malformed_resource_refusal(&resource_arns))
-        {
-            return Err(
-                AssociateResourcesToSubscriptionErrorModeled::ValidationException(refusal).into(),
-            );
-        }
-
         let now = crate::state::now();
         let region = crate::state::request_region(ctx);
 
@@ -218,6 +207,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             store.apply_due_changes(now);
             let record = resolve(&mut store, &arn, &if_match)?;
+
+            // The resources this request would add have to be the same kind of set
+            // `CreateSubscription` admits a subscription's own over: distinct resources,
+            // each written as the ARN of a resource. The member is the same one, so the
+            // same rules answer it — the set first, then each entry's form.
+            //
+            // RECORDED order: this call is ADDRESSED AT a subscription, so the subscription
+            // it names is resolved FIRST and a request naming none is told that
+            // ([`crate::state::subscription_not_found`]) rather than told about a member of
+            // a request no subscription would have taken. The plan whose resource kinds the
+            // forms belong to is the STORED subscription's, which is the same order
+            // ([`crate::state::requested_resources`]).
+            if let Some(refusal) = crate::state::duplicate_resource_refusal(&resource_arns)
+                .or_else(|| crate::state::malformed_resource_refusal(&resource_arns))
+            {
+                return Err(
+                    AssociateResourcesToSubscriptionErrorModeled::ValidationException(refusal)
+                        .into(),
+                );
+            }
+
             let covering = match crate::state::plan_resource_addition(record, &resource_arns) {
                 Ok(covering) => covering,
                 Err(refusal) => return Err(refused(refusal, &arn)),

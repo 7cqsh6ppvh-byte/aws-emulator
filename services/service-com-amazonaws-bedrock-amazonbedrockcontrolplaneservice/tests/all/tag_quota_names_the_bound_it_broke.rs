@@ -3,13 +3,14 @@
 //! WHICH sentence a `TooManyTagsException` carries, of everything Amazon Bedrock could word
 //! the per-resource tag quota with.
 //!
-//! The rule under test, one sentence: **a tagging call refused on the per-resource tag quota
-//! states the BOUND it broke — the per-resource tag maximum, and nothing of the request — in
-//! the service's ONE quota sentence, whichever half of the quota the call crossed: its own
-//! tag list being longer than a resource may hold, or only the RESULTANT tag set (what the
-//! resource already carries together with what the call brings) being longer** — HTTP 400
+//! The rule under test, one sentence: **a tagging call refused on the per-resource tag
+//! quota states the BOUND it broke — the per-resource tag maximum, and nothing of the
+//! request — in the sentence for the HALF of the quota the call crossed: what a REQUEST may
+//! carry when its own tag list is longer than a resource may hold, and what a RESOURCE may
+//! hold when only the resultant tag set (what the resource already carries together with
+//! what the call brings) is longer** — HTTP 400
 //! `TooManyTagsException`, with `resourceName` unset and the bound (`MAX_TAGS`, the "50 tags
-//! per resource" `TooManyTagsException` documents) as the sentence's only variable part.
+//! per resource" `TooManyTagsException` documents) as each sentence's only variable part.
 //!
 //! The rows span what the rule generalises over: how the call breaks the quota (its own list
 //! alone, the resultant set alone, and both at once), by what margin, how many tags the
@@ -32,10 +33,17 @@ use crate::tagging::{
     given_guardrail, list_tags, listed, numbered_tags, owned_tag_list, tag, MAX_TAGS,
 };
 
-/// The one sentence a call past the per-resource tag quota is refused with, whichever half of
-/// the quota it crossed.
-fn quota_sentence() -> String {
+/// The sentence a call whose own tag list is longer than one resource may hold is refused
+/// with, and the one a call inside that bound whose resultant set would leave it is refused
+/// with. Spelled out here rather than read off the handler, so a re-wording of either fails
+/// these rows.
+fn request_list_sentence() -> String {
     format!("You can assign a maximum of {MAX_TAGS} tags to a resource")
+}
+
+/// See [`request_list_sentence`].
+fn resultant_set_sentence() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS} user tags.")
 }
 
 /// Which half of the quota a row breaks — the row's own arithmetic, asserted below so a row
@@ -224,7 +232,8 @@ async fn a_refused_tagging_call_reports_the_bound_it_broke() {
         let reply = tag(&emu, &arn, owned_tag_list(&batch)).await;
 
         let Some(expected_message) = (match row.broke {
-            Broke::SubmittedList | Broke::ResultantSet => Some(quota_sentence()),
+            Broke::SubmittedList => Some(request_list_sentence()),
+            Broke::ResultantSet => Some(resultant_set_sentence()),
             Broke::Nothing => None,
         }) else {
             // Inside the quota: served, and the whole batch is associated.
