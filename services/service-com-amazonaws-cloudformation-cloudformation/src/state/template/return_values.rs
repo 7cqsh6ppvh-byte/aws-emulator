@@ -1642,6 +1642,22 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
         // such an ARN, so the identity in force is the one that service answered.
         || resource_type == DETECTIVE_GRAPH
+        // The four Amazon Personalize types this emulator provisions are four more: each type's
+        // `Ref` returns the resource's ARN, every call of that service on one takes that ARN as
+        // its one required member (`DescribeDatasetGroup$datasetGroupArn`,
+        // `DeleteSchema$schemaArn`, `DescribeDataset$datasetArn`,
+        // `DeleteEventTracker$eventTrackerArn`), and each create is what MINTS it around the
+        // resource's place in that service rather than around the declared name alone — a
+        // DATASET's is its GROUP's name and its TYPE, neither of them the dataset's own name.
+        // So the identity in force is the one that service answered, and the NAME a declaration
+        // states is only what the resource is created under, which is why it stays each type's
+        // name property.
+        || resource_type
+            == crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET_GROUP
+        || resource_type == crate::state::provisioner::personalize_resources::PERSONALIZE_SCHEMA
+        || resource_type == crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET
+        || resource_type
+            == crate::state::provisioner::personalize_resources::PERSONALIZE_EVENT_TRACKER
         // An AMAZON APPINTEGRATIONS data integration is one more: `CreateDataIntegration` takes
         // the integration's NAME and no identifier at all, and answers the `Id` that service
         // minted (a `UUID`) with the `Arn` built around it — the type's primary identifier,

@@ -1175,6 +1175,12 @@ impl Provisioner {
             // by the `botId` it minted, and a version or an alias by the pair its identity is
             // composed of.
             Self::LexBot(kind) => describe_lex_resource(ctx, region, kind, resource).await,
+            // Amazon Personalize's own read of each of the four resources a stack declares in
+            // it, by the ARN that service minted for it — the one handle every one of those
+            // reads takes.
+            Self::PersonalizeResource(kind) => {
+                describe_personalize_resource(ctx, region, kind, physical_resource_id).await
+            }
         }
     }
 }

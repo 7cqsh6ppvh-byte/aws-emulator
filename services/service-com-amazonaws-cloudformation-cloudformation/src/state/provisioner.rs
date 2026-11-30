@@ -1942,6 +1942,15 @@ pub(super) enum Provisioner {
     /// the declaration is travels with the variant, the two sharing one set of arms
     /// ([`access_analyzer::Resource`]).
     AccessAnalyzerResource(access_analyzer::Resource),
+    /// One of the four Amazon Personalize types [`personalize_resources`] creates in that
+    /// service's control plane: the DATASET GROUP every other one belongs to, the SCHEMA a
+    /// dataset's records are read against, a typed DATASET of a group and the EVENT TRACKER a
+    /// client puts incremental events through. Each is made by that service's own `Create…`
+    /// and removed by its own `Delete…`, and each create MINTS the ARN the type's `Ref`
+    /// returns — the one handle every later call on the resource takes — so the ARN it
+    /// answered is the resource's physical id. Which of the four the declaration is travels
+    /// with the variant, the four sharing one set of arms ([`personalize_resources::Entity`]).
+    PersonalizeResource(personalize_resources::Entity),
 }
 
 /// The provisioner that owns a template resource type, or `None` for a type this emulator
@@ -2311,6 +2320,9 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         // arms the same way ([`vpc_lattice_resources`]); every other type answers `None` and
         // is left declared-only.
         _ => agentcore_provisioner_for(resource_type)
+            .or_else(|| {
+                personalize_provisioner_for(resource_type).map(Provisioner::PersonalizeResource)
+            })
             .or_else(|| {
                 sms_voice_provisioner_for(resource_type).map(Provisioner::SmsVoiceResource)
             })
@@ -3497,6 +3509,12 @@ impl Provisioner {
             Self::AccessAnalyzerResource(kind) => {
                 delete_access_analyzer_resource(ctx, region, kind, physical_resource_id).await
             }
+            // Every Amazon Personalize delete addresses its resource by the ARN that service
+            // minted for it, which is this resource's physical id and the one handle each of
+            // those calls takes.
+            Self::PersonalizeResource(kind) => {
+                delete_personalize_resource(ctx, region, kind, physical_resource_id).await
+            }
         }
     }
 
@@ -4120,6 +4138,17 @@ use bedrock_data_automation::{
 /// attributes each publishes.
 pub(in crate::state) mod lex_bots;
 use lex_bots::{create_lex_resource, delete_lex_resource, describe_lex_resource};
+
+/// The Amazon Personalize family — the dataset group, the schema, the dataset of a group and
+/// the event tracker a template declares — whose arms are [`personalize_resources`]'s. Visible
+/// to the rest of this service's state because that module names the four types it serves, and
+/// the catalogue of declarable types, the naming rules and the identity catalogue key their
+/// entries for them by those names.
+pub(in crate::state) mod personalize_resources;
+use personalize_resources::{
+    create_personalize_resource, delete_personalize_resource, describe_personalize_resource,
+    personalize_provisioner_for,
+};
 
 /// The two IAM Access Analyzer types — the analyzer and the archive rule of one — whose arms
 /// are [`access_analyzer`]'s. Visible to the rest of this service's state because that module

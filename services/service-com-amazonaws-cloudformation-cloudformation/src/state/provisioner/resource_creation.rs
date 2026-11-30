@@ -1443,6 +1443,14 @@ impl Provisioner {
             Self::LexBot(kind) => {
                 create_lex_resource(ctx, region, kind, resource, propagated).await
             }
+            // The dataset group, the dataset and the event tracker each publish `Tags`, which
+            // their own creates take as the `[{tagKey, tagValue}]` list that service's `Tag`
+            // shape spells, so each one a stack creates carries the tags CloudFormation gives
+            // it beside the ones its declaration asks for. A SCHEMA is no taggable resource of
+            // that service — `CreateSchema` takes no tags at all — so none are sent for one.
+            Self::PersonalizeResource(kind) => {
+                create_personalize_resource(ctx, region, kind, resource, propagated).await
+            }
         }
     }
 

@@ -973,10 +973,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Organizations::Organization",
     "AWS::Organizations::OrganizationalUnit",
     "AWS::Organizations::Policy",
-    // Amazon Personalize
-    "AWS::Personalize::Dataset",
-    "AWS::Personalize::DatasetGroup",
-    "AWS::Personalize::Schema",
+    // Amazon Personalize. The dataset group, the schema, the dataset and the event tracker are
+    // created in the owning service (`super::provisioner::personalize_resources`) through that
+    // service's own `CreateDatasetGroup`, `CreateSchema`, `CreateDataset` and
+    // `CreateEventTracker`; a SOLUTION is catalogued but left declared-only, that service's own
+    // `DeleteSolution` being a scaffold stub, so a stack that created one could not take it
+    // down again.
+    crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET,
+    crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET_GROUP,
+    crate::state::provisioner::personalize_resources::PERSONALIZE_EVENT_TRACKER,
+    crate::state::provisioner::personalize_resources::PERSONALIZE_SCHEMA,
     "AWS::Personalize::Solution",
     // Amazon Pinpoint
     "AWS::Pinpoint::App",

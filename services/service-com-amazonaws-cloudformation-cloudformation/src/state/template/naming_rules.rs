@@ -36,6 +36,18 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // Amazon Data Firehose `CreateDeliveryStream.DeliveryStreamName`:
         // `@length(min: 1, max: 64)` (Firehose's own Smithy model).
         FIREHOSE_DELIVERY_STREAM => rules(64, Characters::AsGenerated),
+        // Amazon Personalize's `name` member, which every one of its creates takes and all four
+        // of the types this emulator provisions declare as their `Name`: `Name`,
+        // `@length(min: 1, max: 63)` with the pattern `^[a-zA-Z0-9][a-zA-Z0-9\-_]*$` (that
+        // service's own model), which a generated name is already inside — letters, digits and
+        // the hyphen are all admitted, and it starts with a letter because a stack name does —
+        // but may be longer than.
+        crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET_GROUP
+        | crate::state::provisioner::personalize_resources::PERSONALIZE_SCHEMA
+        | crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET
+        | crate::state::provisioner::personalize_resources::PERSONALIZE_EVENT_TRACKER => {
+            rules(63, Characters::AsGenerated)
+        }
         // Amazon Kinesis Data Streams `CreateStream.StreamName`: `@length(min: 1, max:
         // 128)` with the pattern `^[a-zA-Z0-9_.-]+$` (that service's own model), which
         // admits every character a generated name is built from.

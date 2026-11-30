@@ -191,9 +191,11 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// the Amazon API Gateway pair: the `KeyType` of an association
 /// ([`APIGATEWAY_USAGE_PLAN_KEY_TYPE_VALUES`]) and the `Period` of a usage plan's quota
 /// ([`APIGATEWAY_QUOTA_PERIOD_VALUES`]), the second of them a member nested one level down in
-/// that structured property. The last is the `Type` of each NODE of an `AWS::Bedrock::Flow`'s
+/// that structured property. The next is the `Type` of each NODE of an `AWS::Bedrock::Flow`'s
 /// definition ([`BEDROCK_FLOW_NODE_TYPE_VALUES`]), a member nested inside the elements of a
-/// list inside that structured property.
+/// list inside that structured property. The last is the `DatasetType` of an
+/// `AWS::Personalize::Dataset` ([`PERSONALIZE_DATASET_TYPE_VALUES`]), a property of the
+/// resource itself.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -272,6 +274,15 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["Definition", "Nodes", "Type"],
         values: BEDROCK_FLOW_NODE_TYPE_VALUES,
     },
+    // The KIND of data an `AWS::Personalize::Dataset` holds: a value outside the set its schema
+    // states is one no handler of the type could be given, so the schema validation refuses it
+    // before anything is asked of Amazon Personalize — which is what fails the RESOURCE and
+    // rolls the stack back rather than leaving a dataset that service would have refused.
+    EnumProperty {
+        resource_type: crate::state::provisioner::personalize_resources::PERSONALIZE_DATASET,
+        property: &["DatasetType"],
+        values: PERSONALIZE_DATASET_TYPE_VALUES,
+    },
 ];
 
 /// The `enum` the registry schema of `AWS::ApiGateway::UsagePlanKey` states for the kind of key
@@ -300,6 +311,18 @@ pub const APIGATEWAY_QUOTA_PERIOD_VALUES: &[&str] = &["DAY", "WEEK", "MONTH"];
 /// targets: "valid merge types are MANUAL_MERGE (default) and AUTO_MERGE". The type's schema
 /// states them in the order below, which is the order a refusal lists the set back in.
 pub const APPSYNC_MERGE_TYPE_VALUES: &[&str] = &["AUTO_MERGE", "MANUAL_MERGE"];
+
+/// The `enum` the registry schema of `AWS::Personalize::Dataset` states for the KIND of data a
+/// dataset holds, in the order that schema states them.
+///
+/// Amazon Personalize keys a dataset inside its group by its type — "a dataset group can
+/// contain at most three datasets, one for each type of dataset" — and `CreateDataset$datasetType`
+/// documents the set: "one of the following (case insensitive) values: Interactions, Items,
+/// Users, Actions, Action_Interactions". What a TEMPLATE of this type may declare is narrower,
+/// and case-SENSITIVE: the type's schema states the three below, so a declaration naming any
+/// other value — including another casing of one of them — is refused by the schema validation
+/// before anything is asked of that service, and the set a refusal lists back is this one.
+pub const PERSONALIZE_DATASET_TYPE_VALUES: &[&str] = &["Interactions", "Items", "Users"];
 
 /// `Some(failure)` for a resource carrying a value outside the set its type's schema states
 /// for a property ([`ENUM_PROPERTIES`]) — the first such property in the order the catalogue
