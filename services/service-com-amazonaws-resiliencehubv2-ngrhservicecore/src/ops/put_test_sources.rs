@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutTestSources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutTestSources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutTestSources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +137,121 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutTestSources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutTestSourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutTestSources"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(PutTestSourcesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // What the call is ABOUT is resolved first, under this service's own lock, and the
+        // lock is released before the role's permissions are read: the pair
+        // (`serviceArn`, `testId`) addresses the test, so a `serviceArn` naming no service
+        // and a `testId` naming no test of it are each a 404 rather than sources attached
+        // to nothing. The invoker role is the service's own
+        // (`PermissionModel$invokerRoleName`), which is what a test run would evaluate the
+        // sources under.
+        let invoker_role_name = {
+            let store = state.lock();
+            let Some(service) = store.services.get(&input.service_arn) else {
+                return Err(service_not_found(&input.service_arn).into());
+            };
+            if !service.tests.contains_key(&input.test_id) {
+                return Err(PutTestSourcesErrorModeled::ResourceNotFoundException(
+                    crate::state::test_not_found(&input.test_id),
+                )
+                .into());
+            }
+            service
+                .permission_model
+                .as_ref()
+                .map(|model| model.invoker_role_name.clone())
+        };
+
+        // A success-criteria alarm DECIDES whether a test run passes, so the service has to
+        // be able to read that alarm under its invoker role: a role missing one of the
+        // CloudWatch permissions that takes is refused here, naming the first one it is
+        // missing, and the store is not touched — the operation is transactional, so a
+        // refused call leaves the test's sources exactly as they were. An observability
+        // alarm is "included for visibility only", so it carries no such requirement.
+        if input
+            .test_sources
+            .iter()
+            .any(|source| matches!(source, TestSourceInput::successCriteriaAlarm(_)))
+        {
+            if let Some(role) = invoker_role_name.as_deref() {
+                if let Some(refusal) =
+                    crate::state::success_criteria_permission_rejection(&*self.engine, role)
+                {
+                    return Err(PutTestSourcesErrorModeled::ValidationException(refusal).into());
+                }
+            }
+        }
+
+        let mut store = state.lock();
+        // Re-reached now that the role has been read: the test is resolved again rather than
+        // assumed, so a test deleted in between answers the same 404 as one that never
+        // existed.
+        let Some(service) = store.services.get(&input.service_arn) else {
+            return Err(service_not_found(&input.service_arn).into());
+        };
+        let Some(test) = service.tests.get(&input.test_id) else {
+            return Err(PutTestSourcesErrorModeled::ResourceNotFoundException(
+                crate::state::test_not_found(&input.test_id),
+            )
+            .into());
+        };
+
+        // The store is BOUNDED before it is written: a reader of a test's sources reports at
+        // most `MAX_TEST_SOURCES_PER_TEST` of them, so a put that would take the test past
+        // that ceiling is refused with the quota error this operation models rather than
+        // storing sources no read could report. A source naming an alarm the test already
+        // carries UPDATES that one, so it counts as the single source it is.
+        let after = crate::state::sources_after_put(&test.sources, &input.test_sources);
+        if after > crate::state::MAX_TEST_SOURCES_PER_TEST {
+            return Err(PutTestSourcesErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The maximum number of monitoring sources for test {} has been reached: \
+                         {}. Delete a source before adding another.",
+                        input.test_id,
+                        crate::state::MAX_TEST_SOURCES_PER_TEST
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // Every refusal is behind us, so the whole list is written in one go — "either every
+        // source is written or the call fails and nothing is written". Each source ADDED
+        // takes the next creation-order position from the store's own counter, the one every
+        // paginated listing of this crate scans by; one that updates a source the test
+        // already carries keeps the position it was added at.
+        let mut sources = test.sources.clone();
+        let first_sequence = store.reserve_sequences(after.saturating_sub(sources.len()));
+        crate::state::apply_sources(&mut sources, &input.test_sources, now, first_sequence);
+        let Some(test) = store
+            .services
+            .get_mut(&input.service_arn)
+            .and_then(|service| service.tests.get_mut(&input.test_id))
+        else {
+            return Err(service_not_found(&input.service_arn).into());
+        };
+        test.sources = sources;
+
+        Ok(PutTestSourcesOutput {})
     }
+}
+
+/// The refusal for a `serviceArn` that names no stored service: a test belongs to a service,
+/// so without that service there is no test to attach a source to.
+fn service_not_found(service_arn: &str) -> PutTestSourcesErrorModeled {
+    PutTestSourcesErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
+        crate::state::SERVICE_RESOURCE_TYPE,
+        service_arn,
+    ))
 }

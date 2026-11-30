@@ -47,6 +47,11 @@
 //! (a test lives inside its service's record, so deleting the service takes its tests with
 //! it).
 //!
+//! [`test_sources`] holds the monitoring sources attached to one of those tests —
+//! `PutTestSources` writes them and `ListTestSources` reports them — together with the
+//! permission a success-criteria source requires of the service's invoker role before one is
+//! written.
+//!
 //! [`test_templates`] holds what one of those templates DECLARES — the parameter schema a
 //! test's parameter values are validated against, the state the template requires of the
 //! service it is configured on, and the full `TestTemplate` projection a read of one answers
@@ -85,6 +90,7 @@ mod service_events;
 mod service_tests;
 mod systems;
 mod tagging;
+mod test_sources;
 mod test_templates;
 mod user_journeys;
 
@@ -134,6 +140,12 @@ pub use service_tests::{
     stop_condition_value_not_allowed_message, test_name, test_not_found, test_template_not_found,
     TestRecord, STOP_CONDITION_SOURCE_NONE, TEST_NOT_FOUND_MESSAGE, TEST_RESOURCE_TYPE,
     TEST_TEMPLATE_RESOURCE_TYPE,
+};
+pub use test_sources::{
+    apply_sources, missing_permission_message, source_type_of, sources_after_put,
+    success_criteria_permission_rejection, TestSourceRecord, MAX_TEST_SOURCES_PER_TEST,
+    SUCCESS_CRITERIA_ALARM_ACTIONS, TEST_SOURCE_TYPE_OBSERVABILITY,
+    TEST_SOURCE_TYPE_SUCCESS_CRITERIA,
 };
 pub use test_templates::{
     created_parameter_rejection, parameter_rejection, precondition_rejection, template_actions,
@@ -611,8 +623,20 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
     /// The next creation-order sequence number. Monotonic for the life of the store, so a
     /// `nextToken` naming a position stays meaningful after records are deleted.
     pub fn next_sequence(&mut self) -> u64 {
-        self.next_sequence += 1;
-        self.next_sequence
+        self.reserve_sequences(1)
+    }
+
+    /// The FIRST of `count` consecutive creation-order positions, taken from the same
+    /// monotonic counter [`Self::next_sequence`] draws one from.
+    ///
+    /// What a write storing several records at once takes: a transaction that adds more than
+    /// one record orders them within the one sequence every paginated listing scans by, and
+    /// the counter advances past all of them, so no later record is handed a position one of
+    /// them already holds. A reservation of none takes nothing.
+    pub fn reserve_sequences(&mut self, count: usize) -> u64 {
+        let first = self.next_sequence + 1;
+        self.next_sequence += count as u64;
+        first
     }
 
     /// The highest creation-order sequence this store has ever handed out: the largest

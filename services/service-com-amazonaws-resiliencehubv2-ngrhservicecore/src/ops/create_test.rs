@@ -252,6 +252,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             successful_test_runs: 0,
             created_at: now,
             sequence,
+            // A freshly created test carries no monitoring sources: `PutTestSources` is what
+            // attaches one.
+            sources: ::std::collections::BTreeMap::new(),
         };
         // The response is projected through the same path every later read answers from.
         let test = record.to_test(&service_arn);

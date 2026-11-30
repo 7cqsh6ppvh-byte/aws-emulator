@@ -25,6 +25,9 @@
 //! What the resolved TEMPLATE then requires of the request's parameter values and of the
 //! service's own state lives in [`super::test_templates`], beside the catalog that declares
 //! it.
+//!
+//! The monitoring sources a test carries live in [`super::test_sources`], inside the test's
+//! own record ([`TestRecord::sources`]) for the same reason a test lives inside its service's.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -37,8 +40,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    arn_resource_id, to_date_time, ServiceRecord, TestTemplateCatalogEntry, TEST_TEMPLATE_CATALOG,
-    TEST_TEMPLATE_RESOURCE,
+    arn_resource_id, to_date_time, ServiceRecord, TestSourceRecord, TestTemplateCatalogEntry,
+    TEST_TEMPLATE_CATALOG, TEST_TEMPLATE_RESOURCE,
 };
 
 /// `resourceType` for a test — the `Test` shape's own name, which is what the type member
@@ -85,6 +88,12 @@ pub struct TestRecord {
     /// Creation order, from the store's monotonic counter — the order a listing scans in,
     /// and the position a page token names.
     pub sequence: u64,
+    /// The monitoring sources configured on this test, keyed by the ARN of the alarm each
+    /// one names. See [`super::test_sources`] — held inside the test's own record, so
+    /// deleting the test (or the service that holds it) takes its sources with it, and
+    /// BOUNDED at [`super::MAX_TEST_SOURCES_PER_TEST`] entries, the most a reader of them
+    /// could report.
+    pub sources: BTreeMap<String, TestSourceRecord>,
 }
 
 impl TestRecord {

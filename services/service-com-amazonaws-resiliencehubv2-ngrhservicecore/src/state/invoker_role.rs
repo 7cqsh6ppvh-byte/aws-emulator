@@ -146,7 +146,10 @@ pub fn held_role_admits_invoker(invoker_role_name: &str, iam: &IamState) -> bool
 /// The member's `@pattern` admits a path (`^([A-Za-z0-9_+=,.@\-]+/)*[A-Za-z0-9_+=,.@\-]+$`),
 /// while IAM holds a role under its NAME and reports the path separately — the same reading
 /// `service_common::iam_role::role_name` takes of the resource field of a role ARN.
-fn role_name(invoker_role_name: &str) -> &str {
+///
+/// Shared with [`super::test_sources`], which resolves the same member against the same
+/// records to read what the role may DO, so the two cannot resolve one value to two roles.
+pub(super) fn role_name(invoker_role_name: &str) -> &str {
     match invoker_role_name.rsplit_once('/') {
         Some((_path, name)) => name,
         None => invoker_role_name,
