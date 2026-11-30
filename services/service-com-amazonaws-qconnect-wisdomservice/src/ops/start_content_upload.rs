@@ -317,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(StartContentUploadOutput {
             upload_id: upload.upload_id.clone(),
             url: upload.url.clone(),
-            url_expiry: ::aws_smithy_types::DateTime::from(upload.url_expiry),
+            url_expiry: crate::state::reported_instant(upload.url_expiry),
             // The headers the caller must send: the ones the upload itself is held to —
             // the media type it accepts, and the encryption an encrypted knowledge base's
             // asset is written with — and the one the SIGNATURE requires of a write that

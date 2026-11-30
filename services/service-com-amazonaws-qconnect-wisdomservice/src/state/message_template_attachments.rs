@@ -156,9 +156,9 @@ impl MessageTemplateAttachmentFile {
         MessageTemplateAttachment {
             content_disposition: self.content_disposition.clone(),
             name: self.name.clone(),
-            uploaded_time: ::aws_smithy_types::DateTime::from(self.uploaded_at),
+            uploaded_time: reported_instant(self.uploaded_at),
             url: self.url.clone(),
-            url_expiry: ::aws_smithy_types::DateTime::from(self.url_expiry),
+            url_expiry: reported_instant(self.url_expiry),
             attachment_id: self.attachment_id.clone(),
         }
     }

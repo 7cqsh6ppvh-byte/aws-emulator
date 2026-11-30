@@ -414,8 +414,8 @@ impl MessageTemplate {
             // subtype names ([`channel_of_subtype`]).
             channel: Some(channel_of_subtype(&self.channel_subtype)),
             channel_subtype: self.channel_subtype.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_at),
+            created_time: reported_instant(self.created_at),
+            last_modified_time: reported_instant(self.last_modified_at),
             last_modified_by: self.last_modified_by.clone(),
             content: self.content.clone(),
             description: self.description.clone(),
@@ -453,8 +453,8 @@ impl MessageTemplate {
             // See [`Self::to_message_template_data`].
             channel: Some(channel_of_subtype(&self.channel_subtype)),
             channel_subtype: self.channel_subtype.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_at),
+            created_time: reported_instant(self.created_at),
+            last_modified_time: reported_instant(self.last_modified_at),
             last_modified_by: self.last_modified_by.clone(),
             content: self.content.clone(),
             description: self.description.clone(),

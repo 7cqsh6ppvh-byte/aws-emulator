@@ -63,6 +63,10 @@ pub use signed_urls::*;
 mod content_text;
 pub use content_text::*;
 
+/// The resolution a stored instant is reported at, for every projection that reports one.
+mod reported_timestamps;
+pub use reported_timestamps::*;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
@@ -1979,11 +1983,11 @@ impl AiAgent {
             tags: tags_out(&self.tags),
             origin: Some(self.origin.clone()),
             status: Some(self.status.clone()),
-            modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            modified_time: Some(reported_instant(self.modified_at)),
             // The same instant `modifiedTime` renders and the Region the record's own ARN
             // names: both members report when and where this agent was last modified (see
             // [`arn_region`]).
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.ai_agent_arn),
         }
     }
@@ -2016,10 +2020,10 @@ impl AiAgent {
             tags: tags_out(&self.tags),
             origin: Some(self.origin.clone()),
             status: Some(self.status.clone()),
-            modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            modified_time: Some(reported_instant(self.modified_at)),
             // As on the data shape: the instant the record was last written, and the
             // Region its ARN names.
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.ai_agent_arn),
         }
     }
@@ -2130,11 +2134,11 @@ impl AiGuardrail {
             contextual_grounding_policy_config: self.contextual_grounding_policy_config.clone(),
             tags: tags_out(&self.tags),
             status: Some(self.status.clone()),
-            modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            modified_time: Some(reported_instant(self.modified_at)),
             // The same instant `modifiedTime` renders and the Region the record's own ARN
             // names: both members report when and where this guardrail was last modified
             // (see [`arn_region`]).
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.ai_guardrail_arn),
         }
     }
@@ -2257,7 +2261,7 @@ impl Assistant {
             orchestrator_configuration_list: Some(self.orchestrator_configuration_list.clone()),
             // When and where this record was last written: the stored instant, and the
             // Region the assistant's own ARN names (see [`arn_region`]).
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.assistant_arn),
             // Amazon Connect Global Resiliency replicates the CONNECT INSTANCE an
             // assistant is associated with, and the member's own documentation says it is
@@ -2289,7 +2293,7 @@ impl Assistant {
             ai_agent_configuration: Some(self.ai_agent_configuration.clone()),
             orchestrator_configuration_list: Some(self.orchestrator_configuration_list.clone()),
             // The same stored instant and Region a read of the assistant reports.
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.assistant_arn),
         }
     }
@@ -2547,7 +2551,7 @@ impl KnowledgeBase {
             ingestion_failure_reasons: None,
             // When and where this record was last written: the stored instant, and the
             // Region the knowledge base's own ARN names (see [`arn_region`]).
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.knowledge_base_arn),
         }
     }
@@ -2573,7 +2577,7 @@ impl KnowledgeBase {
             description: self.description.clone(),
             tags: tags_out(&self.tags),
             // The same stored instant and Region a read of the knowledge base reports.
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.knowledge_base_arn),
         }
     }
@@ -2692,8 +2696,8 @@ impl QuickResponse {
             name: self.name.clone(),
             content_type: self.content_type.clone(),
             status: self.status.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_at),
+            created_time: reported_instant(self.created_at),
+            last_modified_time: reported_instant(self.last_modified_at),
             // The Region the quick response's own ARN names (see [`arn_region`]), which is
             // where every write of this record happened.
             last_modified_region: arn_region(&self.quick_response_arn),
@@ -2728,8 +2732,8 @@ impl QuickResponse {
             name: self.name.clone(),
             content_type: self.content_type.clone(),
             status: self.status.clone(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_at),
+            created_time: reported_instant(self.created_at),
+            last_modified_time: reported_instant(self.last_modified_at),
             // The same Region a read of the quick response reports.
             last_modified_region: arn_region(&self.quick_response_arn),
             description: self.description.clone(),
@@ -2762,8 +2766,8 @@ impl QuickResponse {
             content_type: self.content_type.clone(),
             status: self.status.clone(),
             contents: self.contents(),
-            created_time: ::aws_smithy_types::DateTime::from(self.created_at),
-            last_modified_time: ::aws_smithy_types::DateTime::from(self.last_modified_at),
+            created_time: reported_instant(self.created_at),
+            last_modified_time: reported_instant(self.last_modified_at),
             // The same Region a read of the quick response reports.
             last_modified_region: arn_region(&self.quick_response_arn),
             is_active: self.is_active_or_default(),
@@ -2875,7 +2879,7 @@ impl AssistantAssociation {
             // operation that changes one — so the instant it was last modified is the
             // instant the create wrote it, and the Region is the one its own ARN names
             // (see [`arn_region`]).
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            last_modified_time: Some(reported_instant(self.created_at)),
             last_modified_region: arn_region(&self.assistant_association_arn),
         }
     }
@@ -2895,7 +2899,7 @@ impl AssistantAssociation {
             association_data: self.target.to_output_data(),
             tags: tags_out(&self.tags),
             // The same instant and Region a read of the association reports.
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            last_modified_time: Some(reported_instant(self.created_at)),
             last_modified_region: arn_region(&self.assistant_association_arn),
         }
     }
@@ -3186,7 +3190,7 @@ impl Content {
             tags: tags_out(&self.tags),
             // When and where this record was last written: the stored instant, and the
             // Region the content's own ARN names (see [`arn_region`]).
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.content_arn),
             // The model reports this hash "only for replicated content", and nothing here
             // replicates a content into another Region, so there is none to report.
@@ -3210,10 +3214,10 @@ impl Content {
             tags: tags_out(&self.tags),
             link_out_uri: self.link_out_uri.clone(),
             url: self.url.clone(),
-            url_expiry: ::aws_smithy_types::DateTime::from(self.url_expiry),
+            url_expiry: reported_instant(self.url_expiry),
             // The same instant, Region and (absent) hash the summary of this content
             // reports — see [`Self::to_summary`].
-            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
+            last_modified_time: Some(reported_instant(self.modified_at)),
             last_modified_region: arn_region(&self.content_arn),
             file_hash: None,
         }
@@ -3472,7 +3476,7 @@ impl ComAmazonawsQconnectWisdomserviceState {
                 .iter()
                 .map(|content| content.modified_at)
                 .max()
-                .map(::aws_smithy_types::DateTime::from),
+                .map(reported_instant),
             ..knowledge_base.to_knowledge_base_data()
         }
     }

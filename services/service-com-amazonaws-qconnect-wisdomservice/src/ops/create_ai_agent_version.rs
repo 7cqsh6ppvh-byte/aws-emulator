@@ -128,15 +128,6 @@ fn conflict(message: String) -> CreateAIAgentVersionError {
     .into()
 }
 
-/// One instant in whole milliseconds since the epoch, which is the resolution the two
-/// instants the `modifiedTime` precondition compares are both stated at: the protocol
-/// carries a `Timestamp` as epoch seconds with a fractional part, so a value a caller read
-/// off a response and sent back names the same millisecond it was given but not
-/// necessarily the same nanosecond.
-fn epoch_millis(at: &::aws_smithy_types::DateTime) -> i128 {
-    i128::from(at.secs()) * 1_000 + i128::from(at.subsec_nanos() / 1_000_000)
-}
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -261,9 +252,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has changed since the caller read it is refused rather than numbering a version of
         // something the caller has not seen. A request that supplies none states no
         // precondition and publishes the working copy as it stands.
+        //
+        // Both instants are compared in whole milliseconds, the resolution the wire carries
+        // them at: a `Timestamp` travels as epoch seconds with a fractional part, so a value
+        // a caller read off a response and sent back names the same millisecond it was given
+        // but not the same nanosecond — see `crate::state::reported_millis`.
         if let Some(seen) = input.modified_time {
-            let stored = ::aws_smithy_types::DateTime::from(snapshot.modified_at);
-            if epoch_millis(&stored) > epoch_millis(&seen) {
+            let stored = crate::state::reported_instant(snapshot.modified_at);
+            if crate::state::reported_millis(&stored) > crate::state::reported_millis(&seen) {
                 return Err(conflict(crate::state::message_ai_agent_modified_since()));
             }
         }
@@ -278,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let ai_agent_id = snapshot.ai_agent_id.clone();
         let fingerprint = crate::state::request_fingerprint(&[input
             .modified_time
-            .map(|time| epoch_millis(&time).to_string())
+            .map(|time| crate::state::reported_millis(&time).to_string())
             .unwrap_or_default()]);
         let token_scope = format!("{}/{assistant_id}/{ai_agent_id}", Self::NAME);
         match store.replayed_create(&token_scope, input.client_token.as_deref(), &fingerprint) {
