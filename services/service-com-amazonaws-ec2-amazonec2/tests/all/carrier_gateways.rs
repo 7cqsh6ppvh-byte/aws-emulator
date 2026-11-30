@@ -720,7 +720,7 @@ async fn a_create_that_cannot_be_honoured_is_refused_and_stores_nothing() {
 }
 
 /// Every `VpcId` this surface cannot resolve gets the half of EC2's id rule that value is
-/// due: a value the service cannot READ as a VPC id is `InvalidVpcID.Malformed` before any
+/// due: a value the service cannot READ as a VPC id is `InvalidVpcId.Malformed` before any
 /// lookup, and a readable id the account holds no VPC for is `InvalidVpcID.NotFound`. The
 /// rows differ in the shape of the unresolvable value — the 17-digit form the mint issues
 /// but never handed out, the 8-digit short form, a prefix with no digits, another resource's

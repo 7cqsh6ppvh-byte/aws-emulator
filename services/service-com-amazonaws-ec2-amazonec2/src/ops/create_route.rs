@@ -343,14 +343,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered by comparing the TARGET as well: re-asserting the route that is already
         // there asks for nothing, while the same destination toward a DIFFERENT target would
         // re-point it, which is refused rather than performed — that is `ReplaceRoute`.
+        //
+        // WHICH refusal that is depends on the next-hop CLASS of the route already there: an
+        // IPv6 destination an internet gateway already carries cannot be handed to an
+        // egress-only internet gateway, whose traffic is outbound only, so EC2 refuses the
+        // conflicting class rather than reporting the destination taken — the caller has to
+        // remove the internet-gateway route, not pick another destination
+        // (`state::ipv6_routes_with_internet_gateway_next_hop`, where the rule is worded).
         let already_routed = store
             .route_for_destination(&input.route_table_id, spec.destination())
-            .map(|route| state::route_points_at(route, &spec.target));
+            .map(|route| {
+                (
+                    state::route_points_at(route, &spec.target),
+                    store.route_next_hop_is_internet_gateway(route),
+                )
+            });
+        let names_egress_only_gateway = matches!(
+            spec.target,
+            state::RouteTarget::EgressOnlyInternetGateway(_)
+        ) && spec.destination_ipv6_cidr_block.is_some();
         match already_routed {
+            Some((_, true)) if names_egress_only_gateway => {
+                return Err(state::ipv6_routes_with_internet_gateway_next_hop())
+            }
             // "Ensure that the operation is idempotent" is what a converging caller re-asserts
             // its routes for: the route the request asks for is the one the table holds, so the
             // call changes nothing and answers the success a create answers.
-            Some(true) => {
+            Some((true, _)) => {
                 // A dry run of a request that WOULD have succeeded answers `DryRunOperation`,
                 // on exactly the terms the fresh create below answers it.
                 if input.dry_run.unwrap_or(false) {
@@ -360,7 +379,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     r#return: Some(true),
                 });
             }
-            Some(false) => return Err(state::route_already_exists(spec.destination())),
+            Some((false, _)) => return Err(state::route_already_exists(spec.destination())),
             None => {}
         }
         if store.route_count(&input.route_table_id) >= state::MAX_ROUTES_PER_ROUTE_TABLE {

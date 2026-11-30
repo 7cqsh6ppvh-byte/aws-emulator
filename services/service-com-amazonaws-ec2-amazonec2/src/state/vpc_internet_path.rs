@@ -184,6 +184,31 @@ pub fn route_table_limit_exceeded<E>(message: impl Into<String>) -> Scaffolded<E
     Scaffolded::service_error(ROUTE_TABLE_LIMIT_EXCEEDED, 400, message)
 }
 
+/// Refuse pointing an IPv6 destination at an egress-only internet gateway while the route
+/// table already routes it through an internet gateway: HTTP 400 `OperationNotPermitted` with
+/// the sentence below.
+///
+/// A route table's IPv6 traffic leaves through ONE class of next hop: an internet gateway
+/// carries it both ways, an egress-only internet gateway only outbound ("allows outbound
+/// communication over IPv6 … and prevents hosts outside of your VPC from initiating an IPv6
+/// connection with your instance", Amazon VPC User Guide, "Enable outbound IPv6 traffic using
+/// an egress-only internet gateway"), so the two cannot both serve one destination. EC2
+/// refuses the second one rather than reporting the destination taken, because the remediation
+/// is to remove the internet-gateway route and not to pick another destination — which is what
+/// [`route_already_exists`] tells a caller, and why the two refusals are kept apart.
+///
+/// The sentence is FIXED text: it names neither the table, the destination nor either gateway,
+/// so a caller reads the conflicting next-hop CLASS off it rather than one run's ids.
+pub const IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP: &str =
+    "There are existing ipv6 routes with next hop as internet Gateway.";
+
+/// Refuse a route whose next-hop class conflicts with the internet-gateway route the table
+/// already holds for that IPv6 destination: HTTP 400 `OperationNotPermitted`, in the one
+/// wording of that rule ([`IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP`]).
+pub fn ipv6_routes_with_internet_gateway_next_hop<E>() -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(IPV6_ROUTES_WITH_INTERNET_GATEWAY_NEXT_HOP)
+}
+
 /// Refuse a route the table already holds for that destination: HTTP 400
 /// [`super::ROUTE_ALREADY_EXISTS`] — the code this crate already words a duplicate route
 /// with — naming the destination the request sent: "each route in a table specifies a
@@ -716,6 +741,21 @@ impl ComAmazonawsEc2Amazonec2State {
             .as_deref()?
             .iter()
             .find(|route| route_matches_destination(route, destination))
+    }
+
+    /// Whether the stored route `route` leaves through an INTERNET GATEWAY of this account.
+    ///
+    /// A gateway target is reported in `Route$GatewayId`, which carries an internet gateway, a
+    /// virtual private gateway and a VPC endpoint alike ([`RouteSpec::into_route`]), so the id
+    /// is read against the internet gateway STORE rather than off its spelling: only a gateway
+    /// this account holds as an internet gateway puts the route in that next-hop class. What a
+    /// create asks to tell the next-hop-class conflict an IPv6 destination can carry
+    /// ([`ipv6_routes_with_internet_gateway_next_hop`]) from a duplicate destination.
+    pub fn route_next_hop_is_internet_gateway(&self, route: &Route) -> bool {
+        route
+            .gateway_id
+            .as_deref()
+            .is_some_and(|gateway_id| self.internet_gateways.contains_key(gateway_id))
     }
 
     /// The VPC the internet gateway `internet_gateway_id` is attached to, if it is attached

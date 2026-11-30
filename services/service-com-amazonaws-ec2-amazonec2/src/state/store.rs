@@ -1078,16 +1078,19 @@ pub const CALLER_NOT_ALLOWED_MESSAGE: &str = "Caller is not allowed to call this
 pub const INVALID_VPC_ID_NOT_FOUND: &str = "InvalidVpcID.NotFound";
 
 /// EC2's error code for a value that is no VPC id at all: the `.Malformed` half of the pair
-/// [`INVALID_VPC_ID_NOT_FOUND`] is the not-found half of, spelled `ID` as that code is.
+/// [`INVALID_VPC_ID_NOT_FOUND`] is the not-found half of.
+///
+/// The resource token is spelled `Id` here and `ID` in the not-found code, which is EC2's own
+/// spelling of the two halves rather than a typo: every refusal of a VPC id's FORM carries
+/// `InvalidVpcId.Malformed`, and the capital-`ID` spelling belongs to the EXISTENCE half
+/// alone. So the one code below is what every surface of this crate answers a value it cannot
+/// read as a VPC id with, whichever sentence that surface words it in
+/// ([`invalid_vpc_id_malformed`], [`vpc_id_is_not_valid`]).
 ///
 /// A surface answers this one BEFORE it looks an id up, so a caller can tell "not an id of
 /// this kind" from "no such VPC" ([`require_well_formed_id`], the one place that ordering
-/// lives). [`INVALID_VPC_ID_MALFORMED_ONE_CODE`] is the RECORDED EXCEPTION: the
-/// surfaces recorded answering that spelling (`InvalidVpcId.Malformed`, with an `Id`) ask ONE
-/// question of the member and keep their own wording, so a surface that draws the
-/// malformed/not-found distinction reaches for this constant and the ones recorded otherwise
-/// keep theirs.
-pub const INVALID_VPC_ID_MALFORMED: &str = "InvalidVpcID.Malformed";
+/// lives).
+pub const INVALID_VPC_ID_MALFORMED: &str = "InvalidVpcId.Malformed";
 
 /// EC2's error code for a request that named a subnet id no subnet of the account has.
 pub const INVALID_SUBNET_ID_NOT_FOUND: &str = "InvalidSubnetID.NotFound";

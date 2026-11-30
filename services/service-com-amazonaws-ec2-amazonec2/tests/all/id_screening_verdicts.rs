@@ -110,7 +110,7 @@ fn screens() -> Vec<Screen> {
             action: "CreateCarrierGateway",
             prefix: "vpc",
             params: |vpc_id| vec![p("VpcId", vpc_id)],
-            malformed_code: "InvalidVpcID.Malformed",
+            malformed_code: "InvalidVpcId.Malformed",
             malformed_message: |id| format!("The vpc ID '{id}' is malformed"),
             not_found_code: "InvalidVpcID.NotFound",
             not_found_message: |id| format!("The vpc ID '{id}' does not exist"),

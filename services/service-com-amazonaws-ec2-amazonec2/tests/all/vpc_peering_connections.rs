@@ -944,7 +944,7 @@ async fn a_request_this_surface_cannot_serve_is_refused_and_stores_nothing() {
             peer_vpc_id: Some("not-a-vpc"),
             peer_owner_id: Some(OTHER_ACCOUNT),
             peer_region: None,
-            code: "InvalidVpcID.Malformed",
+            code: "InvalidVpcId.Malformed",
         },
         RefusalCase {
             name: "an accepter VPC of this account that is no VPC id",
@@ -952,7 +952,7 @@ async fn a_request_this_surface_cannot_serve_is_refused_and_stores_nothing() {
             peer_vpc_id: Some("vpc-nothex"),
             peer_owner_id: None,
             peer_region: None,
-            code: "InvalidVpcID.Malformed",
+            code: "InvalidVpcId.Malformed",
         },
         RefusalCase {
             name: "a requester VPC that is no VPC id",
@@ -960,7 +960,7 @@ async fn a_request_this_surface_cannot_serve_is_refused_and_stores_nothing() {
             peer_vpc_id: Some(OTHER_ACCOUNT_VPC_ID),
             peer_owner_id: Some(OTHER_ACCOUNT),
             peer_region: None,
-            code: "InvalidVpcID.Malformed",
+            code: "InvalidVpcId.Malformed",
         },
         RefusalCase {
             name: "a requester VPC id of another resource's kind",
@@ -968,7 +968,7 @@ async fn a_request_this_surface_cannot_serve_is_refused_and_stores_nothing() {
             peer_vpc_id: Some(OTHER_ACCOUNT_VPC_ID),
             peer_owner_id: Some(OTHER_ACCOUNT),
             peer_region: None,
-            code: "InvalidVpcID.Malformed",
+            code: "InvalidVpcId.Malformed",
         },
         RefusalCase {
             name: "an accepter owner that is not twelve digits",
