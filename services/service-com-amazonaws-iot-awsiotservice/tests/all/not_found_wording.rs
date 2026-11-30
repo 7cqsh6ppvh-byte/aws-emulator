@@ -376,8 +376,10 @@ fn cases() -> Vec<Case> {
             });
         }
 
-        // The billing-group family's WRITE states the same sentence as its read.
-        // `UpdateBillingGroup$billingGroupProperties` is `@required`
+        // The billing-group family's WRITE is answered by the GROUP PLANE, which states a
+        // missing group over the name it carries in the group namespace — `!` followed by the
+        // `billingGroupName` — rather than the account-qualified sentence the family's read
+        // states. `UpdateBillingGroup$billingGroupProperties` is `@required`
         // (`smithy_query(query="operation",operation="UpdateBillingGroup")`), so this row
         // carries one — a miss is decided by the name, not by what the body asks for.
         rows.push(Case {
@@ -387,7 +389,7 @@ fn cases() -> Vec<Case> {
             body: Some(json!({ "billingGroupProperties": {} })),
             status: 404,
             error_type: NOT_FOUND,
-            message: format!("BillingGroup {ACCOUNT_ID}:{name} not found."),
+            message: format!("Group !{name} does not exist"),
         });
     }
 

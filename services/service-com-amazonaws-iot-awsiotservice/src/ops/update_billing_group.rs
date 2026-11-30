@@ -13,7 +13,11 @@
 //! the stored version is the modelled `VersionConflictException` (409) in this family's
 //! wording ([`crate::state::billing_group_version_conflict_message`]) and changes nothing,
 //! and a name the account holds no group under is the modelled `ResourceNotFoundException`
-//! (404) in this family's wording ([`crate::state::missing_billing_group_message`]).
+//! (404) in the GROUP PLANE's wording
+//! ([`crate::state::billing_group_write_not_found_message`]) — the write of a group record
+//! addressed by name is answered by the plane that writes either kind of group, so it states
+//! that plane's sentence rather than the account-qualified one a reader of the group answers
+//! with ([`crate::state::missing_billing_group_message`]).
 //!
 //! ## Shape of an operation
 //!

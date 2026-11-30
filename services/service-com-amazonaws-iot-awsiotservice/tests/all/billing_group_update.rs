@@ -32,10 +32,6 @@ use service_com_amazonaws_iot_awsiotservice::state::FIRST_BILLING_GROUP_VERSION;
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The account id this emulator serves, which the registry families qualify a missing name
-/// with (`engine::emulator_account_id`).
-const ACCOUNT_ID: &str = "000000000000";
-
 /// The region every request in this suite is signed for. Nothing an update changes is
 /// regional, so no assertion depends on it.
 const REGION: &str = "ap-south-1";
@@ -175,10 +171,14 @@ impl Emulator {
     }
 }
 
-/// The sentence this family states a missing billing group with: the registry families'
-/// account-qualified form.
+/// The sentence this family's WRITE states a missing billing group with: the group plane's
+/// sentence over the name the group carries in the group namespace, which for a billing group
+/// is `!` followed by its `billingGroupName` — the same sentence `UpdateThingGroup` states for
+/// a thing group, since the write of either kind of group is answered by that one plane. A
+/// READER of the group answers with the registry families' account-qualified sentence
+/// instead.
 fn not_found_message(name: &str) -> String {
-    format!("BillingGroup {ACCOUNT_ID}:{name} not found.")
+    format!("Group !{name} does not exist")
 }
 
 /// The sentence this family states a version conflict with.
@@ -514,7 +514,7 @@ async fn an_expected_version_is_matched_against_the_stored_generation() {
 }
 
 /// RULE: a write of a name the account holds no billing group under is refused 404 with the
-/// registry families' account-qualified sentence and records nothing — never a 200 updating a
+/// group plane's sentence and records nothing — never a 200 updating a
 /// group that does not exist, and never a 501.
 #[tokio::test]
 async fn a_name_the_store_does_not_hold_is_refused_by_the_writer() {

@@ -55,6 +55,13 @@
 //!   membership of a group state
 //!   [`membership_missing_thing_group_message`].
 //!
+//! The BILLING GROUP family is split the same way the thing-group family is, and for the same
+//! reason: every operation addressing the group states the registry families' sentence
+//! ([`missing_billing_group_message`]), while the operation that WRITES the group record
+//! addressed by name — `UpdateBillingGroup` — is answered by the group plane and states that
+//! plane's sentence over the group's name in the group namespace
+//! ([`billing_group_write_not_found_message`]).
+//!
 //! A family is split here only on that evidence, never to let a handler phrase a miss its
 //! own way: a handler names the half it answers with and words nothing itself.
 
@@ -232,6 +239,23 @@ pub fn fleet_metric_write_not_found_message(metric_name: &str) -> String {
 /// asked about, and a terminating period.
 pub fn missing_billing_group_message(billing_group_name: &str) -> String {
     registry_not_found("BillingGroup", billing_group_name)
+}
+
+/// How this service states that a `billingGroupName` names no billing group this account
+/// holds to the operation that WRITES that group record addressed by name
+/// (`UpdateBillingGroup`): the fixed words `Group ` and ` does not exist` around the name the
+/// group carries in the GROUP namespace, which for a billing group is `!` followed by its
+/// `billingGroupName`.
+///
+/// It is the billing-group half of the sentence
+/// [`thing_group_write_not_found_message`] states for a thing group's write — the write of
+/// either kind of group is answered by the same group plane, and the `!` is how that plane
+/// names a billing group apart from a thing group of the same name. The account is NOT named
+/// and there is no terminating period, unlike the family's read sentence
+/// ([`missing_billing_group_message`]); the name the `{billingGroupName}` URI label carried
+/// is the sentence's only variable part.
+pub fn billing_group_write_not_found_message(billing_group_name: &str) -> String {
+    thing_group_write_not_found_message(&format!("!{billing_group_name}"))
 }
 
 /// How this service states that a `thingTypeName` names no thing type this account holds

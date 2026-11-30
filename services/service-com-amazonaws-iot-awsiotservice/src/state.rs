@@ -3667,7 +3667,8 @@ pub use billing_groups::{
 // re-exported here so a handler reaches them as `crate::state::<name>`.
 pub mod not_found;
 pub use not_found::{
-    membership_missing_thing_group_message, missing_audit_task_message,
+    billing_group_write_not_found_message, membership_missing_thing_group_message,
+    missing_audit_task_message,
     missing_authorizer_message, missing_billing_group_message, missing_command_execution_message,
     missing_command_message, missing_fleet_metric_message, missing_job_execution_job_message,
     missing_job_execution_message, missing_job_message, missing_job_template_message,

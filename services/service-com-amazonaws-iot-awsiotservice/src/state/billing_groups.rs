@@ -27,8 +27,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use super::{
-    billing_group_version_conflict_message, fresh_uuid, missing_billing_group_message,
-    ComAmazonawsIotAwsiotserviceState,
+    billing_group_version_conflict_message, billing_group_write_not_found_message, fresh_uuid,
+    missing_billing_group_message, ComAmazonawsIotAwsiotserviceState,
 };
 use crate::ops::types::{BillingGroupMetadata, BillingGroupProperties};
 
@@ -227,10 +227,17 @@ pub enum BillingGroupUpdateRefusal {
 
 impl BillingGroupUpdateRefusal {
     /// What the refusal reports, in the wording this service states each of these in.
+    ///
+    /// The missing-group half is the GROUP PLANE's sentence
+    /// ([`billing_group_write_not_found_message`]), not the registry families'
+    /// account-qualified one a reader of the group answers with: the write of a group record
+    /// addressed by name is answered by the plane that writes either kind of group, the same
+    /// split the thing-group family's write makes
+    /// ([`super::thing_group_write_not_found_message`]).
     pub fn message(&self) -> String {
         match self {
             Self::MissingBillingGroup(billing_group_name) => {
-                missing_billing_group_message(billing_group_name)
+                billing_group_write_not_found_message(billing_group_name)
             }
             Self::VersionConflict {
                 billing_group_name, ..
@@ -361,6 +368,60 @@ impl ComAmazonawsIotAwsiotserviceState {
         };
         thing.configuration.billing_group_name = Some(billing_group_name.to_string());
         Ok(())
+    }
+
+    /// Remove the membership of the thing `thing_name` in the billing group
+    /// `billing_group_name`: the ONE billing-group membership deletion, the inverse of
+    /// [`Self::add_thing_to_billing_group`].
+    ///
+    /// Both ends have to EXIST, for the same reason the write requires it, and the GROUP is
+    /// resolved first, so a request naming neither record is told about the group. A thing
+    /// that is not in THIS group removes nothing and succeeds — the removal names no
+    /// identity, so the relation is the same one afterwards however often it is called — and
+    /// a thing in ANOTHER group keeps that membership, which a blind clear of the thing's
+    /// `billingGroupName` would have dropped. The thing's own registry `version` is NOT
+    /// advanced by the write, for the reason the add does not advance it: the write is to the
+    /// membership, not to the thing's configuration.
+    pub fn remove_thing_from_billing_group(
+        &mut self,
+        billing_group_name: &str,
+        thing_name: &str,
+    ) -> Result<(), BillingGroupMembershipRefusal> {
+        if !self.billing_groups.contains_key(billing_group_name) {
+            return Err(BillingGroupMembershipRefusal::MissingBillingGroup(
+                billing_group_name.to_string(),
+            ));
+        }
+        let Some(thing) = self.things.get_mut(thing_name) else {
+            return Err(BillingGroupMembershipRefusal::MissingThing(
+                thing_name.to_string(),
+            ));
+        };
+        if thing.configuration.billing_group_name.as_deref() == Some(billing_group_name) {
+            thing.configuration.billing_group_name = None;
+        }
+        Ok(())
+    }
+
+    /// The names of the things the billing group `billing_group_name` holds, ascending.
+    ///
+    /// The relation is kept on the THING's side — one thing names at most one billing group
+    /// ([`Self::add_thing_to_billing_group`]) — so the group's membership is derived from the
+    /// thing records rather than recorded a second time beside the group, and the two can
+    /// never drift. The registry is keyed by `thingName`, so the names come out in ascending
+    /// order: that is the total order a paginated listing's page boundary is meaningful over.
+    pub fn things_in_billing_group(&self, billing_group_name: &str) -> Vec<String> {
+        self.things
+            .values()
+            .filter(|thing| {
+                thing
+                    .configuration
+                    .billing_group_name
+                    .as_deref()
+                    .is_some_and(|name| name == billing_group_name)
+            })
+            .map(|thing| thing.thing_name.clone())
+            .collect()
     }
 }
 

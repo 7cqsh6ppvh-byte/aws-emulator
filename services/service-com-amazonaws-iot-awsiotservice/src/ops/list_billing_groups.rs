@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBillingGroups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBillingGroups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBillingGroups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +139,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBillingGroups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBillingGroupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBillingGroups"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListBillingGroupsErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+        let _ = ctx;
+
+        // A pure read of the billing group registry: nothing here writes, so a later caller
+        // sees exactly what this one did.
+        let store = state.lock();
+
+        // "Lists the billing groups you have created" — every group the registry holds. The
+        // registry is keyed by the group's name, which is its identity, so the keys ARE the
+        // listing and its order is the one a page boundary is meaningful over.
+        let mut names: Vec<String> = store.billing_groups.keys().cloned().collect();
+        // `namePrefixFilter` is "Limit the results to billing groups whose names have the
+        // given prefix", so a group is reported only when its own name starts with it.
+        if let Some(prefix) = input.name_prefix_filter.as_deref() {
+            names.retain(|billing_group_name| billing_group_name.starts_with(prefix));
+        }
+
+        // One page of that order, resumed after the position the caller's own token names
+        // ([`crate::state::page_of`]) — the same paging every other `@paginated` listing of
+        // this service uses, so a token is read one way. The token's scope carries the
+        // FILTER, since it decides which groups the listing walks and therefore what "the
+        // next set of results" means.
+        let scope = format!(
+            "billing-groups/{}",
+            input.name_prefix_filter.as_deref().unwrap_or_default()
+        );
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                let Some(resume_after) = crate::state::decode_page_marker(token, &scope) else {
+                    return Err(ListBillingGroupsErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(
+                                "nextToken is not a token this listing issued".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                };
+                Some(resume_after)
+            }
+        };
+        // The page is at most what the listing admits; the clamp is defensive rather than
+        // load-bearing, keeping the page inside the modelled `maxResults` range (1..250)
+        // without depending on a validation performed outside this module.
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |max_results| {
+                max_results.clamp(1, crate::state::MAX_LIST_PAGE_SIZE)
+            }) as usize;
+        let (page, next_token) =
+            crate::state::page_of(names, &scope, resume_after.as_deref(), page_size);
+
+        Ok(ListBillingGroupsOutput {
+            // `BillingGroupNameAndArnList` carries no length constraint, so an account
+            // holding no matching group answers with an EMPTY list rather than an absent
+            // member: "nothing matches" is an answer, not a missing one. BOTH members of a
+            // row are read off the ONE record the page's name selected — which the same
+            // locked read produced, so the lookup cannot miss — so no row can report a name
+            // without the ARN its record carries, and this listing and
+            // `DescribeBillingGroup` report the same ARN.
+            billing_groups: Some(
+                page.iter()
+                    .filter_map(|billing_group_name| {
+                        store.billing_groups.get(billing_group_name)
+                    })
+                    .map(|group| GroupNameAndArn {
+                        group_name: Some(group.billing_group_name.clone()),
+                        group_arn: Some(group.billing_group_arn.clone()),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
