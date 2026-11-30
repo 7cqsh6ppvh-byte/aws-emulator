@@ -18,7 +18,9 @@
 //! * unsubscribing the last rule from an address drops the target from the listing;
 //! * an address several rules subscribe with DIFFERENT types is reported under each type
 //!   a rule of the region holds it under, and under no other, so the listing agrees with
-//!   every subscribing rule's describe and no call changes another rule's subscription.
+//!   every subscribing rule's describe and no call changes another rule's subscription;
+//! * `Subscribe` associating an address another rule already holds adds the calling rule's
+//!   own subscription and restates no other rule's type.
 //!
 //! The harness (`Emulator`, `error_code`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
@@ -674,6 +676,25 @@ async fn rule_subscribing(
     target_type: &str,
     address: &str,
 ) -> String {
+    rule_with_targets(
+        emulator,
+        case,
+        region,
+        name,
+        json!([{ "TargetType": target_type, "TargetAddress": address }]),
+    )
+    .await
+}
+
+/// Create a rule in `region` carrying exactly the `Targets` given — possibly none, which is
+/// the rule a later `Subscribe` call associates its first target with — and return its ARN.
+async fn rule_with_targets(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    name: &str,
+    targets: Value,
+) -> String {
     let (status, created) = emulator
         .post_in(
             region,
@@ -683,7 +704,7 @@ async fn rule_subscribing(
                 "Resource": format!("arn:aws:codecommit:{region}:123456789012:Repo-{name}"),
                 "DetailType": "BASIC",
                 "EventTypeIds": ["codecommit-repository-pull-request-created"],
-                "Targets": [{ "TargetType": target_type, "TargetAddress": address }],
+                "Targets": targets,
             }),
         )
         .await;
@@ -1050,4 +1071,174 @@ async fn each_region_reports_only_the_types_its_own_rules_subscribe() {
         listed.is_empty(),
         "case {case:?}: an unused region reports no target, got {listed:?}"
     );
+}
+
+/// RULE: the `TargetType` an address is subscribed with belongs to the subscribing RULE, so
+/// `Subscribe` adds the calling rule's own subscription to the address and restates no
+/// other rule's — every reader then reports, for each (address, type) pair a rule of the
+/// region holds, the type that rule itself subscribed.
+///
+/// The rows differ along what the rule generalises over: which of
+/// `TargetSummary$TargetType`'s documented values each rule names, whether the two rules
+/// agree on the type, and whether the subscribing rule already carries a target of its own.
+#[tokio::test]
+async fn subscribing_a_shared_address_leaves_the_other_rules_type_standing() {
+    // (case, the type the holding rule carries, the type the subscriber names, whether the
+    // subscriber already carries an address of its own)
+    let rows: [(&str, &str, &str, bool); 5] = [
+        (
+            "a rule with no targets subscribes a held address under another type",
+            TARGET_TYPES[0],
+            TARGET_TYPES[1],
+            false,
+        ),
+        (
+            "the same pair of types the other way round",
+            TARGET_TYPES[1],
+            TARGET_TYPES[0],
+            false,
+        ),
+        (
+            "a third documented type",
+            TARGET_TYPES[2],
+            TARGET_TYPES[0],
+            false,
+        ),
+        // The control row: two rules agreeing on the type is ONE subscription, so it is the
+        // row that pins the "same type is not two targets" half of the rule rather than the
+        // "one rule's type never restates another's" half the rows above carry.
+        (
+            "both rules name the same type",
+            TARGET_TYPES[0],
+            TARGET_TYPES[0],
+            false,
+        ),
+        (
+            "the subscriber already carries a target of its own",
+            TARGET_TYPES[0],
+            TARGET_TYPES[2],
+            true,
+        ),
+    ];
+
+    for (case, held_type, subscribed_type, carries_own) in rows {
+        let emulator = Emulator::new();
+        let holder =
+            rule_subscribing(&emulator, case, "us-east-1", "holder", held_type, SHARED).await;
+        let own = address_for("us-east-1", "subscriber-own", 0, TARGET_TYPES[1]);
+        let own_targets = if carries_own {
+            json!([{ "TargetType": TARGET_TYPES[1], "TargetAddress": own }])
+        } else {
+            json!([])
+        };
+        let subscriber =
+            rule_with_targets(&emulator, case, "us-east-1", "subscriber", own_targets).await;
+
+        let subscribed = emulator
+            .ok(
+                case,
+                "/subscribe",
+                &json!({
+                    "Arn": subscriber,
+                    "Target": { "TargetType": subscribed_type, "TargetAddress": SHARED },
+                }),
+            )
+            .await;
+        assert_eq!(
+            string(&subscribed, "Arn"),
+            subscriber,
+            "case {case:?}: the subscribe reports the rule it associated, got {subscribed}"
+        );
+
+        // Each rule's describe reports the type that rule itself subscribed.
+        let described_holder = described_type(&emulator, case, &holder, SHARED).await;
+        assert_eq!(
+            described_holder, held_type,
+            "case {case:?}: the holding rule keeps its own type, got {described_holder:?}"
+        );
+        let described_subscriber = described_type(&emulator, case, &subscriber, SHARED).await;
+        assert_eq!(
+            described_subscriber, subscribed_type,
+            "case {case:?}: the subscribing rule reports the type it named, got \
+             {described_subscriber:?}"
+        );
+
+        // And the listing reports the shared address under exactly those types, each once.
+        let listed = list_all(&emulator, case, "us-east-1", &json!({})).await;
+        let expected: BTreeSet<String> = [held_type.to_string(), subscribed_type.to_string()]
+            .into_iter()
+            .collect();
+        let got = types_for(&listed, SHARED);
+        assert_eq!(
+            got, expected,
+            "case {case:?}: expected the shared address under {expected:?}, got {listed:?}"
+        );
+        let shared_rows = listed
+            .iter()
+            .filter(|(address, _, _)| address == SHARED)
+            .count();
+        assert_eq!(
+            shared_rows,
+            expected.len(),
+            "case {case:?}: one summary per subscribed type, got {listed:?}"
+        );
+        assert_eq!(
+            listed.iter().any(|(address, _, _)| address == &own),
+            carries_own,
+            "case {case:?}: the subscriber's own target is reported only when it holds one, \
+             got {listed:?}"
+        );
+
+        // A `TARGET_TYPE` filter finds the address under each type a rule holds it under,
+        // and under no type no rule of the region subscribes it with.
+        for target_type in TARGET_TYPES {
+            let filtered = list_all(
+                &emulator,
+                case,
+                "us-east-1",
+                &json!({
+                    "Filters": [
+                        { "Name": "TARGET_TYPE", "Value": target_type },
+                        { "Name": "TARGET_ADDRESS", "Value": SHARED },
+                    ],
+                }),
+            )
+            .await;
+            let wanted: Vec<(String, String, String)> = if expected.contains(target_type) {
+                vec![(
+                    SHARED.to_string(),
+                    target_type.to_string(),
+                    "ACTIVE".to_string(),
+                )]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                filtered, wanted,
+                "case {case:?}: filtering on {target_type:?} must report {wanted:?}, got \
+                 {filtered:?}"
+            );
+        }
+
+        // Dropping the subscription the `Subscribe` call wrote leaves the holding rule's
+        // own subscription exactly as it was.
+        emulator
+            .ok(
+                case,
+                "/unsubscribe",
+                &json!({ "Arn": subscriber, "TargetAddress": SHARED }),
+            )
+            .await;
+        let listed = list_all(&emulator, case, "us-east-1", &json!({})).await;
+        assert_eq!(
+            types_for(&listed, SHARED),
+            [held_type.to_string()].into_iter().collect::<BTreeSet<_>>(),
+            "case {case:?}: only the holding rule's type is left, got {listed:?}"
+        );
+        let described_holder = described_type(&emulator, case, &holder, SHARED).await;
+        assert_eq!(
+            described_holder, held_type,
+            "case {case:?}: the holding rule's describe is unchanged, got {described_holder:?}"
+        );
+    }
 }
