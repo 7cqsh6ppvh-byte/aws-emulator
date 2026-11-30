@@ -581,7 +581,7 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
                 })
         })?;
         let started = task.run.as_ref().and_then(|run| run.full_load_due)?;
-        let region = ::service_common::arn::region_of(&task.arn, "dms")
+        let region = ::service_common::arn::region_of(&task.arn, super::ARN_VENDOR)
             .and_then(::service_common::arn::region_label)
             .unwrap_or(DEFAULT_REGION)
             .to_string();

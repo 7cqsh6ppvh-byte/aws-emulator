@@ -680,23 +680,32 @@ async fn an_arn_that_names_no_task_is_refused_as_not_found() {
     let emulator = Emulator::new();
     let source_arn = emulator.endpoint("src-ep", "source", "mysql").await;
 
-    // Every ARN here is one the store does not hold: a well-formed task ARN nobody
-    // created, the same resource id in another region, an ARN of another resource type,
-    // and a string that is not an ARN at all.
+    // Every value here is one no task of the account answers for: a well-formed task ARN
+    // nobody created, the same resource id in another region, an ARN of another resource
+    // type, and a value that is not an ARN at all. The last is a DIFFERENT refusal — a
+    // value that could name no resource of this service is a parameter DMS will not
+    // accept, rather than a task that is missing — so each row carries the code it earns;
+    // `crate::rejection_paths` asserts the wording of both.
     let cases = [
         (
             "well-formed but unknown",
             format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+            "ResourceNotFoundFault",
         ),
         (
             "another region",
             format!("arn:aws:dms:eu-west-1:{ACCOUNT}:task:ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+            "ResourceNotFoundFault",
         ),
-        ("an endpoint ARN", source_arn),
-        ("not an ARN", "nightly-load".to_string()),
+        ("an endpoint ARN", source_arn, "ResourceNotFoundFault"),
+        (
+            "not an ARN",
+            "nightly-load".to_string(),
+            "InvalidParameterValueException",
+        ),
     ];
 
-    for (case, arn) in cases {
+    for (case, arn, expected) in cases {
         for (operation, body) in [
             (
                 "StartReplicationTask",
@@ -716,9 +725,9 @@ async fn an_arn_that_names_no_task_is_refused_as_not_found() {
         ] {
             let (status, response) = emulator.call(operation, &body).await;
             assert_eq!(
-                (status, error_code(&response).contains("ResourceNotFoundFault")),
+                (status, error_code(&response).contains(expected)),
                 (400, true),
-                "case {case:?} on {operation}: expected 400 ResourceNotFoundFault, got \
+                "case {case:?} on {operation}: expected 400 {expected}, got \
                  {status} {response}"
             );
         }
@@ -1434,9 +1443,7 @@ async fn every_documented_filter_narrows_the_describe() {
         let no_match_message = match operation {
             "DescribeReplicationInstances" => Some("No instances found matching provided filters"),
             "DescribeEndpoints" => Some("No Endpoints found matching provided filters"),
-            "DescribeReplicationTasks" => {
-                Some("No ReplicationTasks found matching provided filters")
-            }
+            "DescribeReplicationTasks" => Some("No tasks found using provided filter."),
             _ => None,
         };
         if expected.is_empty() {
@@ -2781,7 +2788,7 @@ async fn an_instance_a_replication_task_runs_on_is_not_deleted_until_the_task_is
         (error_code(&gone), text(&gone, "/message").as_str()),
         (
             "ResourceNotFoundFault".to_string(),
-            "No ReplicationTasks found matching provided filters"
+            "No tasks found using provided filter."
         ),
         "case {case:?}: expected the describe to be refused once the task is gone, got {gone}"
     );
@@ -2970,7 +2977,7 @@ async fn every_reported_date_carries_millisecond_precision() {
 /// select no replication task with.
 const NO_TASK_MATCHES: (&str, &str) = (
     "ResourceNotFoundFault",
-    "No ReplicationTasks found matching provided filters",
+    "No tasks found using provided filter.",
 );
 
 /// Assert that the report narrowed by `filters` is refused as a replication task DMS

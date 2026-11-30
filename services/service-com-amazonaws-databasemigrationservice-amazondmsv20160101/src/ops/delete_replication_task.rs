@@ -139,6 +139,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // A `ReplicationTaskArn` that is not written as an ARN of this service names
+        // nothing to delete, so it is refused as the parameter it is before the store is
+        // looked in — the same reading every operation addressed by one makes.
+        crate::state::check_arn_member(
+            crate::state::REPLICATION_TASK_ARN_MEMBER,
+            &input.replication_task_arn,
+        )?;
         // Whether a task is still running is what decides this delete, and a run the
         // clock has already finished is one the task is no longer on: the work it owes
         // happens before the status is read.
@@ -149,9 +156,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(task) = store.replication_tasks.get_mut(&input.replication_task_arn) else {
             return Err(DeleteReplicationTaskErrorModeled::ResourceNotFoundFault(
                 ResourceNotFoundFault {
-                    message: Some(format!(
-                        "ReplicationTaskArn {} does not name a replication task in this account",
-                        input.replication_task_arn
+                    message: Some(crate::state::replication_task_not_found_message(
+                        &input.replication_task_arn,
                     )),
                 },
             )

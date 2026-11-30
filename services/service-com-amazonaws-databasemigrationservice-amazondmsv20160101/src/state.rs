@@ -12,6 +12,11 @@
 //!
 //! [`settle`]: ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State::settle
 
+/// The ARN-form guard every DMS operation addressed BY an ARN shares: what text is written
+/// as an ARN of this service at all, and the two refusals a value that is not and an ARN
+/// that names no replication task are answered with.
+pub mod arn_members;
+
 /// The `Filters` guard every DMS `Describe*` that takes a `FilterList` shares: which
 /// filter names a report accepts, and the one refusal an unrecognized name is answered
 /// with.
@@ -30,6 +35,10 @@ pub mod task_run;
 /// caller's own settings resolved against them.
 pub mod task_settings;
 
+pub use arn_members::{
+    check_arn_member, invalid_arn_value_message, replication_task_not_found_message, ARN_VENDOR,
+    REPLICATION_TASK_ARN_MEMBER,
+};
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use task_run::{advance_task_runs, TaskRun, FULL_LOAD_ONLY_FINISHED, STOPPED_NORMALLY};
 pub use task_settings::{
@@ -1343,7 +1352,7 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 /// Built through `emulator_server::emulator_arn`, which is the single source of the
 /// canonical account id every emitted ARN carries.
 pub fn dms_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
-    emulator_server::emulator_arn("dms", region, &format!("{resource_type}:{resource_id}"))
+    emulator_server::emulator_arn(ARN_VENDOR, region, &format!("{resource_type}:{resource_id}"))
 }
 
 /// The Availability Zone a replication instance is placed in when the request names

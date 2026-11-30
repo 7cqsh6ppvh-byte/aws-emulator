@@ -161,6 +161,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let filters = input.filters.unwrap_or_default();
+        // A `ReplicationTaskArn` that is not written as an ARN of this service names no
+        // task whose tables could be reported, so it is refused as the parameter it is
+        // before the store is looked in — the same reading every operation addressed by one
+        // makes.
+        crate::state::check_arn_member(
+            crate::state::REPLICATION_TASK_ARN_MEMBER,
+            &input.replication_task_arn,
+        )?;
         crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
         // This operation's own range: "Default: 100 Constraints: Minimum 20, maximum 500"
         // (`MaxRecords` doc), which is a larger page than the service's other describes
@@ -182,9 +190,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(task) = store.replication_tasks.get(&input.replication_task_arn) else {
             return Err(DescribeTableStatisticsErrorModeled::ResourceNotFoundFault(
                 ResourceNotFoundFault {
-                    message: Some(format!(
-                        "ReplicationTaskArn {} does not name a replication task in this account",
-                        input.replication_task_arn
+                    message: Some(crate::state::replication_task_not_found_message(
+                        &input.replication_task_arn,
                     )),
                 },
             )

@@ -21,6 +21,16 @@
 //!    ("Valid filter names: ...") is refused as a parameter value DMS does not accept,
 //!    in the one sentence DMS answers an unrecognized filter name with, while a
 //!    documented name is never refused that way.
+//! 5. A member whose value falls outside the set its enum shape admits is refused as a
+//!    parameter value DMS does not accept too, carrying AWS's constraint envelope with
+//!    the admitted values listed in the order DMS states that enum's set in — which is
+//!    the service's order, not the model's declaration order. Every other refusal class
+//!    keeps the code the framework answers for it.
+//! 6. A member documented as the ARN of a resource is READ as an ARN before any record
+//!    is looked for: text that is not written as an ARN of this service is a
+//!    parameter-value fault attributed to the member, while an ARN that IS written as
+//!    one but names no record is the absent resource, worded as the refusing operation
+//!    words that verdict.
 //!
 //! Every case drives the real wire path through the router, so what is asserted is
 //! what a client sees, body and HTTP status included.
@@ -855,3 +865,342 @@ async fn an_unrecognized_filter_name_is_refused_as_a_parameter_value_dms_does_no
          selects, got {described}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Rule 5: a value outside an enum's value set.
+//
+// A member whose value is not one its enum shape admits is a PARAMETER-VALUE refusal, with
+// the same code DMS answers every rejected parameter value with, carrying AWS's constraint
+// envelope: `1 validation error detected: Value '<value>' at '<member>' failed to satisfy
+// constraint: Member must satisfy enum value set: [<values>]`. The quoted value and the
+// member path come from the request; the bracketed set is stated in the order DMS lists
+// that enum's values in, which for an enum it publishes an order for is NEITHER the model's
+// declaration order nor a sort of the values.
+//
+// The rows differ along what the rule generalises over: the operation (one still
+// scaffolded, so the refusal is the request boundary's alone, and three implemented ones),
+// the member and the enum it targets, how the value misses the set (a token the enum does
+// not hold, a value of the set in the wrong case, no characters at all), how many values
+// the set holds, and whether DMS publishes an order for that set or it is stated as
+// presented.
+// ---------------------------------------------------------------------------------------
+
+/// The order DMS states `OriginTypeValue`'s set in. The model declares the enum as
+/// `["SOURCE", "TARGET"]` (`smithy_query(query="shape",shape="OriginTypeValue")`), so this
+/// is NOT the declaration order: it is the order DMS's own refusal lists them in.
+const ORIGIN_TYPE_VALUE_SET: &str = "TARGET, SOURCE";
+
+/// `MigrationTypeValue`'s set, as presented — DMS publishes no other order for it, so the
+/// clause states the model's declaration order
+/// (`smithy_query(query="shape",shape="MigrationTypeValue")`).
+const MIGRATION_TYPE_VALUE_SET: &str = "full-load, cdc, full-load-and-cdc";
+
+/// `StartReplicationTaskTypeValue`'s set, as presented
+/// (`smithy_query(query="shape",shape="StartReplicationTaskTypeValue")`).
+const START_REPLICATION_TASK_TYPE_VALUE_SET: &str =
+    "start-replication, resume-processing, reload-target";
+
+/// `ReplicationEndpointTypeValue`'s set, as presented
+/// (`smithy_query(query="shape",shape="ReplicationEndpointTypeValue")`).
+const REPLICATION_ENDPOINT_TYPE_VALUE_SET: &str = "source, target";
+
+/// The whole message a one-violation enum refusal carries.
+fn enum_value_set_message(value: &str, path: &str, value_set: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{path}' failed to satisfy constraint: \
+         Member must satisfy enum value set: [{value_set}]"
+    )
+}
+
+/// A `StartMetadataModelImport` request carrying `origin`, with every other member it takes
+/// well formed, so the only thing wrong with it is that one value.
+fn metadata_model_import(origin: &str) -> Value {
+    json!({
+        "MigrationProjectIdentifier": "migration-project",
+        "Origin": origin,
+        "Refresh": false,
+        "SelectionRules": r#"{"rules":[]}"#,
+    })
+}
+
+#[tokio::test]
+async fn an_out_of_set_enum_member_is_refused_as_a_parameter_value_dms_does_not_accept() {
+    let emulator = Emulator::new();
+    // `(case, operation, body, member path, value, stated value set)`.
+    let rows: Vec<(&str, &str, Value, &str, &str, &str)> = vec![
+        (
+            // The recorded shape of the defect: an `Origin` the enum does not hold, on an
+            // operation that is still a 501 stub, so the refusal is the request
+            // boundary's and never reaches a handler.
+            "an Origin outside the set, on a scaffolded operation",
+            "StartMetadataModelImport",
+            metadata_model_import("BOTH"),
+            "origin",
+            "BOTH",
+            ORIGIN_TYPE_VALUE_SET,
+        ),
+        (
+            // A value OF the set, cased differently: an enum's values are exact, so this
+            // misses the set as surely as a token it never held — and states the same set
+            // in the same order.
+            "a modelled Origin in the wrong case",
+            "StartMetadataModelImport",
+            metadata_model_import("source"),
+            "origin",
+            "source",
+            ORIGIN_TYPE_VALUE_SET,
+        ),
+        (
+            "an Origin carrying no characters at all",
+            "StartMetadataModelImport",
+            metadata_model_import(""),
+            "origin",
+            "",
+            ORIGIN_TYPE_VALUE_SET,
+        ),
+        (
+            // Another enum, on an implemented create, and one DMS publishes no order for:
+            // the set is stated as presented and the code is the same.
+            "a MigrationType outside the set",
+            "CreateReplicationTask",
+            json!({
+                "ReplicationTaskIdentifier": "enum-value-set-task",
+                "SourceEndpointArn": dms_arn(REGION, "endpoint", "SOURCEENDPOINTRESOURCEID"),
+                "TargetEndpointArn": dms_arn(REGION, "endpoint", "TARGETENDPOINTRESOURCEID"),
+                "ReplicationInstanceArn": dms_arn(REGION, "rep", "INSTANCERESOURCEID"),
+                "MigrationType": "full-reload",
+                "TableMappings": r#"{"rules":[]}"#,
+            }),
+            "migrationType",
+            "full-reload",
+            MIGRATION_TYPE_VALUE_SET,
+        ),
+        (
+            // A three-value set on an operation whose ARN member rule 6 covers: the enum
+            // is read at the boundary, so that ARN is never looked up.
+            "a StartReplicationTaskType outside the set",
+            "StartReplicationTask",
+            json!({
+                "ReplicationTaskArn": dms_arn(REGION, "task", "ABSENTTASKRESOURCEID"),
+                "StartReplicationTaskType": "begin",
+            }),
+            "startReplicationTaskType",
+            "begin",
+            START_REPLICATION_TASK_TYPE_VALUE_SET,
+        ),
+        (
+            // A two-value set of LOWERCASE values, refused for an uppercase value: the
+            // rule is about membership, not about case folding.
+            "an EndpointType outside the set",
+            "CreateEndpoint",
+            json!({
+                "EndpointIdentifier": "enum-value-set-endpoint",
+                "EndpointType": "SOURCE",
+                "EngineName": "s3",
+            }),
+            "endpointType",
+            "SOURCE",
+            REPLICATION_ENDPOINT_TYPE_VALUE_SET,
+        ),
+    ];
+
+    for (case, operation, body, path, value, value_set) in rows {
+        let (status, response) = emulator.call(operation, &body).await;
+        let expected = enum_value_set_message(value, path, value_set);
+        assert_eq!(
+            (status, error_code(&response), text(&response, "/message")),
+            (400, INVALID_PARAMETER_VALUE.to_string(), expected.clone()),
+            "case {case:?} on {operation}: expected 400 {INVALID_PARAMETER_VALUE} \
+             {expected:?}, got {status} {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn another_refusal_class_keeps_the_code_the_framework_answers_for_it() {
+    let emulator = Emulator::new();
+    // The parameter-value code names the out-of-set enum class. A refusal class DMS has no
+    // recorded answer for keeps what the framework answers for it, so the rewording cannot
+    // leak into every refused request. Each row fails a DIFFERENT modelled rule: a
+    // required member left out, alone and beside a well-formed enum member.
+    for (case, operation, body) in [
+        (
+            "a required Origin left out entirely",
+            "StartMetadataModelImport",
+            json!({
+                "MigrationProjectIdentifier": "migration-project",
+                "Refresh": false,
+                "SelectionRules": r#"{"rules":[]}"#,
+            }),
+        ),
+        (
+            "a required ReplicationTaskArn left out beside a well-formed enum member",
+            "StartReplicationTask",
+            json!({ "StartReplicationTaskType": "start-replication" }),
+        ),
+    ] {
+        let (status, response) = emulator.call(operation, &body).await;
+        assert_eq!(
+            (status, error_code(&response)),
+            (400, "ValidationException".to_string()),
+            "case {case:?} on {operation}: expected 400 ValidationException, got {status} \
+             {response}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 6: a member documented as the ARN of a resource is read as an ARN first.
+//
+// Text that is not written as an ARN of this service names nothing DMS could look for, so
+// it is a parameter-value fault attributed to the member ("Invalid value <value> for
+// <Member>"), whichever operation it was sent to. An ARN that IS written as one but matches
+// no record of the account is a resource that does not exist, worded as the operation that
+// refuses it words that verdict. A client can then tell "you sent me something that is not
+// an identifier" from "that task is gone", and only the second is worth retrying.
+//
+// The rows differ along what the rule generalises over: the operation (the stop, the start,
+// the delete and the per-table report, which are the four this crate serves that are
+// addressed by a replication-task ARN), how a value misses the ARN form (a bare token, too
+// few fields, a first field that is not `arn`, no vendor, another vendor's ARN, an ARN
+// naming no resource, no characters at all) and, for the ARNs that ARE well formed, which
+// Region, account and resource type they carry.
+// ---------------------------------------------------------------------------------------
+
+/// The member every operation below is addressed by, as the model spells it.
+const TASK_ARN_MEMBER: &str = "ReplicationTaskArn";
+
+/// Every operation this crate serves that is addressed by a replication-task ARN, with the
+/// other members each of them requires. The request under test is this body plus the ARN.
+fn arn_addressed_operations() -> Vec<(&'static str, Value)> {
+    vec![
+        ("StopReplicationTask", json!({})),
+        (
+            "StartReplicationTask",
+            json!({ "StartReplicationTaskType": "start-replication" }),
+        ),
+        ("DeleteReplicationTask", json!({})),
+        ("DescribeTableStatistics", json!({})),
+    ]
+}
+
+/// `extra` with `ReplicationTaskArn` set to `arn` — one request body.
+fn addressed_by(extra: &Value, arn: &str) -> Value {
+    let mut body = extra.clone();
+    body.as_object_mut()
+        .expect("a request body is a JSON object")
+        .insert(TASK_ARN_MEMBER.to_string(), json!(arn));
+    body
+}
+
+/// How one operation words the verdict "that replication task does not exist".
+///
+/// The stop, the delete and the per-table report state DMS's template for it; the START
+/// path words the same verdict in its own sentence, which is a difference a client matching
+/// the text sees.
+fn task_not_found_message(operation: &str, arn: &str) -> String {
+    match operation {
+        "StartReplicationTask" => format!("Replication Task does not exist for Arn : {arn}"),
+        _ => format!("Replication Task ARN:{arn} does not exist"),
+    }
+}
+
+#[tokio::test]
+async fn a_task_identifier_that_is_not_an_arn_is_refused_as_a_parameter_value() {
+    let emulator = Emulator::new();
+    // Each row is a way of missing the form: an ARN is six colon-separated fields whose
+    // first is literally `arn`, whose partition, vendor and resource are non-empty, and
+    // whose vendor names THIS service.
+    let values: Vec<(&str, String)> = vec![
+        (
+            "a bare token carrying no separators",
+            "SIMPARITYABSENTTASKQZQZQZQZ".to_string(),
+        ),
+        (
+            "too few fields to be an ARN at all",
+            format!("arn:aws:dms:{REGION}:000000000000"),
+        ),
+        (
+            "six fields whose first is not `arn`",
+            format!("brn:aws:dms:{REGION}:000000000000:task:ABSENTTASKRESOURCEID"),
+        ),
+        (
+            "an ARN naming no vendor",
+            format!("arn:aws::{REGION}:000000000000:task:ABSENTTASKRESOURCEID"),
+        ),
+        (
+            "a well-formed ARN of another vendor",
+            "arn:aws:s3:::migration-bucket/prefix".to_string(),
+        ),
+        (
+            "an ARN of this service naming no resource",
+            format!("arn:aws:dms:{REGION}:000000000000:"),
+        ),
+        ("no characters at all", String::new()),
+    ];
+
+    for (operation, extra) in arn_addressed_operations() {
+        for (shape, value) in &values {
+            let body = addressed_by(&extra, value);
+            let (status, response) = emulator.call(operation, &body).await;
+            let expected = format!("Invalid value {value} for {TASK_ARN_MEMBER}");
+            assert_eq!(
+                (status, error_code(&response), text(&response, "/message")),
+                (400, INVALID_PARAMETER_VALUE.to_string(), expected.clone()),
+                "case {shape:?} on {operation}: expected 400 {INVALID_PARAMETER_VALUE} \
+                 {expected:?}, got {status} {response}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_well_formed_task_arn_naming_no_task_is_refused_as_the_absent_resource() {
+    let emulator = Emulator::new();
+    // Well-formed replication-task ARNs that name nothing: one this account and Region
+    // mint, one whose Region field is another Region, one whose account field is another
+    // account, and two naming another of this service's resource TYPES — the form check
+    // asks whether a value could name a resource here, not whether it names the right kind
+    // of one, so all of them are looked for and then reported absent.
+    let arns: Vec<(&str, String)> = vec![
+        (
+            "an ARN of this account and Region",
+            dms_arn(REGION, "task", "ABSENTTASKRESOURCEID"),
+        ),
+        (
+            "an ARN of another Region",
+            dms_arn("eu-west-1", "task", "OTHERREGIONRESOURCEID"),
+        ),
+        (
+            "an ARN of another account",
+            format!("arn:aws:dms:{REGION}:210987654321:task:OTHERACCOUNTRESOURCEID"),
+        ),
+        (
+            "an endpoint ARN of this service",
+            dms_arn(REGION, "endpoint", "ENDPOINTRESOURCEID"),
+        ),
+        (
+            "a replication-instance ARN of this service",
+            dms_arn(REGION, "rep", "INSTANCERESOURCEID"),
+        ),
+    ];
+
+    for (operation, extra) in arn_addressed_operations() {
+        for (shape, arn) in &arns {
+            let body = addressed_by(&extra, arn);
+            let (status, response) = emulator.call(operation, &body).await;
+            let expected = task_not_found_message(operation, arn);
+            assert_eq!(
+                (status, error_code(&response), text(&response, "/message")),
+                (
+                    400,
+                    "ResourceNotFoundFault".to_string(),
+                    expected.clone()
+                ),
+                "case {shape:?} on {operation}: expected 400 ResourceNotFoundFault \
+                 {expected:?}, got {status} {response}"
+            );
+        }
+    }
+}
+

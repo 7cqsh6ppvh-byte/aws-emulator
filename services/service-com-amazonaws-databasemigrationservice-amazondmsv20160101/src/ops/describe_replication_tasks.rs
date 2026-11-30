@@ -208,10 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// What DMS says when the `Filters` a request carried match no replication task. Fixed
-/// text for this error class, named after the resource list this operation reports, with
-/// no variable part: the request's filter values are not quoted back.
-const NO_MATCH_MESSAGE: &str = "No ReplicationTasks found matching provided filters";
+/// What DMS says when the `Filters` a request carried match no replication task.
+///
+/// WHOLLY fixed text, including the trailing period: nothing of the request or of the
+/// account appears in it — not the filter names, not their values and not a count — so a
+/// caller matching this refusal matches a literal string.
+const NO_MATCH_MESSAGE: &str = "No tasks found using provided filter.";
 
 /// The filter names the `Filters` member doc publishes: "Valid filter names:
 /// replication-task-arn | replication-task-id | migration-type | endpoint-arn |

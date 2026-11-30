@@ -172,6 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // A `ReplicationTaskArn` that is not written as an ARN of this service names
+        // nothing to start, so it is refused as the parameter it is before the store is
+        // looked in — the same reading every operation addressed by one makes.
+        crate::state::check_arn_member(
+            crate::state::REPLICATION_TASK_ARN_MEMBER,
+            &input.replication_task_arn,
+        )?;
+
         // "Specifying both values results in an error" (`CdcStartPosition` doc).
         if input.cdc_start_time.is_some() && input.cdc_start_position.is_some() {
             return Err(crate::scaffolded::Scaffolded::validation(
@@ -191,10 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(task) = store.replication_tasks.get_mut(&input.replication_task_arn) else {
             return Err(StartReplicationTaskErrorModeled::ResourceNotFoundFault(
                 ResourceNotFoundFault {
-                    message: Some(format!(
-                        "ReplicationTaskArn {} does not name a replication task in this account",
-                        input.replication_task_arn
-                    )),
+                    message: Some(task_not_found_message(&input.replication_task_arn)),
                 },
             )
             .into());
@@ -258,6 +263,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             replication_task: Some(task.to_shape(false)),
         })
     }
+}
+
+/// What DMS answers a `ReplicationTaskArn` that is written as an ARN of this service but
+/// names no replication task of the account.
+///
+/// The START path words this verdict in its OWN sentence: fixed text "Replication Task
+/// does not exist for Arn : " — space, colon, space exactly as written — followed by the
+/// ARN the request carried, exactly as carried. It is deliberately not
+/// [`crate::state::replication_task_not_found_message`], which is what the operations that
+/// state this verdict in the service's template answer: DMS words the two differently, and
+/// a client matching the start path's text has to read the start path's words.
+fn task_not_found_message(arn: &str) -> String {
+    format!("Replication Task does not exist for Arn : {arn}")
 }
 
 /// The statuses a task can be started from: one created and never run, and one that
