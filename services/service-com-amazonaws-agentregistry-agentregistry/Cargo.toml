@@ -21,7 +21,8 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Hex codec for the opaque `nextToken` ListDiscoverableRegistryRecords mints.
+# Hex codec for the opaque `nextToken` this service's paginated reads mint, and for the
+# digest inside a search token.
 hex = { workspace = true }
 # SHA-256, for the digest of the search a SearchDiscoverableRegistryRecords pagination
 # token belongs to.
@@ -39,7 +40,8 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-agentregistrycontrol-agentregistrycontrol = { workspace = true }
 # The shared home for how a service states the framework's constraint refusal;
 # `iam_authorization`, the shared evaluation of those documents against an action on a
-# resource; and `iam_role`, which IAM entity a principal ARN names.
+# resource; `iam_role`, which IAM entity a principal ARN names; and `page_tokens`, the
+# secret a paginated read authenticates the position inside its `nextToken` under.
 service-common = { path = "../common" }
 
 [build-dependencies]

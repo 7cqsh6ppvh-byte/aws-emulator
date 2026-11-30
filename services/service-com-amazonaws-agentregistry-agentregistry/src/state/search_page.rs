@@ -16,12 +16,20 @@
 //! two rules above are decided by, and it is a digest rather than the parameters themselves
 //! so that a token hands no part of a `@sensitive` search query or metadata filter back to
 //! whoever holds it.
+//!
+//! Because the position travels inside the token, what tells a token this read ISSUED from
+//! one a caller assembled in the same shape is the authenticator it carries under this
+//! store's secret ([`super::page_tokens`]): the expiry, the count and the digest are all
+//! values a caller can compute, so without that authenticator a caller could name a page
+//! of a search this read never served.
 
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ::aws_smithy_types::{Document, Number};
 use sha2::{Digest, Sha256};
+
+use super::page_tokens::{self, PageTokenKey};
 
 /// How long a search's tokens name a page of it: `SearchDiscoverableRegistryRecords`'s own
 /// `nextToken` doc — "A pagination token expires 15 minutes after the service returns the
@@ -82,7 +90,9 @@ pub struct Page {
 /// Why a `nextToken` names no page of the search that sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenRefusal {
-    /// The string is in no shape this service issues, so it names no position at all.
+    /// The string is no token this store issued — it is in no shape this service mints, or
+    /// it carries no authenticator this store's key accepts — so it names no position at
+    /// all.
     NotIssued,
     /// The token was issued, for a search asking something else: the resuming request
     /// does not repeat the query, the registries, the filter or the ranking method.
@@ -106,17 +116,25 @@ pub fn first_page_at(now: u64) -> Page {
 }
 
 /// The page `token` names for the search fingerprinted by `of`, or why it names none.
-pub fn resume(token: &str, of: &SearchFingerprint) -> Result<Page, TokenRefusal> {
-    resume_at(token, of, now_secs())
+pub fn resume(
+    key: &PageTokenKey,
+    token: &str,
+    of: &SearchFingerprint,
+) -> Result<Page, TokenRefusal> {
+    resume_at(key, token, of, now_secs())
 }
 
 /// [`resume`] as of `now`, in seconds since the Unix epoch — which is what the documented
 /// expiry is read against.
-pub fn resume_at(token: &str, of: &SearchFingerprint, now: u64) -> Result<Page, TokenRefusal> {
-    let decoded = hex::decode(token)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or(TokenRefusal::NotIssued)?;
+pub fn resume_at(
+    key: &PageTokenKey,
+    token: &str,
+    of: &SearchFingerprint,
+    now: u64,
+) -> Result<Page, TokenRefusal> {
+    // The authenticator first: a value this store did not mint names no position, whatever
+    // it spells, so nothing below is parsed out of a string a caller assembled.
+    let decoded = page_tokens::payload(key, token).ok_or(TokenRefusal::NotIssued)?;
     let payload = decoded
         .strip_prefix(TOKEN_PREFIX)
         .ok_or(TokenRefusal::NotIssued)?;
@@ -145,14 +163,19 @@ pub fn resume_at(token: &str, of: &SearchFingerprint, now: u64) -> Result<Page, 
 /// The token that resumes the search fingerprinted by `of` after the `served` records its
 /// pages have answered with so far, expiring when `page` already does.
 ///
-/// Hex-encoded, as every opaque token of this service is, so a caller reads it as nothing
-/// but a cursor.
-pub fn token(page: &Page, served: usize, of: &SearchFingerprint) -> String {
-    hex::encode(format!(
-        "{TOKEN_PREFIX}{}:{served}:{}",
-        page.expires_at,
-        of.as_str()
-    ))
+/// Hex-encoded behind the authenticator this store computes over it, as every opaque token
+/// of this service is ([`super::page_tokens`]), so a caller reads it as nothing but a
+/// cursor and can assemble no other.
+pub fn token(
+    key: &PageTokenKey,
+    page: &Page,
+    served: usize,
+    of: &SearchFingerprint,
+) -> String {
+    page_tokens::mint(
+        key,
+        &format!("{TOKEN_PREFIX}{}:{served}:{}", page.expires_at, of.as_str()),
+    )
 }
 
 /// The current wall-clock instant, in seconds since the Unix epoch.

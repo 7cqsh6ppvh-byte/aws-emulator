@@ -1026,46 +1026,42 @@ async fn issued_token(router: &MultiServiceRouter, registry: &str) -> String {
 /// every action of this service and one no policy allows). The contrast rows are the SAME
 /// token against the registry it WAS issued for, which is well formed and therefore does
 /// meet the caller's own 403 and the store's own page.
+///
+/// A genuine token is minted by the row's OWN store: a pagination token carries an
+/// authenticator under the secret the store that issued it holds, so one minted by any
+/// other store names no position at all and would exercise the authenticator rather than
+/// the registry the token names.
 #[tokio::test]
 async fn a_resumption_token_is_refused_before_the_caller_is_authorized_or_the_registry_is_resolved()
 {
     let allow_all = allow(json!("agent-registry:*"));
-    // Mint one genuine token per registry, as a caller that may read both.
-    let (minting_router, minting_engine) = router_with_two_paginable_registries();
-    given_role_policy(&minting_engine, Some(&allow_all));
-    let first_token = issued_token(&minting_router, REGISTRY).await;
-    let second_token = issued_token(&minting_router, SECOND_REGISTRY).await;
 
-    // (case, the token the request carries, the registry that token resumes in — `None`
-    // for a value this service never issued for any registry)
-    let tokens: Vec<(&str, String, Option<&str>)> = vec![
+    // (case, a value this service never issued — `None` for a row whose token the row's own
+    // store mints — and the registry that token resumes in)
+    let tokens: Vec<(&str, Option<&str>, Option<&str>)> = vec![
         (
             "a value that is no token at all",
-            "not-a-token".to_string(),
+            Some("not-a-token"),
             None,
         ),
-        ("a record id sent as a token", RECORD_ID.to_string(), None),
-        (
-            "hex carrying no token payload",
-            "ffff".to_string(),
-            None,
-        ),
+        ("a record id sent as a token", Some(RECORD_ID), None),
+        ("hex carrying no token payload", Some("ffff"), None),
         (
             // `nextToken` is modelled a plain string, so a caller may send a token of any
             // shape; one in an encoding this service does not mint tokens in is a token it
             // did not mint.
             "a token in another encoding",
-            "cGFnZQ".to_string(),
+            Some("cGFnZQ"),
             None,
         ),
         (
             "a token this service issued for the first registry",
-            first_token,
+            None,
             Some(REGISTRY),
         ),
         (
             "a token this service issued for the second registry",
-            second_token,
+            None,
             Some(SECOND_REGISTRY),
         ),
     ];
@@ -1085,13 +1081,26 @@ async fn a_resumption_token_is_refused_before_the_caller_is_authorized_or_the_re
         ("a caller no policy allows", None, false),
     ];
 
-    for (token_case, token, issued_for) in &tokens {
+    for (token_case, literal, issued_for) in &tokens {
         for (registry_case, registry) in registries {
             for (caller_case, document, allowed) in &callers {
                 let case = format!("{token_case} against {registry_case} as {caller_case}");
                 // A fresh store, session and policy per row: no row can pass on
                 // another's write.
                 let (router, engine) = router_with_two_paginable_registries();
+                let token = match (literal, issued_for) {
+                    (Some(literal), _) => (*literal).to_string(),
+                    // Minted by this row's own store, as a caller that may read it, before
+                    // the row's own policy is put in force.
+                    (None, Some(minted_for)) => {
+                        given_role_policy(&engine, Some(&allow_all));
+                        issued_token(&router, minted_for).await
+                    }
+                    (None, None) => unreachable!(
+                        "case {case:?}: a row states either a literal token or the registry \
+                         its token is minted for"
+                    ),
+                };
                 given_role_policy(&engine, document.as_ref());
                 let (status, answer) = call_as(
                     &router,

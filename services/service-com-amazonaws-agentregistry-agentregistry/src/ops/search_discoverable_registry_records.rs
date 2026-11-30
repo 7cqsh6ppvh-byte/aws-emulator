@@ -220,16 +220,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Which page of this search is being asked for, decided the same way and for the
         // same reason: a token names a position in ONE search, so whether it names one at
-        // all is settled before the caller is authorized and before any record is read.
+        // all is settled before the caller is authorized and before any record is read. A
+        // token's expiry, its count and its fingerprint are all values a caller can
+        // compute, so what tells one this read issued from one a caller assembled is the
+        // authenticator it carries under this store's own secret
+        // ([`crate::state::page_tokens`]).
         let fingerprint = SearchFingerprint::of(
             &input.search_query,
             &input.registry_ids,
             filter_expression(input.filters.as_ref()),
             search_type.as_str(),
         );
+        let token_key = crate::state::page_tokens::token_key::<_, Self::Error>(&*self.engine)?;
         let page = match input.next_token.as_deref() {
             None => search_page::first_page(),
-            Some(token) => search_page::resume(token, &fingerprint).map_err(refused_token)?,
+            Some(token) => {
+                search_page::resume(&token_key, token, &fingerprint).map_err(refused_token)?
+            }
         };
 
         // Whether IAM lets this caller search a registry's discoverable records is
@@ -293,7 +300,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         let served = page.served.saturating_add(registry_records.len());
         let next_token = (search_type.pages_beyond_the_first() && served < matched)
-            .then(|| search_page::token(&page, served, &fingerprint));
+            .then(|| search_page::token(&token_key, &page, served, &fingerprint));
 
         Ok(SearchDiscoverableRegistryRecordsOutput {
             registry_records,

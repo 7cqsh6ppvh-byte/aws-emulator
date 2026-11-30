@@ -200,19 +200,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(ListDiscoverableRegistryRecordsErrorModeled::ValidationException)?;
 
         // Resume exactly after the record the previous page stopped on, so no record
-        // is repeated or skipped. A token minted for another registry is refused.
+        // is repeated or skipped. A token this read did not issue — and one it issued for
+        // another registry — is refused.
         //
-        // Whether the request carries a resumption token this service could have issued
-        // for the registry it NAMES is settled from the request alone: the token's own
-        // payload names a registry, and the request names one too — read out of the
-        // `RegistryIdentifier` the same way the resource the decision below is taken
-        // against is ([`crate::state::registry_id_from_identifier`]) — so nothing here
-        // needs the store. Decided for the same reason, and in the same place, as the
-        // filters and the page size above: whether a request is well formed never
-        // depends on who asked or on what the store holds, so this refusal is not
-        // pre-empted by the authorization gate or by the registry lookup.
+        // Whether the request carries a resumption token this service ISSUED for the
+        // registry it NAMES is settled before any record is read: the token carries an
+        // authenticator this store holds the secret for, so a value the caller assembled
+        // names no position however exactly it has a minted token's shape
+        // ([`crate::state::page_tokens`]), and the registry its payload names is compared
+        // with the one the request names — read out of the `RegistryIdentifier` the same
+        // way the resource the decision below is taken against is
+        // ([`crate::state::registry_id_from_identifier`]). Decided for the same reason, and
+        // in the same place, as the filters and the page size above: whether a request is
+        // well formed never depends on who asked or on what the store holds, so this
+        // refusal is not pre-empted by the authorization gate or by the registry lookup.
+        let token_key = crate::state::page_tokens::token_key::<_, Self::Error>(&*self.engine)?;
         let start_after = match input.next_token.as_deref() {
             Some(token) => match decode_next_token(
+                &token_key,
                 token,
                 crate::state::registry_id_from_identifier(&input.registry_id),
             ) {
@@ -274,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // next page resumes strictly after it and no record is repeated or skipped.
         let next_token = page
             .resume_after
-            .map(|last| encode_next_token(&registry.registry_id, last));
+            .map(|last| encode_next_token(&token_key, &registry.registry_id, last));
 
         Ok(ListDiscoverableRegistryRecordsOutput {
             registry_records,
@@ -324,18 +329,31 @@ const FILTER_DESCRIPTOR_TYPE: &str = "descriptorType";
 ///
 /// The token encodes a position in one registry's record-id order, and the registry
 /// it was issued for, so it cannot be replayed against another registry. It is
-/// never an echo of anything the caller sent.
-fn encode_next_token(registry_id: &str, last_record_id: &str) -> String {
-    hex::encode(format!("{TOKEN_PREFIX}{registry_id}:{last_record_id}"))
+/// never an echo of anything the caller sent, and it travels behind an authenticator
+/// computed under the secret only this store holds ([`crate::state::page_tokens`]), so a
+/// position is one this read offered or it is none at all.
+fn encode_next_token(
+    key: &crate::state::page_tokens::PageTokenKey,
+    registry_id: &str,
+    last_record_id: &str,
+) -> String {
+    crate::state::page_tokens::mint(key, &format!("{TOKEN_PREFIX}{registry_id}:{last_record_id}"))
 }
 
 /// The record id a `nextToken` resumes after, or `None` when the token was not
-/// issued by [`encode_next_token`] for `registry_id`.
+/// issued by [`encode_next_token`] under this store's key for `registry_id`.
 ///
+/// The authenticator is checked first ([`crate::state::page_tokens::payload`]), so what is
+/// parsed below is a payload this read itself wrote: a string a caller assembled in the
+/// same shape carries no authenticator this store's key accepts and names no position.
 /// Splitting the payload at its first `:` is unambiguous because a registry id is
 /// modelled `^[a-zA-Z0-9]{12,16}$` (`RegistryIdentifier`), so it can carry no `:`.
-fn decode_next_token(token: &str, registry_id: &str) -> Option<String> {
-    let decoded = String::from_utf8(hex::decode(token).ok()?).ok()?;
+fn decode_next_token(
+    key: &crate::state::page_tokens::PageTokenKey,
+    token: &str,
+    registry_id: &str,
+) -> Option<String> {
+    let decoded = crate::state::page_tokens::payload(key, token)?;
     let (named_registry, record_id) = decoded.strip_prefix(TOKEN_PREFIX)?.split_once(':')?;
     (named_registry == registry_id).then(|| record_id.to_string())
 }

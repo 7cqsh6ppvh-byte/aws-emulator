@@ -18,6 +18,11 @@ pub mod authorization;
 /// The store a discovery read reports: the one the Agent Registry control plane owns.
 pub mod owner;
 
+/// What tells a `nextToken` this service ISSUED from one a caller assembled: the secret
+/// its paginated reads authenticate their tokens under, and the one rendering of an
+/// authenticated token they mint and read.
+pub mod page_tokens;
+
 /// The order a paginated discovery read serves a registry's records in, and the page of
 /// that order a request is answered with.
 pub mod record_page;
@@ -424,19 +429,27 @@ impl Registry {
     }
 }
 
-/// Per-service state for com-amazonaws-agentregistry-agentregistry: NOTHING.
+/// Per-service state for com-amazonaws-agentregistry-agentregistry: no resource, and the
+/// one secret its reads need.
 ///
 /// This service's model binds three discovery READS and no operation that creates,
-/// updates or deletes anything, so it owns no resource and keeps no store. The
-/// registries and records its reads report belong to the Agent Registry control plane
-/// and are read out of that service's own store, through [`owner::registry`] — the one
-/// place this crate resolves a registry, so no read of this service can see a registry
-/// the control plane does not hold, and nothing it reports is a second copy of one.
+/// updates or deletes anything, so it owns no resource. The registries and records its
+/// reads report belong to the Agent Registry control plane and are read out of that
+/// service's own store, through [`owner::registry`] — the one place this crate resolves a
+/// registry, so no read of this service can see a registry the control plane does not
+/// hold, and nothing it reports is a second copy of one.
 ///
-/// The type is kept because the generated crate root re-exports it: it is the engine's
-/// per-service state slot for this service, and this service's slot is empty.
+/// What this slot does hold is the secret this store's pagination tokens are authenticated
+/// under: a token carries the position it resumes at inside itself, so what tells one this
+/// service issued from one a caller assembled is an authenticator no caller can compute
+/// ([`page_tokens`]).
 #[derive(Debug, Default)]
-pub struct ComAmazonawsAgentregistryAgentregistryState;
+pub struct ComAmazonawsAgentregistryAgentregistryState {
+    /// Drawn from the system's randomness the first time this store is reached, held only
+    /// in memory, never reported and never logged (`PageTokenKey`'s own `Debug` renders
+    /// nothing of it, so this struct's does not either).
+    page_token_key: page_tokens::PageTokenKey,
+}
 
 impl ComAmazonawsAgentregistryAgentregistryState {
     /// The account every ARN of this service carries. There is exactly one source of
@@ -444,14 +457,26 @@ impl ComAmazonawsAgentregistryAgentregistryState {
     pub fn account_id(&self) -> &'static str {
         ::engine::emulator_account_id()
     }
+
+    /// The key this store's pagination tokens are minted and read under.
+    ///
+    /// Handed out by value — `PageTokenKey` is `Copy` — so a read takes the key off the
+    /// store and goes on to resolve the registry it is about to report without holding the
+    /// state lock.
+    pub fn page_token_key(&self) -> page_tokens::PageTokenKey {
+        self.page_token_key
+    }
 }
 
-/// This service's (empty) state slot in the shared engine: call it with a handler's
+/// This service's state slot in the shared engine: call it with a handler's
 /// `&*self.engine`.
 ///
-/// Answer `None` with a modelled server error, never with a fresh engine. A discovery
-/// read does not go through here — it resolves the registry it was given in the store
-/// that owns it, [`owner::registry`].
+/// Answer `None` with a modelled server error, never with a fresh engine — a key drawn
+/// from a store that is dropped when the request returns would authenticate no token the
+/// next request sends. The registries and records a discovery read reports do not come
+/// from here: it resolves the registry it was given in the store that owns it,
+/// [`owner::registry`], and reaches this slot only for the secret its pagination tokens
+/// are authenticated under ([`page_tokens::token_key`]).
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsAgentregistryAgentregistryState>> {

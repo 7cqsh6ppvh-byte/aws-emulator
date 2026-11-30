@@ -23,11 +23,12 @@ use serde_json::{json, Value};
 use service_com_amazonaws_agentregistry_agentregistry::ops::types::{
     Descriptors as DiscoveredDescriptors, SEARCH_TYPE_VALUES, VALIDATION_EXCEPTION_REASON_VALUES,
 };
+use service_com_amazonaws_agentregistry_agentregistry::state::page_tokens::{self, PageTokenKey};
 use service_com_amazonaws_agentregistry_agentregistry::state::search_page::{
     self, Page, SearchFingerprint,
 };
 use service_com_amazonaws_agentregistry_agentregistry::state::{
-    record_page, RegistryRecord as DiscoveredRecord,
+    record_page, service_state, RegistryRecord as DiscoveredRecord,
 };
 use service_com_amazonaws_agentregistry_agentregistry::EmulatedService;
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::ops::types::{
@@ -59,12 +60,28 @@ const DISCOVERABLE: [&str; 3] = ["rec000000001", "rec000000002", "rec000000004"]
 
 /// A router serving this service over a freshly seeded store.
 pub(crate) fn seeded_router() -> MultiServiceRouter {
+    seeded_router_with_engine().0
+}
+
+/// A router serving this service over a freshly seeded store, beside the engine that holds
+/// it — which is what a test needs to reach the key this store's pagination tokens are
+/// authenticated under ([`store_token_key`]).
+pub(crate) fn seeded_router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     seed(&engine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    router
+    (router, engine)
+}
+
+/// The key the store in `engine` mints and reads its pagination tokens under: the one a
+/// request served by a router over that engine is answered with.
+pub(crate) fn store_token_key(engine: &Arc<engine::InMemoryEngine>) -> PageTokenKey {
+    service_state(&**engine)
+        .expect("the in-memory engine carries this service's state")
+        .lock()
+        .page_token_key()
 }
 
 /// One record as the control plane stores it, with the members a discovery read reports
@@ -1554,6 +1571,186 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     );
 }
 
+/// The width of the authenticator every pagination token of this service carries ahead of
+/// the position it names, named from the shared module that computes it
+/// (`service_common::page_tokens::AUTHENTICATOR_BYTES`) rather than restated, so a row below
+/// can build a value with the exact SHAPE of a minted token.
+const AUTHENTICATOR_BYTES: usize = service_common::page_tokens::AUTHENTICATOR_BYTES;
+
+/// How many hexadecimal characters one byte of a token is spelled in, this service's
+/// rendering of an opaque token being hexadecimal.
+const HEX_CHARS_PER_BYTE: usize = 2;
+
+/// The version tag at the head of the position both reads write into a token. It is a
+/// constant of the crate, so it is public knowledge: the rows below assemble a position
+/// exactly as a caller that had read this service's token shape would.
+const TOKEN_PREFIX: &str = "v1:";
+
+/// The whole sentence the list read answers a `nextToken` it did not issue with.
+const LIST_TOKEN_NOT_ISSUED: &str =
+    "nextToken is not a pagination token this service issued for this registry.";
+
+/// `position`, rendered every way a caller can render it: the hexadecimal position alone,
+/// the position behind an authenticator the caller made up, and the position authenticated
+/// under a key of the caller's own (another store's key — another emulator process, or a
+/// restarted one).
+fn caller_assembled(position: &str) -> Vec<(String, String)> {
+    let mut assembled = vec![(
+        format!("the position {position:?} with no authenticator"),
+        hex::encode(position),
+    )];
+    for (filler_case, filler) in [("all-zero", 0x00_u8), ("all-ones", 0xff_u8)] {
+        assembled.push((
+            format!("the position {position:?} behind an {filler_case} authenticator"),
+            hex::encode(
+                [
+                    vec![filler; AUTHENTICATOR_BYTES].as_slice(),
+                    position.as_bytes(),
+                ]
+                .concat(),
+            ),
+        ));
+    }
+    assembled.push((
+        format!("the position {position:?} authenticated under another store's key"),
+        page_tokens::mint(&PageTokenKey::new(), position),
+    ));
+    assembled
+}
+
+/// A token the service issued, changed by whoever holds it: one byte different in the
+/// authenticator, one byte different in the position, one byte dropped and one appended.
+fn tampered(token: &str) -> Vec<(String, String)> {
+    let bytes = hex::decode(token).expect("a token this service issued is hexadecimal");
+    let mut rows = Vec::new();
+    for (case, index) in [
+        ("its first authenticator byte", 0),
+        ("its last authenticator byte", AUTHENTICATOR_BYTES - 1),
+        ("its last position byte", bytes.len() - 1),
+    ] {
+        let mut changed = bytes.clone();
+        changed[index] ^= 0x01;
+        rows.push((
+            format!("an issued token with {case} changed"),
+            hex::encode(changed),
+        ));
+    }
+    rows.push((
+        "an issued token with its last byte dropped".to_string(),
+        hex::encode(&bytes[..bytes.len() - 1]),
+    ));
+    rows.push((
+        "an issued token with a byte appended".to_string(),
+        hex::encode([bytes.as_slice(), b"x"].concat()),
+    ));
+    rows
+}
+
+/// The `nextToken` the list read of `registry` hands back for a page of one record: a token
+/// this service itself issued.
+async fn list_token(router: &MultiServiceRouter, registry: &str) -> String {
+    let (status, body) = post(router, &list_path(registry), &json!({ "maxResults": 1 })).await;
+    assert_eq!(
+        status, 200,
+        "case {registry:?}: expected 200, got {status}: {body}"
+    );
+    body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {registry:?}: a truncated page must carry a token: {body}"))
+        .to_string()
+}
+
+/// A `nextToken` names a position this read ISSUED, or it names none at all: the position
+/// travels inside the token, so what the read recognises it by is the authenticator it
+/// carries under a secret only this store holds. A value the caller ASSEMBLED — in the exact
+/// shape a minted token has, naming a position of its choosing — is refused 400 rather than
+/// served as a resume position the service never offered.
+///
+/// The rows span what the rule generalises over: the position named (after each discoverable
+/// record, after a record id the registry does not hold, and the empty position), how the
+/// caller rendered it (the position alone, behind an authenticator it made up, and
+/// authenticated under a key of its own), and a token the service DID issue, changed in its
+/// authenticator and in its position. The contrast is the token the read handed back, which
+/// still resumes exactly where it stopped.
+#[tokio::test]
+async fn a_list_pagination_token_the_caller_assembled_names_no_page() {
+    let (router, engine) = seeded_router_with_engine();
+
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for record_id in DISCOVERABLE.iter().copied().chain(["rec999999999", ""]) {
+        cases.extend(caller_assembled(&format!(
+            "{TOKEN_PREFIX}{REGISTRY}:{record_id}"
+        )));
+    }
+    let issued = list_token(&router, REGISTRY).await;
+    cases.extend(tampered(&issued));
+    // A position this store's own key DOES authenticate, naming another registry: the
+    // registry a token was issued for is part of the position, so it is refused too.
+    cases.push((
+        "a position in another registry, authenticated under this store's key".to_string(),
+        page_tokens::mint(
+            &store_token_key(&engine),
+            &format!("{TOKEN_PREFIX}{BULK_REGISTRY}:{}", DISCOVERABLE[0]),
+        ),
+    ));
+
+    for (case, token) in &cases {
+        let (status, body) = post(
+            &router,
+            &list_path(REGISTRY),
+            &json!({ "nextToken": token }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {body}"
+        );
+        assert_eq!(
+            body["reason"].as_str(),
+            Some("CannotParse"),
+            "case {case:?}: a token this service did not issue cannot be parsed, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(LIST_TOKEN_NOT_ISSUED),
+            "case {case:?}: expected the token refusal's own sentence, got {body}"
+        );
+    }
+
+    // The contrast: the token the read itself handed back resumes the walk after the record
+    // that page stopped on.
+    let (status, body) = post(
+        &router,
+        &list_path(REGISTRY),
+        &json!({ "maxResults": 1, "nextToken": issued }),
+    )
+    .await;
+    assert_eq!(status, 200, "expected 200, got {status}: {body}");
+    assert_eq!(
+        record_ids("the token this read issued", &body),
+        vec![DISCOVERABLE[1].to_string()],
+        "the issued token must resume after the record its page stopped on, got {body}"
+    );
+
+    // And the token it issued is the position behind an authenticator, not the position
+    // rendered on its own: the position is readable under the store's key and under no
+    // other, and the token is exactly one authenticator longer than it.
+    let key = store_token_key(&engine);
+    let position = page_tokens::payload(&key, &issued).unwrap_or_else(|| {
+        panic!("an issued token's position must read back under the store's key: {issued}")
+    });
+    assert_eq!(
+        issued.len(),
+        (position.len() + AUTHENTICATOR_BYTES) * HEX_CHARS_PER_BYTE,
+        "an issued token must carry an authenticator over its position {position:?}, got {issued}"
+    );
+    assert_eq!(
+        page_tokens::payload(&PageTokenKey::new(), &issued),
+        None,
+        "an issued token must name no position under another store's key, got {issued}"
+    );
+}
+
 #[tokio::test]
 async fn reading_does_not_change_what_a_later_caller_sees() {
     let router = seeded_router();
@@ -2276,11 +2473,12 @@ async fn a_search_token_past_its_documented_lifetime_names_no_page() {
         "a pagination token expires 15 minutes after the first page is returned"
     );
 
-    let router = seeded_router();
+    let (router, engine) = seeded_router_with_engine();
+    let key = store_token_key(&engine);
     let fingerprint = SearchFingerprint::of("bulk", &[BULK_REGISTRY.to_string()], None, KEYWORD);
     let issued = search_page::now_secs();
     let page = search_page::first_page_at(issued);
-    let token = search_page::token(&page, 5, &fingerprint);
+    let token = search_page::token(&key, &page, 5, &fingerprint);
 
     // The rule itself, at both sides of its edge: (case, the instant the token is read at,
     // whether it still names a page).
@@ -2293,7 +2491,7 @@ async fn a_search_token_past_its_documented_lifetime_names_no_page() {
         ("a minute after it expired", issued + lifetime + 60, false),
     ];
     for (case, now, names_a_page) in instants {
-        let resumed = search_page::resume_at(&token, &fingerprint, now);
+        let resumed = search_page::resume_at(&key, &token, &fingerprint, now);
         assert_eq!(
             resumed.is_ok(),
             names_a_page,
@@ -2309,6 +2507,7 @@ async fn a_search_token_past_its_documented_lifetime_names_no_page() {
         ("a day past one whole lifetime", lifetime + 86_400),
     ] {
         let stretched = search_page::token(
+            &key,
             &Page {
                 served: 5,
                 expires_at: issued + beyond,
@@ -2316,7 +2515,7 @@ async fn a_search_token_past_its_documented_lifetime_names_no_page() {
             5,
             &fingerprint,
         );
-        let resumed = search_page::resume_at(&stretched, &fingerprint, issued);
+        let resumed = search_page::resume_at(&key, &stretched, &fingerprint, issued);
         assert!(
             resumed.is_err(),
             "case {case:?}: an expiry past the documented lifetime names no page, got {resumed:?}"
@@ -2326,6 +2525,7 @@ async fn a_search_token_past_its_documented_lifetime_names_no_page() {
     // And over the wire: a token whose lifetime has passed is refused, while one minted
     // the same way with its lifetime ahead of it resumes the search.
     let expired = search_page::token(
+        &key,
         &Page {
             served: 5,
             expires_at: issued,
@@ -2347,6 +2547,76 @@ async fn a_search_token_past_its_documented_lifetime_names_no_page() {
             "case {case:?}: expected {expected}, got {status}: {response}"
         );
     }
+}
+
+/// The search read resumes only a page it ISSUED. Its token carries an expiry, the count of
+/// records its earlier pages served and the digest of the search — all values a caller can
+/// compute for itself — so what tells a token this read handed back from one a caller
+/// assembled is the authenticator over them, under a secret only this store holds.
+///
+/// The rows span the same ground as the list read's: the position named (the first page
+/// again, the page after the first, a page past the whole ranking), the rendering the caller
+/// produced it in, and a token this read DID issue, changed in its authenticator and in its
+/// position.
+#[tokio::test]
+async fn a_search_pagination_token_the_caller_assembled_names_no_page() {
+    let (router, engine) = seeded_router_with_engine();
+    let mut request = search_body(BULK_REGISTRY, "bulk", Some(KEYWORD));
+    request["maxResults"] = json!(5);
+    let fingerprint = SearchFingerprint::of("bulk", &[BULK_REGISTRY.to_string()], None, KEYWORD);
+    // Inside the documented lifetime, so what refuses each row is the authenticator and not
+    // the expiry the row carries.
+    let expires_at = search_page::now_secs() + search_page::TOKEN_LIFETIME.as_secs() / 2;
+
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for served in [0_usize, 5, 11] {
+        cases.extend(caller_assembled(&format!(
+            "{TOKEN_PREFIX}{expires_at}:{served}:{}",
+            fingerprint.as_str()
+        )));
+    }
+    let issued = first_page_token(&router, "the first page of a keyword search", &request).await;
+    cases.extend(tampered(&issued));
+
+    for (case, token) in &cases {
+        let mut body = request.clone();
+        body["nextToken"] = json!(token);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {response}"
+        );
+        assert_eq!(
+            response["reason"].as_str(),
+            Some("CannotParse"),
+            "case {case:?}: a token this service did not issue cannot be parsed, got {response}"
+        );
+    }
+
+    // The contrast: the token this read handed back resumes the search it was issued for,
+    // and its position reads back under the store's key and under no other.
+    let mut body = request.clone();
+    body["nextToken"] = json!(issued);
+    let (status, response) = post(&router, SEARCH_PATH, &body).await;
+    assert_eq!(status, 200, "expected 200, got {status}: {response}");
+    assert!(
+        !record_ids("the token this read issued", &response).is_empty(),
+        "the issued token must resume the search, got {response}"
+    );
+    let key = store_token_key(&engine);
+    let position = page_tokens::payload(&key, &issued).unwrap_or_else(|| {
+        panic!("an issued token's position must read back under the store's key: {issued}")
+    });
+    assert_eq!(
+        issued.len(),
+        (position.len() + AUTHENTICATOR_BYTES) * HEX_CHARS_PER_BYTE,
+        "an issued token must carry an authenticator over its position {position:?}, got {issued}"
+    );
+    assert_eq!(
+        page_tokens::payload(&PageTokenKey::new(), &issued),
+        None,
+        "an issued token must name no position under another store's key, got {issued}"
+    );
 }
 
 /// How deeply a metadata filter may nest before this service refuses to evaluate it, and
