@@ -145,7 +145,7 @@ const SERVICES: &[ServiceRow] = &[
             // The replenishment rate of one API's calls, and the burst multiplier on
             // it, which AWS publishes as fixed.
             Published {
-                quota_code: "L-076245C0",
+                quota_code: "L-76AFE6F2",
                 quota_name: "Replenishment rate of CreateNamedQuery API calls",
                 value: 5.0,
                 unit: "None",

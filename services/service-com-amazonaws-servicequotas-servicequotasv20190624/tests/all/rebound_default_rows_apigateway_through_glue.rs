@@ -13,8 +13,9 @@
 //! at all. Both halves are asserted here, beside the rule that a code publishes exactly one
 //! row, which resolves through every read that takes a `QuotaCode`.
 //!
-//! Two rows of the table are of that second kind — `apigateway` `L-A966AB5C` and `athena`
-//! `L-D0D8C912`, the codes the WebSocket-payload and `ListNamedQueries` bindings vacated.
+//! Two rows of the table are of that second kind — `apigateway` `L-A93447B8` and `athena`
+//! `L-D0D8C912`, the codes whose own quota no source available here names, one of them
+//! carrying the plane the `ListNamedQueries` binding displaced.
 //! Pinning them is not a claim that AWS publishes those planes under those codes (the row
 //! tables mark them as exactly that): it pins that the displaced plane stays reachable under
 //! one code rather than vanishing or appearing twice, and it is replaced the moment the
@@ -82,12 +83,32 @@ macro_rules! scalable_targets_sentence {
     };
 }
 
+/// The sentence Amazon Athena publishes for a per-API REPLENISHMENT-RATE row, which names
+/// the ONE API whose token bucket that row's rate fills.
+///
+/// It is stated as a macro so a `const` row can carry it, which is why the suites that pin
+/// a row of this class each state the class form rather than sharing a function.
+macro_rules! replenishment_rate_sentence {
+    ($api:literal) => {
+        concat!(
+            "Maximum call rate per second for ",
+            $api,
+            " API in this account in the current Region. For this API, the service adds \
+             tokens to your account at a fixed rate. One token allows you to make one API \
+             call. You accumulate tokens for an API up to a maximum of (Replenishment rate \
+             quota of the API * Burst multiplier quota of the API)"
+        )
+    };
+}
+
 /// The rows this suite pins.
 const ROWS: &[Row] = &[
     // apigateway — the size a resource policy may reach, the developer portals of an
-    // account, the subnets of a V2 VPC link and the WebSocket message payload size, under
-    // the codes the recorded listing binds them to, beside the per-API tag plane the last of
-    // those bindings displaced onto the code it vacated.
+    // account, the subnets of a V2 VPC link, the WebSocket message payload size, the
+    // account's request rate, the private APIs of a Region and the ProductPages of one
+    // PortalProduct, under the codes the recorded listing binds them to, beside the
+    // WebSocket frame size left under a code whose own quota that listing names no plane
+    // for, at the adjustability it states for the code.
     Row {
         service_code: "apigateway",
         quota_code: "L-8B81B02C",
@@ -109,7 +130,7 @@ const ROWS: &[Row] = &[
         value: 15.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some("The maximum number of Portals per account"),
         period: None,
         metric: None,
     },
@@ -131,23 +152,63 @@ const ROWS: &[Row] = &[
         value: 128.0,
         unit: "Kilobytes",
         adjustable: false,
-        description: None,
+        description: Some("Maximum WebSocket message payload size."),
+        period: None,
+        metric: None,
+    },
+    Row {
+        service_code: "apigateway",
+        quota_code: "L-8A5B8E43",
+        quota_name: "Throttle rate",
+        value: 10_000.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(
+            "The maximum number of requests per second that your APIs can receive in this \
+             account in the current region",
+        ),
         period: None,
         metric: None,
     },
     Row {
         service_code: "apigateway",
         quota_code: "L-A966AB5C",
-        quota_name: "Tags per API",
-        value: 50.0,
+        quota_name: "Private APIs",
+        value: 600.0,
         unit: "None",
         adjustable: false,
+        description: Some(
+            "The maximum number of private APIs that you can create in this account in the \
+             current region",
+        ),
+        period: None,
+        metric: None,
+    },
+    Row {
+        service_code: "apigateway",
+        quota_code: "L-154598D1",
+        quota_name: "ProductPages per PortalProduct",
+        value: 40.0,
+        unit: "None",
+        adjustable: true,
+        description: Some("The maximum number of ProductPages per PortalProduct"),
+        period: None,
+        metric: None,
+    },
+    Row {
+        service_code: "apigateway",
+        quota_code: "L-A93447B8",
+        quota_name: "WebSocket frame size",
+        value: 32.0,
+        unit: "Kilobytes",
+        adjustable: true,
         description: None,
         period: None,
         metric: None,
     },
     // appconfig — the size limit of ONE deployment, at the limit the recorded listing states
-    // for the code and in the unit this service publishes its size planes in.
+    // for the code, in the unit this service publishes its size planes in and with the
+    // sentence it states for the plane.
     Row {
         service_code: "appconfig",
         quota_code: "L-A5FC0339",
@@ -155,7 +216,10 @@ const ROWS: &[Row] = &[
         value: 2048.0,
         unit: "Kilobytes",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The current maximum approval limit of an AWS AppConfig deployment is 4,000 \
+             Kilobytes per deployment.",
+        ),
         period: None,
         metric: None,
     },
@@ -222,7 +286,8 @@ const ROWS: &[Row] = &[
     // over no window of its own, beside the three per-API replenishment rates: the one the
     // recorded listing binds to the code the workgroup plane's neighbour had carried, the
     // rate displaced onto the code that binding vacated, and the rate whose own burst
-    // multiplier is now published under no code.
+    // multiplier is now published under no code. Each rate carries the sentence this class
+    // is published with, worded around its own API.
     Row {
         service_code: "athena",
         quota_code: "L-FD9D80C2",
@@ -230,7 +295,7 @@ const ROWS: &[Row] = &[
         value: 1000.0,
         unit: "None",
         adjustable: false,
-        description: None,
+        description: Some("The maximum number of workgroups that can be created in an account."),
         period: None,
         metric: Some(resource_count("Athena", "WorkGroup")),
     },
@@ -238,10 +303,10 @@ const ROWS: &[Row] = &[
         service_code: "athena",
         quota_code: "L-82E47245",
         quota_name: "Replenishment rate of ListNamedQueries API calls",
-        value: 100.0,
+        value: 5.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(replenishment_rate_sentence!("ListNamedQueries")),
         period: Some((1, "SECOND")),
         metric: Some(call_count("Athena", "ListNamedQueries")),
     },
@@ -252,7 +317,7 @@ const ROWS: &[Row] = &[
         value: 5.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(replenishment_rate_sentence!("GetQueryExecution")),
         period: Some((1, "SECOND")),
         metric: Some(call_count("Athena", "GetQueryExecution")),
     },
@@ -263,9 +328,39 @@ const ROWS: &[Row] = &[
         value: 20.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(replenishment_rate_sentence!("StopQueryExecution")),
         period: Some((1, "SECOND")),
         metric: Some(call_count("Athena", "StopQueryExecution")),
+    },
+    // The replenishment rate of `CreateNamedQuery` calls, under the code the recorded
+    // listing binds it to, and the burst multiplier on `BatchGetNamedQuery` calls under the
+    // code it binds that to: two rows this catalog had served another API's quota under.
+    Row {
+        service_code: "athena",
+        quota_code: "L-76AFE6F2",
+        quota_name: "Replenishment rate of CreateNamedQuery API calls",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(replenishment_rate_sentence!("CreateNamedQuery")),
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("Athena", "CreateNamedQuery")),
+    },
+    Row {
+        service_code: "athena",
+        quota_code: "L-AC64E3A0",
+        quota_name: "Burst multiplier quota for BatchGetNamedQuery API",
+        value: 2.0,
+        unit: "None",
+        adjustable: false,
+        description: Some(
+            "Multiplier factor to scale burst capacity for BatchGetNamedQuery API based on \
+             the rate quota (Burst = Rate * BurstMultiplierQuota). BatchGetNamedQuery \
+             Burst is the maximum number of BatchGetNamedQuery API tokens you can \
+             accumulate in the account in the region",
+        ),
+        period: None,
+        metric: None,
     },
     // glue — the security configurations and queued job runs of an account and the Data
     // Catalog's connection types, under the codes the recorded listing binds them to, beside
@@ -334,12 +429,15 @@ const ROWS: &[Row] = &[
 /// `QuotaCode` for: each is published under no code of its service at all, by the
 /// `QuotaName` it had been served as, rather than minted a code AWS never assigned.
 const PLANES_UNDER_NO_CODE: &[(&str, &str)] = &[
-    ("apigateway", "Throttle rate"),
+    ("apigateway", "Request validators per API"),
+    ("apigateway", "Tags per API"),
     ("apigateway", "Integrations per API"),
     ("apigateway", "Custom domain names per account per Region"),
     ("application-autoscaling", "Scalable targets for Neptune"),
     ("application-autoscaling", "Scalable targets for Aurora"),
     ("athena", "Burst multiplier quota for StopQueryExecution API"),
+    ("athena", "Burst multiplier quota for BatchGetQueryExecution API"),
+    ("athena", "Replenishment rate of BatchGetNamedQuery API calls"),
     ("glue", "Rate of CreateTable requests"),
     ("glue", "Rate of StartWorkflowRun requests"),
 ];

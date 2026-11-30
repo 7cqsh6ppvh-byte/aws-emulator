@@ -233,25 +233,32 @@ fn maximum_number_phrase(counted: &str) -> String {
 /// adjustable), the account's client certificates (`L-824C9E42`), the integration timeout
 /// in milliseconds (`L-E5AE38E3`), the Regional APIs of a Region (`L-AA0FF27B`, published
 /// as NOT adjustable) and the length of a method ARN (`L-5244589D`, published in bytes and
-/// as not adjustable). That listing also states the quota published under four codes this
-/// catalog had bound to other planes: the size a resource policy may reach (`L-8B81B02C`,
-/// with the sentence it states for the plane), the developer portals of an account
-/// (`L-F8BD84D3`), the subnets of a VERSION 2 VPC link (`L-668C9B28`) and the payload size
-/// of ONE WebSocket message (`L-FD0EB744`, published in kilobytes).
+/// as not adjustable, with the sentence it states for the plane). That listing also states
+/// the quota published under seven codes this catalog had bound to other planes: the size a
+/// resource policy may reach (`L-8B81B02C`, with the sentence it states for the plane), the
+/// developer portals of an account (`L-F8BD84D3`), the subnets of a VERSION 2 VPC link
+/// (`L-668C9B28`), the payload size of ONE WebSocket message (`L-FD0EB744`, published in
+/// kilobytes), the account's REQUEST RATE (`L-8A5B8E43`), the PRIVATE APIs of a Region
+/// (`L-A966AB5C`, published as NOT adjustable) and the ProductPages of ONE PortalProduct
+/// (`L-154598D1`), each with the sentence and the default it states for the plane. It
+/// states one member on its own under an eighth: the quota published under `L-A93447B8` is
+/// ADJUSTABLE, whichever quota that is.
 ///
-/// API Gateway publishes a row's sentence as the quota's OWN published
-/// phrase rather than in a counted-plane voice, except on the planes it minted later (the
-/// portal and domain-name-access planes) and the account's API keys and client
-/// certificates, which carry the `The maximum number of …` form; a row whose own published
-/// phrase nothing available here states therefore carries no sentence rather than one
-/// worded here.
+/// API Gateway publishes the sentence of a COUNTED plane in the `The maximum number of …`
+/// form around that plane's own phrase (the planes it minted later, the account's API keys
+/// and client certificates, its request rate, and the Regional and private APIs of a
+/// Region), and the sentence of a MEASURED plane — a size, a length or a timeout — as a
+/// phrase of the quota's own; a row whose own published phrase nothing available here
+/// states carries no sentence rather than one worded here.
 ///
 /// The codes this listing states no quota for keep the row they have carried, as the module
 /// header states: `L-01C8A9E0`, the code the Regional-API plane below vacated, carries the
-/// HTTP-API authorizer count, and `L-A966AB5C`, the code the WebSocket-payload binding
-/// vacated, carries the per-API TAG plane that binding displaced. The planes left with no
-/// code of their own — the account's request rate, its per-API integration count, its
-/// per-Region custom-domain-name count, and the per-Region API-key count the recorded
+/// HTTP-API authorizer count, and `L-A93447B8`, whose quota that listing names no plane for,
+/// carries the WebSocket frame size at the adjustability the listing states for the code.
+/// The planes left with no code of their own — the per-API request validators and tag
+/// planes the sourced bindings above displaced, the Region's private-API count the
+/// `L-A966AB5C` binding shows is the same plane as its own, the per-API integration count,
+/// the per-Region custom-domain-name count, and the per-Region API-key count the recorded
 /// listing shows is the same plane as `L-1D180A63`'s — are published under no row, since
 /// minting a code for them would assert an identity AWS never assigned.
 pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
@@ -263,7 +270,14 @@ pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
         // replaced the moment that quota can be sourced.
         quota("Authorizers per HTTP API", 10.0).code("L-01C8A9E0"),
         quota("Edge-optimized APIs per account", 120.0).code("L-05295E0B"),
-        quota("Private APIs per Region", 600.0).code("L-154598D1"),
+        // The ProductPages ONE PortalProduct may carry, which the recorded listing
+        // publishes under THIS code, at its published default and with the sentence it
+        // states for the plane. The Region's private APIs this code had carried are the
+        // plane that listing publishes under `L-A966AB5C` below, so this catalog publishes
+        // no second row for them.
+        quota("ProductPages per PortalProduct", 40.0)
+            .code("L-154598D1")
+            .describe(&maximum_number_phrase("ProductPages per PortalProduct")),
         // The account's API-key plane, which the recorded listing publishes under THIS
         // code and as NOT adjustable; its limit is API Gateway's published default for
         // the API keys of an account in a Region.
@@ -299,7 +313,8 @@ pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
         quota("Method ARN Length", 1600.0)
             .code("L-5244589D")
             .unit("Bytes")
-            .fixed(),
+            .fixed()
+            .describe("ARN length of a method with authorization"),
         quota("Client certificates per account per Region", 60.0).code("L-608BDCD4"),
         quota("Usage plans per account per Region", 300.0).code("L-60AC41CD"),
         quota("Usage plans per API key", 10.0).code("L-65B5C802"),
@@ -324,11 +339,21 @@ pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
                  region",
             )),
         quota("Models per API", 300.0).code("L-85120D8E"),
-        quota("Request validators per API", 20.0).code("L-8A5B8E43"),
+        // The account's REQUEST RATE, which the recorded listing publishes under THIS code,
+        // at its published default and with the sentence it states for the plane. The
+        // per-API request validators this code had carried name no code that listing
+        // states, so this catalog publishes no row for them (see the module header).
+        quota("Throttle rate", 10_000.0)
+            .code("L-8A5B8E43")
+            .describe(&maximum_number_phrase(
+                "requests per second that your APIs can receive in this account in the \
+                 current region",
+            )),
         // The size a RESOURCE POLICY may reach, which the recorded listing publishes under
         // THIS code, at the bytes its name states and with the sentence it states for the
-        // plane. The account-level request rate this code had carried names no code that
-        // listing states, so this catalog publishes no row for it (see the module header).
+        // plane. The account-level request rate this code had carried is the plane that
+        // listing publishes under `L-8A5B8E43` above, so this catalog publishes no second
+        // row for it.
         quota("Maximum resource policy size in bytes", 8192.0)
             .code("L-8B81B02C")
             .describe(
@@ -346,7 +371,8 @@ pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
         // this catalog publishes no row for it (see the module header).
         quota("Maximum Authorizers per Portal", 1.0)
             .code("L-8F8AAAFE")
-            .fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase("authorizer per portal")),
         quota("Stage variables per stage", 100.0)
             .code("L-95BA6EA5")
             .fixed()
@@ -376,20 +402,31 @@ pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
             .code("L-A7033131")
             .unit("Seconds")
             .fixed(),
+        // The recorded listing publishes the quota under THIS code as ADJUSTABLE. WHICH
+        // quota it publishes under it is one nothing available here names, so the row
+        // carries the plane it has carried, marked as the module header says such a row is.
         quota("WebSocket frame size", 32.0)
             .code("L-A93447B8")
-            .unit("Kilobytes")
-            .fixed(),
-        // The quota THIS code publishes is one nothing available here names — the recorded
-        // listing publishes the WebSocket message payload size under the code the per-API
-        // tag plane had carried — so the row carries that displaced plane, marked as the
-        // module header says such a row is: not a claim about AWS, and replaced the moment
-        // the quota this code publishes can be sourced.
-        quota("Tags per API", 50.0).code("L-A966AB5C").fixed(),
+            .unit("Kilobytes"),
+        // The PRIVATE APIs of a Region, which the recorded listing publishes under THIS
+        // code, at its published default, as NOT adjustable and with the sentence it states
+        // for the plane. The per-API tag plane this code had carried names no code that
+        // listing states, so this catalog publishes no row for it (see the module header).
+        quota("Private APIs", 600.0)
+            .code("L-A966AB5C")
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "private APIs that you can create in this account in the current region",
+            )),
         quota("Routes per WebSocket API", 300.0).code("L-A9DBC573"),
         // The Regional APIs of a Region, which the recorded listing publishes under THIS
         // code, at its published default and as NOT adjustable.
-        quota("Regional APIs", 600.0).code("L-AA0FF27B").fixed(),
+        quota("Regional APIs", 600.0)
+            .code("L-AA0FF27B")
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "regional APIs that you can create in this account in the current region",
+            )),
         quota("Stage Variable Value Length", 512.0)
             .code("L-B2CF62DC")
             .fixed()
@@ -440,14 +477,17 @@ pub(super) fn apigateway_quotas() -> Vec<QuotaRow> {
         // THIS code at its published default. The per-API integration count this code had
         // carried names no code that listing states, so this catalog publishes no row for
         // it.
-        quota("Portals per account", 15.0).code("L-F8BD84D3"),
+        quota("Portals per account", 15.0)
+            .code("L-F8BD84D3")
+            .describe(&maximum_number_phrase("Portals per account")),
         quota("Authorizers per WebSocket API", 10.0).code("L-FB4F0270"),
         // The payload size of ONE WebSocket message, which the recorded listing publishes
         // under THIS code, in kilobytes and as not adjustable.
         quota("WebSocket message payload size", 128.0)
             .code("L-FD0EB744")
             .unit("Kilobytes")
-            .fixed(),
+            .fixed()
+            .describe("Maximum WebSocket message payload size."),
     ]
 }
 
@@ -501,15 +541,32 @@ fn appconfig_resource_plane(code: &str, name: &str, limit: f64, resource: &str) 
 /// environments of an application under `L-A52E46BE`, at the limit that listing states for
 /// it, and the size limit of ONE deployment under `L-A5FC0339`, at the limit it states for
 /// that plane.
+///
+/// AppConfig publishes a SENTENCE for every row of this catalog, and words it for the
+/// quota's own plane: the resource planes are described by what the resource they count
+/// IS, as `L-FA210A1F`'s sentence describes a configuration profile, and the planes with a
+/// numeric ceiling — the treatments of one experiment definition, the size of a hosted
+/// configuration version and the size of one deployment — state that ceiling. The sentence
+/// each row carries below is the one the recorded listing of this service code states for
+/// that row, which is why no row of this catalog is published without one.
 pub(super) fn appconfig_quotas() -> Vec<QuotaRow> {
     vec![
-        quota("Maximum number of treatments per experiment", 5.0).code("L-08D2C632"),
+        quota("Maximum number of treatments per experiment", 5.0)
+            .code("L-08D2C632")
+            .describe(
+                "The maximum number of treatments in a single experiment definition, \
+                 excluding the control.",
+            ),
         quota(
             "Configuration size limit in AWS AppConfig hosted configuration store",
             2048.0,
         )
         .code("L-48F9B951")
-        .unit("Kilobytes"),
+        .unit("Kilobytes")
+        .describe(
+            "The current maximum approval limit of a hosted configuration is 4,000 \
+             Kilobytes per version.",
+        ),
         // The environments of ONE application: a plane counted per parent resource, so
         // the series it is metered by is the plane's own rather than the bare type's.
         appconfig_resource_plane(
@@ -517,6 +574,13 @@ pub(super) fn appconfig_quotas() -> Vec<QuotaRow> {
             "Maximum number of environments per application",
             20.0,
             "EnvironmentsPerApplication",
+        )
+        .describe(
+            "For each application, you define one or more environments. An environment is \
+             a logical deployment group of AWS AppConfig targets, such as applications in \
+             a Beta or Production environment. You can also define environments for \
+             application subcomponents such as the Web, Mobile and Back-end components for \
+             your application.",
         ),
         // The size limit on ONE deployment, which the recorded listing publishes under
         // THIS code, at the limit it states for the plane and in the kilobytes the size
@@ -525,20 +589,39 @@ pub(super) fn appconfig_quotas() -> Vec<QuotaRow> {
         // code of its own and so is published under no row.
         quota("Deployment size limit", 2048.0)
             .code("L-A5FC0339")
-            .unit("Kilobytes"),
+            .unit("Kilobytes")
+            .describe(
+                "The current maximum approval limit of an AWS AppConfig deployment is \
+                 4,000 Kilobytes per deployment.",
+            ),
         quota("Maximum number of experiment definitions per application", 50.0)
-            .code("L-B858C085"),
+            .code("L-B858C085")
+            .describe(
+                "An experiment definition configures A/B testing for a feature flag \
+                 within an application.",
+            ),
         appconfig_resource_plane(
             "L-EEB0151E",
             "Maximum number of applications",
             100.0,
             "Application",
+        )
+        .describe(
+            "An application in AWS AppConfig is a logical unit of code that provides \
+             capabilities for your customers. For example, an application can be a \
+             microservice that runs on Amazon EC2 instances, a mobile application \
+             installed by your users, a serverless application using Amazon API Gateway \
+             and AWS Lambda, or any system you run on behalf of others.",
         ),
         appconfig_resource_plane(
             "L-F59D302B",
             "Maximum number of deployment strategies",
             20.0,
             "DeploymentStrategy",
+        )
+        .describe(
+            "A deployment strategy defines how configuration deploys, or rolls out, \
+             across a collection of instances within a specific application environment.",
         ),
         appconfig_resource_plane(
             "L-FA210A1F",
@@ -841,17 +924,26 @@ const ATHENA_USAGE_SERVICE: &str = "Athena";
 /// The REPLENISHMENT RATE of the token bucket ONE of Athena's APIs is served from: a
 /// per-second rate, metered by that API's `AWS/Usage` `CallCount` metric.
 ///
-/// The published sentence of this class is one nothing available here states, so a row of
-/// it carries none rather than one worded here.
+/// The row's `Description` is the sentence Athena publishes for that class: the call rate
+/// the quota caps, and then how the token bucket behind it fills and how far it
+/// accumulates, with the row's OWN API named in it — so one constructor fills it and no row
+/// of the class carries another API's sentence.
 ///
 /// SOURCE: the recorded default-quota listing of `athena`, which publishes every row of
-/// this class over a one-second window and metered by the call count of the API the row
-/// names.
+/// this class over a one-second window, metered by the call count of the API the row
+/// names, and with exactly that sentence.
 fn athena_replenishment_rate(code: &str, rate: f64, api_name: &str) -> QuotaRow {
     quota(format!("Replenishment rate of {api_name} API calls"), rate)
         .code(code)
         .period(1, "SECOND")
         .metric(call_count_metric(ATHENA_USAGE_SERVICE, api_name))
+        .describe(&format!(
+            "Maximum call rate per second for {api_name} API in this account in the \
+             current Region. For this API, the service adds tokens to your account at a \
+             fixed rate. One token allows you to make one API call. You accumulate tokens \
+             for an API up to a maximum of (Replenishment rate quota of the API * Burst \
+             multiplier quota of the API)"
+        ))
 }
 
 /// The BURST MULTIPLIER on the replenishment rate of ONE of Athena's APIs, which AWS
@@ -914,20 +1006,26 @@ fn athena_api_call_rate(
 /// API pairs are published the other way round from the class default — the replenishment
 /// rate NOT adjustable, or the burst multiplier beside it adjustable.
 ///
-/// That listing also states the quota published under three codes this catalog had bound to
+/// That listing also states the quota published under five codes this catalog had bound to
 /// a row of the per-API class: the WORKGROUP plane of an account is the row published under
-/// `L-FD9D80C2`, at the limit it states for it and metered by the `AWS/Usage`
-/// `ResourceCount` of the service's `WorkGroup` resource over no window of its own, and the
-/// replenishment rate of `ListNamedQueries` calls is the row published under `L-82E47245`.
+/// `L-FD9D80C2`, at the limit it states for it, with the sentence it states for the plane
+/// and metered by the `AWS/Usage` `ResourceCount` of the service's `WorkGroup` resource
+/// over no window of its own; the replenishment rate of `ListNamedQueries` calls is the row
+/// published under `L-82E47245`, at the rate it states for it; the replenishment rate of
+/// `CreateNamedQuery` calls is the row published under `L-76AFE6F2`; and the burst
+/// multiplier on `BatchGetNamedQuery` calls is the row published under `L-AC64E3A0`.
 ///
 /// The codes this listing states no quota for keep the row they have carried, as the module
-/// header states: `L-5A8D5237`, `L-722F8D5C` and `L-D0D8C912`, the codes the bindings above
-/// vacated, carry the DML query timeout, the `GetWorkGroup` burst multiplier and the
-/// `GetQueryExecution` replenishment rate those bindings displaced — each at the limit its
-/// own code has carried, since the limit a code publishes is a member of its row rather
-/// than of the API the row names. The `StopQueryExecution` burst multiplier is left with no
-/// code of its own — the code it had carried is the workgroup plane's, as that listing
-/// states — so it is published under no row rather than under a minted code.
+/// header states: `L-5A8D5237`, `L-722F8D5C`, `L-D0D8C912` and `L-076245C0`, the codes the
+/// bindings above vacated, carry the DML query timeout, the `GetWorkGroup` burst multiplier,
+/// the `GetQueryExecution` replenishment rate and the `DeleteNamedQuery` replenishment rate
+/// those bindings displaced — each at the limit its own code has carried, since the limit a
+/// code publishes is a member of its row rather than of the API the row names. Three planes
+/// are left with no code of their own and so are published under NO row rather than under a
+/// minted code: the `StopQueryExecution` burst multiplier (the code it had carried is the
+/// workgroup plane's, as that listing states), the `BatchGetQueryExecution` burst multiplier
+/// (the code it had carried is the `BatchGetNamedQuery` multiplier's) and the
+/// `BatchGetNamedQuery` replenishment rate, whose own code that listing does not state.
 pub(super) fn athena_quotas() -> Vec<QuotaRow> {
     let mut quotas = vec![
         quota("Active DML queries", 20.0).code("L-56A94400").fixed(),
@@ -970,15 +1068,20 @@ pub(super) fn athena_quotas() -> Vec<QuotaRow> {
         quota("Named queries per workgroup", 1000.0).code("L-52EFA794"),
     ];
     for pair in [
-        athena_api_call_rate("L-076245C0", 5.0, "L-7A12A1E6", 4.0, "CreateNamedQuery"),
+        // The replenishment rate of `CreateNamedQuery` calls, under the code the recorded
+        // listing binds it to; the `DeleteNamedQuery` rate that binding displaced is
+        // published under `L-076245C0`, the code it vacated.
+        athena_api_call_rate("L-76AFE6F2", 5.0, "L-7A12A1E6", 4.0, "CreateNamedQuery"),
         // The two API pairs whose burst multiplier the recorded listing publishes at four
         // rather than at the class's two, under the codes it states for them.
         athena_api_call_rate("L-70FD91F7", 5.0, "L-CC64F7CE", 4.0, "GetNamedQuery"),
-        athena_api_call_rate("L-76AFE6F2", 5.0, "L-136E993A", 4.0, "DeleteNamedQuery"),
+        athena_api_call_rate("L-076245C0", 5.0, "L-136E993A", 4.0, "DeleteNamedQuery"),
         // The one API pair whose burst multiplier the recorded listing publishes above
         // the class's two, under `L-3702C1C1`.
         athena_api_call_rate("L-07F4444F", 100.0, "L-3702C1C1", 5.0, "GetQueryResults"),
-        athena_api_call_rate("L-82E47245", 100.0, "L-D8C0E3AF", 2.0, "ListNamedQueries"),
+        // The `ListNamedQueries` pair, whose replenishment rate the recorded listing
+        // publishes at the rate it states for that code.
+        athena_api_call_rate("L-82E47245", 5.0, "L-D8C0E3AF", 2.0, "ListNamedQueries"),
         athena_api_call_rate("L-E20AD6B8", 20.0, "L-FE3693EE", 2.0, "ListQueryExecutions"),
     ] {
         quotas.extend(pair);
@@ -993,6 +1096,7 @@ pub(super) fn athena_quotas() -> Vec<QuotaRow> {
         quota("Maximum number of workgroups per account", 1000.0)
             .code("L-FD9D80C2")
             .fixed()
+            .describe("The maximum number of workgroups that can be created in an account.")
             .metric_without_period(usage_metric(
                 ATHENA_USAGE_SERVICE,
                 &[
@@ -1003,17 +1107,24 @@ pub(super) fn athena_quotas() -> Vec<QuotaRow> {
             )),
     );
     // The APIs whose REPLENISHMENT rate the service publishes as not adjustable. The
-    // `GetWorkGroup` burst multiplier is published under the code that API's own multiplier
-    // vacated when the recorded listing bound `L-CC64F7CE` to GetNamedQuery's: the quota
-    // `L-722F8D5C` publishes is one nothing available here names, so the row it has carried
-    // is what it carries (see the module header).
-    for [replenishment, burst] in [
-        athena_api_call_rate("L-A6257554", 20.0, "L-AC64E3A0", 2.0, "BatchGetQueryExecution"),
-        athena_api_call_rate("L-C60BEAE0", 20.0, "L-722F8D5C", 2.0, "GetWorkGroup"),
-    ] {
-        quotas.push(replenishment.fixed());
-        quotas.push(burst);
-    }
+    // `BatchGetQueryExecution` rate is published on its own: the recorded listing binds the
+    // code this catalog had served that API's burst multiplier under to the
+    // `BatchGetNamedQuery` multiplier below, and the multiplier it displaced names no code
+    // that listing states, so it is published under no row rather than under a minted code
+    // (see the module header). The `GetWorkGroup` burst multiplier is published under the
+    // code that API's own multiplier vacated when the listing bound `L-CC64F7CE` to
+    // GetNamedQuery's: the quota `L-722F8D5C` publishes is one nothing available here names,
+    // so the row it has carried is what it carries.
+    quotas.push(athena_replenishment_rate("L-A6257554", 20.0, "BatchGetQueryExecution").fixed());
+    let [get_work_group_rate, get_work_group_burst] =
+        athena_api_call_rate("L-C60BEAE0", 20.0, "L-722F8D5C", 2.0, "GetWorkGroup");
+    quotas.push(get_work_group_rate.fixed());
+    quotas.push(get_work_group_burst);
+    // The burst multiplier on `BatchGetNamedQuery` calls, under the code the recorded
+    // listing binds it to. That API's replenishment rate names no code the listing states,
+    // so it is published under no row at all (see the module header) — as the
+    // `StopQueryExecution` multiplier above is.
+    quotas.push(athena_burst_multiplier("L-AC64E3A0", 2.0, "BatchGetNamedQuery"));
     // And the APIs whose BURST multiplier it publishes as adjustable.
     for [replenishment, burst] in [
         athena_api_call_rate("L-D0D8C912", 5.0, "L-9D86AA19", 2.0, "GetQueryExecution"),
