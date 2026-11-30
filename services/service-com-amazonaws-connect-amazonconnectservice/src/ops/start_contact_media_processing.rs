@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartContactMediaProcessing
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartContactMediaProcessing`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartContactMediaProcessing::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the in-flight message processing of one chat contact of one instance: the Lambda
+//! processor its messages are handed to, and what becomes of a message whose processing
+//! fails.
+//!
+//! RULE: this operation RESOLVES the contact its members name — reporting the TYPE of what it
+//! could not resolve as a 404 `ResourceNotFoundException` (`Resource not found of Type:
+//! <type>`), exactly as its sibling `StopContactMediaProcessing` does, with the member's own
+//! modelled `@length` bound deciding only WHICH type that refusal names — and RECORDS the
+//! processing on that contact, publishing it onto the chat session the Connect Participant
+//! Service serves, because the call that sends a message of that chat is THAT service's.
+//! "Message processing will stay active for the rest of the chat", so what is recorded
+//! outlives this call and a start is also what clears an earlier stop of the same contact.
+//!
+//! Neither identifier's bound is enforced at the request boundary (`skip_validation` in
+//! `super::types`), for the reason stated there.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +161,163 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartContactMediaProcessing` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartContactMediaProcessingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartContactMediaProcessing"))
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        let Some(contacts) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable("the Amazon Connect store"));
+        };
+        let Some(chats) = crate::state::chat_session_state(&*self.engine) else {
+            return Err(store_unavailable("the chat-session store"));
+        };
+
+        // None of the four members is modelled `@required`, and the service requires every
+        // one of them: processing cannot be started for a contact that was not named, with a
+        // processor that was not named, or in a failure mode that was not asked for. The
+        // refusal names the parameter that was missing, in the input's own member order. Only
+        // the EMPTINESS test ignores surrounding whitespace; the value a resource is resolved
+        // by is the one the request sent, since an identifier is not trimmed before it is
+        // looked up.
+        let instance_id = required(input.instance_id.as_deref(), INSTANCE_ID_MEMBER_TYPE)?;
+        let contact_id = required(input.contact_id.as_deref(), CONTACT_ID_MEMBER_TYPE)?;
+        let processor_arn = required(
+            input.processor_arn.as_deref(),
+            crate::state::PROCESSOR_ARN_PARAMETER,
+        )?;
+        let failure_mode = required(
+            input.failure_mode.as_deref(),
+            crate::state::FAILURE_MODE_PARAMETER,
+        )?;
+
+        // A value outside the bound its member admits (`InstanceId`, `@length` 1..100) is not
+        // a value this operation can read at all, and the whole body is reported as the thing
+        // it could not read — the member is not named and the value is not quoted back.
+        if instance_id.chars().count() > crate::state::INSTANCE_ID_MAX_LENGTH {
+            return Err(
+                StartContactMediaProcessingErrorModeled::InvalidRequestException(
+                    crate::state::invalid_request_body(),
+                )
+                .into(),
+            );
+        }
+        // `ProcessorArn` is "the Amazon Resource Name (ARN) of the Lambda processor", so a
+        // value that names no Lambda function names no processor: the parameter is not one
+        // this service accepts, whatever this account holds. The form is read by the same
+        // reader every other function target of this service is read by
+        // (`crate::state::integration_function`), so an ARN of a function version is a
+        // processor and an ARN of any other resource is not.
+        if crate::state::integration_function(processor_arn).is_none() {
+            return Err(
+                StartContactMediaProcessingErrorModeled::InvalidParameterException(
+                    crate::state::invalid_parameter(crate::state::PROCESSOR_ARN_PARAMETER),
+                )
+                .into(),
+            );
+        }
+        // The CONTACT the request names, resolved inside the instance that holds it, with the
+        // TYPE of what could not be resolved reported and never the identifier the caller
+        // sent — the rule `crate::ops::stop_contact_media_processing` states for the same two
+        // members of the same contact.
+        if !crate::state::is_resource_id(instance_id) {
+            return Err(
+                StartContactMediaProcessingErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found_of_type(INSTANCE_ID_MEMBER_TYPE),
+                )
+                .into(),
+            );
+        }
+        let contact_length = contact_id.chars().count();
+        if !(CONTACT_ID_MIN_LENGTH..=CONTACT_ID_MAX_LENGTH).contains(&contact_length) {
+            return Err(
+                StartContactMediaProcessingErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found_of_type(CONTACT_ID_MEMBER_TYPE),
+                )
+                .into(),
+            );
+        }
+
+        // LOCK ORDER: this service's store first, the chat-session store second — the order
+        // `crate::state::chat_session_state` documents. Both are held for the whole write, so
+        // the contact and what the service serving its messages is handed land together.
+        let mut store = contacts.lock();
+        let mut sessions = chats.lock();
+        let contact = store
+            .instances
+            .get_mut(instance_id)
+            .and_then(|instance| instance.chat_contacts.get_mut(contact_id));
+        let Some(contact) = contact else {
+            return Err(
+                StartContactMediaProcessingErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found_of_type(CONTACT_RESOURCE_TYPE),
+                )
+                .into(),
+            );
+        };
+
+        // The start itself. Idempotent in the sense a start is: starting again with another
+        // processor or another failure mode is this contact's processing from now on, and
+        // starting again at all clears an earlier `StopContactMediaProcessing` of it.
+        contact.media_processing = Some(crate::state::ContactMediaProcessingRecord {
+            processor_arn: processor_arn.to_string(),
+            failure_mode: failure_mode.to_string(),
+            region: crate::state::processor_region(processor_arn, &region),
+            started_at: now,
+        });
+        contact.media_processing_stopped = false;
+        crate::state::publish_message_processing(contact, &mut sessions);
+
+        Ok(StartContactMediaProcessingOutput {})
     }
 }
+
+/// The value of a member this operation cannot act without, or its own refusal for a request
+/// that carried none: the modelled `InvalidRequestException` naming that member.
+fn required<'value>(
+    value: Option<&'value str>,
+    member: &str,
+) -> Result<&'value str, StartContactMediaProcessingError> {
+    value
+        .filter(|held| !held.trim().is_empty())
+        .ok_or_else(|| {
+            StartContactMediaProcessingErrorModeled::InvalidRequestException(
+                crate::state::missing_mandatory_parameter(member),
+            )
+            .into()
+        })
+}
+
+/// This operation's modelled server error for a store the engine does not carry: answered
+/// rather than standing a private store up, which would serve this request from a store no
+/// later caller can see.
+fn store_unavailable(store: &str) -> StartContactMediaProcessingError {
+    StartContactMediaProcessingErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some(format!("{store} is unavailable")),
+    })
+    .into()
+}
+
+/// The resource type this operation reports for an `InstanceId` the service could not read as
+/// one at all — a value that is not an identifier of the form it mints
+/// (`crate::state::is_resource_id`): the name of the shape that member targets
+/// (`smithy_query(query="operation",operation="StartContactMediaProcessing")` -> `InstanceId`).
+/// It is also the member name a missing-parameter refusal spells.
+const INSTANCE_ID_MEMBER_TYPE: &str = "InstanceId";
+
+/// The resource type this operation reports for a `ContactId` the service could not read as one
+/// at all: the name of the shape that member targets (same citation, -> `ContactId`), which is
+/// what a refusal names when the value — rather than the account's contents — is why no contact
+/// could be resolved.
+const CONTACT_ID_MEMBER_TYPE: &str = "ContactId";
+
+/// The resource type this operation reports for a contact that was LOOKED UP and not found: the
+/// kind of resource, not the member, because the value was one a contact could carry and the
+/// lookup is what came back empty.
+const CONTACT_RESOURCE_TYPE: &str = "CONTACT";
+
+/// The modelled `@length` bounds of `com.amazonaws.connect#ContactId`
+/// (`smithy_query(query="shape",shape="ContactId")` -> length min 1 max 256): the bound a value
+/// has to be inside to name a contact at all. It is NOT enforced at the request boundary (see
+/// `skip_validation` in `super::types`) — it decides which TYPE this operation's 404 reports.
+const CONTACT_ID_MIN_LENGTH: usize = 1;
+/// See [`CONTACT_ID_MIN_LENGTH`].
+const CONTACT_ID_MAX_LENGTH: usize = 256;

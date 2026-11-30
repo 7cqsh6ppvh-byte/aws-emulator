@@ -130,9 +130,13 @@ pub struct ChatContactRecord {
     pub ends_at: SystemTime,
     /// Whether a `StopContactMediaProcessing` has stopped this contact's in-flight message
     /// processing. It lives on the contact, so it is dropped with the contact and cannot
-    /// outlive it; `StartContactMediaProcessing` (a scaffold of its own) is what clears it
-    /// again.
+    /// outlive it; a later `StartContactMediaProcessing` is what clears it again.
     pub media_processing_stopped: bool,
+    /// The in-flight message processing `StartContactMediaProcessing` started on this
+    /// contact, if any ever was: the processor its messages are handed to and what becomes
+    /// of one whose processing failed. What the contact is running NOW — this record unless
+    /// a stop stopped it — is [`ChatContactRecord::message_processing`].
+    pub media_processing: Option<super::ContactMediaProcessingRecord>,
 }
 
 /// The real-time message streaming a chat was started with.

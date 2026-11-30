@@ -5,6 +5,12 @@
 //! `ConnectionToken` header authenticates, and returns the `Id` and `AbsoluteTime` it
 //! was stored with. Repeating a `ClientToken` returns that same stored item.
 //!
+//! A chat whose contact is running in-flight message processing has every message handed to
+//! its processor first (`crate::state::process_message`): a message the processor could not
+//! process is delivered unprocessed where the chat's own `FailureMode` says so, and withheld
+//! otherwise — and the withheld one is reported under `MessageMetadata`'s `FAILED` processing
+//! status and carries that status on its transcript item.
+//!
 //! An unknown, expired or disconnected connection token is refused with
 //! `AccessDeniedException` (HTTP 403).
 //!
@@ -163,7 +169,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let now = std::time::SystemTime::now();
 
         let Some(store) = crate::state::service_state(&*self.engine) else {
@@ -174,18 +179,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = store.lock();
-        // Reclaim what the clock has already retired before anything new is appended.
-        state.prune_expired(now);
-
-        let Some(session) =
-            state.session_for_connection_token_mut(&input.connection_token, now)
-        else {
-            return Err(SendMessageErrorModeled::AccessDeniedException(AccessDeniedException {
-                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
-            })
-            .into());
-        };
 
         // A repeated `ClientToken` with the same `Content` must answer with the item the
         // first call stored, and must not append a second one.
@@ -194,24 +187,108 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.client_token.as_deref(),
             Some(input.content.as_str()),
         );
-        if let Some(stored) = session.replayed(key.as_deref()) {
-            return Ok(SendMessageOutput {
-                id: Some(stored.id.clone()),
-                absolute_time: Some(stored.absolute_time.clone()),
-                message_metadata: None,
-            });
-        }
+        // What this message is judged against is read under the lock, and the lock is then
+        // RELEASED: handing the message to the chat's processor is a call into another
+        // service, and no lock of this store is held across it. Nothing is appended in this
+        // pass, so the session is resolved again below, as it is NOW.
+        let processing = {
+            let mut state = store.lock();
+            // Reclaim what the clock has already retired before anything new is appended.
+            state.prune_expired(now);
 
-        if !session.has_room() {
-            return Err(SendMessageErrorModeled::ThrottlingException(ThrottlingException {
-                message: format!(
-                    "this chat's transcript holds its {} item limit",
-                    crate::state::MAX_TRANSCRIPT_ITEMS
-                ),
+            let Some(session) =
+                state.session_for_connection_token_mut(&input.connection_token, now)
+            else {
+                return Err(SendMessageErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    },
+                )
+                .into());
+            };
+
+            if let Some(stored) = session.replayed(key.as_deref()) {
+                return Ok(SendMessageOutput {
+                    id: Some(stored.id.clone()),
+                    absolute_time: Some(stored.absolute_time.clone()),
+                    // A repeat is answered with what the first call reported, the status its
+                    // processing came to included: the message is not processed a second time.
+                    message_metadata: stored.processing_status.clone().map(|status| {
+                        MessageProcessingMetadata {
+                            message_processing_status: Some(status),
+                        }
+                    }),
+                });
+            }
+
+            if !session.has_room() {
+                return Err(SendMessageErrorModeled::ThrottlingException(
+                    ThrottlingException {
+                        message: format!(
+                            "this chat's transcript holds its {} item limit",
+                            crate::state::MAX_TRANSCRIPT_ITEMS
+                        ),
+                    },
+                )
+                .into());
+            }
+
+            session.message_processor.clone().map(|processor| {
+                let message = crate::state::ProcessedMessage::sent_on(
+                    session,
+                    input.content.clone(),
+                    input.content_type.clone(),
+                    crate::state::format_instant(now),
+                );
+                (processor, message)
             })
+        };
+
+        // In-flight message processing: a chat whose contact is running it has every message
+        // handed to its processor BEFORE the message is delivered, and what the processing came
+        // to decides what becomes of this one. A chat running none delivers it as sent.
+        let processing_failed = match &processing {
+            None => false,
+            Some((processor, message)) => matches!(
+                crate::state::process_message(ctx, processor, message).await,
+                crate::state::Processing::Failed
+            ),
+        };
+        // A message whose processing failed is delivered UNPROCESSED where the chat's own
+        // `FailureMode` says so, and WITHHELD otherwise — and the withheld one is what carries
+        // the `FAILED` processing status, in this answer and on its own transcript item, since
+        // that status is how the participant that sent it is told it reached nobody.
+        let withheld = processing_failed
+            && processing
+                .as_ref()
+                .is_some_and(|(processor, _)| !processor.delivers_unprocessed());
+        let message_metadata = withheld.then(|| MessageProcessingMetadata {
+            message_processing_status: Some(
+                crate::state::MESSAGE_PROCESSING_STATUS_FAILED.to_string(),
+            ),
+        });
+
+        let mut state = store.lock();
+        let Some(session) = state.session_for_connection_token_mut(&input.connection_token, now)
+        else {
+            return Err(SendMessageErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+        if !session.has_room() {
+            return Err(SendMessageErrorModeled::ThrottlingException(
+                ThrottlingException {
+                    message: format!(
+                        "this chat's transcript holds its {} item limit",
+                        crate::state::MAX_TRANSCRIPT_ITEMS
+                    ),
+                },
+            )
             .into());
         }
-
         let (id, absolute_time) = session.append(
             crate::state::CHAT_ITEM_TYPE_MESSAGE,
             Some(input.content.clone()),
@@ -219,12 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key,
             now,
         );
+        if withheld {
+            session.mark_processing_status(&id, crate::state::MESSAGE_PROCESSING_STATUS_FAILED);
+        }
         Ok(SendMessageOutput {
             id: Some(id),
             absolute_time: Some(absolute_time),
-            // `MessageProcessingStatus` models only FAILED, PROCESSING and REJECTED, so a
-            // message that is stored carries no processing metadata.
-            message_metadata: None,
+            message_metadata,
         })
     }
 }

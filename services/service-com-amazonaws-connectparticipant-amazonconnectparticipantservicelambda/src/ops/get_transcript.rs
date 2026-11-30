@@ -582,9 +582,10 @@ fn transcript_item(
                     })
                     .collect(),
             ),
-            // `MessageProcessingStatus` models only FAILED, PROCESSING and REJECTED, so an
-            // item that is in the transcript carries no processing status.
-            message_processing_status: None,
+            // The status of this message's own in-flight processing, which is marked on the item
+            // where a chat's processor could not process it and the chat therefore did not
+            // deliver it; absent for every message that was delivered.
+            message_processing_status: stored.processing_status.clone(),
         }),
         // Only populated for a persistent chat whose item came from an earlier session.
         related_contact_id: None,

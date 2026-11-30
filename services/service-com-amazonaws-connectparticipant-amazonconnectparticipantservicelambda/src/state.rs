@@ -28,6 +28,9 @@ pub use attachments::*;
 mod authentication;
 pub use authentication::*;
 
+mod message_processing;
+pub use message_processing::*;
+
 /// How long a connection token stays usable.
 ///
 /// `CreateParticipantConnection`'s own documentation: "The expiry time for the
@@ -183,6 +186,12 @@ pub struct TranscriptItem {
     /// What this item's recipients have acknowledged, which `Item$MessageMetadata` reports.
     /// Empty until a message receipt names this item.
     pub receipts: Vec<MessageReceipt>,
+    /// `MessageMetadata$MessageProcessingStatus`: the status of this message's in-flight
+    /// processing, when that processing came to one worth reporting — which is what marks a
+    /// message the chat's processor could not process and the chat therefore did not deliver.
+    /// Absent for every message that WAS delivered, and for every item of a chat running no
+    /// processing (`crate::state::message_processing`).
+    pub processing_status: Option<String>,
 }
 
 /// What one connection token authenticates, and when it stops doing so.
@@ -250,6 +259,14 @@ pub struct ChatSession {
     /// changes what the instance is configured with, and the attachment operations only
     /// read it.
     pub attachments_shared: bool,
+    /// The processor this chat's messages are handed to before they are delivered, when its
+    /// contact is running in-flight message processing.
+    ///
+    /// Message processing is started and stopped where the CONTACT is — the Amazon Connect
+    /// service's `StartContactMediaProcessing` and `StopContactMediaProcessing` — and no
+    /// input THIS service models names a processor, so that component writes this field and
+    /// the operation that sends a message only reads it (`crate::state::process_message`).
+    pub message_processor: Option<MessageProcessor>,
     /// `GetTranscriptResponse$InitialContactId`.
     pub initial_contact_id: String,
     /// The participant every item this session sends is attributed to.
@@ -307,6 +324,10 @@ impl ChatSession {
             // instance is configured for it, so the session a start registers shares
             // none until that is written.
             attachments_shared: false,
+            // A chat processes its messages only where the component that owns the contact
+            // started that processing, so a session a start registers processes none until
+            // that is written.
+            message_processor: None,
             participant_id,
             participant_role: PARTICIPANT_ROLE_CUSTOMER.to_string(),
             display_name,
@@ -430,6 +451,9 @@ impl ChatSession {
             contact_id: self.contact_id.clone(),
             attachments: Vec::new(),
             receipts: Vec::new(),
+            // A message is marked with what became of its in-flight processing where the
+            // operation that sends it hands it to a processor; nothing is marked here.
+            processing_status: None,
         };
         let stored = (item.id.clone(), item.absolute_time.clone());
         if let Some(key) = key {
@@ -464,6 +488,7 @@ impl ChatSession {
             contact_id: self.contact_id.clone(),
             attachments: vec![attachment_id],
             receipts: Vec::new(),
+            processing_status: None,
         };
         let id = item.id.clone();
         self.transcript.push(item);

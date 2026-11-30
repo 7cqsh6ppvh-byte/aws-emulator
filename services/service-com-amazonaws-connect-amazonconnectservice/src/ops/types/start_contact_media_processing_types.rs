@@ -11,7 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#StartContactMediaProcessingRequest")]
+// `skip_validation` names both identifier members, because this operation judges each itself,
+// for the reason its sibling `stop_contact_media_processing` states: the CONTACT they name is
+// resolved, so a contact that cannot be resolved is reported as the missing resource it is
+// (404) rather than as the boundary's generic 400 constraint envelope quoting the whole
+// rejected identifier back, and an `InstanceId` past its own bound is refused 400 in this
+// operation's own fixed sentence for a body it cannot read.
+//
+// `ProcessorArn` and `FailureMode` are left to the boundary: the first targets an
+// unconstrained `ARN` (its form is read in the handler, which resolves nothing by it), and the
+// second is an enum, whose members the boundary is what holds a value to.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#StartContactMediaProcessingRequest",
+    skip_validation = ["ContactId", "InstanceId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartContactMediaProcessingInput {
     pub instance_id: Option<String>,

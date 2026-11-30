@@ -31,8 +31,10 @@ pub const CONNECT_SERVICE_PRINCIPAL: &str = "connect.amazonaws.com";
 /// The action an invocation of a function performs, as the IAM policy language names it.
 pub const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
 
-/// The ARN vendor field and resource type of an AWS Lambda function.
-const LAMBDA_VENDOR: &str = "lambda";
+/// The ARN vendor field and resource type of an AWS Lambda function. The vendor is reached by
+/// the sibling that reads which Region a function ARN names (`super::processor_region`), so
+/// the token is written once for this service.
+pub(super) const LAMBDA_VENDOR: &str = "lambda";
 const FUNCTION_RESOURCE_TYPE: &str = "function";
 
 /// The AWS Lambda function `integration_arn` names, or `None` when the integration's

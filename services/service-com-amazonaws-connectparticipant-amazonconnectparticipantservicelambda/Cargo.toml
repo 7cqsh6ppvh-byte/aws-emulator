@@ -32,6 +32,11 @@ hex = { workspace = true }
 url = "2"
 # The digest a `ClientToken` idempotency key reduces a request's `Content` to.
 sha2 = { workspace = true }
+# `aws-sdk-lambda`: a chat running in-flight message processing hands every message to the
+# Lambda processor its contact was started with, over the emulator's in-process callback
+# (`state::message_processing`). Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -44,6 +44,16 @@ pub use chat_contacts::{
     REQUIRED_MESSAGING_CONTENT_TYPE, SUPPORTED_MESSAGING_CONTENT_TYPES,
 };
 
+/// The in-flight message processing a chat contact's messages run through: what
+/// `StartContactMediaProcessing` records and what the service that SENDS a message is handed
+/// for it. Its own file because it is one concern of its own, and it is re-exported so a
+/// handler reaches it through `crate::state` like everything else here.
+mod media_processing;
+pub use media_processing::{
+    message_processor_for, processor_region, publish_message_processing,
+    ContactMediaProcessingRecord, FAILURE_MODE_PARAMETER, PROCESSOR_ARN_PARAMETER,
+};
+
 /// The resources associated with an instance: the record `CreateIntegrationAssociation`
 /// writes and the summary a reader projects it to. Its own file because it is one concern
 /// of its own, and it is re-exported so a handler reaches it through `crate::state` like

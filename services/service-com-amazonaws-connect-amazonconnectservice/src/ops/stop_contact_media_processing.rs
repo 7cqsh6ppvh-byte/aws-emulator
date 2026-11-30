@@ -156,6 +156,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        let chats = crate::state::chat_session_state(&*self.engine).ok_or_else(|| {
+            StopContactMediaProcessingErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the chat-session store is unavailable".to_string()),
+                },
+            )
+        })?;
 
         // Neither member is modelled `@required`, and the service requires both: a request that
         // carries no value for one of them cannot be acted on, and the refusal names the
@@ -223,7 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // LOCK ORDER: this service's store first, the chat-session store second — the order
+        // `crate::state::chat_session_state` documents.
         let mut store = state.lock();
+        let mut sessions = chats.lock();
         let contact = store
             .instances
             .get_mut(instance_id)
@@ -238,10 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The stop itself: the contact's in-flight message processing is recorded as stopped,
-        // which is what a later `StartContactMediaProcessing` (a scaffold of its own) clears.
-        // The flag lives on the contact, so it is dropped with the contact. Idempotent, so a
-        // repeated stop of one contact is the same answer and the same state.
+        // which is what a later `StartContactMediaProcessing` clears. The flag lives on the
+        // contact, so it is dropped with the contact. Idempotent, so a repeated stop of one
+        // contact is the same answer and the same state.
+        //
+        // The service that SENDS a chat message is the one that hands it to the processor, so
+        // the stop also reaches the session it serves: a stopped chat hands over nothing more.
         contact.media_processing_stopped = true;
+        crate::state::publish_message_processing(contact, &mut sessions);
 
         Ok(StopContactMediaProcessingOutput {})
     }
