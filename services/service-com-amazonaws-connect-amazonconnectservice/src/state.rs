@@ -30,18 +30,17 @@ mod attached_files;
 pub use attached_files::{
     requested_extensions, AttachedFilesConfigurationRecord, DEFAULT_MAXIMUM_SIZE_LIMIT_IN_BYTES,
 };
-
 /// The chat half of the instance: what `StartChatContact` records here and what it
 /// hands the Connect Participant Service. Its own file because it is one concern of
 /// its own, and it is re-exported so a handler reaches it through `crate::state` like
 /// everything else here.
 mod chat_contacts;
 pub use chat_contacts::{
-    attributes_problem, chat_duration, chat_session_for, chat_session_state,
-    connection_token_expiry, publish_chat_attachment_sharing, ChatContactRecord, ChatStreaming,
-    ATTACHMENTS_STORAGE_RESOURCE_TYPE, CHAT_CONTACTS_PER_INSTANCE_QUOTA,
-    CHAT_DURATION_DEFAULT_MINUTES, CHAT_MESSAGE_CONTENT_TYPES, MAX_ATTRIBUTES_BYTES,
-    REQUIRED_MESSAGING_CONTENT_TYPE, SUPPORTED_MESSAGING_CONTENT_TYPES,
+    attributes_problem, chat_attached_file_limits, chat_duration, chat_session_for,
+    chat_session_state, connection_token_expiry, publish_chat_file_configuration,
+    ChatContactRecord, ChatStreaming, ATTACHMENTS_STORAGE_RESOURCE_TYPE, CHAT_ATTACHMENT_SCOPE,
+    CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_DURATION_DEFAULT_MINUTES, CHAT_MESSAGE_CONTENT_TYPES,
+    MAX_ATTRIBUTES_BYTES, REQUIRED_MESSAGING_CONTENT_TYPE, SUPPORTED_MESSAGING_CONTENT_TYPES,
 };
 
 /// The in-flight message processing a chat contact's messages run through: what
@@ -210,6 +209,11 @@ pub const LIST_CONTACT_FLOWS_DEFAULT_PAGE_SIZE: usize = 100;
 /// the value its own `MaxResults` member documents — "The maximum number of results to
 /// return per page. The default MaxResult size is 100."
 pub const LIST_HOURS_OF_OPERATIONS_DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The page size `ListAttachedFilesConfigurations` uses when the caller sends no
+/// `MaxResults`: the value its own page-size member documents — "The maximum number of
+/// results to return per page. The default MaxResult size is 100."
+pub const LIST_ATTACHED_FILES_CONFIGURATIONS_DEFAULT_PAGE_SIZE: usize = 100;
 
 /// The page size `ListInstanceStorageConfigs` uses when the caller sends no
 /// `MaxResults`: its page-size member documents no default

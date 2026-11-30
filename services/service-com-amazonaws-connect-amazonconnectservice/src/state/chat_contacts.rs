@@ -157,6 +157,14 @@ impl ChatContactRecord {
     }
 }
 
+/// `AttachmentScope$CHAT`, from the model's own enum (`EMAIL`, `CHAT`, `CASE`, `TASK`):
+/// "Attachments for chat conversations".
+///
+/// The scope whose attached-files configuration governs the files a chat shares, which is
+/// why it is the one published onto the chat sessions the Connect Participant Service serves
+/// ([`publish_chat_file_configuration`]).
+pub const CHAT_ATTACHMENT_SCOPE: &str = "CHAT";
+
 /// `InstanceStorageResourceType$ATTACHMENTS`, from `INSTANCE_STORAGE_RESOURCE_TYPE_VALUES`:
 /// the storage an instance keeps the files attached to its contacts in.
 ///
@@ -164,7 +172,7 @@ impl ChatContactRecord {
 /// uploaded to, and downloaded from, that storage, so an instance associated with none
 /// shares no files and the participant service refuses its chats' attachment calls. What
 /// an instance is configured with is published onto the chat sessions that service serves
-/// ([`publish_chat_attachment_sharing`]), which is where those operations read it.
+/// ([`publish_chat_file_configuration`]), which is where those operations read it.
 pub const ATTACHMENTS_STORAGE_RESOURCE_TYPE: &str = "ATTACHMENTS";
 
 impl InstanceRecord {
@@ -299,13 +307,20 @@ pub fn chat_duration(minutes: Option<i32>) -> Duration {
 /// Retained until the chat's own end, which is what `ChatDurationInMinutes` sets: past
 /// it the chat is over, so neither the session nor a token that reaches it serves
 /// another request.
+///
+/// What `instance` is configured with travels with it, because the operations that act on
+/// those rules are the participant service's while the configuration is this service's:
+/// which message content types the contact was started with, whether its files may be
+/// shared at all, and what the instance allows to be attached to a chat.
 pub fn chat_session_for(
     record: &ChatContactRecord,
-    attachments_shared: bool,
+    instance: &InstanceRecord,
 ) -> participant::state::ChatSession {
     participant::state::ChatSession {
         initial_contact_id: record.initial_contact_id.clone(),
-        attachments_shared,
+        attachments_shared: instance.chat_attachments_shared(),
+        supported_messaging_content_types: record.supported_messaging_content_types.clone(),
+        attached_file_limits: chat_attached_file_limits(instance),
         ..participant::state::ChatSession::started(
             record.id.clone(),
             record.participant_id.clone(),
@@ -315,24 +330,40 @@ pub fn chat_session_for(
     }
 }
 
+/// What `instance` allows to be attached to one of its chats, as the participant service
+/// reads it: the attached-files configuration of the [`CHAT_ATTACHMENT_SCOPE`].
+pub fn chat_attached_file_limits(
+    instance: &InstanceRecord,
+) -> participant::state::AttachedFileLimits {
+    let configuration = instance.attached_files_configuration(CHAT_ATTACHMENT_SCOPE);
+    participant::state::AttachedFileLimits {
+        maximum_size_in_bytes: configuration.maximum_size_limit_in_bytes,
+        allowed_extensions: configuration.allowed_extensions.clone(),
+    }
+}
+
 /// Publish what `instance` is configured with onto the chats of it the Connect
-/// Participant Service is serving: whether each may share attachments.
+/// Participant Service is serving: whether each may share attachments, and what may be
+/// attached to it.
 ///
 /// The attachment operations are that service's, while the storage an attached file is
-/// kept in is associated HERE, so what a chat may do has to reach the session that
-/// service serves — including a chat already running when the association changes, which
-/// is why this is published rather than decided once at the start.
+/// kept in and the rules on what may be attached are configured HERE, so what a chat may
+/// do has to reach the session that service serves — including a chat already running when
+/// the configuration changes, which is why this is published rather than decided once at
+/// the start.
 ///
 /// One pass over this instance's own chats, which [`CHAT_CONTACTS_PER_INSTANCE_QUOTA`]
 /// bounds, writing nothing for a chat whose session that service no longer holds.
-pub fn publish_chat_attachment_sharing(
+pub fn publish_chat_file_configuration(
     instance: &InstanceRecord,
     sessions: &mut participant::state::ComAmazonawsConnectparticipantAmazonconnectparticipantservicelambdaState,
 ) {
     let shared = instance.chat_attachments_shared();
+    let limits = chat_attached_file_limits(instance);
     for contact_id in instance.chat_contacts.keys() {
         if let Some(session) = sessions.sessions.get_mut(contact_id) {
             session.attachments_shared = shared;
+            session.attached_file_limits = limits.clone();
         }
     }
 }

@@ -15,6 +15,9 @@
 //!   that one;
 //! * a scope no update has configured reports that scope's DEFAULTS, and reading them
 //!   configures nothing — a later partial update still starts from the defaults;
+//! * the LISTING reports every modelled scope's effective configuration — the stored one
+//!   where an update made one, that scope's defaults elsewhere — and pages it the way the
+//!   `MaxResults`/`NextToken` members declare;
 //! * one scope's configuration is its own: configuring one leaves the other scopes of
 //!   the same instance at their defaults;
 //! * an `InstanceId` that names no instance is refused with the modelled
@@ -27,7 +30,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::ops::types::ATTACHMENT_SCOPE_VALUES;
 use service_com_amazonaws_connect_amazonconnectservice::state::DEFAULT_MAXIMUM_SIZE_LIMIT_IN_BYTES;
 
-use super::harness::{connect_managed, Answer, Connect};
+use super::harness::{connect_managed, query, Answer, Connect};
 
 /// One row of the table: the attachment scope to configure, the `MaximumSizeLimitInBytes`
 /// this row sends (`None` sends the member not at all), and the `AllowedExtensions` it
@@ -93,6 +96,18 @@ async fn describe(connect: &Connect, instance_id: &str, scope: &str) -> Answer {
         .send_answer(
             "GET",
             &format!("/attached-files-configurations/{instance_id}/{scope}"),
+            None,
+        )
+        .await
+}
+
+/// `ListAttachedFilesConfigurations`:
+/// `GET /attached-files-configurations/{InstanceId}`, with the page the query names.
+async fn list(connect: &Connect, instance_id: &str, query: &str) -> Answer {
+    connect
+        .send_answer(
+            "GET",
+            &format!("/attached-files-configurations/{instance_id}{query}"),
             None,
         )
         .await
@@ -397,6 +412,133 @@ async fn an_unconfigured_scope_reports_the_defaults_and_reading_them_stores_noth
             read.body["AttachedFilesConfiguration"]
         );
     }
+}
+
+/// The listing reports every modelled scope's EFFECTIVE configuration — the one an update
+/// stored, and that scope's defaults for a scope nobody configured — and pages it as the
+/// `MaxResults`/`NextToken` members declare.
+#[tokio::test]
+async fn the_listing_reports_every_scopes_effective_configuration() {
+    let connect = Connect::new();
+    let (instance_id, _) = connect
+        .create_instance(connect_managed("attached-files-listing"))
+        .await;
+
+    // One scope is configured; the others are not, so the listing has to report a stored
+    // configuration and defaults side by side.
+    let configured = CASES[0];
+    let answer = update(
+        &connect,
+        &instance_id,
+        configured.scope,
+        request(configured.maximum, configured.extensions),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "setup: expected the configuration to be stored, got {} {}",
+        answer.status, answer.body
+    );
+
+    // What every scope must be listed as: the summary carries no modification instant, so
+    // the whole entry is compared.
+    let expected: Vec<Value> = {
+        let mut scopes: Vec<&str> = ATTACHMENT_SCOPE_VALUES.to_vec();
+        scopes.sort_unstable();
+        scopes
+            .into_iter()
+            .map(|scope| {
+                if scope == configured.scope {
+                    configuration(
+                        &instance_id,
+                        scope,
+                        configured
+                            .maximum
+                            .unwrap_or(DEFAULT_MAXIMUM_SIZE_LIMIT_IN_BYTES),
+                        configured.extensions,
+                    )
+                } else {
+                    configuration(&instance_id, scope, DEFAULT_MAXIMUM_SIZE_LIMIT_IN_BYTES, None)
+                }
+            })
+            .collect()
+    };
+
+    // The rows differ in the page size asked for: none at all, one past the number of
+    // scopes, exactly that number, and pages smaller than it, which the scan has to walk.
+    for page_size in [
+        None,
+        Some(ATTACHMENT_SCOPE_VALUES.len() as i32 + 1),
+        Some(ATTACHMENT_SCOPE_VALUES.len() as i32),
+        Some(2),
+        Some(1),
+    ] {
+        let case = format!("page size {page_size:?}");
+        let mut listed: Vec<Value> = Vec::new();
+        let mut next: Option<String> = None;
+        // One request per page, bounded by one more than the number of scopes: a scan that
+        // keeps issuing tokens past that is not terminating.
+        for _ in 0..=ATTACHMENT_SCOPE_VALUES.len() {
+            let page = list(
+                &connect,
+                &instance_id,
+                &query(page_size, next.as_deref(), "", &[]),
+            )
+            .await;
+            assert_eq!(
+                page.status, 200,
+                "case {case:?}: expected HTTP 200, got {} {}",
+                page.status, page.body
+            );
+            let entries = page.body["AttachedFilesConfigurations"]
+                .as_array()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected a list of configurations, got {}",
+                        page.body
+                    )
+                })
+                .clone();
+            if let Some(size) = page_size {
+                assert!(
+                    entries.len() <= size as usize,
+                    "case {case:?}: expected at most {size} entries on a page, got {}",
+                    entries.len()
+                );
+            }
+            listed.extend(entries);
+            next = page.body["NextToken"].as_str().map(str::to_string);
+            if next.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            next, None,
+            "case {case:?}: expected the scan to end without a further token"
+        );
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected every scope's effective configuration, got {listed:?}"
+        );
+    }
+
+    // A cursor this service never issued names no position in the scan, so it is refused.
+    let refused = list(&connect, &instance_id, "?nextToken=not-a-token").await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (400, "InvalidParameterException"),
+        "case \"a cursor this service never issued\": got {} {}",
+        refused.status, refused.body
+    );
+
+    // And nothing is listed for an instance this account does not hold.
+    let unknown = list(&connect, "11111111-2222-3333-4444-555555555555", "").await;
+    assert_eq!(
+        (unknown.status, unknown.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "case \"an instance that does not exist\": got {} {}",
+        unknown.status, unknown.body
+    );
 }
 
 /// Nothing is configured, and nothing is read, on an instance that does not exist: both

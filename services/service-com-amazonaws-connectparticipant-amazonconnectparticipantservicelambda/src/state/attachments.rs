@@ -131,6 +131,107 @@ pub fn content_disposition_of_url(uri: &str) -> &'static str {
         .unwrap_or(DISPOSITION_ATTACHMENT)
 }
 
+/// The bytes one megabyte holds, as the size limit of an attached file is stated in:
+/// `UpdateAttachedFilesConfiguration` documents `MaximumSizeLimitInBytes` as bounded at
+/// "104857600 (100 MB)", which is this many bytes per megabyte.
+pub const BYTES_PER_MEGABYTE: i64 = 1024 * 1024;
+
+/// What one chat's Amazon Connect instance allows to be attached to it: the attached-files
+/// configuration of the CHAT attachment scope, as the component that configures the
+/// instance published it onto the chat's session.
+///
+/// Each member absent means that instance narrows nothing in that dimension, which is the
+/// state of a chat whose instance has not been configured: an upload is then held only to
+/// this emulator's own bound ([`MAX_ATTACHMENT_BYTES`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttachedFileLimits {
+    /// `MaximumSizeLimitInBytes`: the largest attached file the instance accepts.
+    pub maximum_size_in_bytes: Option<i64>,
+    /// `ExtensionConfiguration$AllowedExtensions`: the file extensions the instance allows,
+    /// each written as the `AllowedExtension$Extension` it was configured with (no leading
+    /// dot). `None` while no extension set is configured, which allows every extension.
+    pub allowed_extensions: Option<Vec<String>>,
+}
+
+impl AttachedFileLimits {
+    /// Why an upload of `declared_size_in_bytes` is outside what the instance allows, as the
+    /// `ValidationException$Message` it is refused with, or `None` when it is inside.
+    ///
+    /// The ceiling is stated in the megabytes it is configured in — the member is documented
+    /// against its maximum as "104857600 (100 MB)" — by [`stated_megabytes`].
+    #[must_use]
+    pub fn size_problem(&self, declared_size_in_bytes: i64) -> Option<String> {
+        let limit = self.maximum_size_in_bytes?;
+        (declared_size_in_bytes > limit)
+            .then(|| format!("Files cannot exceed {} MB.", stated_megabytes(limit)))
+    }
+
+    /// Why a file named `attachment_name` is not one the instance allows to be attached, as
+    /// the `ValidationException$Message` it is refused with, or `None` when its extension is
+    /// allowed.
+    ///
+    /// The extension is the one the name carries, compared against the configured set
+    /// regardless of case: `AllowedExtension$Extension` names a file TYPE, which a name
+    /// spells in either case.
+    #[must_use]
+    pub fn extension_problem(&self, attachment_name: &str) -> Option<String> {
+        let allowed = self.allowed_extensions.as_ref()?;
+        let extension = file_extension(attachment_name).unwrap_or_default();
+        allowed
+            .iter()
+            .all(|value| !value.eq_ignore_ascii_case(extension))
+            .then(|| format!("The file extension .{extension} is not supported."))
+    }
+}
+
+/// `limit` bytes as the number of megabytes a refusal states it in.
+///
+/// A whole number of megabytes is stated as that number, which is how a ceiling is
+/// configured and how the member documents its own maximum ("104857600 (100 MB)"). The
+/// member is modelled `range 1..104857600` and nothing holds it to a whole megabyte, so any
+/// other value keeps the fewest decimals that state it EXACTLY; a value no bounded number of
+/// decimals states exactly is truncated rather than rounded, so the ceiling stated is never
+/// higher than the one configured, and never reads as zero while the limit is not.
+#[must_use]
+pub fn stated_megabytes(limit: i64) -> String {
+    for decimals in 0..=MAX_STATED_DECIMALS {
+        let scaled = limit.saturating_mul(10_i64.pow(decimals));
+        if scaled % BYTES_PER_MEGABYTE == 0 && scaled / BYTES_PER_MEGABYTE > 0 {
+            return with_decimals(scaled / BYTES_PER_MEGABYTE, decimals);
+        }
+    }
+    let scaled = limit.saturating_mul(10_i64.pow(MAX_STATED_DECIMALS));
+    with_decimals(scaled / BYTES_PER_MEGABYTE, MAX_STATED_DECIMALS)
+}
+
+/// The most decimals [`stated_megabytes`] states a ceiling with: enough for every value the
+/// modelled `range 1..104857600` can take to read as a non-zero number of megabytes.
+const MAX_STATED_DECIMALS: u32 = 9;
+
+/// `scaled`, a count of 10^`decimals` fractions, as a decimal number with no trailing zero.
+fn with_decimals(scaled: i64, decimals: u32) -> String {
+    if decimals == 0 {
+        return scaled.to_string();
+    }
+    let scale = 10_i64.pow(decimals);
+    let fraction = format!("{:0width$}", scaled % scale, width = decimals as usize);
+    let fraction = fraction.trim_end_matches('0');
+    let whole = scaled / scale;
+    if fraction.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{fraction}")
+    }
+}
+
+/// The extension `attachment_name` carries: the text after its last dot, when it has one
+/// that is not the whole name. `None` for a name that carries no extension at all.
+#[must_use]
+pub fn file_extension(attachment_name: &str) -> Option<&str> {
+    let (stem, extension) = attachment_name.rsplit_once('.')?;
+    (!stem.is_empty() && !extension.is_empty()).then_some(extension)
+}
+
 /// One attachment of one chat: what the upload declared, how far its lifecycle has got,
 /// the upload target that was published for it and the bytes that arrived there.
 #[derive(Debug, Clone)]

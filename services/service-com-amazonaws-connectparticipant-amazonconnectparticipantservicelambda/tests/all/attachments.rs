@@ -5,11 +5,13 @@
 //! publish URLs into.
 //!
 //! The rule under test: one attachment is a STORED resource of one chat with a lifecycle —
-//! started (`IN_PROGRESS`), confirmed (`APPROVED`), then downloadable — and every URL these
-//! operations report is a pre-signed address of this emulator that really serves the file
-//! that was uploaded to it. So each case drives the whole path over the wire, through the
-//! same `MultiServiceRouter` the production router dispatches with: the control-plane call,
-//! the `PUT` to the published target, the read back, and the `GET` of the download URL.
+//! started (`IN_PROGRESS`), its file uploaded to the published target, confirmed
+//! (`APPROVED`), then downloadable — and every URL these operations report is a pre-signed
+//! address of this emulator that really serves the file that was uploaded to it. So each
+//! case drives the whole path over the wire, through the same `MultiServiceRouter` the
+//! production router dispatches with: the control-plane call, the `PUT` to the published
+//! target, the read back, and the `GET` of the download URL. A confirmation is of an upload
+//! that HAPPENED, so every case that confirms one sends the file first.
 //!
 //! Whether a chat may share attachments at all is a rule of its own, asserted at the end of
 //! this suite: a chat file is kept in the storage the Amazon Connect instance the contact
@@ -441,6 +443,19 @@ async fn get_attachment_presented(
     post(router, "/participant/attachment", Some(connection_token), &body).await
 }
 
+/// `PUT` the bytes of one started upload to the target that was published for it, asserting
+/// the plane stored them: the file ARRIVING is what `CompleteAttachmentUpload` confirms, so
+/// every case that confirms an upload sends it first, exactly as a client does.
+async fn upload(router: &MultiServiceRouter, case: &str, started: &Started, bytes: Vec<u8>) {
+    let uploaded = fetch(router, "PUT", &started.url, &started.headers, bytes).await;
+    assert_eq!(
+        uploaded.status,
+        200,
+        "case {case:?}: the upload to the published target got {:?}",
+        uploaded.json()
+    );
+}
+
 /// Start, upload and confirm one file, answering the attachment it minted: the state every
 /// case that reads a file back needs, driven over the wire exactly as a client drives it.
 async fn stored_attachment(
@@ -821,7 +836,7 @@ async fn the_file_uploaded_to_the_published_target_is_the_file_downloaded_back()
 }
 
 #[tokio::test]
-async fn confirming_one_upload_twice_conflicts() {
+async fn confirming_one_upload_twice_is_refused() {
     let router = router();
     let connection_token = connect(&router, "participant-complete-twice").await;
 
@@ -836,6 +851,7 @@ async fn confirming_one_upload_twice_conflicts() {
             &format!("twice-start-{index}"),
         )
         .await;
+        upload(&router, file.case, &started, file.bytes()).await;
         let (status, body) = complete(
             &router,
             &connection_token,
@@ -849,7 +865,8 @@ async fn confirming_one_upload_twice_conflicts() {
             file.case
         );
 
-        // A second confirmation of the same attachment, as its own request.
+        // A second confirmation of the same attachment, as its own request: one upload is
+        // confirmed once, so this one names a parameter the service cannot act on.
         let (status, body) = complete(
             &router,
             &connection_token,
@@ -859,8 +876,8 @@ async fn confirming_one_upload_twice_conflicts() {
         .await;
         assert_eq!(
             (status, error_type(&body).as_str()),
-            (409, "ConflictException"),
-            "case {:?}: expected the second confirmation to conflict, got {body:?}",
+            (400, "ValidationException"),
+            "case {:?}: expected the second confirmation to be refused, got {body:?}",
             file.case
         );
 
@@ -898,6 +915,7 @@ async fn an_attachment_is_reachable_only_through_its_own_chats_connection() {
             &format!("scope-start-{index}"),
         )
         .await;
+        upload(&router, file.case, &started, file.bytes()).await;
         let (status, body) = complete(
             &router,
             &mine,
@@ -999,6 +1017,7 @@ async fn the_download_window_is_the_one_the_caller_asked_for() {
         "window-start",
     )
     .await;
+    upload(&router, "download window", &started, vec![b'a']).await;
     let (status, body) = complete(
         &router,
         &connection_token,
@@ -1193,6 +1212,7 @@ async fn a_custom_bot_participant_is_denied_the_attachments_of_its_own_chat() {
             &format!("role-start-{index}"),
         )
         .await;
+        upload(&router, role, &started, vec![b'a']).await;
         let (status, body) = complete(
             &router,
             &connection_token,
@@ -1260,6 +1280,8 @@ async fn a_repeated_client_token_naming_another_attachment_is_judged_on_its_own(
         "scope-start-second",
     )
     .await;
+    upload(&router, "the confirmed attachment", &first, vec![b'a']).await;
+    upload(&router, "the other attachment", &second, vec![b'a']).await;
 
     let (status, body) = complete(&router, &connection_token, &first.attachment_id, "one-token").await;
     assert_eq!(status, 200, "the first confirmation got {body:?}");
@@ -1280,11 +1302,11 @@ async fn a_repeated_client_token_naming_another_attachment_is_judged_on_its_own(
         "case \"the other attachment after its own confirmation\": got {body:?}"
     );
 
-    // And the first attachment is still confirmed, so confirming it again conflicts.
+    // And the first attachment is still confirmed, so confirming it again is refused.
     let (status, body) = complete(&router, &connection_token, &first.attachment_id, "one-token").await;
     assert_eq!(
         (status, error_type(&body).as_str()),
-        (409, "ConflictException"),
+        (400, "ValidationException"),
         "case \"the first attachment again\": got {body:?}"
     );
 }
@@ -1357,8 +1379,10 @@ async fn a_download_is_served_only_inside_the_window_that_was_announced_for_it()
         expired.json()
     );
 
-    // And an attachment confirmed with nothing ever uploaded to its target names no object,
-    // inside its announced window or not: no bytes are invented for it.
+    // And an attachment whose file never arrived names no object either: no bytes are
+    // invented for it. Its approval is written into the store directly, because the API
+    // refuses to confirm an upload nothing sent — this is the plane's own answer for an
+    // object with no file behind it, inside the window `GetAttachment` then announces.
     let empty = start(
         &router,
         &connection_token,
@@ -1369,14 +1393,12 @@ async fn a_download_is_served_only_inside_the_window_that_was_announced_for_it()
         "window-plane-empty-start",
     )
     .await;
-    let (status, body) = complete(
-        &router,
-        &connection_token,
-        &empty.attachment_id,
-        "window-plane-empty-complete",
-    )
-    .await;
-    assert_eq!(status, 200, "CompleteAttachmentUpload got {body:?}");
+    store(&engine)
+        .lock()
+        .attachments
+        .get_mut(&empty.attachment_id)
+        .unwrap_or_else(|| panic!("no attachment {:?}", empty.attachment_id))
+        .status = participant::state::ARTIFACT_STATUS_APPROVED.to_string();
     let (status, body) =
         get_attachment(&router, &connection_token, &empty.attachment_id, None).await;
     assert_eq!(status, 200, "GetAttachment got {body:?}");
@@ -1653,6 +1675,13 @@ async fn an_instance_that_stops_sharing_attachments_stops_serving_its_chats_atta
         "text/plain",
         11,
         "revoked-start",
+    )
+    .await;
+    upload(
+        &harness,
+        "a chat of a configured instance",
+        &started,
+        b"hello world".to_vec(),
     )
     .await;
     let (status, body) = complete(

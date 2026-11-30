@@ -266,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // storage, so what this instance is now configured with is written onto the chats
         // of it that service is serving — the ones already running included.
         if associates_attachments {
-            crate::state::publish_chat_attachment_sharing(instance, &mut chats.lock());
+            crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
         }
 
         Ok(AssociateInstanceStorageConfigOutput {

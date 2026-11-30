@@ -36,16 +36,11 @@ pub const AUTHENTICATION_SESSION_WINDOW: Duration = Duration::from_secs(60);
 /// operation can answer with.
 pub const MAX_AUTHENTICATION_URL_CHARS: usize = 2083;
 
-/// The `ValidationException$Message` the two authentication operations refuse a request
-/// whose parameters they cannot act on with.
-///
-/// The sentence is FIXED: nothing in it comes from the request or from this store. One
-/// wording covers every reason a `SessionId` is not the chat's current authentication
-/// session (unknown, another contact's, already cancelled, past its window) and every
-/// other parameter these operations reject, so the refusal neither names the rejected
-/// value nor says which sessions exist for whom — a caller holding no such session learns
-/// only that what it submitted was invalid.
-pub const INVALID_REQUEST_PARAMETERS_MESSAGE: &str = "Specified request parameter(s) are invalid.";
+// The sentence a request whose parameters these operations cannot act on is refused with is
+// the service-wide one, `super::INVALID_REQUEST_PARAMETERS_MESSAGE`: one wording covers
+// every reason a `SessionId` is not the chat's current authentication session (unknown,
+// another contact's, already cancelled, past its window), so a caller holding no such
+// session learns only that what it submitted was invalid.
 
 /// The OAuth 2.0 `response_type` an Amazon Cognito authorize endpoint is sent for the
 /// authorization-code flow the AuthenticateCustomer block completes on the redirect.

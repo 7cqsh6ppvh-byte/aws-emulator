@@ -15,7 +15,10 @@
 use std::time::SystemTime;
 
 use super::{to_date_time, InstanceRecord};
-use crate::ops::types::{AllowedExtension, AttachedFilesConfiguration, ExtensionConfiguration};
+use crate::ops::types::{
+    AllowedExtension, AttachedFilesConfiguration, AttachedFilesConfigurationSummary,
+    ExtensionConfiguration, ATTACHMENT_SCOPE_VALUES,
+};
 
 /// The maximum attached-file size a scope reports before anyone configures one.
 ///
@@ -101,6 +104,20 @@ impl AttachedFilesConfigurationRecord {
             last_modified_time: self.last_modified_time.map(to_date_time),
         }
     }
+
+    /// The modelled `AttachedFilesConfigurationSummary` a listing reports for this
+    /// configuration, for the instance it is stored on.
+    ///
+    /// The summary carries no modification instant, so it says the same for a configuration
+    /// an update wrote and for one that is this scope's defaults.
+    pub fn to_summary(&self, instance_id: &str) -> AttachedFilesConfigurationSummary {
+        AttachedFilesConfigurationSummary {
+            instance_id: instance_id.to_string(),
+            attachment_scope: self.attachment_scope.clone(),
+            maximum_size_limit_in_bytes: self.maximum_size_limit_in_bytes,
+            extension_configuration: self.to_extension_configuration(),
+        }
+    }
 }
 
 impl InstanceRecord {
@@ -117,6 +134,24 @@ impl InstanceRecord {
             .get(attachment_scope)
             .cloned()
             .unwrap_or_else(|| AttachedFilesConfigurationRecord::defaults_for(attachment_scope))
+    }
+
+    /// The EFFECTIVE configuration of every attachment scope, each paired with the scope
+    /// that keys it, in scope order.
+    ///
+    /// `ListAttachedFilesConfigurations` "returns effective configurations (custom overrides
+    /// or defaults) for each attachment scope. If no custom configuration exists for a scope,
+    /// the default configuration values are returned" — so every scope the model declares is
+    /// reported, whether or not an update stored one, and reading them stores nothing.
+    pub fn effective_attached_files_configurations(
+        &self,
+    ) -> Vec<(String, AttachedFilesConfigurationRecord)> {
+        let mut scopes: Vec<&str> = ATTACHMENT_SCOPE_VALUES.to_vec();
+        scopes.sort_unstable();
+        scopes
+            .into_iter()
+            .map(|scope| (scope.to_string(), self.attached_files_configuration(scope)))
+            .collect()
     }
 
     /// This instance's configuration for `attachment_scope`, ready to be updated:

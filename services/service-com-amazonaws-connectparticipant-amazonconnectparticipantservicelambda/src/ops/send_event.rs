@@ -4,7 +4,10 @@
 //! IMPLEMENTED. Acknowledges an event sent on the session the `ConnectionToken` header
 //! authenticates, with an `Id` and the `AbsoluteTime` it was sent at.
 //!
-//! What an event DOES is decided by its `ContentType`:
+//! What an event DOES is decided by its `ContentType`, which is one of the four types
+//! `SendEventRequest$ContentType` lists as supported — any other value is refused with the
+//! modelled `ValidationException` (HTTP 400), naming the member and the types this
+//! operation serves:
 //!
 //! * a message receipt (`…message.delivered`, `…message.read`) is recorded against the
 //!   chat item its `Content` names — `{"messageId":"<chat item id>"}` — and answers THAT
@@ -203,6 +206,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `ContentType` is a CLOSED set for this operation: `SendEventRequest$ContentType`
+        // lists the four event types it serves, so a value outside them names no event this
+        // service can send and is refused before anything is recorded or any item minted.
+        // The caller is authenticated FIRST, as every operation of this service does, so a
+        // token that authenticates nobody is told only that access was denied, whatever else
+        // its request carried.
+        if !crate::state::SEND_EVENT_CONTENT_TYPES.contains(&input.content_type.as_str()) {
+            return Err(SendEventErrorModeled::ValidationException(ValidationException {
+                message: crate::state::unsupported_field_value_message(
+                    CONTENT_TYPE_FIELD,
+                    crate::state::SEND_EVENT_CONTENT_TYPES,
+                ),
+            })
+            .into());
+        }
+
         // A receipt names an existing chat item and is recorded against it, and answers
         // THAT item's `Id`: the answer follows from the message the receipt names, so
         // acknowledging one message again records the same acknowledgement and answers the
@@ -267,6 +286,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The member an unsupported event type is refused under, as this operation's input names
+/// it (`SendEventRequest$ContentType`).
+const CONTENT_TYPE_FIELD: &str = "ContentType";
 
 /// Which message-receipt timestamp `content_type` records, or `None` when it is not a
 /// receipt at all.

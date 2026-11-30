@@ -7,6 +7,12 @@
 //! served from. The record lives in [`crate::state::Attachment`]; the plane that receives
 //! the file at the published target is in `crate::service`.
 //!
+//! The upload is validated against what the chat's Amazon Connect instance allows to be
+//! attached to it — the attached-files configuration of its CHAT attachment scope, carried
+//! on the session as [`crate::state::AttachedFileLimits`] — so a file over the configured
+//! size limit, or whose extension is not in the configured set, is refused with the
+//! modelled `ValidationException` instead of being handed a working upload target.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -223,6 +229,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let contact_id = session.contact_id.clone();
+        // What this chat's Amazon Connect instance allows to be attached to it, as its
+        // attached-files configuration stands: an upload outside it is refused before an
+        // upload target is published, so no caller is handed a working target for a file the
+        // instance would not keep.
+        let limits = session.attached_file_limits.clone();
+        if let Some(message) = limits
+            .size_problem(input.attachment_size_in_bytes)
+            .or_else(|| limits.extension_problem(&input.attachment_name))
+        {
+            return Err(
+                StartAttachmentUploadErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+                .into(),
+            );
+        }
 
         // A repeated `ClientToken` must answer with the attachment the first call minted —
         // including the very upload target it published — and must not mint a second one.

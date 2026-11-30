@@ -11,6 +11,11 @@
 //! otherwise — and the withheld one is reported under `MessageMetadata`'s `FAILED` processing
 //! status and carries that status on its transcript item.
 //!
+//! A message is sent with one of the content types its contact was STARTED with
+//! ([`crate::state::ChatSession::supported_messaging_content_types`]); a message of any
+//! other type is refused with the modelled `ValidationException` (HTTP 400) and nothing is
+//! appended for it.
+//!
 //! An unknown, expired or disconnected connection token is refused with
 //! `AccessDeniedException` (HTTP 403).
 //!
@@ -206,6 +211,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+
+            // A message is sent with one of the content types its CONTACT was started with:
+            // "Supported types on the contact are configured through
+            // SupportedMessagingContentTypes on StartChatContact"
+            // (`SendMessageRequest$ContentType`). A type that chat does not carry is refused
+            // on the parameters, and nothing is appended for it.
+            if !session.supports_message_content_type(&input.content_type) {
+                return Err(SendMessageErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
+                    },
+                )
+                .into());
+            }
 
             if let Some(stored) = session.replayed(key.as_deref()) {
                 return Ok(SendMessageOutput {

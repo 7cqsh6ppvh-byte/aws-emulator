@@ -173,6 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // The chat-session store is resolved BEFORE anything is written, so a
+        // configuration that has to be published to it cannot be stored here and lost
+        // there. LOCK ORDER: this service's store first and that one second (the order
+        // `crate::state::chat_session_state` documents), so it is only locked below.
+        let chats = crate::state::chat_session_state(&*self.engine).ok_or_else(|| {
+            UpdateAttachedFilesConfigurationErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the chat-session store is unavailable".to_string()),
+                },
+            )
+        })?;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
@@ -198,6 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The response is the configuration as it now stands, which is also what
         // `DescribeAttachedFilesConfiguration` reads back.
         let configuration = record.to_configuration(&input.instance_id);
+
+        // What may be attached to a chat is enforced by the Connect Participant Service's
+        // own upload operation, so the configuration this call just changed is written onto
+        // the chats of this instance that service is serving — the ones already running
+        // included, which is what makes a raised limit or a newly allowed extension take
+        // effect on them.
+        crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
+
         Ok(UpdateAttachedFilesConfigurationOutput {
             instance_id: configuration.instance_id,
             attachment_scope: configuration.attachment_scope,

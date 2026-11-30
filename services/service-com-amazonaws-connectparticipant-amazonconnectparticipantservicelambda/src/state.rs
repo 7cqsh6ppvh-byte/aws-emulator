@@ -93,6 +93,63 @@ pub const EVENT_CONTENT_TYPE_MESSAGE_DELIVERED: &str =
 pub const EVENT_CONTENT_TYPE_MESSAGE_READ: &str =
     "application/vnd.amazonaws.connect.event.message.read";
 
+/// `application/vnd.amazonaws.connect.event.typing`: the event that reports a participant
+/// is typing. See [`EVENT_CONTENT_TYPE_MESSAGE_DELIVERED`].
+pub const EVENT_CONTENT_TYPE_TYPING: &str = "application/vnd.amazonaws.connect.event.typing";
+
+/// `application/vnd.amazonaws.connect.event.connection.acknowledged`: the event that
+/// acknowledged a participant's connection, which `SendEvent` documents as "no longer
+/// maintained since December 31, 2024" — still one of the types it lists as supported, so
+/// still one it accepts. See [`EVENT_CONTENT_TYPE_MESSAGE_DELIVERED`].
+pub const EVENT_CONTENT_TYPE_CONNECTION_ACKNOWLEDGED: &str =
+    "application/vnd.amazonaws.connect.event.connection.acknowledged";
+
+/// The `ContentType` values `SendEvent` serves, in the order that operation's refusal
+/// enumerates them.
+///
+/// `SendEventRequest$ContentType` lists exactly these four as supported, so the member is a
+/// closed set however wide the `ChatContentType` shape is: an event of any other type is
+/// refused (`crate::ops::send_event`) rather than acknowledged.
+pub const SEND_EVENT_CONTENT_TYPES: &[&str] = &[
+    EVENT_CONTENT_TYPE_TYPING,
+    EVENT_CONTENT_TYPE_CONNECTION_ACKNOWLEDGED,
+    EVENT_CONTENT_TYPE_MESSAGE_READ,
+    EVENT_CONTENT_TYPE_MESSAGE_DELIVERED,
+];
+
+/// `text/plain`: the one message content type every chat supports.
+///
+/// `StartChatContactRequest$SupportedMessagingContentTypes` on the Amazon Connect service —
+/// the one place a chat's supported set is decided — states "Content types must always
+/// contain text/plain", so it is the set a session carries until the component that starts
+/// the chat says which types that contact was started with
+/// ([`ChatSession::supported_messaging_content_types`]).
+pub const MESSAGE_CONTENT_TYPE_TEXT_PLAIN: &str = "text/plain";
+
+/// The `ValidationException$Message` this service refuses a request whose parameters it
+/// cannot act on with.
+///
+/// The sentence is FIXED: nothing in it comes from the request or from this store. One
+/// wording covers every parameter these operations reject — a `SessionId` that is not the
+/// chat's current authentication session, a message content type the contact was not
+/// started with, a confirmation of an upload whose file never arrived — so the refusal
+/// neither names the rejected value nor says what the store holds for whom.
+pub const INVALID_REQUEST_PARAMETERS_MESSAGE: &str = "Specified request parameter(s) are invalid.";
+
+/// The `ValidationException$Message` refusing one member's value because it is outside the
+/// closed set of values the operation serves: the field, then that set.
+///
+/// The form is the service's own field enumeration, and both parts are fixed for the
+/// operation that refuses — the member's name and the values it serves — so nothing of the
+/// rejected value is echoed back.
+#[must_use]
+pub fn unsupported_field_value_message(field: &str, supported: &[&str]) -> String {
+    format!(
+        "Unsupported value for field: [{field}] specified, supported value(s) [{}]",
+        supported.join(",")
+    )
+}
+
 /// `ParticipantRole$CUSTOMER`: the role of a participant that connects with a
 /// participant token obtained from `StartChatContact`.
 pub const PARTICIPANT_ROLE_CUSTOMER: &str = "CUSTOMER";
@@ -259,6 +316,24 @@ pub struct ChatSession {
     /// changes what the instance is configured with, and the attachment operations only
     /// read it.
     pub attachments_shared: bool,
+    /// The message content types this chat was STARTED with, in the order they were named.
+    ///
+    /// `SendMessageRequest$ContentType` is documented as constrained to them: "Supported
+    /// types on the contact are configured through SupportedMessagingContentTypes on
+    /// StartChatContact", so a message of any other type is refused
+    /// (`crate::ops::send_message`). Which types a contact was started with is decided where
+    /// the chat is STARTED — the Amazon Connect service — so that component writes this
+    /// field and the operation that sends a message only reads it.
+    pub supported_messaging_content_types: Vec<String>,
+    /// What this chat's Amazon Connect instance allows to be attached to it: the
+    /// attached-files configuration of its CHAT attachment scope, as it stands.
+    ///
+    /// An upload is validated against it (`crate::ops::start_attachment_upload`). What an
+    /// instance allows is decided where the instance is CONFIGURED — the Amazon Connect
+    /// service's `UpdateAttachedFilesConfiguration` — so that component writes this field,
+    /// both when it starts the chat and when the configuration changes, and the attachment
+    /// operations only read it.
+    pub attached_file_limits: AttachedFileLimits,
     /// The processor this chat's messages are handed to before they are delivered, when its
     /// contact is running in-flight message processing.
     ///
@@ -324,6 +399,12 @@ impl ChatSession {
             // instance is configured for it, so the session a start registers shares
             // none until that is written.
             attachments_shared: false,
+            // Every chat supports text/plain, and which other types this contact was
+            // started with is the starting component's to write.
+            supported_messaging_content_types: vec![MESSAGE_CONTENT_TYPE_TEXT_PLAIN.to_string()],
+            // What the chat's instance allows to be attached is published by the component
+            // that configures the instance, so nothing narrows an upload until it is.
+            attached_file_limits: AttachedFileLimits::default(),
             // A chat processes its messages only where the component that owns the contact
             // started that processing, so a session a start registers processes none until
             // that is written.
@@ -338,6 +419,15 @@ impl ChatSession {
             events: HashMap::new(),
             retain_until,
         }
+    }
+
+    /// Whether a message of `content_type` may be sent in this chat: whether it is one of
+    /// the content types the contact was started with.
+    #[must_use]
+    pub fn supports_message_content_type(&self, content_type: &str) -> bool {
+        self.supported_messaging_content_types
+            .iter()
+            .any(|supported| supported == content_type)
     }
 
     /// The item `id` names, if this session's transcript holds it.

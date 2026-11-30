@@ -6,6 +6,12 @@
 //! to `APPROVED`, which is the status `GetAttachment` serves a download URL for, and the
 //! file joins the conversation as an `ATTACHMENT` transcript item.
 //!
+//! The confirmation is of an upload that HAPPENED: the file must have arrived at the
+//! published target (the `uploaded` bytes `crate::service`'s attachment plane stores when
+//! the pre-signed `PUT` lands), and an attachment already confirmed is not one this call
+//! completes. Either way the request names a parameter this service cannot act on, and it
+//! is refused with the modelled `ValidationException`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -222,15 +228,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // "A conflict exception is thrown when an attachment with that identifier is
-        // already being uploaded": the upload of one attachment is confirmed once, so a
-        // further confirmation of it conflicts with the state it is already in.
+        // One upload is confirmed once: an attachment already confirmed is not one whose
+        // upload this call completes, so the request names a parameter this service cannot
+        // act on.
         if attachment.is_approved() {
-            return Err(CompleteAttachmentUploadErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "The attachment with id {attachment_id} has already been uploaded."
-                    ),
+            return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+        // This call "Allows you to confirm that the attachment has been uploaded using the
+        // pre-signed URL provided in StartAttachmentUpload", so the file having ARRIVED at
+        // that target is a precondition of the confirmation: an attachment the plane
+        // received no bytes for has nothing to confirm, and is refused rather than approved
+        // and put into the conversation.
+        if attachment.uploaded.is_none() {
+            return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
                 },
             )
             .into());

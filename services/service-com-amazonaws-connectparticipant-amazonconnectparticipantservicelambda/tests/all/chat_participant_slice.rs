@@ -34,6 +34,19 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us
 /// a session's display name is the chat that started it.
 const DISPLAY_NAME: &str = "sim-customer";
 
+/// The message content types `StartChatContactRequest$SupportedMessagingContentTypes`
+/// names: "Supported types are text/plain, text/markdown, application/json,
+/// application/vnd.amazonaws.connect.message.interactive, and
+/// application/vnd.amazonaws.connect.message.interactive.response." The chats below are
+/// started with all of them, so a message of any one of them is one their contact admits.
+const SUPPORTED_MESSAGING_CONTENT_TYPES: &[&str] = &[
+    "text/plain",
+    "text/markdown",
+    "application/json",
+    "application/vnd.amazonaws.connect.message.interactive",
+    "application/vnd.amazonaws.connect.message.interactive.response",
+];
+
 /// A router with just this service mounted on one shared engine, plus that engine: the
 /// store a STARTED chat is registered in.
 ///
@@ -85,6 +98,15 @@ impl Harness {
         // starts the chat writes onto the session: this one is, exactly as
         // `StartChatContact` on such an instance records.
         session.attachments_shared = true;
+        // And it was started with every content type
+        // `SupportedMessagingContentTypes` names, so a message of any of them is one this
+        // contact admits. Which types one contact carries is the chat-starting component's
+        // to write, and the rule that a message outside them is refused is asserted in
+        // `core/router/tests/all/connect_chat_content_and_file_rules.rs`.
+        session.supported_messaging_content_types = SUPPORTED_MESSAGING_CONTENT_TYPES
+            .iter()
+            .map(|content_type| (*content_type).to_string())
+            .collect();
         let contact_id = session.contact_id.clone();
         state.register_session(participant_token.to_string(), session);
         contact_id
@@ -1410,8 +1432,16 @@ async fn modelled_constraints_are_refused_at_the_bounds_the_model_declares() {
             json!({"ContentType": "text/plain", "Content": "x".repeat(16_384)}),
         ),
         (
-            "ContentType at its maximum length",
-            json!({"ContentType": "x".repeat(100), "Content": "hello"}),
+            // The longest content type this chat was started with. `ContentType`'s own
+            // `len 1..100` admits longer strings, and one of those is refused as a content
+            // type the contact does not carry rather than as a length — the per-contact
+            // rule, asserted in
+            // `core/router/tests/all/connect_chat_content_and_file_rules.rs`.
+            "the longest ContentType this contact carries",
+            json!({
+                "ContentType": "application/vnd.amazonaws.connect.message.interactive.response",
+                "Content": "hello",
+            }),
         ),
     ];
     for (case, body) in accepted {
@@ -3087,7 +3117,7 @@ struct RefusalRow {
 ///
 /// The rows differ along what the rule generalises over: which operation answered, which
 /// error class and status it was refused with (403 `AccessDeniedException`, 400
-/// `ValidationException`, 409 `ConflictException`), whether the text is one fixed sentence
+/// `ValidationException`), whether the text is one fixed sentence
 /// or one worded from the request, and — the last row — whether the refusal was rendered by
 /// a handler returning a modelled error or by the framework's own pre-handler boundary,
 /// whose synthetic shape spells that member lowercase already. `DescribeView`, the
@@ -3097,8 +3127,8 @@ async fn every_modelled_refusal_reports_its_text_under_the_wire_message_key() {
     let harness = router();
     let live = connect(&harness, "participant-token-wire-key").await;
 
-    // An attachment whose upload is already confirmed, so a second confirmation of it
-    // conflicts with the state it is in.
+    // An attachment whose upload was started and whose file never arrived at the published
+    // target, so there is no upload of it to confirm.
     let (status, started) = post(
         &harness,
         "/participant/start-attachment-upload",
@@ -3112,21 +3142,10 @@ async fn every_modelled_refusal_reports_its_text_under_the_wire_message_key() {
     )
     .await;
     assert_eq!(status, 200, "StartAttachmentUpload: got {started:?}");
-    let confirmed_id = started["AttachmentId"]
+    let unsent_id = started["AttachmentId"]
         .as_str()
         .unwrap_or_else(|| panic!("StartAttachmentUpload reported no AttachmentId: {started:?}"))
         .to_string();
-    let (status, confirmation) = post(
-        &harness,
-        "/participant/complete-attachment-upload",
-        Some(&live),
-        &json!({"AttachmentIds": [confirmed_id.clone()], "ClientToken": "wire-key-confirm"}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "CompleteAttachmentUpload: got {confirmation:?}"
-    );
 
     // A size one byte past the maximum an attachment of this emulator may declare, and an
     // attachment id of the form this service mints that names no attachment of this chat.
@@ -3209,18 +3228,16 @@ async fn every_modelled_refusal_reports_its_text_under_the_wire_message_key() {
             )),
         },
         RefusalRow {
-            case: "CompleteAttachmentUpload confirming an upload a second time",
+            case: "CompleteAttachmentUpload confirming an upload whose file never arrived",
             path: "/participant/complete-attachment-upload",
             bearer: live.clone(),
             body: json!({
-                "AttachmentIds": [confirmed_id.clone()],
-                "ClientToken": "wire-key-again",
+                "AttachmentIds": [unsent_id.clone()],
+                "ClientToken": "wire-key-unsent",
             }),
-            status: 409,
-            class: "ConflictException",
-            text: Text::Exact(format!(
-                "The attachment with id {confirmed_id} has already been uploaded."
-            )),
+            status: 400,
+            class: "ValidationException",
+            text: Text::Exact("Specified request parameter(s) are invalid.".to_string()),
         },
         RefusalRow {
             case: "SendMessage with Content below the length the model declares",
