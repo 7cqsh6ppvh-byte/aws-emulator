@@ -2240,14 +2240,48 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// whose type is not the one the ARN carries is NOT the resource that ARN
     /// names.
     pub fn holds_resource(&self, resource: &CatalogResource) -> bool {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get(id)
-                .is_some_and(|held| &held.entity_type == entity_type),
-            CatalogResource::ChangeSet { id } => self.change_sets.contains_key(id),
-            CatalogResource::Assessment { id } => self.assessments.contains_key(id),
+        self.held_resource(resource.id())
+            .is_some_and(|held| &held == resource)
+    }
+
+    /// The resource this catalog holds a record of under `id`, of whatever kind
+    /// that record is — the record any resource ARN carrying that id is read
+    /// against.
+    ///
+    /// Every kind of resource this catalog records is consulted here, in the one
+    /// place, so each lookup built on it reads all of them: a resource ARN's id
+    /// either names the record this answers or names no record of this catalog
+    /// at all. At most one record can answer, since each kind's ids are minted
+    /// with their own prefix ([`Self::mint_change_set_id`],
+    /// [`Self::mint_entity_id`], [`Self::mint_assessment_id`]).
+    pub fn held_resource(&self, id: &str) -> Option<CatalogResource> {
+        if let Some(held) = self.entities.get(id) {
+            return Some(CatalogResource::Entity {
+                entity_type: held.entity_type.clone(),
+                id: id.to_string(),
+            });
         }
+        if self.change_sets.contains_key(id) {
+            return Some(CatalogResource::ChangeSet { id: id.to_string() });
+        }
+        if self.assessments.contains_key(id) {
+            return Some(CatalogResource::Assessment { id: id.to_string() });
+        }
+        None
+    }
+
+    /// Whether this catalog's own records CONTRADICT the resource a resource ARN
+    /// named: it holds that id, but as a resource of a different KIND — or, for
+    /// an entity, under a different entity type — so the ARN names that record's
+    /// resource rather than the one it claims, and names no resource of the kind
+    /// it claims.
+    ///
+    /// Absence is never a contradiction: these records are the resources this
+    /// emulator's own run created, not every resource an account's catalog
+    /// holds.
+    pub fn contradicts_record(&self, resource: &CatalogResource) -> bool {
+        self.held_resource(resource.id())
+            .is_some_and(|held| &held != resource)
     }
 
     /// The key [`Self::resource_policies`] holds the resource-based policy of
@@ -2258,11 +2292,12 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// Such a resource is an ENTITY: each resource-policy operation is
     /// documented for one, and names its `ResourceArn` "the ARN of the entity
     /// resource". So an ARN naming a resource of this catalog of any OTHER kind
-    /// — [`CHANGE_SET_RESOURCE_TYPE`] is the one the catalog has besides its
-    /// entities, and the tagging surface is what is documented for "either an
-    /// entity or change set" — names no resource of this surface at all, as
-    /// does an ARN carrying a resource type this catalog does not have
-    /// ([`ENTITY_TYPES`] is every entity type one of its ARNs names).
+    /// — [`CHANGE_SET_RESOURCE_TYPE`] and an assessment are the kinds the
+    /// catalog has besides its entities, and the tagging surface is what is
+    /// documented for "either an entity or change set" — names no resource of
+    /// this surface at all, as does an ARN carrying a resource type this catalog
+    /// does not have ([`ENTITY_TYPES`] is every entity type one of its ARNs
+    /// names).
     ///
     /// A policy is recorded per resource in [`Self::resource_policies`] rather
     /// than on this catalog's own record of the resource, and the records here
@@ -2270,20 +2305,17 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// account's catalog holds entities no change set of this run created — so
     /// absence from them is not evidence that an ARN names no resource. What IS
     /// such evidence: an id this catalog holds a record of under a DIFFERENT
-    /// resource kind or entity type, which the ARN then contradicts.
+    /// resource kind or entity type, which the ARN then contradicts
+    /// ([`Self::contradicts_record`], which reads every kind of record this
+    /// catalog keeps).
     pub fn policy_key_for(&self, resource: &CatalogResource) -> Option<String> {
-        let CatalogResource::Entity { entity_type, id } = resource else {
+        let CatalogResource::Entity { entity_type, .. } = resource else {
             return None;
         };
-        let names_an_entity = is_entity_type(entity_type)
-            // An id this catalog holds as a CHANGE SET is not an entity of any
-            // type, whatever type the ARN carries.
-            && !self.change_sets.contains_key(id)
-            && self
-                .entities
-                .get(id)
-                .is_none_or(|held| &held.entity_type == entity_type);
-        if !names_an_entity {
+        // An id this catalog holds as a resource of another KIND — a change set,
+        // an assessment — is not an entity of any type, whatever type the ARN
+        // carries, and neither is one it holds under another entity type.
+        if !is_entity_type(entity_type) || self.contradicts_record(resource) {
             return None;
         }
         resource.policy_key()
