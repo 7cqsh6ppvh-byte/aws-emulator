@@ -10450,7 +10450,7 @@ pub const SERVICE_ROLE_TYPE_VALUES: &[&str] = &["CUSTOMER_MANAGED", "QUICKSIGHT_
 
 
 /// The values `ServiceType` accepts on the wire.
-pub const SERVICE_TYPE_VALUES: &[&str] = &["ATHENA", "GLUE_DATA_CATALOG", "QBUSINESS", "REDSHIFT"];
+pub const SERVICE_TYPE_VALUES: &[&str] = &["ATHENA", "GLUE_DATA_CATALOG", "KIRO", "QBUSINESS", "REDSHIFT"];
 
 
 /// The values `SharingModel` accepts on the wire.

@@ -527,7 +527,7 @@ contents — read that shape in the model above when you need its own members.
 ## DeleteIdentityPropagationConfig
 
 - **Route:** `DELETE /accounts/{AwsAccountId}/identity-propagation-config/{Service} -> 200`
-- **Input:** `AwsAccountId` (string, len 12..12, pattern ^[0-9]{12}$, @httpLabel, required), `Service` (ServiceType, one of: ATHENA | GLUE_DATA_CATALOG | QBUSINESS | REDSHIFT, @httpLabel, required)
+- **Input:** `AwsAccountId` (string, len 12..12, pattern ^[0-9]{12}$, @httpLabel, required), `Service` (ServiceType, one of: ATHENA | GLUE_DATA_CATALOG | KIRO | QBUSINESS | REDSHIFT, @httpLabel, required)
 - **Output:** `RequestId` (string), `Status` (integer, default 0, @httpResponseCode, required)
 - **Errors:** `AccessDeniedException (HTTP 401)`, `InternalFailureException (HTTP 500)`, `InvalidParameterValueException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -2177,7 +2177,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateIdentityPropagationConfig
 
 - **Route:** `POST /accounts/{AwsAccountId}/identity-propagation-config/{Service} -> 200`
-- **Input:** `AwsAccountId` (string, len 12..12, pattern ^[0-9]{12}$, @httpLabel, required), `Service` (ServiceType, one of: ATHENA | GLUE_DATA_CATALOG | QBUSINESS | REDSHIFT, @httpLabel, required), `AuthorizedTargets` (list<string>)
+- **Input:** `AwsAccountId` (string, len 12..12, pattern ^[0-9]{12}$, @httpLabel, required), `Service` (ServiceType, one of: ATHENA | GLUE_DATA_CATALOG | KIRO | QBUSINESS | REDSHIFT, @httpLabel, required), `AuthorizedTargets` (list<string>)
 - **Output:** `RequestId` (string), `Status` (integer, default 0, @httpResponseCode, required)
 - **Errors:** `AccessDeniedException (HTTP 401)`, `InternalFailureException (HTTP 500)`, `InvalidParameterValueException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
