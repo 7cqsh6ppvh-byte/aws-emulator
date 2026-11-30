@@ -84,7 +84,6 @@ pub mod list_tags_for_resource_types;
 pub mod notify_recommendations_received_types;
 pub mod put_feedback_types;
 pub mod query_assistant_types;
-pub mod quick_response_data_types;
 pub mod register_assistant_replica_key_types;
 pub mod register_knowledge_base_replica_key_types;
 pub mod remove_assistant_ai_agent_types;
@@ -253,8 +252,6 @@ pub use notify_recommendations_received_types::*;
 pub use put_feedback_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use query_assistant_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use quick_response_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use register_assistant_replica_key_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

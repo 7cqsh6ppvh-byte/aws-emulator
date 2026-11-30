@@ -460,6 +460,7 @@ pub struct OrchestrationAIAgentConfiguration {
     pub orchestration_ai_prompt_id: Option<String>,
     pub orchestration_ai_guardrail_id: Option<String>,
     pub tool_configurations: Option<Vec<ToolConfiguration>>,
+    pub context_configuration: Option<ContextConfiguration>,
     pub multi_agent_configurations: Option<Vec<MultiAgentConfiguration>>,
     pub connect_instance_arn: Option<String>,
     pub locale: Option<String>,
@@ -537,6 +538,61 @@ pub struct Annotation {
 #[derive(Debug, Clone, Default)]
 pub struct UserInteractionConfiguration {
     pub is_user_confirmation_required: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.qconnect#ContextConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextConfiguration {
+    pub entries: Vec<ContextConfigurationEntry>,
+    pub max_merged_context_characters: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.qconnect#ContextConfigurationEntry")]
+#[derive(Debug, Clone)]
+pub struct ContextConfigurationEntry {
+    pub destination_configuration: DestinationConfiguration,
+    pub data_configuration: DataConfiguration,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.qconnect#DestinationConfiguration")]
+#[derive(Debug, Clone)]
+pub struct DestinationConfiguration {
+    pub destination_type: String,
+    pub destination: DestinationTypeConfiguration,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.qconnect#DestinationTypeConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum DestinationTypeConfiguration {
+    contextData(ContextDataDestinationConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.qconnect#ContextDataDestinationConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextDataDestinationConfiguration {
+    pub key: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.qconnect#DataConfiguration")]
+#[derive(Debug, Clone)]
+pub struct DataConfiguration {
+    pub context_fulfillment_timing: String,
+    pub context_fulfillment_configuration: ContextFulfillmentConfiguration,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.qconnect#ContextFulfillmentConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ContextFulfillmentConfiguration {
+    dataRequestFulfillmentConfiguration(DataRequestFulfillmentConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.qconnect#DataRequestFulfillmentConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct DataRequestFulfillmentConfiguration {
+    pub data_request_type: String,
+    pub max_single_context_characters: Option<i32>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.qconnect#MultiAgentConfiguration")]
@@ -1568,9 +1624,15 @@ pub enum QuickResponseDataProvider {
     Content(String),
 }
 
-// `QuickResponseData` is NOT declared here: AWS answers with one member this model
-// does not declare, so the type is generated from the overlay model beside it, in
-// `quick_response_data_types` (see `smithy-model/LOCAL-ADDITIONS.md`).
+// `QuickResponseData` is NOT declared here: AWS answers every operation that
+// carries one with a member the model snapshot does not declare, and the derive
+// admits only members the model it is given declares — this module loads the
+// snapshot alone. The type is declared instead in
+// `crate::service::types_local::quick_response_data_types`, from the overlay model
+// beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported here so
+// every module rendered against the snapshot resolves it through `types/mod.rs`
+// exactly as it resolves a shape declared here.
+pub use crate::service::types_local::quick_response_data_types::QuickResponseData;
 
 /// The values `AIAgentAssociationConfigurationType` accepts on the wire.
 pub const A_I_AGENT_ASSOCIATION_CONFIGURATION_TYPE_VALUES: &[&str] = &["KNOWLEDGE_BASE"];
@@ -1632,6 +1694,10 @@ pub const CONTENT_DISPOSITION_VALUES: &[&str] = &["ATTACHMENT"];
 pub const CONTENT_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CREATE_IN_PROGRESS", "DELETED", "DELETE_FAILED", "DELETE_IN_PROGRESS", "UPDATE_FAILED"];
 
 
+/// The values `ContextFulfillmentTiming` accepts on the wire.
+pub const CONTEXT_FULFILLMENT_TIMING_VALUES: &[&str] = &["BEFORE_EACH_TURN", "SESSION_INITIALIZATION"];
+
+
 /// The values `ConversationStatus` accepts on the wire.
 pub const CONVERSATION_STATUS_VALUES: &[&str] = &["CLOSED", "PROCESSING", "READY"];
 
@@ -1642,6 +1708,14 @@ pub const CONVERSATION_STATUS_REASON_VALUES: &[&str] = &["FAILED", "REJECTED", "
 
 /// The values `CrossRegionStatus` accepts on the wire.
 pub const CROSS_REGION_STATUS_VALUES: &[&str] = &["GLOBAL", "NONE", "REGIONAL"];
+
+
+/// The values `DataRequestType` accepts on the wire.
+pub const DATA_REQUEST_TYPE_VALUES: &[&str] = &["CASES", "CUSTOMER_PROFILE", "EMAIL", "TASK"];
+
+
+/// The values `DestinationType` accepts on the wire.
+pub const DESTINATION_TYPE_VALUES: &[&str] = &["CONTEXT_DATA"];
 
 
 /// The values `ExternalSource` accepts on the wire.

@@ -34,7 +34,12 @@ hand-written schema or serializer. The same mechanism is used by
   that shape rather than inventing one.
 - **Where it is declared**: `src/ops/types/quick_response_data_types.rs`, whose
   `QuickResponseData` is the single type every quick-response write and read
-  reports. It is generated from `local-additions.json`, which restates the
+  reports. The module is DECLARED from `src/ops/types_local/mod.rs` (reached as
+  `crate::service::types_local`), not from the `@generated` `types/mod.rs`, which
+  a model update rewrites with only the modules the generator rendered; the
+  generated `shared_types.rs` re-exports the type, so every module rendered
+  against the snapshot resolves `QuickResponseData` through `types/mod.rs` as
+  before. It is generated from `local-additions.json`, which restates the
   nineteen modelled members — with their own targets, so every length, pattern,
   enum value and the `@timestampFormat` of both timestamps is captured exactly as
   the snapshot spells it — and adds the twentieth.
@@ -54,18 +59,20 @@ member the overlay does not restate, or with a changed target, value set,
 constraint or timestamp format, that test fails — and the local declaration
 should then give way to the modelled shape.
 
+`tests/all/quick_response_data_declaration.rs` pins the arrangement itself: that
+the crate holds ONE `QuickResponseData` type whichever module path reaches it, and
+that every operation answering with one reports the members the overlay declares —
+each `@required` one, `attributeList`, and nothing the overlay does not declare.
+
 ## After a model refresh
 
-The op-stub generator renders `QuickResponseData` into the generated
-`src/ops/types/shared_types.rs` and does not declare the module above in the
-generated `src/ops/types/mod.rs`, so a refresh of the snapshot leaves two things
-to redo, both of which the compiler points at:
-
-1. drop the generated `QuickResponseData` from `shared_types.rs` — that module
-   loads the snapshot alone, so a declaration carrying `attributeList` there does
-   not resolve;
-2. declare `quick_response_data_types` in `types/mod.rs` beside the operation
-   modules, and re-export it the same way.
+The module's `mod` line is out of the generator's reach, so the crate keeps
+building through it. What the op-stub generator does rewrite is
+`src/ops/types/shared_types.rs`, into which it renders a `QuickResponseData` of its
+own, so a refresh of the snapshot leaves one thing to redo, which the compiler
+points at: drop that rendered `QuickResponseData` from `shared_types.rs` and leave
+the re-export of the local one in its place — that module loads the snapshot alone,
+so a declaration carrying `attributeList` there does not resolve.
 
 Then restate in `local-additions.json` whatever members the refreshed snapshot
 added, which is what the overlay test above asks for.

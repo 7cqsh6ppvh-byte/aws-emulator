@@ -90,6 +90,12 @@ pub mod body_door;
 /// presented past that window is refused.
 mod signature_window;
 
+/// This service's HAND-AUTHORED type modules, declared from here because the generated
+/// `ops/types/mod.rs` is rewritten by every model update and would drop their `mod`
+/// lines. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// `refusal` with every enumerated type's value set listed in LEXICOGRAPHIC order, and any
 /// refusal that carries no violation returned as it came.
 ///
