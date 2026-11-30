@@ -177,6 +177,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoints, before this delete looks for one.
         store.expire_deleted_agent_runtimes(::std::time::SystemTime::now());
 
+        // The endpoint this request addresses, as the two path labels that name it: a
+        // token one accepted delete used is a replay only of the very endpoint that
+        // delete took away.
+        let addressed_endpoint = format!("{}/{}", input.agent_runtime_id, input.endpoint_name);
+
+        // A request repeating a `clientToken` one of this operation's accepted deletes
+        // already used is that delete again, so it is answered with what the first call
+        // reported rather than performing a second deletion: "If this token matches a
+        // previous request, the service ignores the request, but doesn't return an
+        // error." The record is consulted BEFORE the store, because the endpoint this
+        // delete took away is exactly what no later lookup can find.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .agent_runtime_endpoints
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &addressed_endpoint,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // This route addresses ONE endpoint, by both of the identifiers it is named by, so
         // the lookup that fails is the endpoint's whichever half of the pair names nothing:
         // a runtime this account does not hold and an endpoint name that runtime does not
@@ -199,12 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .remove(&input.endpoint_name)
             .ok_or_else(not_found)?;
 
-        Ok(DeleteAgentRuntimeEndpointOutput {
+        let output = DeleteAgentRuntimeEndpointOutput {
             // The deletion is accepted (202) and carried out, so the endpoint this call
             // just removed is reported in the status a deletion puts it in.
             status: crate::state::STATUS_DELETING.to_string(),
             agent_runtime_id: Some(input.agent_runtime_id.clone()),
             endpoint_name: Some(removed.endpoint_name),
-        })
+        };
+        // What this accepted delete reported, kept against the token the request
+        // carried, so a replay of it is answered with these very values once the
+        // endpoint itself is gone.
+        store.accepted_deletes.agent_runtime_endpoints.remember(
+            Self::NAME,
+            input.client_token,
+            &addressed_endpoint,
+            output.clone(),
+        );
+
+        Ok(output)
     }
 }

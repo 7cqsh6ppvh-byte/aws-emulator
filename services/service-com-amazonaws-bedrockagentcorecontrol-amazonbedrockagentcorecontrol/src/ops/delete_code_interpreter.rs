@@ -164,6 +164,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // A request repeating a `clientToken` one of this operation's accepted
+        // deletes already used is that delete again, so it is answered with
+        // what the first call reported rather than performing a second
+        // deletion: "If this token matches a previous request, the service
+        // ignores the request, but doesn't return an error." The record is
+        // consulted BEFORE the store, because the interpreter this delete took
+        // away is exactly what no later lookup can find.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .code_interpreters
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &input.code_interpreter_id,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // The store is keyed by the `codeInterpreterId` the create minted, and a
         // code interpreter's teardown completes inside this call: the record is
         // removed here, so the delete reports the interpreter DELETED and every
@@ -189,6 +208,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.updated_at = now;
 
         let output = record.delete_output();
+        // What this accepted delete reported, kept against the token the request
+        // carried, so a replay of it is answered with these very values once the
+        // interpreter itself is gone.
+        store.accepted_deletes.code_interpreters.remember(
+            Self::NAME,
+            input.client_token,
+            &input.code_interpreter_id,
+            output.clone(),
+        );
         // An interpreter being torn down runs no more code, so the AgentCore DATA
         // plane stops resolving it from this instant: a session started on it after
         // this call would belong to a sandbox nothing holds. Taken AFTER this

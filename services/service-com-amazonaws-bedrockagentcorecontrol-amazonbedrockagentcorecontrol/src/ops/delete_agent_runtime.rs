@@ -185,6 +185,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this call looks for it.
         store.expire_deleted_agent_runtimes(now);
 
+        // What this request addresses: the runtime, and the version its `version` query
+        // names when it carries one — a delete of ONE version and a delete of the
+        // runtime are different requests, so a token one of them used is a replay only
+        // of that one.
+        let addressed_runtime = format!(
+            "{}/{}",
+            input.agent_runtime_id,
+            input.agent_runtime_version.as_deref().unwrap_or_default()
+        );
+
+        // A request repeating a `clientToken` one of this operation's accepted
+        // deletes already used is that delete again, so it is answered with
+        // what the first call reported rather than accepting a second deletion:
+        // "If this token matches a previous request, the service ignores the
+        // request, but doesn't return an error." The record is consulted BEFORE
+        // the store, because the runtime this delete takes away stops resolving
+        // once the span the clock owes its removal passes.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .agent_runtimes
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &addressed_runtime,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // Built before the store is borrowed, so the refusal can be returned from
         // anywhere below without holding on to the request. The lookup that fails
         // is the agent's, so the refusal names the agent, the account it was
@@ -262,12 +291,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.begin_deleting(now);
         }
 
-        Ok(DeleteAgentRuntimeOutput {
+        let output = DeleteAgentRuntimeOutput {
             // The deletion is accepted (202) and under way, so the runtime
             // reports the status of a resource being deleted.
             status: crate::state::STATUS_DELETING.to_string(),
             agent_runtime_id: Some(input.agent_runtime_id.clone()),
             agent_runtime_version: Some(deleted_version.to_string()),
-        })
+        };
+        // What this accepted delete reported, kept against the token the
+        // request carried, so a replay of it is answered with these very values
+        // once the runtime itself is gone.
+        store
+            .accepted_deletes
+            .agent_runtimes
+            .remember(
+                Self::NAME,
+                input.client_token,
+                &addressed_runtime,
+                output.clone(),
+            );
+
+        Ok(output)
     }
 }

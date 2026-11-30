@@ -163,6 +163,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // The endpoint this request addresses, as the two path labels that name it: a
+        // token one accepted delete used is a replay only of the very endpoint that
+        // delete took away.
+        let addressed_endpoint = format!("{}/{}", input.harness_id, input.endpoint_name);
+
+        // A request repeating a `clientToken` one of this operation's accepted deletes
+        // already used is that delete again, so it is answered with what the first call
+        // reported rather than performing a second deletion: "If this token matches a
+        // previous request, the service ignores the request, but doesn't return an
+        // error." The record is consulted BEFORE the store, because the endpoint this
+        // delete took away is exactly what no later lookup can find.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .harness_endpoints
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &addressed_endpoint,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // Both path labels address ONE endpoint, so the lookup this call performs is
         // the endpoint's: its absence is reported at endpoint granularity whether the
         // endpoint or the harness that would hold it is the missing one, in the same
@@ -180,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .remove(&input.endpoint_name)
             .ok_or_else(not_found)?;
 
-        Ok(DeleteHarnessEndpointOutput {
+        let output = DeleteHarnessEndpointOutput {
             // The endpoint this call just removed, in the status a deletion puts it in.
             endpoint: record.endpoint_with_status(
                 &harness_id,
@@ -188,6 +211,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::STATUS_DELETING.to_string(),
                 now,
             ),
-        })
+        };
+        // What this accepted delete reported, kept against the token the request
+        // carried, so a replay of it is answered with these very values once the
+        // endpoint itself is gone.
+        store.accepted_deletes.harness_endpoints.remember(
+            Self::NAME,
+            input.client_token,
+            &addressed_endpoint,
+            output.clone(),
+        );
+
+        Ok(output)
     }
 }

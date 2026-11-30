@@ -192,6 +192,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_agent_runtimes(now);
         store.expire_deleted_capacity_providers(now);
 
+        // A request repeating a `clientToken` one of this operation's accepted deletes
+        // already used is that delete again, so it is answered with what the first call
+        // reported rather than accepting a second deletion: "If this token matches a
+        // previous request, the service ignores the request, but doesn't return an
+        // error." The record is consulted BEFORE the store, because the provider this
+        // delete takes away stops resolving once the span the clock owes its removal
+        // passes.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .capacity_providers
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &input.capacity_provider_id,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // Whether any stored agent-runtime version is still configured with this provider,
         // read before the record is borrowed to write: such a provider is kept, and the
         // caller deletes the attached versions first.
@@ -220,12 +239,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The deletion is ACCEPTED here (202) and the provider reports `DELETING` from now
-        // on; the record goes when the span the clock owes passes. `clientToken` needs no
-        // record of its own: the accepted deletion is recorded on the provider itself and is
-        // not re-armed, so a replayed request — carrying that token or not — is answered with
-        // the same id and status the first one was, for as long as the provider is readable.
+        // on; the record goes when the span the clock owes passes, and what this call
+        // reported is kept against the token the request carried, so a replay of it is
+        // answered with these very values once the provider itself is gone.
         record.begin_deleting(now);
 
-        Ok(record.delete_output(now))
+        let output = record.delete_output(now);
+        store.accepted_deletes.capacity_providers.remember(
+            Self::NAME,
+            input.client_token,
+            &input.capacity_provider_id,
+            output.clone(),
+        );
+
+        Ok(output)
     }
 }

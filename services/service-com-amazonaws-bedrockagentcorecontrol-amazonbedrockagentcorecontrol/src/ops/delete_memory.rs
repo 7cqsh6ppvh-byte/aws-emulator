@@ -158,6 +158,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this call looks for it.
         store.expire_deleted_memories(now);
 
+        // A request repeating a `clientToken` one of this operation's accepted
+        // deletes already used is that delete again, so it is answered with
+        // what the first call reported rather than accepting a second deletion:
+        // "If this token matches a previous request, the service ignores the
+        // request, but doesn't return an error." The record is consulted BEFORE
+        // the store, because the memory this delete takes away stops resolving
+        // once the span the clock owes its removal passes.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .memories
+            .replayed(Self::NAME, input.client_token.as_deref(), &input.memory_id)
+        {
+            return Ok(replayed);
+        }
+
         // The store is keyed by the `memoryId` the create minted; a well-formed
         // id naming no stored memory is the modelled 404 — which is also what a
         // delete of an already-removed memory answers — and nothing is mutated
@@ -184,6 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.updated_at = now;
         }
         let output = record.delete_output(now);
+        // What this accepted delete reported, kept against the token the
+        // request carried, so a replay of it is answered with these very values
+        // once the memory itself is gone.
+        store
+            .accepted_deletes
+            .memories
+            .remember(
+                Self::NAME,
+                input.client_token,
+                &input.memory_id,
+                output.clone(),
+            );
 
         // The container is being torn down, so the AgentCore DATA plane — which
         // resolves a memory only because this service RECORDED it — stops

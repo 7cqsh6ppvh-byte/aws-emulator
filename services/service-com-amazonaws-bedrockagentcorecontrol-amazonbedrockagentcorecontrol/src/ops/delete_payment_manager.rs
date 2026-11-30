@@ -168,6 +168,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_payment_managers(now);
         store.expire_deleted_payment_connectors(now);
 
+        // A request repeating a `clientToken` one of this operation's accepted deletes
+        // already used is that delete again, so it is answered with what the first call
+        // reported rather than accepting a second deletion: "If this token matches a
+        // previous request, the service ignores the request, but doesn't return an
+        // error." The record is consulted BEFORE the store, because the manager this
+        // delete takes away stops resolving once the span the clock owes its removal
+        // passes.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .payment_managers
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &input.payment_manager_id,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // "Deletes a payment manager", addressed by the `paymentManagerId` the path
         // carries, which is how the store is keyed: an id this account holds no manager
         // under is the modelled 404, in the sentence this plane words a missing manager
@@ -201,12 +220,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // window is refused the modelled conflict rather than reported missing, and
         // only afterwards is every read the modelled 404.
         //
-        // `clientToken` needs nothing recorded for it: this operation is `@idempotent`
-        // and accepting a deletion already under way neither re-arms the clock nor
-        // changes what is reported, so a replayed request answers exactly as the first
-        // one did without a second deletion being performed.
+        // `clientToken` is recorded against what this call reported, so a replayed
+        // request is answered with those very values — "If this token matches a previous
+        // request, the service ignores the request, but doesn't return an error" — even
+        // once the manager itself is gone.
         record.accept_deletion(now);
 
-        Ok(record.delete_output(now))
+        let output = record.delete_output(now);
+        store.accepted_deletes.payment_managers.remember(
+            Self::NAME,
+            input.client_token,
+            &input.payment_manager_id,
+            output.clone(),
+        );
+
+        Ok(output)
     }
 }

@@ -1836,6 +1836,13 @@ mod harnesses;
 /// a handler names `crate::state::…` for it exactly as it does for the records
 /// themselves.
 pub mod tags;
+/// What an accepted delete reported, remembered against the `clientToken` the
+/// request carried, so a request repeating that token is answered with the
+/// first call's response rather than with the modelled 404 of a resource the
+/// delete itself took away. Re-exported, so a handler names `crate::state::…`
+/// for it exactly as it does for the records themselves.
+pub mod delete_idempotency;
+pub use delete_idempotency::*;
 pub use ec2_vpc_placement::*;
 pub use harnesses::*;
 pub use name_conflicts::*;
@@ -3656,6 +3663,14 @@ pub struct ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState
     /// The keys of [`Self::evaluator_idempotency`] in the order they were first
     /// recorded, so the oldest record is the one evicted at the ceiling.
     evaluator_idempotency_order: VecDeque<String>,
+    /// What each delete operation's accepted calls reported, keyed by the
+    /// operation and the `clientToken` the request carried
+    /// ([`delete_idempotency`]), so a repeat of an accepted delete is answered
+    /// with its first result instead of the modelled 404 of the resource it
+    /// took away. Separate from the maps above because a delete's record
+    /// outlives the resource it names, where every record above is validated
+    /// against a resource the store still holds.
+    pub accepted_deletes: AcceptedDeletes,
     /// Bumped on every mint, so two runtimes created in the same instant with
     /// the same name still get distinct ids.
     mint_counter: u64,

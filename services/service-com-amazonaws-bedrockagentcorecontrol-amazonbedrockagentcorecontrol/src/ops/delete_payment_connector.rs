@@ -171,6 +171,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_payment_managers(now);
         store.expire_deleted_payment_connectors(now);
 
+        // The connector this request addresses, as the two path labels that name it: a
+        // token one accepted delete used is a replay only of the very connector that
+        // delete took away.
+        let addressed_connector = format!(
+            "{}/{}",
+            input.payment_manager_id, input.payment_connector_id
+        );
+
+        // A request repeating a `clientToken` one of this operation's accepted deletes
+        // already used is that delete again, so it is answered with what the first call
+        // reported rather than accepting a second deletion: "If this token matches a
+        // previous request, the service ignores the request, but doesn't return an
+        // error." The record is consulted BEFORE the store, because the connector this
+        // delete takes away stops resolving once the span the clock owes its removal
+        // passes.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .payment_connectors
+            .replayed(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &addressed_connector,
+            )
+        {
+            return Ok(replayed);
+        }
+
         // "Deletes a payment connector", addressed by the two ids its path carries. This
         // route addresses ONE connector, so the connector is the resource this operation
         // is asked to delete and the one reported missing: neither a manager this account
@@ -210,12 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly as the deletion of the manager that holds the connector is accepted
         // over a write in flight on it.
         //
-        // `clientToken` needs nothing recorded for it: this operation is `@idempotent`
-        // and accepting a deletion already under way neither re-arms the clock nor
-        // changes what is reported, so a replayed request answers exactly as the first
-        // one did without a second deletion being performed.
+        // `clientToken` is recorded against what this call reported, so a replayed
+        // request is answered with those very values — "If this token matches a previous
+        // request, the service ignores the request, but doesn't return an error" — even
+        // once the connector itself is gone.
         record.accept_deletion(now);
 
-        Ok(record.delete_output(now))
+        let output = record.delete_output(now);
+        store.accepted_deletes.payment_connectors.remember(
+            Self::NAME,
+            input.client_token,
+            &addressed_connector,
+            output.clone(),
+        );
+
+        Ok(output)
     }
 }

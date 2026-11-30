@@ -166,6 +166,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this call looks for it.
         store.expire_deleted_browser_profiles(now);
 
+        // A request repeating a `clientToken` one of this operation's accepted
+        // deletes already used is that delete again, so it is answered with
+        // what the first call reported rather than accepting a second deletion:
+        // "If this token matches a previous request, the service ignores the
+        // request, but doesn't return an error." The record is consulted BEFORE
+        // the store, because the profile this delete takes away stops resolving
+        // once the span the clock owes its removal passes.
+        if let Some(replayed) = store
+            .accepted_deletes
+            .browser_profiles
+            .replayed(Self::NAME, input.client_token.as_deref(), &input.profile_id)
+        {
+            return Ok(replayed);
+        }
+
         // The store is keyed by the `profileId` the create minted; an id naming
         // no stored profile is the modelled 404 — which is also what a delete of
         // an already-removed profile answers.
@@ -192,6 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.updated_at = now;
         }
 
-        Ok(record.delete_output())
+        let output = record.delete_output();
+        // What this accepted delete reported, kept against the token the
+        // request carried, so a replay of it is answered with these very values
+        // once the profile itself is gone.
+        store.accepted_deletes.browser_profiles.remember(
+            Self::NAME,
+            input.client_token,
+            &input.profile_id,
+            output.clone(),
+        );
+
+        Ok(output)
     }
 }

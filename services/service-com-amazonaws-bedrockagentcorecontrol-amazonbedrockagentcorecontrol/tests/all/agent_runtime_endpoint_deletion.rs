@@ -9,7 +9,8 @@
 //!
 //! * the endpoint is gone from every later call that addresses it: the read is the
 //!   modelled `404 ResourceNotFoundException` at endpoint granularity, and a second delete
-//!   answers that same sentence;
+//!   that is no replay of the first answers that same sentence — while one repeating the
+//!   `clientToken` the accepted delete carried is that delete again and reports its result;
 //! * a listing of the runtime no longer reports it, while every OTHER endpoint on that
 //!   runtime, and the runtime itself, are left exactly as they were;
 //! * the name it held is free again, so a create that was the modelled `409
@@ -377,7 +378,27 @@ async fn a_served_delete_removes_one_endpoint_and_leaves_the_rest() {
 
         // A second delete addresses an endpoint the store no longer holds, so it answers
         // exactly what the read does.
-        let again = delete_endpoint(&router, &runtime_id, &target, row.client_token).await;
+        // A request repeating the `clientToken` the accepted delete carried is that
+        // delete again, so it is answered with the first call's result rather than the
+        // sentence a missing endpoint answers: `clientToken` is this operation's
+        // `@idempotencyToken`, and "If this token matches a previous request, the service
+        // ignores the request, but doesn't return an error."
+        if row.client_token.is_some() {
+            let replayed = delete_endpoint(&router, &runtime_id, &target, row.client_token).await;
+            assert_eq!(
+                (replayed.status, &replayed.body),
+                (removed.status, &removed.body),
+                "case {case:?}: a delete replaying its own idempotency token reports the first \
+                 call's result, got {} with {}",
+                replayed.status,
+                replayed.body
+            );
+        }
+
+        // A second delete that is no replay — this one carries no token at all —
+        // addresses an endpoint the store no longer holds, so it answers
+        // exactly what the read does.
+        let again = delete_endpoint(&router, &runtime_id, &target, None).await;
         assert_eq!(
             (
                 again.status,
