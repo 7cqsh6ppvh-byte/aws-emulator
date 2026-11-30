@@ -1857,7 +1857,7 @@ async fn the_largest_accepted_operand_moves_with_the_clauses_stated_beside_it() 
             expression: "SET v = :v, b = :one + :zero",
             values: || json!({":one": {"N": "1"}, ":zero": {"N": "0"}}),
             seed: None,
-            below: 57 + 3,
+            below: 69 + 3,
         },
         Frame {
             case: "an assignment whose operand is a function call",

@@ -179,9 +179,10 @@ fn policy_arn_of(case: &str, policy: &Value) -> String {
         .to_string()
 }
 
-/// The resource segment of an ARN — what `resourceId` reports for the resource it names.
+/// The identifier of the resource an ARN addresses — what `resourceId` reports for it: the
+/// minted field of the resource segment, everything after the LAST `:`.
 fn arn_resource_id(arn: &str) -> &str {
-    arn.splitn(6, ':').nth(5).unwrap_or(arn)
+    arn.rsplit(':').next().unwrap_or(arn)
 }
 
 /// Assert `answer` is the not-found refusal for `policy_arn`: HTTP 404, the shape in
@@ -617,8 +618,8 @@ async fn a_deleted_policy_is_no_longer_readable() {
 async fn an_arn_naming_no_stored_policy_is_refused_by_every_operation() {
     // Rows differ along the ARN's form: another account's policy, another Region's, a
     // different resource type, a well-formed ARN of another service, and a resource
-    // segment carrying its own `:` separators. Each satisfies `Arn`'s modelled pattern, so
-    // each reaches a handler.
+    // segment carrying its own `:` separators — whose last field is the identifier the
+    // refusal names. Each satisfies `Arn`'s modelled pattern, so each reaches a handler.
     let router = emulator();
     let arns = [
         format!("arn:aws:resiliencehub:{REGION}:{ACCOUNT}:{POLICY_RESOURCE}/missing"),

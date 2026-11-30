@@ -393,11 +393,10 @@ async fn the_same_width_is_what_the_capacity_units_are_counted_over() {
 /// Where in an item the number under test sits, and what the container around it costs on
 /// top of the number itself.
 ///
-/// A list is "3 bytes of overhead, plus the size of each element" and two bytes an element
-/// (the byte every nested element costs and the slot its index occupies —
-/// `crate::state::BYTES_PER_LIST_SLOT`), and a set is the sum of its members' sizes (the
-/// Developer Guide's "Item sizes and formats") — the number's own width is the same in all
-/// three.
+/// A list is "3 bytes of overhead, plus the size of each element" and one byte an element
+/// (the byte every nested element costs — `crate::state::BYTES_PER_DOCUMENT_ELEMENT`), and a
+/// set is the sum of its members' sizes (the Developer Guide's "Item sizes and formats") —
+/// the number's own width is the same in all three.
 struct Placement {
     case: &'static str,
     overhead: usize,
@@ -413,7 +412,7 @@ fn placements() -> Vec<Placement> {
         },
         Placement {
             case: "a number inside a list",
-            overhead: 5,
+            overhead: 4,
             shape: |literal| json!({"L": [{"N": literal}]}),
         },
         Placement {

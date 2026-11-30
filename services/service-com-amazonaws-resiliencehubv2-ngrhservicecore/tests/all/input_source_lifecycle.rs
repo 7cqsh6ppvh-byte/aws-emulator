@@ -860,10 +860,11 @@ async fn unknown_identifiers_are_refused_and_sources_are_per_service() {
     );
 }
 
-/// The id segment of an ARN: everything after the fifth `:`, which is what a
-/// `ResourceNotFoundException` naming that resource reports and words its message with.
-fn arn_resource_id(arn: &str) -> &str {
-    arn.splitn(6, ':').nth(5).unwrap_or(arn)
+/// The identifier of the resource an ARN addresses: the minted field of its resource
+/// segment, everything after the LAST `:`, which is what a `ResourceNotFoundException`
+/// naming that resource reports and words its message with.
+fn refused_resource_id(arn: &str) -> &str {
+    arn.rsplit(':').next().unwrap_or(arn)
 }
 
 /// Assert `uri` is refused with the `ResourceNotFoundException` a `serviceArn` naming no
@@ -910,7 +911,7 @@ async fn input_sources_outlive_their_service() {
     ] {
         let router = emulator();
         let service_arn = create_service(&router, "InputSourceSurvival").await;
-        let service_id = arn_resource_id(&service_arn).to_string();
+        let service_id = refused_resource_id(&service_arn).to_string();
 
         if with_function {
             let (status, body) = call(
@@ -1160,7 +1161,7 @@ async fn an_arn_that_never_had_input_sources_is_still_refused() {
         );
         assert_eq!(
             body["message"],
-            json!(format!("Service not found: {}", arn_resource_id(&service_arn))),
+            json!(format!("Service not found: {}", refused_resource_id(&service_arn))),
             "case {case:?}: the refusal must name the service it could not find, got {body:?}"
         );
 

@@ -70,23 +70,41 @@ pub fn not_found_message(resource_type: &str, identifier: &str) -> String {
     format!("{resource_type} not found: {identifier}")
 }
 
-/// The identifier a refusal for `arn` reports: the identifier the resource itself reports.
+/// The identifier a refusal for `arn` reports: the identifier the resource itself reports,
+/// never the type-qualified path that says which KIND of resource it is.
 ///
 /// A system is the one resource of this store that carries an identifier of its OWN beside
 /// its ARN — `System$systemId`, typed `SystemId` ("System ID for cross-account use without
 /// exposing account structure") and reported by every reader of a system — and that id is
 /// the ARN's resource segment WITHOUT the `system/` qualifier, so a refusal naming a system
-/// names that same value. `Service` and `Policy` carry no id member at all, so the
-/// identifier of one of those is the whole resource segment the ARN carries.
+/// names that same value.
+///
+/// Every other resource here is addressed by its ARN alone, and what identifies one is the
+/// MINTED field of that ARN's resource segment: the segment of a named resource is
+/// `<type>/<name>:<minted id>` (`mint_named_resource_id`), where the minted id is the id the
+/// service gave the resource, the name beside it is the caller's and the leading token says
+/// only which kind of resource it is. That field is [`minted_identifier`], so a segment
+/// carrying no minted field — one a caller spelled itself — is its own identifier rather
+/// than part of one.
 pub fn refusal_resource_id<'a>(resource_type: &str, arn: &'a str) -> &'a str {
     let resource_id = arn_resource_id(arn);
-    if resource_type != SYSTEM_RESOURCE_TYPE {
-        return resource_id;
+    if resource_type == SYSTEM_RESOURCE_TYPE {
+        return resource_id
+            .strip_prefix(SYSTEM_RESOURCE)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(resource_id);
     }
-    resource_id
-        .strip_prefix(SYSTEM_RESOURCE)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or(resource_id)
+    minted_identifier(resource_id)
+}
+
+/// The minted identifier a resource segment carries: its FINAL colon-delimited field.
+///
+/// A named resource's segment is `<type>/<name>:<minted id>`, so the field after the last
+/// `:` is the id the service minted for it, and everything before it says which kind of
+/// resource it is and what the caller named it. A segment holding no `:` at all carries no
+/// minted field, so the whole of it is the identifier it holds.
+pub fn minted_identifier(resource_id: &str) -> &str {
+    resource_id.rsplit(':').next().unwrap_or(resource_id)
 }
 
 /// The refusal for a `serviceFunctionId` that names no stored service function.

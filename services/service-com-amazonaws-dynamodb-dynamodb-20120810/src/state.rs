@@ -81,16 +81,18 @@ pub const STATUS_TRANSITION: Duration = Duration::from_secs(3);
 /// Amazon DynamoDB Developer Guide: "The maximum item size in DynamoDB is 400 KB").
 pub const MAX_ITEM_SIZE_BYTES: i64 = 400 * 1024;
 
-/// What ONE element of a stored LIST costs beside the element's own bytes: the slot its
-/// index occupies, and the byte every element nested in a document costs
-/// ([`attribute_value_size`] charges a map entry the same way, with the entry's NAME in
-/// place of the slot).
+/// What ONE element of a stored LIST or MAP costs beside the element's own bytes, and
+/// beside the NAME a map entry is addressed by: one byte.
 ///
-/// MEASURED behaviour, like the per-clause frames of an update's own request shape: the
-/// Developer Guide states the 3 bytes a document costs and the per-element byte, and the
-/// recorded boundary of an update whose target reaches into a one-element list — refused one
-/// byte before the plain assignment's ceiling less five — is what pins the slot beside it.
-pub const BYTES_PER_LIST_SLOT: i64 = 2;
+/// Documented behaviour: the Developer Guide's "Item sizes and formats" states the 3 bytes a
+/// document costs and that each of its elements costs one byte of overhead on top of the
+/// stored value — so a list of `n` elements is `3 + n` bytes beside the elements themselves,
+/// and a map of `n` entries is `3 + n` beside its entry names and values
+/// ([`attribute_value_size`] charges both that way). The recorded capacity of a write bears
+/// the same figure out: a 1500-element list of two-byte strings is billed 5 write capacity
+/// units and a 130,000-element one 381, each of which is the item's bytes under exactly one
+/// byte of overhead per element.
+pub const BYTES_PER_DOCUMENT_ELEMENT: i64 = 1;
 
 /// The most data ONE page of a read that pages carries, 1 MB — the documented
 /// dataset limit of a `Query` ("A single Query operation can retrieve a maximum of 1
@@ -3771,15 +3773,13 @@ pub fn attribute_value_type(value: &AttributeValue) -> &'static str {
 /// gives under "Item sizes and formats": a string or binary value is its raw byte
 /// length, a number is "approximately 1 byte per two significant digits + 1 byte", a
 /// boolean or null is 1 byte, and a list or map is "3 bytes of overhead, plus the
-/// size of each element or key-value pair" and 1 byte per element.
+/// size of each element or key-value pair" and one byte per element
+/// ([`BYTES_PER_DOCUMENT_ELEMENT`]).
 ///
-/// That per-element byte is one of TWO an element nested in a document costs: beside it,
-/// what ADDRESSES the element is charged as well — a map entry's name is the bytes that name
-/// it, and a list element's slot is the one byte its index occupies
-/// ([`BYTES_PER_LIST_SLOT`] is the pair). So a one-entry map keyed by a one-character name
-/// and a one-element list are charged alike, which is what the recorded ceilings of an
-/// update whose target reaches into either of them say
-/// (`tests/all/charged_update_size.rs`).
+/// What ADDRESSES an element is charged beside that byte: a map entry's name is the bytes
+/// that name it, while a list element's index is carried by the document itself and costs
+/// nothing of its own. So a one-entry map keyed by a one-character name is charged one byte
+/// more than a one-element list, which is the name it carries.
 /// The walk is ITERATIVE, over an explicit stack: nesting in a request is chosen by
 /// the caller, so recursing on it would make stack use a function of the request.
 /// Sizes accumulate saturatingly, so the arithmetic here cannot overflow either.
@@ -3796,17 +3796,18 @@ pub fn attribute_value_size(value: &AttributeValue) -> i64 {
             AttributeValue::Ns(values) => sum_of(values.iter().map(|text| number_size(text))),
             AttributeValue::Bs(values) => sum_of(values.iter().map(|bytes| byte_len(bytes.len()))),
             AttributeValue::L(values) => {
-                // The slot an element's index occupies and the byte every nested element
-                // costs, plus the elements themselves, which the stack picks up rather
-                // than a recursive call.
+                // The byte every nested element costs, plus the elements themselves, which
+                // the stack picks up rather than a recursive call.
                 pending.extend(values.iter());
-                3i64.saturating_add(byte_len(values.len()).saturating_mul(BYTES_PER_LIST_SLOT))
+                3i64.saturating_add(
+                    byte_len(values.len()).saturating_mul(BYTES_PER_DOCUMENT_ELEMENT),
+                )
             }
             AttributeValue::M(entries) => {
                 let names = sum_of(
                     entries
                         .keys()
-                        .map(|name| byte_len(name.len()).saturating_add(1)),
+                        .map(|name| byte_len(name.len()).saturating_add(BYTES_PER_DOCUMENT_ELEMENT)),
                 );
                 pending.extend(entries.values());
                 3i64.saturating_add(names)

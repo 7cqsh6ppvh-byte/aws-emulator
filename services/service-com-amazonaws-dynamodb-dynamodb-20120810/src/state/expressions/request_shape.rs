@@ -60,16 +60,17 @@ pub(super) const BASELINE_CLAUSE_CHARGE: i64 = SET_CLAUSE_CHARGE;
 
 /// The frame an assignment whose operand is ARITHMETIC costs: `+` or `-` over two
 /// operands, each of which the write has to read before it can store anything. The
-/// boundary such a clause is observed to move is 71 bytes, the widest of the OPERANDS it
-/// reads accounting for the rest — which is what the accounting charges in place of the
-/// number the clause computes ([`ParsedUpdate::arithmetic_operand_charge`]), so the boundary
-/// stays where it is whichever result the arithmetic carries into.
+/// boundary such a clause is observed to move is 71 bytes, the bytes the attribute it
+/// writes stores accounting for the rest.
 ///
 /// The frame is NET of the operands the clause reads as well: those are locations the
 /// request asked for, charged the bytes they hold beside the attribute the clause writes
 /// ([`ParsedUpdate::addressed_attributes`]), which is what leaves the key in the untouched
 /// part charged at its floor and so makes the boundary independent of the key's own length.
-pub(super) const SET_ARITHMETIC_CLAUSE_CHARGE: i64 = 57;
+/// What the clause itself computes is charged in place of the widest operand it read
+/// ([`ParsedUpdate::arithmetic_operand_charge`]), so the boundary stays where it is
+/// whichever result the arithmetic carries into.
+pub(super) const SET_ARITHMETIC_CLAUSE_CHARGE: i64 = 69;
 
 /// The frame an assignment whose operand is a FUNCTION CALL costs — `if_not_exists` or
 /// `list_append`, the two the member defines. The boundary such a clause is observed to

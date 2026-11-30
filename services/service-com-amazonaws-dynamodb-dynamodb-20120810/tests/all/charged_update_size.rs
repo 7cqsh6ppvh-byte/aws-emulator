@@ -15,10 +15,11 @@
 //!    name bytes — which an `ExpressionAttributeNames` alias does not shrink, because what is
 //!    charged is the attribute the alias resolves to;
 //! 2. every element nested in a document costs one byte beside what addresses it: a map
-//!    entry's name is the bytes that name it, a list element's slot is the one byte its index
-//!    occupies. So an assignment whose target reaches into a document tops out below a plain
-//!    assignment's ceiling by exactly what the document it builds costs, and a one-element
-//!    list and a one-entry map keyed by one character cost the same.
+//!    entry is addressed by its NAME, charged the bytes that name it, while a list element is
+//!    addressed by an index the document itself carries, which costs nothing of its own. So
+//!    an assignment whose target reaches into a document tops out below a plain assignment's
+//!    ceiling by exactly what the document it builds costs, and a one-entry map keyed by one
+//!    character costs one byte more than a one-element list — the name it carries.
 //!
 //! Both are read off the ceiling the documented 400 KB item quota puts on one update
 //! ("Service, Account, and Table Quotas": "The maximum item size in DynamoDB is 400 KB"),
@@ -328,7 +329,7 @@ async fn an_arithmetic_clause_is_charged_the_operands_it_reads_and_not_a_short_k
 /// One row of the document table: the target the assignment reaches, the document the item
 /// already holds there, and what the attribute the write leaves behind costs beside the
 /// operand — 3 bytes for the document itself, plus each element's own bytes, plus one byte
-/// beside what addresses each element (a map entry's name, a list element's slot).
+/// per element and, for a map entry, the bytes of the name that addresses it.
 struct Document {
     case: &'static str,
     attribute: &'static str,
@@ -353,16 +354,16 @@ fn document_rows() -> Vec<Document> {
             attribute: "d",
             target: "d[0]",
             held: json!({"L": [{"S": "z"}]}),
-            // name 1 + document 3 + one element's slot and its byte 2.
-            overhead: 1 + 3 + 2,
+            // name 1 + document 3 + one element's byte 1.
+            overhead: 1 + 3 + 1,
         },
         Document {
             case: "a two-element list, writing the first",
             attribute: "d",
             target: "d[0]",
             held: json!({"L": [{"S": "z"}, {"S": "z"}]}),
-            // name 1 + document 3 + two slots 4 + the element left in place 1.
-            overhead: 1 + 3 + 4 + 1,
+            // name 1 + document 3 + two elements' bytes 2 + the element left in place 1.
+            overhead: 1 + 3 + 2 + 1,
         },
         Document {
             case: "a map entry named by one character",

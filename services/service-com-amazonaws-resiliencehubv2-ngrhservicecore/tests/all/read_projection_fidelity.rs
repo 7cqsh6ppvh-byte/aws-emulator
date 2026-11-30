@@ -372,9 +372,10 @@ fn assert_function_not_found(case: &str, service_function_id: &str, answer: &Ans
     );
 }
 
-/// The resource segment of an ARN — what a refusal reports as its `resourceId`.
+/// The identifier of the resource an ARN addresses — what a refusal reports as its
+/// `resourceId`: the minted field of the resource segment, everything after the LAST `:`.
 fn arn_resource_id(arn: &str) -> &str {
-    arn.splitn(6, ':').nth(5).unwrap_or(arn)
+    arn.rsplit(':').next().unwrap_or(arn)
 }
 
 // ---------------------------------------------------------------------------
@@ -783,8 +784,8 @@ async fn tagging_a_resource_that_is_not_there_is_refused() {
         let answer = tag_resource(&router, arn, &json!({"team": "payments"})).await;
         // A system reports an identifier of its own (`System$systemId`, the id its ARN
         // carries after the `system/` qualifier), so that is what a refusal naming one
-        // reports; a service and a policy carry no id member, so theirs is the whole
-        // resource segment.
+        // reports; a service and a policy carry no id member, so theirs is the minted
+        // field of the resource segment.
         let identifier = if resource_type == SYSTEM_RESOURCE_TYPE {
             arn_resource_id(arn)
                 .strip_prefix("system/")

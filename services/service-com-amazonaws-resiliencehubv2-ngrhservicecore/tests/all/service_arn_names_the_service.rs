@@ -351,11 +351,14 @@ async fn the_minted_arn_resolves_on_every_reader() {
         status, 404,
         "case {case:?}: a deleted service is gone, got {status} {gone:?}"
     );
-    // The refusal names the resource segment the request supplied — the identifier of the
-    // service, which now carries its name.
+    // The refusal names the service's own identifier: the minted field of the resource
+    // segment, which carries neither the type token nor the name beside it.
     let message = gone["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(&format!("service/{name}:")),
-        "case {case:?}: expected the refusal to name the service's identifier, got {message:?}"
+    let minted = arn.rsplit(':').next().unwrap_or_default();
+    assert_eq!(
+        message,
+        format!("Service not found: {minted}"),
+        "case {case:?}: expected the refusal to name the service's minted identifier, got \
+         {message:?}"
     );
 }
