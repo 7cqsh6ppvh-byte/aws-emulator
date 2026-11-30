@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDeleteCustomVocabularyItem
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDeleteCustomVocabularyItem`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDeleteCustomVocabularyItem::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the entries the request's list names from the custom vocabulary of one bot
+//! locale, out of [`crate::state`], and reports the outcome ENTRY BY ENTRY: every entry is
+//! applied on its own, the items it removed are served back under `resources` as they were
+//! held, and an entry it could not apply is served under `errors` with the modelled
+//! `ErrorCode` for why — an id the vocabulary does not hold as
+//! [`crate::state::ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], and an id an earlier entry of the
+//! same request already named as [`crate::state::ERROR_CODE_DUPLICATE_INPUT`]. So one entry
+//! that cannot be applied costs that entry and nothing else, and the call itself succeeds.
+//!
+//! What it removes is gone from what `ListCustomVocabularyItems` serves; the vocabulary
+//! itself stays, so a locale whose every item was removed still holds a vocabulary the reads
+//! report. A locale that holds no custom vocabulary at all is the resource this service does
+//! not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]), and nothing is removed.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +172,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDeleteCustomVocabularyItem` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDeleteCustomVocabularyItemErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDeleteCustomVocabularyItem"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchDeleteCustomVocabularyItemErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // The modelled `DeleteCustomVocabularyItemsList` carries 1..10 entries and every
+        // entry's `itemId` is required, so reaching here means the request names at least one
+        // id; each entry names ONE item of the locale's vocabulary.
+        let item_ids: Vec<String> = input
+            .custom_vocabulary_item_list
+            .iter()
+            .map(|entry| entry.item_id.clone())
+            .collect();
+
+        let mut store = state.lock();
+        let Some(outcome) = store.delete_custom_vocabulary_items(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+            &item_ids,
+            ::std::time::SystemTime::now(),
+        ) else {
+            return Err(
+                BatchDeleteCustomVocabularyItemErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service states for a request naming a resource it
+                        // does not hold, whatever the resource and whatever identified it.
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(BatchDeleteCustomVocabularyItemOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            locale_id: Some(input.locale_id),
+            // Both lists are reported, an empty one included: a batch answers what every
+            // entry of the request did, so a caller reads the entries that failed off
+            // `errors` whether or not any did.
+            resources: Some(outcome.resources),
+            errors: Some(outcome.errors),
+        })
     }
 }

@@ -22,12 +22,18 @@
 //! phrases to the ones the locale already holds, [`MERGE_STRATEGY_OVERWRITE`] replaces them,
 //! and [`MERGE_STRATEGY_FAIL_ON_CONFLICT`] refuses to touch a locale that already holds one.
 //!
+//! A BATCH over the items of a locale's vocabulary applies each entry of the request's list
+//! on its own and reports the outcome per entry — the entries it applied beside the entries
+//! it could not, each under the modelled `ErrorCode` for why
+//! ([`CustomVocabularyBatchOutcome`],
+//! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::delete_custom_vocabulary_items`]).
+//!
 //! The map is BOUNDED by the locales the store may hold, and each vocabulary by
 //! [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so a caller cannot grow either
 //! without end.
 
 use super::*;
-use crate::ops::types::CustomVocabularyItem;
+use crate::ops::types::{CustomVocabularyItem, FailedCustomVocabularyItem};
 
 /// The file inside an uploaded archive that carries a locale's custom vocabulary: the
 /// tab-separated file Amazon Lex documents a custom vocabulary as being prepared and
@@ -57,6 +63,67 @@ pub const CUSTOM_VOCABULARY_BECOMES_READY_AFTER: Duration = IMPORT_SETTLES_AFTER
 /// none — and the one that keeps an uploaded file from growing this store without end: an
 /// import carrying more phrases than this reports the quota rather than writing them.
 pub const CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA: usize = 500;
+
+/// `ErrorCode` members a batch over the items of a custom vocabulary reports. The full
+/// modelled set is `smithy_query(query="shape",shape="ErrorCode")`: DUPLICATE_INPUT |
+/// RESOURCE_DOES_NOT_EXIST | RESOURCE_ALREADY_EXISTS | INTERNAL_SERVER_FAILURE. This one is
+/// what an entry naming an id another entry of the SAME request already named reports.
+pub const ERROR_CODE_DUPLICATE_INPUT: &str = "DUPLICATE_INPUT";
+
+/// See [`ERROR_CODE_DUPLICATE_INPUT`]: what an entry naming an item the vocabulary does not
+/// hold reports.
+pub const ERROR_CODE_RESOURCE_DOES_NOT_EXIST: &str = "RESOURCE_DOES_NOT_EXIST";
+
+/// What one batch over the items of a locale's custom vocabulary did, entry by entry: the
+/// items it applied, in the order the request named them, beside the entries it could not
+/// apply and the reason for each.
+///
+/// It is what the `resources` and `errors` members of a batch response over a custom
+/// vocabulary are built from, so one batch reports a partial outcome rather than refusing the
+/// whole request over one entry.
+#[derive(Debug, Clone, Default)]
+pub struct CustomVocabularyBatchOutcome {
+    /// The items the batch applied — for a delete, the items it removed, as they were held.
+    pub resources: Vec<CustomVocabularyItem>,
+    /// One entry per entry of the request the batch could not apply, in request order.
+    pub errors: Vec<FailedCustomVocabularyItem>,
+}
+
+/// One entry a batch could not apply: the id the entry named, the modelled `ErrorCode` for
+/// why and the sentence stating it.
+#[must_use]
+pub fn failed_custom_vocabulary_item(
+    item_id: &str,
+    error_code: &str,
+    error_message: String,
+) -> FailedCustomVocabularyItem {
+    FailedCustomVocabularyItem {
+        item_id: Some(item_id.to_string()),
+        error_message: Some(error_message),
+        error_code: Some(error_code.to_string()),
+    }
+}
+
+/// Why an entry of a batch DELETE failed: the locale's custom vocabulary holds no item under
+/// the id the entry named — the condition the modelled
+/// [`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`] names.
+/// Why an entry of a batch DELETE could not be applied: the locale's custom vocabulary holds
+/// no item under the id the entry named — either because it never did, or because an earlier
+/// entry of the same request has just removed it.
+///
+/// The fixed text is `Failed to delete resource with id: ` and ` since it does not exist.`,
+/// and the only variable part is the id the request carried for that entry, so a caller
+/// reading the entry sees which one of its entries failed. It is the same `Failed to … since
+/// it does not exist` wording this service gives a read of a resource it does not hold
+/// ([`RESOURCE_NOT_FOUND_MESSAGE`]), stated per entry because a batch reports per entry.
+///
+/// It is the one sentence this operation states for an entry it could not apply; WHICH of the
+/// two conditions above held is what the entry's `errorCode` carries
+/// ([`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], [`ERROR_CODE_DUPLICATE_INPUT`]).
+#[must_use]
+pub fn custom_vocabulary_item_missing_reason(item_id: &str) -> String {
+    format!("Failed to delete resource with id: {item_id} since it does not exist.")
+}
 
 /// One locale's custom vocabulary, as an import created it and the custom-vocabulary reads
 /// serve it.
@@ -153,6 +220,65 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         let vocabulary = self.custom_vocabularies.get_mut(&key)?;
         vocabulary.settle();
         Some(vocabulary)
+    }
+
+    /// Remove the items `item_ids` names, in that order, from the custom vocabulary of one
+    /// locale, and answer what each entry did — `None` when the locale holds no custom
+    /// vocabulary at all, which is the resource the request named not existing.
+    ///
+    /// Each entry is applied on its own: an id the vocabulary holds is removed and reported
+    /// under the items the batch applied, an id it does not hold is reported under
+    /// [`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], and an id an earlier entry of the same request
+    /// already named is reported under [`ERROR_CODE_DUPLICATE_INPUT`] — that earlier entry
+    /// having already removed it. Both state the one sentence this delete words for an entry
+    /// it could not apply ([`custom_vocabulary_item_missing_reason`]). The vocabulary itself
+    /// stays: a locale whose every item was removed holds a vocabulary with no items, which is
+    /// what the reads then serve.
+    pub fn delete_custom_vocabulary_items(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        item_ids: &[String],
+        now: SystemTime,
+    ) -> Option<CustomVocabularyBatchOutcome> {
+        let key = bot_locale_key(bot_id, bot_version, locale_id);
+        let vocabulary = self.custom_vocabularies.get_mut(&key)?;
+        // The transition the clock owes the vocabulary is due whether or not anybody called,
+        // so it is materialised here as every other read and write of one does.
+        vocabulary.settle();
+        let mut outcome = CustomVocabularyBatchOutcome::default();
+        let mut named: ::std::collections::HashSet<String> = ::std::collections::HashSet::new();
+        // One walk of the vocabulary per entry: the modelled list carries at most ten entries
+        // and a vocabulary at most [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so the
+        // work one request can ask for is bounded by that product. The ids a request repeats
+        // are kept in a set beside the outcome, so a repeat costs one lookup.
+        for item_id in item_ids {
+            if !named.insert(item_id.clone()) {
+                outcome.errors.push(failed_custom_vocabulary_item(
+                    item_id,
+                    ERROR_CODE_DUPLICATE_INPUT,
+                    custom_vocabulary_item_missing_reason(item_id),
+                ));
+                continue;
+            }
+            match vocabulary
+                .items
+                .iter()
+                .position(|held| &held.item_id == item_id)
+            {
+                Some(at) => outcome.resources.push(vocabulary.items.remove(at)),
+                None => outcome.errors.push(failed_custom_vocabulary_item(
+                    item_id,
+                    ERROR_CODE_RESOURCE_DOES_NOT_EXIST,
+                    custom_vocabulary_item_missing_reason(item_id),
+                )),
+            }
+        }
+        if !outcome.resources.is_empty() {
+            vocabulary.last_updated_date_time = now;
+        }
+        Some(outcome)
     }
 
     /// Import `rows` — the phrases the uploaded file carried, already read — into the locale

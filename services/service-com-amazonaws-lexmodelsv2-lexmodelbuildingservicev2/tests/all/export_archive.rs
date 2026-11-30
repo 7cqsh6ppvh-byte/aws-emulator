@@ -42,6 +42,19 @@
 //!   refused as the resource it is not, and nothing is created for it;
 //! * an import that cannot be applied leaves the store exactly as it was and reports the
 //!   reasons on the job.
+//!
+//! The vocabulary one of those imports creates is then EDITED by the batch operations over
+//! its items, which is the last section of this suite (a new suite file of this crate would
+//! have to be declared in `tests/all.rs`, which is not editable, and the import plumbing a
+//! vocabulary is created through lives here):
+//!
+//! * `BatchDeleteCustomVocabularyItem` applies every entry of its list on its own and reports
+//!   the outcome per entry — the item it removed, or the modelled `ErrorCode` for why it could
+//!   not — so one entry that cannot be applied costs that entry and nothing else;
+//! * what it removed is gone from what `ListCustomVocabularyItems` serves, the vocabulary
+//!   itself stays, and no other locale's vocabulary is touched;
+//! * a path this store holds no custom vocabulary under is refused as the resource it is not,
+//!   and removes nothing.
 
 use std::io::{Cursor, Read};
 use std::time::{Duration, Instant};
@@ -2536,5 +2549,607 @@ async fn only_the_announced_upload_address_takes_the_archive() {
     assert_eq!(
         status, 200,
         "the address exactly as announced must take a plain PUT of the archive, got {status}"
+    );
+}
+
+// --- the batch operations over the items the imported vocabulary holds -------------------
+
+/// The locale the batch cases import their vocabulary into.
+const BATCH_LOCALE: &str = "en_US";
+
+/// A second locale of the same bot, holding the very same phrases: a batch over one locale's
+/// vocabulary must leave another locale's alone.
+const OTHER_BATCH_LOCALE: &str = "de_DE";
+
+/// `ErrorCode` members a batch over a custom vocabulary's items reports, as the model
+/// declares them (`smithy_query(query="shape",shape="ErrorCode")`: DUPLICATE_INPUT |
+/// RESOURCE_DOES_NOT_EXIST | RESOURCE_ALREADY_EXISTS | INTERNAL_SERVER_FAILURE). These two
+/// are the ones a DELETE can report: an id the vocabulary does not hold, and an id an
+/// earlier entry of the same request already named.
+const RESOURCE_DOES_NOT_EXIST: &str = "RESOURCE_DOES_NOT_EXIST";
+
+/// See [`RESOURCE_DOES_NOT_EXIST`].
+const DUPLICATE_INPUT: &str = "DUPLICATE_INPUT";
+
+/// `BatchDeleteCustomVocabularyItem`'s URI: `POST /bots/{botId}/botversions/{botVersion}
+/// /botlocales/{localeId}/customvocabulary/DEFAULT/batchdelete`.
+fn batch_delete_uri(bot_id: &str, bot_version: &str, locale_id: &str) -> String {
+    format!(
+        "/bots/{bot_id}/botversions/{bot_version}/botlocales/{locale_id}/customvocabulary\
+         /DEFAULT/batchdelete"
+    )
+}
+
+/// `DescribeCustomVocabularyMetadata`'s URI for one locale's vocabulary.
+fn vocabulary_metadata_uri(bot_id: &str, locale_id: &str) -> String {
+    format!(
+        "/bots/{bot_id}/botversions/DRAFT/botlocales/{locale_id}/customvocabulary/DEFAULT\
+         /metadata"
+    )
+}
+
+/// The body `BatchDeleteCustomVocabularyItem` takes: one `CustomVocabularyEntryId` per entry,
+/// each naming the `itemId` of one item of the locale's vocabulary.
+fn batch_delete_body(item_ids: &[String]) -> Value {
+    json!({
+        "customVocabularyItemList": item_ids
+            .iter()
+            .map(|item_id| json!({ "itemId": item_id }))
+            .collect::<Vec<Value>>(),
+    })
+}
+
+/// The custom-vocabulary file a locale is imported with for the batch cases: one row per
+/// phrase under the header a custom vocabulary is prepared with. The weight walks the
+/// modelled 0..3 range of `CustomVocabularyItem.weight` and every second phrase carries a
+/// display form, so the items a batch reports back are not all alike.
+fn vocabulary_rows(phrases: &[&str]) -> String {
+    let mut rows = String::from("Phrase\tWeight\tDisplayAs\n");
+    for (index, phrase) in phrases.iter().enumerate() {
+        let weight = index % 4;
+        let display_as = if index % 2 == 0 { *phrase } else { "" };
+        rows.push_str(&format!("{phrase}\t{weight}\t{display_as}\n"));
+    }
+    rows
+}
+
+/// Create one locale of `bot_id`'s draft version whose custom vocabulary holds `phrases`,
+/// imported through the upload plane, and answer the item documents the listing then serves —
+/// each under the `itemId` this control plane minted for it.
+async fn imported_vocabulary(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    locale_id: &str,
+    phrases: &[&str],
+) -> Vec<Value> {
+    let (status, created) = call(
+        router,
+        "PUT",
+        &locales_uri(bot_id, "DRAFT"),
+        Some(locale_body(locale_id, 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected the locale {locale_id} to be created, got {status} {created:?}"
+    );
+    let archive = vocabulary_archive(&vocabulary_rows(phrases));
+    let import_id = uploaded_archive(router, case, &archive).await;
+    let (status, started) = start_import(
+        router,
+        &import_id,
+        vocabulary_import(bot_id, locale_id),
+        state::MERGE_STRATEGY_OVERWRITE,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected StartImport to answer 202, got {status} {started:?}"
+    );
+    let (status, items) = listed_vocabulary(router, case, bot_id, locale_id).await;
+    assert_eq!(
+        (status, items.len()),
+        (200, phrases.len()),
+        "case {case:?}: the locale must hold one item per imported phrase, got {status} \
+         {items:?}"
+    );
+    items
+}
+
+/// The same, with the bot created first: answers the bot id beside those item documents.
+async fn hosted_vocabulary(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_name: &str,
+    locale_id: &str,
+    phrases: &[&str],
+) -> (String, Vec<Value>) {
+    let bot_id = create_bot(router, &create_body(bot_name, 300, json!({}))).await;
+    let items = imported_vocabulary(router, case, &bot_id, locale_id, phrases).await;
+    (bot_id, items)
+}
+
+/// Which id one entry of a batch names.
+#[derive(Debug, Clone, Copy)]
+enum Entry {
+    /// The item the locale's vocabulary holds at this index of the row's phrases.
+    Held(usize),
+    /// An id no vocabulary of this store holds.
+    Unheld(&'static str),
+}
+
+/// One row of the batch-delete table: the phrases the locale holds, the entries the request
+/// names and what every one of them must report.
+#[derive(Debug)]
+struct BatchDelete {
+    case: &'static str,
+    phrases: Vec<&'static str>,
+    /// The entries the request names, in the order it names them.
+    entries: Vec<Entry>,
+    /// The items, by index into `phrases`, the call reports under `resources`, in order.
+    removed: Vec<usize>,
+    /// `(the entry, the modelled ErrorCode)` per entry the call reports under `errors`, in
+    /// order.
+    refused: Vec<(Entry, &'static str)>,
+    /// The items, by index into `phrases`, the locale still holds afterwards, in order.
+    kept: Vec<usize>,
+}
+
+/// The table every batch-delete assertion runs over. The rows differ along what the rule
+/// generalises over: how many items the locale holds, how many entries the request names (one
+/// entry, the ten the modelled `DeleteCustomVocabularyItemsList` carries at most, and sizes
+/// between), the ORDER they are named in against the order they were created in, whether an
+/// entry names an id the vocabulary holds or one it does not, and whether one id is named
+/// twice in the same request.
+fn batch_delete_cases() -> Vec<BatchDelete> {
+    vec![
+        BatchDelete {
+            case: "one entry naming the only item the locale holds",
+            phrases: vec!["Tulips"],
+            entries: vec![Entry::Held(0)],
+            removed: vec![0],
+            refused: Vec::new(),
+            kept: Vec::new(),
+        },
+        BatchDelete {
+            case: "entries naming held items in the reverse of the order they were created",
+            phrases: vec!["Tulips", "Roses", "Lilies"],
+            entries: vec![Entry::Held(2), Entry::Held(0)],
+            removed: vec![2, 0],
+            refused: Vec::new(),
+            kept: vec![1],
+        },
+        BatchDelete {
+            case: "an id the vocabulary does not hold beside an id it does",
+            phrases: vec!["Tulips", "Roses"],
+            entries: vec![Entry::Held(0), Entry::Unheld("Q0Q0Q0Q0Q0")],
+            removed: vec![0],
+            refused: vec![(Entry::Unheld("Q0Q0Q0Q0Q0"), RESOURCE_DOES_NOT_EXIST)],
+            kept: vec![1],
+        },
+        BatchDelete {
+            case: "every entry naming an id the vocabulary does not hold",
+            phrases: vec!["Tulips"],
+            // The shortest and the longest id the modelled `ItemId` carries (len 1..32),
+            // neither of them an id this store minted.
+            entries: vec![
+                Entry::Unheld("1"),
+                Entry::Unheld("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"),
+            ],
+            removed: Vec::new(),
+            refused: vec![
+                (Entry::Unheld("1"), RESOURCE_DOES_NOT_EXIST),
+                (
+                    Entry::Unheld("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"),
+                    RESOURCE_DOES_NOT_EXIST,
+                ),
+            ],
+            kept: vec![0],
+        },
+        BatchDelete {
+            case: "an id the vocabulary holds, named twice in one request",
+            phrases: vec!["Tulips", "Roses"],
+            entries: vec![Entry::Held(1), Entry::Held(1)],
+            removed: vec![1],
+            refused: vec![(Entry::Held(1), DUPLICATE_INPUT)],
+            kept: vec![0],
+        },
+        BatchDelete {
+            case: "an id the vocabulary does not hold, named twice in one request",
+            phrases: vec!["Tulips"],
+            entries: vec![
+                Entry::Unheld("Q0Q0Q0Q0Q0"),
+                Entry::Unheld("Q0Q0Q0Q0Q0"),
+                Entry::Held(0),
+            ],
+            removed: vec![0],
+            refused: vec![
+                (Entry::Unheld("Q0Q0Q0Q0Q0"), RESOURCE_DOES_NOT_EXIST),
+                (Entry::Unheld("Q0Q0Q0Q0Q0"), DUPLICATE_INPUT),
+            ],
+            kept: Vec::new(),
+        },
+        BatchDelete {
+            case: "the ten entries the modelled list carries at most",
+            phrases: vec![
+                "Tulips", "Roses", "Lilies", "Orchids", "Daisies", "Peonies", "Dahlias",
+                "Freesias", "Anemones",
+            ],
+            entries: vec![
+                Entry::Held(8),
+                Entry::Held(7),
+                Entry::Held(6),
+                Entry::Held(5),
+                Entry::Held(4),
+                Entry::Held(3),
+                Entry::Held(2),
+                Entry::Held(1),
+                Entry::Unheld("Q0Q0Q0Q0Q0"),
+                Entry::Held(0),
+            ],
+            removed: vec![8, 7, 6, 5, 4, 3, 2, 1, 0],
+            refused: vec![(Entry::Unheld("Q0Q0Q0Q0Q0"), RESOURCE_DOES_NOT_EXIST)],
+            kept: Vec::new(),
+        },
+    ]
+}
+
+/// The sentence one refused entry states, as this operation words it: the fixed text with the
+/// id that entry named in it, and nothing else of the request. It is one sentence for either
+/// reason an entry could not be applied — the id is one the vocabulary does not hold, whether
+/// it never held it or an earlier entry of the same request has just removed it — and the
+/// entry's `errorCode` is what says which.
+fn expected_message(item_id: &str) -> String {
+    format!("Failed to delete resource with id: {item_id} since it does not exist.")
+}
+
+/// The entries one batch response reports under `errors`, each as
+/// `(itemId, errorCode, errorMessage)` in the order the response lists them.
+fn refused_entries(body: &Value) -> Vec<(String, String, String)> {
+    member(body, "errors")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            (
+                text(entry, "itemId"),
+                text(entry, "errorCode"),
+                text(entry, "errorMessage"),
+            )
+        })
+        .collect()
+}
+
+/// A batch over the items of a locale's custom vocabulary applies EVERY ENTRY of its list on
+/// its own and reports the outcome per entry.
+///
+/// RULE: `BatchDeleteCustomVocabularyItem` removes each entry's item from the vocabulary of
+/// the locale the path names and answers 200 reporting, per entry, either the item it removed
+/// (under `resources`, in request order) or the modelled `ErrorCode` for why it could not —
+/// `RESOURCE_DOES_NOT_EXIST` for an id the vocabulary does not hold, `DUPLICATE_INPUT` for an
+/// id an earlier entry of the same request already named — so one entry that cannot be
+/// applied costs that entry and nothing else, and what the call removed is gone from what
+/// `ListCustomVocabularyItems` serves while the vocabulary itself stays.
+#[tokio::test]
+async fn a_vocabulary_batch_delete_reports_what_every_entry_of_the_request_did() {
+    let router = emulator();
+
+    for (index, row) in batch_delete_cases().into_iter().enumerate() {
+        let (bot_id, items) = hosted_vocabulary(
+            &router,
+            row.case,
+            &format!("VocabularyBatchBot{index}"),
+            BATCH_LOCALE,
+            &row.phrases,
+        )
+        .await;
+        let id_of = |entry: Entry| match entry {
+            Entry::Held(at) => text(&items[at], "itemId"),
+            Entry::Unheld(item_id) => item_id.to_string(),
+        };
+        let named: Vec<String> = row.entries.iter().copied().map(id_of).collect();
+
+        let (status, deleted) = call(
+            &router,
+            "POST",
+            &batch_delete_uri(&bot_id, "DRAFT", BATCH_LOCALE),
+            Some(batch_delete_body(&named)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected BatchDeleteCustomVocabularyItem to answer 200, got {status} \
+             {deleted:?}",
+            row.case
+        );
+        assert_eq!(
+            (
+                text(&deleted, "botId"),
+                text(&deleted, "botVersion"),
+                text(&deleted, "localeId")
+            ),
+            (bot_id.clone(), "DRAFT".to_string(), BATCH_LOCALE.to_string()),
+            "case {:?}: the call must report the vocabulary it was called on, got {deleted:?}",
+            row.case
+        );
+
+        // The items it removed, as they were held, in the order the request named them.
+        let expected_removed: Vec<Value> = row.removed.iter().map(|at| items[*at].clone()).collect();
+        assert_eq!(
+            member(&deleted, "resources"),
+            Value::from(expected_removed),
+            "case {:?}: expected the items at {:?} to be reported as removed, got {deleted:?}",
+            row.case,
+            row.removed
+        );
+
+        // And one entry per entry it could not apply, under the code and the sentence for why.
+        let expected_refused: Vec<(String, String, String)> = row
+            .refused
+            .iter()
+            .map(|(entry, error_code)| {
+                let item_id = id_of(*entry);
+                let message = expected_message(&item_id);
+                (item_id, (*error_code).to_string(), message)
+            })
+            .collect();
+        assert_eq!(
+            refused_entries(&deleted),
+            expected_refused,
+            "case {:?}: expected the refused entries {expected_refused:?}, got {deleted:?}",
+            row.case
+        );
+
+        // What was removed is gone from the listing, and nothing else of the locale is.
+        let (status, left) = listed_vocabulary(&router, row.case, &bot_id, BATCH_LOCALE).await;
+        let expected_kept: Vec<Value> = row.kept.iter().map(|at| items[*at].clone()).collect();
+        assert_eq!(
+            (status, left),
+            (200, expected_kept),
+            "case {:?}: expected the items at {:?} to be all the locale still holds",
+            row.case,
+            row.kept
+        );
+
+        // The vocabulary itself stays, even where the batch removed every item of it.
+        let (status, metadata) = call(
+            &router,
+            "GET",
+            &vocabulary_metadata_uri(&bot_id, BATCH_LOCALE),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, text(&metadata, "localeId")),
+            (200, BATCH_LOCALE.to_string()),
+            "case {:?}: the locale must still hold a custom vocabulary, got {status} \
+             {metadata:?}",
+            row.case
+        );
+
+        // A second call naming the same entries finds nothing left to remove: the first
+        // occurrence of each id is one the vocabulary no longer holds, and a repeat of it is
+        // an id this very request already named.
+        let (status, again) = call(
+            &router,
+            "POST",
+            &batch_delete_uri(&bot_id, "DRAFT", BATCH_LOCALE),
+            Some(batch_delete_body(&named)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the second call to answer 200, got {status} {again:?}",
+            row.case
+        );
+        assert_eq!(
+            member(&again, "resources"),
+            json!([]),
+            "case {:?}: the second call must remove nothing, got {again:?}",
+            row.case
+        );
+        let mut seen: Vec<String> = Vec::new();
+        let expected_again: Vec<(String, String, String)> = named
+            .iter()
+            .map(|item_id| {
+                let error_code = if seen.contains(item_id) {
+                    DUPLICATE_INPUT
+                } else {
+                    seen.push(item_id.clone());
+                    RESOURCE_DOES_NOT_EXIST
+                };
+                (
+                    item_id.clone(),
+                    error_code.to_string(),
+                    expected_message(item_id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            refused_entries(&again),
+            expected_again,
+            "case {:?}: expected every entry of the second call to be refused as \
+             {expected_again:?}, got {again:?}",
+            row.case
+        );
+    }
+}
+
+/// A batch delete naming a locale that holds no custom vocabulary at all is refused as the
+/// resource this service does not hold, and removes nothing.
+///
+/// RULE: the vocabulary a batch is applied to is the one the request PATH names — the bot,
+/// the bot version and the locale together — so a path no vocabulary of this store hangs off
+/// is answered with the modelled `ResourceNotFoundException` (HTTP 404) and the sentence this
+/// service states for a resource it does not hold, whatever part of the path failed to
+/// resolve.
+#[tokio::test]
+async fn a_vocabulary_batch_delete_naming_no_vocabulary_is_refused_and_removes_nothing() {
+    let router = emulator();
+    let (bot_id, items) = hosted_vocabulary(
+        &router,
+        "the locale that holds a vocabulary",
+        "VocabularyBatchRefusalBot",
+        BATCH_LOCALE,
+        &["Tulips", "Roses"],
+    )
+    .await;
+    let named = vec![text(&items[0], "itemId")];
+
+    // One row per path this store holds no custom vocabulary under.
+    let misses: Vec<(&str, String)> = vec![
+        (
+            "a bot the store does not hold",
+            batch_delete_uri("ABCDEFGHIJ", "DRAFT", BATCH_LOCALE),
+        ),
+        (
+            "a numbered version the bot does not hold",
+            batch_delete_uri(&bot_id, "7", BATCH_LOCALE),
+        ),
+        (
+            "a locale of this bot that was never created",
+            batch_delete_uri(&bot_id, "DRAFT", OTHER_BATCH_LOCALE),
+        ),
+        (
+            "a locale id no supported locale carries",
+            batch_delete_uri(&bot_id, "DRAFT", "xx_XX"),
+        ),
+    ];
+
+    for (what, uri) in &misses {
+        let (status, response) = call(&router, "POST", uri, Some(batch_delete_body(&named))).await;
+        assert_eq!(
+            status, 404,
+            "case {what:?}: expected HTTP 404, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ResourceNotFoundException",
+            "case {what:?}: expected ResourceNotFoundException, got {response:?}"
+        );
+        assert_eq!(
+            text(&response, "message"),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+            "case {what:?}: expected the sentence this service states for a resource it does \
+             not hold, got {response:?}"
+        );
+    }
+
+    // None of the refusals removed anything from the vocabulary the store does hold.
+    let (status, left) = listed_vocabulary(&router, "after the refusals", &bot_id, BATCH_LOCALE).await;
+    assert_eq!(
+        (status, left),
+        (200, items),
+        "the refusals must leave the stored vocabulary exactly as it was"
+    );
+}
+
+/// A batch delete reaches only the vocabulary of the locale its path names.
+///
+/// RULE: an `itemId` names an item of ONE locale's custom vocabulary, so the same id presented
+/// against another locale — or another bot — is an id that vocabulary does not hold, and every
+/// item of it stays.
+#[tokio::test]
+async fn a_vocabulary_batch_delete_touches_only_the_locale_its_path_names() {
+    let router = emulator();
+    let phrases = ["Tulips", "Roses", "Lilies"];
+    let (bot_id, here) = hosted_vocabulary(
+        &router,
+        "the locale the batch names",
+        "ScopedVocabularyBot",
+        BATCH_LOCALE,
+        &phrases,
+    )
+    .await;
+    // The same phrases in another locale of the same bot, and in the same locale of another
+    // bot: each vocabulary mints its own ids.
+    let beside = imported_vocabulary(
+        &router,
+        "another locale of the same bot",
+        &bot_id,
+        OTHER_BATCH_LOCALE,
+        &phrases,
+    )
+    .await;
+    let (other_bot_id, elsewhere) = hosted_vocabulary(
+        &router,
+        "the same locale of another bot",
+        "OtherScopedVocabularyBot",
+        BATCH_LOCALE,
+        &phrases,
+    )
+    .await;
+
+    let removed = text(&here[0], "itemId");
+    let (status, deleted) = call(
+        &router,
+        "POST",
+        &batch_delete_uri(&bot_id, "DRAFT", BATCH_LOCALE),
+        Some(batch_delete_body(std::slice::from_ref(&removed))),
+    )
+    .await;
+    assert_eq!(
+        (status, member(&deleted, "resources")),
+        (200, Value::from(vec![here[0].clone()])),
+        "the batch must remove the item of the locale it names, got {status} {deleted:?}"
+    );
+
+    // The id of an item of ANOTHER locale's vocabulary is an id this one does not hold.
+    let borrowed = text(&beside[1], "itemId");
+    let (status, refused) = call(
+        &router,
+        "POST",
+        &batch_delete_uri(&bot_id, "DRAFT", BATCH_LOCALE),
+        Some(batch_delete_body(std::slice::from_ref(&borrowed))),
+    )
+    .await;
+    assert_eq!(
+        (status, member(&refused, "resources")),
+        (200, json!([])),
+        "an id of another locale's vocabulary must remove nothing, got {status} {refused:?}"
+    );
+    assert_eq!(
+        refused_entries(&refused),
+        vec![(
+            borrowed.clone(),
+            RESOURCE_DOES_NOT_EXIST.to_string(),
+            expected_message(&borrowed)
+        )],
+        "expected the id of another locale to be refused as one this vocabulary does not \
+         hold, got {refused:?}"
+    );
+
+    // Only the named locale lost an item.
+    let (status, left) = listed_vocabulary(&router, "the locale named", &bot_id, BATCH_LOCALE).await;
+    assert_eq!(
+        (status, left),
+        (200, here[1..].to_vec()),
+        "the named locale must have lost exactly the item the batch removed"
+    );
+    let (status, left) = listed_vocabulary(
+        &router,
+        "another locale of the same bot",
+        &bot_id,
+        OTHER_BATCH_LOCALE,
+    )
+    .await;
+    assert_eq!(
+        (status, left),
+        (200, beside),
+        "another locale of the same bot must keep every item"
+    );
+    let (status, left) = listed_vocabulary(
+        &router,
+        "the same locale of another bot",
+        &other_bot_id,
+        BATCH_LOCALE,
+    )
+    .await;
+    assert_eq!(
+        (status, left),
+        (200, elsewhere),
+        "the same locale of another bot must keep every item"
     );
 }
