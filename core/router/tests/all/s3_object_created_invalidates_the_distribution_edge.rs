@@ -505,19 +505,25 @@ async fn wait_until_deployed(router: &MultiServiceRouter, case: &str, id: &str) 
 }
 
 /// One invalidation as a client reads it: the id its SUMMARY carries in the list, and the id,
-/// status and batch paths `GetInvalidation` reports for it.
+/// status and whole batch — `Paths` and `CallerReference` — `GetInvalidation` reports for it.
+///
+/// The batch's own members are `pub(crate)` for the reason [`COMPLETED`] is: a sibling suite
+/// that reads the same wire ([`super::cloudfront_invalidation_api_call_is_attributed_to_its_submitter`])
+/// joins the record of the CALL that submitted a batch to the batch CloudFront holds, and a
+/// second reading of one wire would let the two drift.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Invalidation {
     listed_id: String,
     pub(crate) read_id: String,
     pub(crate) status: String,
-    paths: Vec<String>,
+    pub(crate) reference: String,
+    pub(crate) paths: Vec<String>,
 }
 
 /// Every invalidation CloudFront holds for `distribution`, read the way a client finds one:
 /// `ListInvalidations` for the ids, then `GetInvalidation` for each — the list carries no
 /// paths at all (`InvalidationSummary` is `Id`, `CreateTime` and `Status`).
-async fn invalidations(
+pub(crate) async fn invalidations(
     router: &MultiServiceRouter,
     case: &str,
     distribution: &str,
@@ -552,6 +558,8 @@ async fn invalidations(
             listed_id,
             read_id: element(&read.body, "Id"),
             status: element(&read.body, "Status"),
+            // `InvalidationBatch$CallerReference` is required, so a batch always reports one.
+            reference: element(&read.body, "CallerReference"),
             paths: elements(&read.body, "Path"),
         });
     }
