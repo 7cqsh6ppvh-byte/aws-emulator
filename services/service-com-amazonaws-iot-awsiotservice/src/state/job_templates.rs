@@ -170,7 +170,7 @@ impl RegisteredJobTemplate {
             description: Some(self.description.clone()),
             document_source: self.document_source.clone(),
             document: self.document.clone(),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            created_at: Some(super::to_date_time(self.created_at)),
             presigned_url_config: super::reported_configuration(
                 self.presigned_url_config.clone(),
             ),
@@ -197,7 +197,7 @@ impl RegisteredJobTemplate {
             job_template_arn: Some(self.job_template_arn.clone()),
             job_template_id: Some(self.job_template_id.clone()),
             description: Some(self.description.clone()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            created_at: Some(super::to_date_time(self.created_at)),
         }
     }
 }

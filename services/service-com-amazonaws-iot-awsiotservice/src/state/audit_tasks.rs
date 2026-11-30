@@ -426,7 +426,7 @@ impl AuditTask {
         DescribeAuditTaskOutput {
             task_status: Some(self.status_at(now).to_string()),
             task_type: Some(self.task_type.clone()),
-            task_start_time: Some(::aws_smithy_types::DateTime::from(self.started_at)),
+            task_start_time: Some(super::to_date_time(self.started_at)),
             task_statistics: Some(self.statistics_at(now)),
             scheduled_audit_name: self.scheduled_audit_name.clone(),
             audit_details: Some(

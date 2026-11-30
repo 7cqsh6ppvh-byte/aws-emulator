@@ -217,8 +217,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             artifact: version.artifact.clone(),
             status: Some(version.status.clone()),
             error_reason: version.error_reason.clone(),
-            creation_date: Some(::aws_smithy_types::DateTime::from(version.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(
+            creation_date: Some(crate::state::to_date_time(version.creation_date)),
+            last_modified_date: Some(crate::state::to_date_time(
                 version.last_modified_date,
             )),
             sbom: version.sbom.clone(),

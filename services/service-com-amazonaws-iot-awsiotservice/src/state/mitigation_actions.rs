@@ -353,8 +353,8 @@ impl RegisteredMitigationAction {
             action_id: Some(self.action_id.clone()),
             role_arn: Some(self.role_arn.clone()),
             action_params: Some(self.action_params.clone()),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
         }
     }
 
@@ -364,7 +364,7 @@ impl RegisteredMitigationAction {
         MitigationActionIdentifier {
             action_name: Some(self.action_name.clone()),
             action_arn: Some(self.action_arn.clone()),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
         }
     }
 }

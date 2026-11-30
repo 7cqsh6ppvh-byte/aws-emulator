@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             display_name: command.display_name.clone(),
             description: command.description.clone(),
             deprecated: Some(command.deprecated),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(command.last_updated_at)),
+            last_updated_at: Some(crate::state::to_date_time(command.last_updated_at)),
         };
         let command_arn = command.command_arn.clone();
         let deprecated = command.deprecated;

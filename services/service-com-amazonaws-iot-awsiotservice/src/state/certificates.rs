@@ -218,14 +218,14 @@ impl RegisteredCertificate {
             certificate_pem: Some(self.certificate_pem.clone()),
             owned_by: Some(self.owned_by.clone()),
             previous_owned_by: None,
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
             customer_version: Some(self.customer_version),
             transfer_data: Some(self.transfer_data()),
             generation_id: Some(self.generation_id.clone()),
             validity: Some(CertificateValidity {
-                not_before: Some(::aws_smithy_types::DateTime::from(self.not_before)),
-                not_after: Some(::aws_smithy_types::DateTime::from(self.not_after)),
+                not_before: Some(super::to_date_time(self.not_before)),
+                not_after: Some(super::to_date_time(self.not_after)),
             }),
             certificate_mode: Some(self.certificate_mode.clone()),
         }
@@ -252,7 +252,7 @@ impl RegisteredCertificate {
             transfer_message: transfer.and_then(|transfer| transfer.transfer_message.clone()),
             reject_reason: None,
             transfer_date: transfer
-                .map(|transfer| ::aws_smithy_types::DateTime::from(transfer.transfer_date)),
+                .map(|transfer| super::to_date_time(transfer.transfer_date)),
             accept_date: None,
             reject_date: None,
         }
@@ -273,7 +273,7 @@ impl RegisteredCertificate {
             certificate_id: Some(self.certificate_id.clone()),
             status: Some(self.status.clone()),
             certificate_mode: self.listed_certificate_mode(),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
         }
     }
 

@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             certificate_id: Some(minted.certificate.certificate_id.clone()),
             certificate_pem: Some(minted.certificate.certificate_pem.clone()),
             key_pair: Some(minted.key_pair),
-            expiration: Some(::aws_smithy_types::DateTime::from(
+            expiration: Some(crate::state::to_date_time(
                 minted.certificate.not_after,
             )),
         };

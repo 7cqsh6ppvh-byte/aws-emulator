@@ -235,8 +235,8 @@ fn package_summary(package: &crate::state::RegisteredPackage) -> PackageSummary 
     PackageSummary {
         package_name: Some(package.package_name.clone()),
         default_version_name: package.default_version_name.clone(),
-        creation_date: Some(::aws_smithy_types::DateTime::from(package.creation_date)),
-        last_modified_date: Some(::aws_smithy_types::DateTime::from(
+        creation_date: Some(crate::state::to_date_time(package.creation_date)),
+        last_modified_date: Some(crate::state::to_date_time(
             package.last_modified_date,
         )),
     }

@@ -122,8 +122,8 @@ impl RegisteredRoleAlias {
             role_arn: Some(self.role_arn.clone()),
             owner: Some(self.owner.clone()),
             credential_duration_seconds: Some(self.credential_duration_seconds),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
         }
     }
 

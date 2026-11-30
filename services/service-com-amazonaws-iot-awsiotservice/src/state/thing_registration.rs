@@ -316,23 +316,27 @@ impl ProvisioningTemplate {
     /// `ThingName` the registry can be addressed by.
     pub fn provisioned_thing(&self, parameters: &Map<String, Value>) -> Option<ProvisionedThing> {
         let substitutions = self.substitutions(parameters);
-        let thing_name = self.rendered(THING_NAME_PROPERTY, &substitutions)?;
+        // ONE budget for the whole line, spent property by property: what a line costs this
+        // process is then [`MAX_RENDERED_BYTES`] however many properties the template states,
+        // rather than that much per property.
+        let mut line = LineRendering::new();
+        let thing_name = self.rendered(THING_NAME_PROPERTY, &substitutions, &mut line)?;
         if !is_modeled_thing_name(&thing_name) {
             return None;
         }
         let thing_type_name = match self.thing_properties.get(THING_TYPE_NAME_PROPERTY) {
-            Some(property) => Some(render_text(property, &substitutions)?),
+            Some(property) => Some(line.render(property, &substitutions)?),
             None => None,
         };
         let billing_group_name = match self.thing_properties.get(BILLING_GROUP_PROPERTY) {
-            Some(property) => Some(render_text(property, &substitutions)?),
+            Some(property) => Some(line.render(property, &substitutions)?),
             None => None,
         };
         Some(ProvisionedThing {
             thing_name,
             configuration: ThingConfiguration {
                 thing_type_name,
-                attributes: self.rendered_attributes(&substitutions)?,
+                attributes: self.rendered_attributes(&substitutions, &mut line)?,
                 billing_group_name,
             },
         })
@@ -359,9 +363,14 @@ impl ProvisioningTemplate {
     }
 
     /// The property `name` rendered for one line, or `None` when the template states none or
-    /// states one this reading cannot render.
-    fn rendered(&self, name: &str, substitutions: &Substitutions) -> Option<String> {
-        render_text(self.thing_properties.get(name)?, substitutions)
+    /// states one this reading cannot render inside what is left of the line's budget.
+    fn rendered(
+        &self,
+        name: &str,
+        substitutions: &Substitutions,
+        line: &mut LineRendering,
+    ) -> Option<String> {
+        line.render(self.thing_properties.get(name)?, substitutions)
     }
 
     /// The thing's attributes for one line.
@@ -378,6 +387,7 @@ impl ProvisioningTemplate {
     fn rendered_attributes(
         &self,
         substitutions: &Substitutions,
+        line: &mut LineRendering,
     ) -> Option<BTreeMap<String, String>> {
         let Some(payload) = self.thing_properties.get(ATTRIBUTE_PAYLOAD_PROPERTY) else {
             return Some(BTreeMap::new());
@@ -398,7 +408,10 @@ impl ProvisioningTemplate {
         };
         attributes
             .iter()
-            .map(|(name, value)| render_text(value, substitutions).map(|text| (name.clone(), text)))
+            .map(|(name, value)| {
+                line.render(value, substitutions)
+                    .map(|text| (name.clone(), text))
+            })
             .collect()
     }
 }
@@ -484,22 +497,84 @@ const MAX_RENDER_DEPTH: usize = 32;
 /// one of whose arguments renders nothing, any other intrinsic function, a structure or list
 /// where a property's value is a scalar, and a property that renders past the bounds above.
 pub(super) fn render_text(value: &Value, substitutions: &Substitutions) -> Option<String> {
-    rendered_within(value, substitutions, MAX_RENDER_DEPTH, MAX_RENDERED_BYTES)
+    LineRendering::new().render(value, substitutions)
+}
+
+/// How many VALUES one rendering may walk.
+///
+/// CHOSEN as a process bound beside the two above, because neither of them bounds the WORK:
+/// the byte budget is spent by text that is produced, so a value rendering to the empty
+/// string leaves it untouched, and a chain of joins each listing the next level twice then
+/// branches to two to the power of the depth limit without ever outgrowing a budget of zero
+/// bytes. Every value the walk visits costs one step, so a body that branches that way stops
+/// at this count instead of occupying this process. It is far above every legitimate
+/// template: a thing's properties are a name, a type, a billing group and the modelled 50
+/// attributes, each a literal, a reference or a small function over them.
+const MAX_RENDER_STEPS: usize = 10_000;
+
+/// What is LEFT of one rendering's budget: the BYTES its text may still take
+/// ([`MAX_RENDERED_BYTES`]) and the VALUES its walk may still visit
+/// ([`MAX_RENDER_STEPS`]), both shared by every property of the thing one line provisions.
+///
+/// The budget is per LINE and not per property, because a task reads up to
+/// [`MAX_INPUT_FILE_LINES`] lines and holds the things they provision at once: a per-property
+/// bound would let a template that states many properties multiply what ONE request
+/// materialises, and costs, by the number of properties it states. A line is one thing, whose
+/// members total far less than this (the modelled `ThingName` is 128 characters, an attribute
+/// value 800), so a line that runs past either bound is one this reading cannot provision
+/// ([`UNPROVISIONABLE_LINE_MESSAGE`]) rather than an allocation or a walk.
+struct LineRendering {
+    /// Bytes left for the rest of this line's properties.
+    left: usize,
+    /// Values the rest of this line's properties may still visit.
+    steps: usize,
+}
+
+impl LineRendering {
+    /// A fresh line, with the whole budget left.
+    fn new() -> Self {
+        Self {
+            left: MAX_RENDERED_BYTES,
+            steps: MAX_RENDER_STEPS,
+        }
+    }
+
+    /// One property of this line rendered into what is left of its budget, which the rendered
+    /// text and the values walked for it are then charged against; `None` when the value is
+    /// one this reading cannot render, or one that does not fit what is left.
+    fn render(&mut self, value: &Value, substitutions: &Substitutions) -> Option<String> {
+        let text = rendered_within(
+            value,
+            substitutions,
+            MAX_RENDER_DEPTH,
+            self.left,
+            &mut self.steps,
+        )?;
+        // `rendered_within` answers text no longer than the budget it was handed, so this
+        // never wraps; `saturating_sub` keeps that an empty budget rather than a panic.
+        self.left = self.left.saturating_sub(text.len());
+        Some(text)
+    }
 }
 
 /// [`render_text`] with the bounds it holds to carried down the walk: `depth` levels of
-/// nesting left, and `budget` BYTES left for the text this value renders to.
+/// nesting left, `budget` BYTES left for the text this value renders to, and `steps` values
+/// left for the walk to visit.
 ///
-/// Every arm answers text no longer than `budget`, and a value that cannot be rendered inside
-/// the bounds renders nothing — so what one property costs is the budget times the depth, and
-/// not the product of the lists a body nested.
+/// Every arm answers text no longer than `budget` and costs one step, and a value that cannot
+/// be rendered inside the bounds renders nothing — so what one line costs is the budget and
+/// the steps, and not the product of the lists a body nested.
 fn rendered_within(
     value: &Value,
     substitutions: &Substitutions,
     depth: usize,
     budget: usize,
+    steps: &mut usize,
 ) -> Option<String> {
     let depth = depth.checked_sub(1)?;
+    // This value is one the walk visits, whatever it renders to — including nothing, which is
+    // what leaves the byte budget untouched.
+    *steps = steps.checked_sub(1)?;
     let Value::Object(function) = value else {
         return within(scalar_text(value)?, budget);
     };
@@ -517,7 +592,7 @@ fn rendered_within(
         let [delimiter, Value::Array(values)] = arguments.as_slice() else {
             return None;
         };
-        let delimiter = rendered_within(delimiter, substitutions, depth, budget)?;
+        let delimiter = rendered_within(delimiter, substitutions, depth, budget, steps)?;
         let mut joined = String::new();
         for (index, value) in values.iter().enumerate() {
             if index > 0 {
@@ -527,7 +602,7 @@ fn rendered_within(
                 joined.push_str(&delimiter);
             }
             let left = budget.checked_sub(joined.len())?;
-            joined.push_str(&rendered_within(value, substitutions, depth, left)?);
+            joined.push_str(&rendered_within(value, substitutions, depth, left, steps)?);
         }
         return Some(joined);
     }
@@ -537,9 +612,9 @@ fn rendered_within(
         let [table, top, second] = arguments.as_slice() else {
             return None;
         };
-        let table = rendered_within(table, substitutions, depth, budget)?;
-        let top = rendered_within(top, substitutions, depth, budget)?;
-        let second = rendered_within(second, substitutions, depth, budget)?;
+        let table = rendered_within(table, substitutions, depth, budget, steps)?;
+        let top = rendered_within(top, substitutions, depth, budget, steps)?;
+        let second = rendered_within(second, substitutions, depth, budget, steps)?;
         return within(substitutions.in_map(&table, &top, &second)?, budget);
     }
     None
@@ -867,10 +942,10 @@ impl ThingRegistrationTask {
         let failed = self.outcome.failure_message.is_some();
         DescribeThingRegistrationTaskOutput {
             task_id: Some(self.task_id.clone()),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
             // The last change the task made: its own start while the run is still owed, and
             // the completion's own instant from then on — never the moment of the read.
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(if running {
+            last_modified_date: Some(super::to_date_time(if running {
                 self.creation_date
             } else {
                 self.completed_at
@@ -1013,7 +1088,7 @@ mod tests {
     use super::{
         planned_things, register_planned, render_text, too_many_lines_message, PlannedLine,
         ProvisionedThing, ProvisioningTemplate, TemplateRejection, MAX_INPUT_FILE_LINES,
-        MAX_RENDERED_BYTES, MAX_RENDER_DEPTH,
+        MAX_RENDERED_BYTES, MAX_RENDER_DEPTH, MAX_RENDER_STEPS,
     };
     use crate::state::{
         ComAmazonawsIotAwsiotserviceState, RegisteredThing, ThingConfiguration,
@@ -1152,14 +1227,17 @@ mod tests {
     }
 
     /// RULE: a property renders only within the bounds the rendering holds to — the BYTES one
-    /// property may render to and the levels its functions may nest — so a body that would
-    /// amplify into far more text than it carries renders nothing and the line provisions
-    /// nothing, instead of sizing this process.
+    /// LINE may render to, the levels its functions may nest, and the VALUES its walk may
+    /// visit — so a body that would amplify into far more text, or far more work, than it
+    /// carries renders nothing and the line provisions nothing, instead of sizing this
+    /// process.
     ///
     /// The rows span what the bounds generalise over: a chain of joins each listing the next
-    /// level twice (the amplification), a chain nested past the depth bound, a single join
-    /// whose own values exceed the byte bound, and the largest value a thing's own properties
-    /// carry, which must still render.
+    /// level twice (the amplification in bytes), a chain nested past the depth bound, a single
+    /// join whose own values exceed the byte bound, the same amplification over an EMPTY leaf
+    /// (which renders no bytes at all, so only the step bound stops it) in depth and in
+    /// breadth, and the largest value a thing's own properties carry, which must still
+    /// render.
     #[test]
     fn a_property_renders_only_within_the_rendering_bounds() {
         let template = ProvisioningTemplate::read(
@@ -1193,15 +1271,46 @@ mod tests {
         let wide = json!({
             "Fn::Join": ["", vec![Value::String("y".repeat(1024)); (MAX_RENDERED_BYTES / 1024) + 1]],
         });
+        // The same chain over an EMPTY leaf: it produces no bytes at all, so no byte budget
+        // can stop it — what this row crosses is the STEP bound, the one that counts the
+        // values the walk visits rather than the text they render to. Fourteen levels list
+        // 2^14 leaves, already past that bound, and the body itself stays small enough to
+        // build: a level deeper is twice the body.
+        let mut empty_doubling = json!("");
+        for _ in 0..14 {
+            empty_doubling = json!({ "Fn::Join": ["", [empty_doubling.clone(), empty_doubling]] });
+        }
+        // One join, listing more empty values than the walk may visit: the same bound, reached
+        // in breadth rather than in depth.
+        let wide_and_empty = json!({
+            "Fn::Join": ["", vec![Value::String(String::new()); MAX_RENDER_STEPS + 1]],
+        });
 
         let rows: Vec<(&str, Value, Option<usize>)> = vec![
             ("a chain of joins that doubles per level", doubling, None),
             ("a chain nested past the depth bound", deep, None),
             ("a join wider than the byte bound", wide, None),
             (
+                "a chain of joins over an empty leaf, which renders no bytes to weigh",
+                empty_doubling,
+                None,
+            ),
+            (
+                "a join listing more empty values than the walk may visit",
+                wide_and_empty,
+                None,
+            ),
+            (
                 "a value of the largest size a property carries, which still renders",
                 json!({ "Fn::Join": ["", ["sn-", { "Ref": "SerialNumber" }]] }),
                 Some("sn-sn-1".len()),
+            ),
+            (
+                "a join over as many empty values as the walk may visit, which still renders",
+                json!({
+                    "Fn::Join": ["", vec![Value::String(String::new()); MAX_RENDER_STEPS / 2]],
+                }),
+                Some(0),
             ),
         ];
         for (case, property, expected) in rows {
@@ -1211,6 +1320,62 @@ mod tests {
                 expected,
                 "case {case:?}: expected a rendering of {expected:?} bytes, got {:?}",
                 rendered.as_ref().map(String::len)
+            );
+        }
+    }
+
+    /// RULE: the byte bound is spent by the WHOLE line, not once per property: a line whose
+    /// properties together render past it provisions nothing, so one request cannot
+    /// materialise the bound as many times as the template states properties.
+    ///
+    /// The rows span what that generalises over: a line well inside the budget, one whose
+    /// properties together sit just inside it, and one whose properties together run past it
+    /// — each with the same per-property sizes, so what tells them apart is only the SUM.
+    #[test]
+    fn one_line_renders_within_one_shared_byte_budget() {
+        // A quarter of the budget per attribute, so the sum is what decides: three fit, five
+        // do not, and no single one of them is over the bound on its own.
+        let share = MAX_RENDERED_BYTES / 4;
+        let template_of = |attributes: usize| {
+            let payload: Map<String, Value> = (0..attributes)
+                .map(|index| (format!("attribute{index}"), json!("v".repeat(share))))
+                .collect();
+            ProvisioningTemplate::read(
+                &json!({
+                    "Parameters": { "SerialNumber": { "Type": "String" } },
+                    "Resources": {
+                        "thing": {
+                            "Type": "AWS::IoT::Thing",
+                            "Properties": {
+                                "ThingName": { "Ref": "SerialNumber" },
+                                "AttributePayload": Value::Object(payload),
+                            },
+                        },
+                    },
+                })
+                .to_string(),
+            )
+            .expect("the template reads")
+        };
+
+        // (case, how many properties of a quarter of the budget each, whether the line
+        // provisions a thing)
+        let rows: [(&str, usize, bool); 3] = [
+            ("one property well inside the budget", 1, true),
+            ("properties that together sit inside the budget", 3, true),
+            ("properties that together run past the budget", 5, false),
+        ];
+        for (case, attributes, provisions) in rows {
+            let template = template_of(attributes);
+            let provisioned = template.provisioned_thing(&line(json!({ "SerialNumber": "sn-1" })));
+            assert_eq!(
+                provisioned.is_some(),
+                provisions,
+                "case {case:?}: expected a line that provisions a thing: {provisions}, got \
+                 {:?} attribute(s) rendered",
+                provisioned
+                    .as_ref()
+                    .map(|thing| thing.configuration.attributes.len())
             );
         }
     }

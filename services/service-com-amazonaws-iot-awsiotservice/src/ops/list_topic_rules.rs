@@ -248,7 +248,7 @@ fn topic_rule_list_item(rule: &crate::state::RegisteredTopicRule) -> TopicRuleLi
         rule_arn: Some(rule.rule_arn.clone()),
         rule_name: Some(rule.rule_name.clone()),
         topic_pattern: rule.topic_pattern.clone(),
-        created_at: Some(::aws_smithy_types::DateTime::from(rule.created_at)),
+        created_at: Some(crate::state::to_date_time(rule.created_at)),
         rule_disabled: Some(rule.rule_disabled),
     }
 }

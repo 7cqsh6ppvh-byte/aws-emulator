@@ -237,8 +237,8 @@ impl RegisteredStream {
             stream_version: Some(self.stream_version),
             description: self.description.clone(),
             files: Some(self.files.clone()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: Some(super::to_date_time(self.created_at)),
+            last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             role_arn: Some(self.role_arn.clone()),
         }
     }

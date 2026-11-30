@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             thing_group_metadata: Some(ThingGroupMetadata {
                 parent_group_name: group.configuration.parent_group_name.clone(),
                 root_to_parent_thing_groups,
-                creation_date: Some(::aws_smithy_types::DateTime::from(group.creation_date)),
+                creation_date: Some(crate::state::to_date_time(group.creation_date)),
             }),
             // `indexName`, `queryString`, `queryVersion` and `status` are the DYNAMIC
             // thing group members: a group created by `CreateThingGroup` is static and

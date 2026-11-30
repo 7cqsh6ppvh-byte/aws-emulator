@@ -188,8 +188,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             policy_document: Some(version.document.clone()),
             policy_version_id: Some(input.policy_version_id.clone()),
             is_default_version: policy.is_default_version(&input.policy_version_id),
-            creation_date: Some(::aws_smithy_types::DateTime::from(version.created_at)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(
+            creation_date: Some(crate::state::to_date_time(version.created_at)),
+            last_modified_date: Some(crate::state::to_date_time(
                 policy.last_modified_date,
             )),
             generation_id: Some(policy.generation_id.clone()),

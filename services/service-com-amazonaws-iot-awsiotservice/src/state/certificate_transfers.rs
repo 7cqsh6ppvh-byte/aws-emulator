@@ -199,9 +199,9 @@ impl RegisteredCertificate {
             certificate_arn: Some(self.certificate_arn.clone()),
             certificate_id: Some(self.certificate_id.clone()),
             transferred_to: Some(transfer.target_aws_account.clone()),
-            transfer_date: Some(::aws_smithy_types::DateTime::from(transfer.transfer_date)),
+            transfer_date: Some(super::to_date_time(transfer.transfer_date)),
             transfer_message: transfer.transfer_message.clone(),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
         })
     }
 }

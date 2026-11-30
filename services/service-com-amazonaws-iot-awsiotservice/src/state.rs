@@ -674,8 +674,8 @@ impl RegisteredThingType {
             deprecated: self.is_deprecated(),
             deprecation_date: self
                 .deprecation_date
-                .map(::aws_smithy_types::DateTime::from),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
+                .map(to_date_time),
+            creation_date: Some(to_date_time(self.creation_date)),
         }
     }
 }
@@ -2538,8 +2538,8 @@ impl RegisteredAuthorizer {
                     .collect()
             }),
             status: Some(self.status.clone()),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(to_date_time(self.creation_date)),
+            last_modified_date: Some(to_date_time(self.last_modified_date)),
             signing_disabled: Some(self.signing_disabled),
             enable_caching_for_http: Some(self.enable_caching_for_http),
         }
@@ -2671,7 +2671,7 @@ impl RegisteredTopicRule {
             rule_name: Some(self.rule_name.clone()),
             sql: Some(self.sql.clone()),
             description: self.description.clone(),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            created_at: Some(to_date_time(self.created_at)),
             actions: Some(self.actions.clone()),
             rule_disabled: Some(self.rule_disabled),
             aws_iot_sql_version: Some(self.aws_iot_sql_version.clone()),
@@ -2961,8 +2961,8 @@ impl RegisteredCommand {
             payload_template: self.payload_template.clone(),
             preprocessor: self.preprocessor.clone(),
             role_arn: self.role_arn.clone(),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: Some(to_date_time(self.created_at)),
+            last_updated_at: Some(to_date_time(self.last_updated_at)),
             deprecated: Some(self.deprecated),
             pending_deletion: Some(self.pending_deletion),
         }
@@ -2980,8 +2980,8 @@ impl RegisteredCommand {
             command_arn: Some(self.command_arn.clone()),
             display_name: self.display_name.clone(),
             deprecated: Some(self.deprecated),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: Some(to_date_time(self.created_at)),
+            last_updated_at: Some(to_date_time(self.last_updated_at)),
             pending_deletion: Some(self.pending_deletion),
         }
     }
@@ -3985,6 +3985,12 @@ pub use package_sbom::{
 // — lives in `state/ota_updates.rs`, beside the package versions it rolls out.
 pub mod ota_updates;
 pub use ota_updates::*;
+
+// The RESOLUTION every instant this service reports is carried at — the one conversion
+// from a stored instant to the modelled timestamp a response carries — lives in
+// `state/reported_instants.rs`.
+pub mod reported_instants;
+pub use reported_instants::to_date_time;
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///

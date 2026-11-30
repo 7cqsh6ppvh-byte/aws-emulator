@@ -247,7 +247,7 @@ fn ota_update_summary(update: &crate::state::RegisteredOtaUpdate) -> OTAUpdateSu
     OTAUpdateSummary {
         ota_update_id: Some(update.ota_update_id.clone()),
         ota_update_arn: Some(update.ota_update_arn.clone()),
-        creation_date: Some(::aws_smithy_types::DateTime::from(update.creation_date)),
+        creation_date: Some(crate::state::to_date_time(update.creation_date)),
     }
 }
 

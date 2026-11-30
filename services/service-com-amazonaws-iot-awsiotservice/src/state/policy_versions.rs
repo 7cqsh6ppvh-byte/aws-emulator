@@ -254,7 +254,7 @@ impl super::RegisteredPolicy {
             .map(|(version_id, version)| ModeledPolicyVersion {
                 version_id: Some(version_id.to_string()),
                 is_default_version: *version_id == self.default_version_id,
-                create_date: Some(::aws_smithy_types::DateTime::from(version.created_at)),
+                create_date: Some(super::to_date_time(version.created_at)),
             })
             .collect()
     }

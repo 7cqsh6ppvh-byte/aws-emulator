@@ -151,8 +151,8 @@ impl RegisteredCertificateProvider {
             certificate_provider_arn: Some(self.certificate_provider_arn.clone()),
             lambda_function_arn: Some(self.lambda_function_arn.clone()),
             account_default_for_operations: Some(self.account_default_for_operations.clone()),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
         }
     }
 

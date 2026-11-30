@@ -456,8 +456,8 @@ impl RegisteredOtaUpdate {
         OTAUpdateInfo {
             ota_update_id: Some(self.ota_update_id.clone()),
             ota_update_arn: Some(self.ota_update_arn.clone()),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
             description: self.description.clone(),
             targets: Some(self.targets.clone()),
             protocols: self.protocols.clone(),

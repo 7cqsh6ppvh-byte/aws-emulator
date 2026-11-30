@@ -711,7 +711,7 @@ impl RegisteredDomainConfiguration {
             domain_configuration_status: Some(self.status.clone()),
             service_type: Some(self.service_type.clone()),
             domain_type: Some(self.domain_type.clone()),
-            last_status_change_date: Some(::aws_smithy_types::DateTime::from(
+            last_status_change_date: Some(super::to_date_time(
                 self.last_status_change_date,
             )),
             tls_config: self.tls_config.clone(),

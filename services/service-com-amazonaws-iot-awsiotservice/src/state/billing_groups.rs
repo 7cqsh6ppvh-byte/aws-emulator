@@ -152,7 +152,7 @@ impl RegisteredBillingGroup {
     /// group", which is the date the record was created.
     pub fn metadata(&self) -> BillingGroupMetadata {
         BillingGroupMetadata {
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
         }
     }
 }

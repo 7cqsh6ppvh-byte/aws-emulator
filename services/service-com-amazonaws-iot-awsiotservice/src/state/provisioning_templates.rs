@@ -506,8 +506,8 @@ impl RegisteredProvisioningTemplate {
             template_arn: Some(self.template_arn.clone()),
             template_name: Some(self.template_name.clone()),
             description: self.description.clone(),
-            creation_date: Some(::aws_smithy_types::DateTime::from(self.creation_date)),
-            last_modified_date: Some(::aws_smithy_types::DateTime::from(self.last_modified_date)),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
             default_version_id: Some(self.default_version_id),
             template_body: Some(self.default_body().to_string()),
             enabled: Some(self.enabled),
@@ -526,7 +526,7 @@ impl RegisteredProvisioningTemplate {
         let version = self.versions.get(&version_id)?;
         Some(DescribeProvisioningTemplateVersionOutput {
             version_id: Some(version_id),
-            creation_date: Some(::aws_smithy_types::DateTime::from(version.creation_date)),
+            creation_date: Some(super::to_date_time(version.creation_date)),
             template_body: Some(version.template_body.clone()),
             is_default_version: version_id == self.default_version_id,
         })
@@ -539,7 +539,7 @@ impl RegisteredProvisioningTemplate {
             .iter()
             .map(|(version_id, version)| ProvisioningTemplateVersionSummary {
                 version_id: Some(*version_id),
-                creation_date: Some(::aws_smithy_types::DateTime::from(version.creation_date)),
+                creation_date: Some(super::to_date_time(version.creation_date)),
                 is_default_version: *version_id == self.default_version_id,
             })
             .collect()

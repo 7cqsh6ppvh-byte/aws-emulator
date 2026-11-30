@@ -396,8 +396,8 @@ impl RegisteredTopicRuleDestination {
         TopicRuleDestination {
             arn: Some(self.arn.clone()),
             status: Some(self.status.clone()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: Some(super::to_date_time(self.created_at)),
+            last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             status_reason: self.status_reason.clone(),
             http_url_properties: Some(HttpUrlDestinationProperties {
                 confirmation_url: Some(self.confirmation_url.clone()),
@@ -419,8 +419,8 @@ impl RegisteredTopicRuleDestination {
         TopicRuleDestinationSummary {
             arn: Some(self.arn.clone()),
             status: Some(self.status.clone()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+            created_at: Some(super::to_date_time(self.created_at)),
+            last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             status_reason: self.status_reason.clone(),
             http_url_summary: Some(HttpUrlDestinationSummary {
                 confirmation_url: Some(self.confirmation_url.clone()),
