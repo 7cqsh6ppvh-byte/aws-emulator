@@ -1,0 +1,70 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: events__ssm.automation-target-wildcard-account-arn-rejected-account-arn-runs-runbook events__ssm.command-status-change-event-detail-matches-the-sent-command events__ssm.rule-run-command-target-runs-the-document-on-the-tagged-host events__ssm.maintenance-window-run-command-invocation-events-report-success events__ssm.expiration-notification-policy-emits-policy-action-event-before-expiry
+Issue-Key: events__ssm.automation-target-wildcard-account-arn-rejected-account-arn-runs-runbook|_error#31|AssertionError|raise AssertionError(f"expected the call to be refused, but it succeeded: {result!r}")
+Issue-Key: events__ssm.command-status-change-event-detail-matches-the-sent-command|_until#23|Timeout|time.sleep(2)
+Issue-Key: events__ssm.rule-run-command-target-runs-the-document-on-the-tagged-host|_until#35|Timeout|time.sleep(2)
+Issue-Key: events__ssm.maintenance-window-run-command-invocation-events-report-success|run#53|AssertionError|assert (output["Status"], output["StandardOutputContent"].strip()) == (
+Issue-Key: events__ssm.expiration-notification-policy-emits-policy-action-event-before-expiry|_statuses#31|Timeout|return found
+Issue-Commit: 1a9ff27f41ce31e6501df9f2c634905f51cd2986
+
+# events__ssm: 3 causes — PutTargets accepts a wildcard-account Automation ARN it must refuse, Run Command invocations on an Online managed node never leave Pending, and an Hours/Days ExpirationNotification policy still emits no Parameter Store Policy Action event
+
+> _Note: this issue was identified against the code base at commit `1a9ff27f41ce31e6501df9f2c634905f51cd2986`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+PutTargets
+
+## Description
+Three net-new root causes in the EventBridge↔SSM surface.
+
+Cause 1 of 3: PutTargets accepts an SSM automation-definition target ARN whose account field is a wildcard, where AWS refuses the whole entry.
+AWS: Smithy com.amazonaws.eventbridge PutTargets(Rule required, EventBusName, Targets required 1..100) answers FailedEntryCount/FailedEntries for per-entry delivery problems, but a target Arn that is not a well-formed ARN is refused at the request level — the modelled errors are ConcurrentModificationException, LimitExceededException, ManagedRuleException, ResourceNotFoundException and InternalException, so the malformed-ARN refusal is the protocol-level ValidationException (recorded behavior for the message). AWS answers HTTP 400 with error code `ValidationException` and the message `Parameter <the refused target ARN> is not valid. Reason: Provided Arn is not in correct format.` — `Parameter ` / ` is not valid. Reason: Provided Arn is not in correct format.` is the fixed text and the only variable part is the ARN copied from the request's Targets[].Arn. Nothing is attached: ListTargetsByRule then reports an empty Targets list. A target ARN naming the real account (arn:aws:ssm:<region>:<account>:automation-definition/<doc>) is accepted and runs the runbook.
+Emulator: the wildcard-account ARN `arn:aws:ssm:<region>:*:automation-definition/<doc>` is ACCEPTED — PutTargets answers HTTP 200 with `{'FailedEntryCount': 0, 'FailedEntries': []}` and no error at all, so the rule carries a target whose ARN names no resolvable definition.
+Why: a client that mistypes or templates an account into a runbook target ARN is told the wiring succeeded; the rule then silently never starts an Automation (or starts it against an unintended account), and the misconfiguration surfaces only as events that quietly go nowhere instead of as a refusal at configuration time.
+Fix: the eventbridge PutTargets input validation — parse each Targets[].Arn and refuse the request with ValidationException and the message above when any ARN field (here the account id) is not well-formed, before any target is stored.
+Traces: events__ssm.automation-target-wildcard-account-arn-rejected-account-arn-runs-runbook.
+
+Cause 2 of 3: a Run Command invocation sent to an Online SSM-managed EC2 node never reaches a terminal status — it stays Pending with empty output — however the command is dispatched (SendCommand, an EventBridge Run Command target, or a maintenance-window RUN_COMMAND task).
+AWS: Smithy com.amazonaws.ssm GetCommandInvocation returns Status (CommandInvocationStatus) plus StandardOutputContent (0..24000) and ResponseCode; an invocation of an `aws:runShellScript` schemaVersion 2.2 document on a node whose DescribeInstanceInformation PingStatus is 'Online' advances Pending → InProgress → Success, ListCommands reports the command Status 'Success', and StandardOutputContent carries exactly what the script printed (here `note=<the note parameter's value>`). Reaching a terminal status is what makes SSM publish the `EC2 Command Status-change Notification` and `Maintenance Window Task Target Invocation State-change Notification` events with status Success.
+Emulator: the invocation never leaves Pending. GetCommandInvocation reports Status 'Pending' with StandardOutputContent '' indefinitely, so ListCommands never reports a terminal Status, the Success status-change event is never published, and the maintenance-window task's invocation never completes. Observed directly as `the command on the instance ended 'Pending' printing ''`, and as whole-budget stalls (`Check timed out after 60.0s`) in the two checks that poll ListCommands for a terminal status. The agent itself is reachable — each check first waits for and gets PingStatus 'Online' — so the dispatch-to-execution step is what never happens.
+Why: Run Command is the primary way operators execute on a fleet. A client gets a command id and a node that reports Online, then waits forever: no output, no exit code, no terminal status, and every downstream consumer — status-change events, maintenance-window task reporting, automation steps that wrap Run Command — hangs with it rather than failing.
+Fix: the ssm Run Command execution path — the dispatch of a command invocation to a managed node and the state machine that advances the invocation Pending → InProgress → Success/Failed while capturing StandardOutputContent/ResponseCode, and the status-change event emitted on each transition. Open issue 20261115T003554Z-ec2-ssm-ssm-managed-nodes-execute-nothing-invocations-end-failed.md records invocations ending Failed under the ec2__ssm heading; it does not carry these checks or this Pending-forever outcome, and open issue 20261130T095817Z-events-ssm-3-causes-the-opsitem-create-event.md cause 3 keyed events__ssm.maintenance-window-run-command-invocation-events-report-success on an earlier SendCommand AccessDeniedException, which this check now gets past.
+Traces: events__ssm.command-status-change-event-detail-matches-the-sent-command, events__ssm.rule-run-command-target-runs-the-document-on-the-tagged-host, events__ssm.maintenance-window-run-command-invocation-events-report-success.
+
+Cause 3 of 3: an Advanced-tier parameter's ExpirationNotification policy with a lead time in Hours or Days still emits no `Parameter Store Policy Action` event.
+AWS: recorded/documented behavior only (PutParameter's Policies member is an opaque string in Smithy and these events are not modelled). At (expiry − Before×Unit), while the parameter still exists, SSM publishes to the default bus source `aws.ssm`, detail-type `Parameter Store Policy Action`, resources [<the parameter's ARN>], with a detail carrying policy-type 'ExpirationNotification', parameter-type 'String', action-status 'SUCCESS' and policy-content equal to the policy document as written; DescribeParameters then reports PolicyStatus 'Finished' for that policy and 'Pending' for the Expiration policy, and the value is still readable.
+Emulator: no such event arrives for either an Hours lead time or a Days lead time. A rule on {"source":["aws.ssm"],"detail-type":["Parameter Store Policy Action"]} with an SQS target receives nothing and the check exhausts its whole budget in the drain loop (`Check timed out after 60.0s`) without reaching its first assertion.
+Why: lead-time notification is the entire purpose of the ExpirationNotification policy — it is how operators learn a parameter is about to be deleted. With Hours and Days lead times inert, the common configurations (warn a day or an hour ahead) give no warning, the policy's status never advances past Pending, and the parameter then disappears under its Expiration policy with nothing having fired.
+Fix: the ssm parameter-policy scheduler — the due-time computation for ExpirationNotification's Before/Unit pair for every accepted Unit spelling — and the policy-action event emission and PolicyStatus transition that follow it. Open issue 20261130T095817Z-events-ssm-3-causes-the-opsitem-create-event.md cause 2 describes this same behaviour and lists this check in its trace ids, but its recorded replay key no longer matches this failure, so this check is unowned; a fixer must close both.
+Traces: events__ssm.expiration-notification-policy-emits-policy-action-event-before-expiry.
+
+## Evidence
+Cause 1 — Expected (AWS): events.PutTargets(Rule=<r>, EventBusName=<b>, Targets=[{Id:'runbook', Arn:'arn:aws:ssm:<region>:*:automation-definition/<doc>', RoleArn:<role>, ...}]) is refused HTTP 400 `ValidationException` with message `Parameter arn:aws:ssm:<region>:*:automation-definition/<doc> is not valid. Reason: Provided Arn is not in correct format.`, and ListTargetsByRule then returns Targets=[].
+Actual (emulator): `[mismatch] events__ssm.automation-target-wildcard-account-arn-rejected-account-arn-runs-runbook — File "...", line 65, in _error / AssertionError: expected the call to be refused, but it succeeded: {'FailedEntryCount': 0, 'FailedEntries': [], 'ResponseMetadata': {'HTTPStatusCode': 200, ...}}`.
+
+Cause 2 — Expected (AWS): after ssm.SendCommand(DocumentName=<doc>, InstanceIds=[<node>], Parameters={'note':[<n>]}), ListCommands reports Status 'Success' and GetCommandInvocation(CommandId, InstanceId) reports Status 'Success' with StandardOutputContent 'note=<n>'.
+Actual (emulator): `[mismatch] events__ssm.maintenance-window-run-command-invocation-events-report-success — File "...", line 249, in run / AssertionError: the command on the instance ended 'Pending' printing ''`; `[mismatch] events__ssm.command-status-change-event-detail-matches-the-sent-command — Error: Check timed out after 60.0s` (stalled waiting for ListCommands to report a terminal Status); `[mismatch] events__ssm.rule-run-command-target-runs-the-document-on-the-tagged-host — Error: Check timed out after 60.0s` (stalled waiting for a command for the document to reach a terminal status). All three had already observed DescribeInstanceInformation PingStatus 'Online' for the node.
+
+Cause 3 — Expected (AWS): the SQS queue behind the rule holds one `Parameter Store Policy Action` event per parameter before its expiry, with detail policy-type 'ExpirationNotification', parameter-type 'String', action-status 'SUCCESS' and policy-content equal to the written policy; DescribeParameters afterwards reports ExpirationNotification PolicyStatus 'Finished'.
+Actual (emulator): `[mismatch] events__ssm.expiration-notification-policy-emits-policy-action-event-before-expiry — Error: Check timed out after 60.0s` — no event for the Hours-lead-time or the Days-lead-time parameter.
+
+## Steps to Reproduce
+Cause 1:
+1. ssm.CreateDocument(Name=<doc>, DocumentType='Automation', schemaVersion '0.3', one aws:sleep step); iam.CreateRole trusted by events.amazonaws.com allowing ssm:StartAutomationExecution on that definition.
+2. events.CreateEventBus(Name=<b>); events.PutRule(Name=<r>, EventBusName=<b>, EventPattern={"source":["com.example.orders"],"detail-type":["OrderShipped"]}).
+3. events.PutTargets(Rule=<r>, EventBusName=<b>, Targets=[{Id:'runbook', Arn:'arn:aws:ssm:<region>:*:automation-definition/<doc>', RoleArn:<role>, DeadLetterConfig:{Arn:<dlq>}, RetryPolicy:{...}, InputTransformer:{...}}]) — observed 200 with FailedEntryCount 0; expected 400 ValidationException with the message above and no target attached.
+4. events.ListTargetsByRule(Rule=<r>, EventBusName=<b>) — expected [].
+
+Cause 2:
+1. iam.CreateRole + instance profile with arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore; ec2.RunInstances of the AL2023 AMI resolved from /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 with that profile.
+2. Poll ssm.DescribeInstanceInformation until PingStatus='Online' (this succeeds).
+3. ssm.CreateDocument(DocumentType='Command', schemaVersion 2.2, aws:runShellScript ['echo note={{ note }}']); ssm.SendCommand(DocumentName=<doc>, InstanceIds=[<node>], TimeoutSeconds=600, Parameters={'note':['<n>']}).
+4. Poll ssm.ListCommands(CommandId=<id>) and ssm.GetCommandInvocation(CommandId=<id>, InstanceId=<node>) — observed Status 'Pending' with StandardOutputContent '' and no terminal transition; expected 'Success' with 'note=<n>'. The same stall occurs when the command is dispatched by an EventBridge target whose Arn is the document ARN with RunCommandParameters.RunCommandTargets, and by a maintenance-window RUN_COMMAND task.
+
+Cause 3:
+1. sqs.CreateQueue; events.PutRule(EventPattern={"source":["aws.ssm"],"detail-type":["Parameter Store Policy Action"]}); events.PutTargets with the queue ARN and a queue policy allowing events.amazonaws.com sqs:SendMessage.
+2. ssm.PutParameter(Name=<p1>, Value=<v>, Type='String', Tier='Advanced', Policies=[{"Type":"Expiration","Version":"1.0","Attributes":{"Timestamp":<now+1h+60s>}},{"Type":"ExpirationNotification","Version":"1.0","Attributes":{"Before":"1","Unit":"Hours"}}]) and the same with Unit='Days' and Timestamp=<now+1d+60s>.
+3. Long-poll the queue past each notification's due time (~60 s out) — observed: no `Parameter Store Policy Action` event for either parameter; expected one per parameter.
+4. ssm.DescribeParameters for both — observed ExpirationNotification PolicyStatus never becomes 'Finished'.
