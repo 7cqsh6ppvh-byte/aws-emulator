@@ -11,6 +11,43 @@ Issue-Commit: 4d8b014dbcb3833e6a7aad4896bf06c6aff71e41
 
 # wafv2 CreateAPIKey mints an API key whose rendered form still fails WAF's recorded key shape
 
+## Resolution (cause declined: a per-run generated secret)
+
+The emulator's behaviour is correct and the one cause — `wafv2|CreateAPIKey|2xx->2xx|$.APIKey`
+— is DECLINED, not implemented; the replay key therefore stays failing by construction.
+
+`CreateAPIKey` answers "the generated, encrypted API key", a value a client never parses but
+copies into its JavaScript CAPTCHA integration and hands back. The member fixes only
+`@length(1..2048)` and `@pattern("\S")` (`smithy_query(query="shape",shape="APIKey")`), and WAF
+documents no alphabet, structure or width for it; the recorded step does not compare the value
+either — it reports it as `<shaped-not-asserted>`. The two dimensions of this surface that WERE
+grounded have already been corrected (the alphabet and padding, and a width drawn from the widest
+definition the model allows). What is left of the divergence is how many characters the encrypted
+envelope renders as, which is a property of AWS's own envelope: no rule of the service produces
+it, so satisfying the assertion would mean fitting one recording's rendered width, which is
+exactly what a per-run secret's literal characters are not.
+
+The value the emulator mints already keeps every invariant the member has:
+`src/state/api_keys.rs` seals it as a real AES-GCM envelope (the maintained `aes-gcm` crate) over
+a fresh 256-bit per-key identifier plus the key's own bookkeeping, renders it with the `base64`
+crate's padded standard alphabet at ONE width that no part of the request can widen, and
+`src/ops/create_api_key.rs` answers the value as stored — so it is unique per key, byte-stable
+across `ListAPIKeys` and `GetDecryptedAPIKey`, and names a key only in the store that minted it.
+
+Do NOT "fix" this by choosing another rendered width: a width picked to match a recorded secret
+is fitted to one run, and the two earlier attempts at this cluster show that each such width is
+simply the next divergence.
+
+What the resolution added instead is the test that pins the rule:
+`tests/all/api_key_secrecy.rs` asserts, over a table spanning the definitions a key can be minted
+over (both scopes, one domain to the documented maximum of five, the shortest and longest domain
+the model allows, and the punctuation its pattern permits), that two services each with their own
+store DRAW two different keys for one and the same definition while one service asked twice
+answers the key it already holds, that no two mints share a value, that a minted key spells out
+no run of the token domains or the scope word the request carried, and that a key names a key only
+in the store that minted it — the other service answering the modelled
+`WAFNonexistentItemException` to a read and to a delete without touching the minted key.
+
 > _Note: this issue was identified against the code base at commit `4d8b014dbcb3833e6a7aad4896bf06c6aff71e41`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
