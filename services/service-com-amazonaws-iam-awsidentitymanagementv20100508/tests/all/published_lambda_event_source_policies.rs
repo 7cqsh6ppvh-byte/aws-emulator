@@ -247,12 +247,17 @@ async fn each_published_event_source_policy_is_its_own_grant() {
         let arn = published_arn(row.policy_name);
         let entry = state::aws_managed_policy(&arn)
             .unwrap_or_else(|| panic!("case {:?}: the policy must be carried", row.policy_name));
+        let document = entry.document.unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the catalog must carry this policy's document",
+                row.policy_name
+            )
+        });
         assert!(
-            documents.insert(entry.document),
+            documents.insert(document),
             "case {:?}: each published policy carries its own document, but this one repeats \
-             another's: {}",
+             another's: {document}",
             row.policy_name,
-            entry.document
         );
         assert!(
             ids.insert(entry.policy_id),

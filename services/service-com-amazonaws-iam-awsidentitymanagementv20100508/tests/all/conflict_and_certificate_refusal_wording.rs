@@ -795,16 +795,18 @@ async fn a_policy_aws_reserves_is_refused_by_every_way_of_putting_it_on_an_ident
     ];
 
     // The reserved ARNs: AWS's own namespace under the path it reserves for service-linked
-    // roles (`state::SERVICE_LINKED_ROLE_PATH_PREFIX`), both directly under it and one
-    // level deeper, neither of them an entry this emulator's catalog carries — the
-    // reservation is about the path, not about which entries it holds.
+    // roles (`state::SERVICE_LINKED_ROLE_PATH_PREFIX`), spanning the service each policy
+    // was written for. Both are entries the catalog carries, because an ARN in AWS's
+    // namespace the catalog holds no entry for names no policy at all and is refused as the
+    // missing entity before the reservation is reached
+    // (`tests/all/unpublished_aws_managed_policy_arn.rs`).
     let reserved = [
         format!(
             "arn:aws:iam::aws:policy{}AWSRoboMakerServicePolicy",
             state::SERVICE_LINKED_ROLE_PATH_PREFIX
         ),
         format!(
-            "arn:aws:iam::aws:policy{}elasticbeanstalk/ServicePolicy",
+            "arn:aws:iam::aws:policy{}AmazonEKSServiceRolePolicy",
             state::SERVICE_LINKED_ROLE_PATH_PREFIX
         ),
     ];

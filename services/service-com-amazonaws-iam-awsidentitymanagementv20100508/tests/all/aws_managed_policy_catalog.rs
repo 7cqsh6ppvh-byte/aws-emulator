@@ -288,16 +288,31 @@ async fn every_catalog_policy_is_readable_and_serves_its_default_version() {
             "true",
             "case {case:?}: the version GetPolicy named is the default one: {body}"
         );
-        let document = crate::user_lifecycle::document_element(&body, "Document");
-        assert_eq!(
-            document, entry.document,
-            "case {case:?}: GetPolicyVersion must serve the catalog's document"
-        );
-        assert!(
-            state::is_policy_document(&document),
-            "case {case:?}: the served document must be an IAM policy document, got \
-             {document:?}"
-        );
+        // The version served carries the catalog's own text for the policy. An entry AWS
+        // publishes whose document this project has not read carries none
+        // (`state::AwsManagedPolicy::document`), and a read of it reports no document
+        // rather than one invented for it — the same absence a reader of what an identity
+        // carrying that grant may do sees.
+        match entry.document {
+            Some(carried) => {
+                let document = crate::user_lifecycle::document_element(&body, "Document");
+                assert_eq!(
+                    document, carried,
+                    "case {case:?}: GetPolicyVersion must serve the catalog's document"
+                );
+                assert!(
+                    state::is_policy_document(&document),
+                    "case {case:?}: the served document must be an IAM policy document, got \
+                     {document:?}"
+                );
+            }
+            None => assert_eq!(
+                optional(&body, "Document"),
+                None,
+                "case {case:?}: the catalog holds no text for this policy, so no document \
+                 may be reported: {body}"
+            ),
+        }
     }
 }
 
@@ -351,19 +366,23 @@ fn catalog_entries_are_well_formed_and_distinct() {
             "case {case:?}: arnType is 20..2048 characters, got {}",
             arn.len()
         );
-        assert!(
-            state::is_policy_document(entry.document),
-            "case {case:?}: the document must be an IAM policy document, got {:?}",
-            entry.document
-        );
-        assert!(
-            state::policy_document_characters(entry.document)
-                <= state::MAX_MANAGED_POLICY_CHARACTERS,
-            "case {case:?}: the document must fit the managed-policy quota of {} \
-             characters, got {}",
-            state::MAX_MANAGED_POLICY_CHARACTERS,
-            state::policy_document_characters(entry.document)
-        );
+        // Where the entry carries the policy's text, that text is an IAM policy document
+        // within the managed-policy quota. An entry whose text this project has not read
+        // carries none, and carrying none is what a reader of it reports.
+        if let Some(document) = entry.document {
+            assert!(
+                state::is_policy_document(document),
+                "case {case:?}: the document must be an IAM policy document, got {document:?}"
+            );
+            assert!(
+                state::policy_document_characters(document)
+                    <= state::MAX_MANAGED_POLICY_CHARACTERS,
+                "case {case:?}: the document must fit the managed-policy quota of {} \
+                 characters, got {}",
+                state::MAX_MANAGED_POLICY_CHARACTERS,
+                state::policy_document_characters(document)
+            );
+        }
         assert!(
             state::is_aws_managed_policy_arn(&arn),
             "case {case:?}: a catalog entry's ARN is in AWS's own namespace"

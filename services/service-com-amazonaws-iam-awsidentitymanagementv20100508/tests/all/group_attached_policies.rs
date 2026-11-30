@@ -632,12 +632,14 @@ async fn attaching_a_service_role_policy_to_a_group_is_refused() {
     let group = "OrdinaryGroup";
     create_group(&router, group, "/").await;
 
-    // Rows spanning the service the policy belongs to and the depth below the
-    // reserved path.
+    // Rows spanning the service the policy belongs to. Each is an entry the catalog
+    // carries: an ARN in AWS's namespace it holds no entry for names no policy, so it is
+    // refused as the missing entity before the reservation is reached
+    // (`tests/all/unpublished_aws_managed_policy_arn.rs`).
     let service_role_policies = [
         "arn:aws:iam::aws:policy/aws-service-role/AWSRoboMakerServicePolicy",
         "arn:aws:iam::aws:policy/aws-service-role/AmazonEKSServiceRolePolicy",
-        "arn:aws:iam::aws:policy/aws-service-role/elasticbeanstalk/ServicePolicy",
+        "arn:aws:iam::aws:policy/aws-service-role/AWSSupportServiceRolePolicy",
     ];
     for policy_arn in service_role_policies {
         let (status, body) = attach(&router, group, policy_arn).await;
@@ -669,11 +671,22 @@ async fn attaching_past_the_group_quota_is_refused() {
     let group = "QuotaGroup";
     create_group(&router, group, "/").await;
 
-    // Distinct well-formed AWS-managed policy ARNs, one per slot the quota allows,
-    // plus one more to take the group past it.
-    let filler: Vec<String> = (1..=MAX_MANAGED_POLICIES_PER_GROUP + 1)
-        .map(|index| format!("arn:aws:iam::aws:policy/GroupQuotaFiller{index:02}"))
+    // Distinct ARNs of policies AWS publishes as attachable, one per slot the quota
+    // allows plus one more to take the group past it. They are read off the catalog, so
+    // every attach the quota is counted with is one IAM resolves
+    // (`state::AWS_MANAGED_POLICIES`).
+    let filler: Vec<String> = service_com_amazonaws_iam_awsidentitymanagementv20100508::state::AWS_MANAGED_POLICIES
+        .iter()
+        .filter(|entry| !entry.is_reserved_for_service_linked_role())
+        .take(MAX_MANAGED_POLICIES_PER_GROUP + 1)
+        .map(|entry| entry.arn())
         .collect();
+    assert_eq!(
+        filler.len(),
+        MAX_MANAGED_POLICIES_PER_GROUP + 1,
+        "the catalog must publish more attachable policies than one group's quota, got {}",
+        filler.len()
+    );
 
     for policy_arn in filler.iter().take(MAX_MANAGED_POLICIES_PER_GROUP) {
         let (status, body) = attach(&router, group, policy_arn).await;

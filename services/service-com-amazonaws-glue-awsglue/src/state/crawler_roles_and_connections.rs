@@ -530,14 +530,15 @@ fn queue_is_disclosed(
 }
 
 /// The default version's document of the managed policy `arn` names, or `None` when the
-/// account holds no such policy and it is none of the AWS-managed policies IAM carries.
+/// account holds no such policy and IAM carries no document for it — one of AWS's own
+/// whose text its catalog does not hold included.
 pub(super) fn default_policy_document(iam: &IamState, arn: &str) -> Option<String> {
     use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 
     // An AWS-managed policy is not account state: IAM holds its document in its own
     // catalogue, so a role's grant that lives in one is read from there.
     if let Some(managed) = iam_store::aws_managed_policy(arn) {
-        return Some(managed.document.to_string());
+        return managed.document.map(ToString::to_string);
     }
     let managed = iam.policy_by_arn(arn)?;
     managed

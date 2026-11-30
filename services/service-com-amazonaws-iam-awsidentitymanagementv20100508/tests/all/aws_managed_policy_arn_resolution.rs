@@ -7,10 +7,9 @@
 //! name together — the two its ARN spells — and a friendly name identifies one policy in
 //! the namespace that owns it, so an ARN spelling a policy the catalog carries under any
 //! OTHER path names no policy at all and can neither be attached, bound, listed nor read.
-//! The catalog is a documented SUBSET of AWS's (which runs to well over a thousand
-//! policies), so a name it carries no entry for cannot be judged absent and is still
-//! accepted — what the catalog knows, it is authoritative about, including where the
-//! policy it knows lives.
+//! It is ONE resolution: the catalog answers which ARNs AWS's namespace holds, for an
+//! attachment and a permissions boundary exactly as for a read, so a name it carries no
+//! entry for names no policy for any of them.
 //!
 //! The second rule here is the FORM of such a member: a value that is not an ARN at all
 //! is refused with the code IAM answers a wrong form with (`ValidationError`), while an
@@ -40,8 +39,8 @@ const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Al
 /// misspelled path comes from the published set rather than from the entry under test.
 const PUBLISHED_PATHS: &[&str] = &["/", "/service-role/", "/aws-service-role/", "/job-function/"];
 
-/// A friendly name no entry of the catalog carries, under each published path: the
-/// subset caveat's rows, which must still be accepted.
+/// A friendly name no entry of the catalog carries, under each published path: the rows
+/// of the name that names no policy.
 const UNCARRIED_NAME: &str = "AmazonSimparityNeverPublishedPolicy";
 
 /// Create a role at the account root.
@@ -231,16 +230,17 @@ async fn attaching_a_carried_policy_at_its_published_path_is_served() {
     }
 }
 
-/// RULE: the catalog is a documented SUBSET of AWS's, so an ARN whose friendly name it
-/// carries NO entry for cannot be judged absent: it is accepted under every published
-/// path, because refusing it would refuse an attachment AWS serves.
+/// RULE: an ARN in AWS's namespace whose friendly name the catalog carries no entry for
+/// names NO policy, so every call addressed by it is refused as the missing entity —
+/// under every published path, the one reserved for service-linked roles included, where
+/// existence is answered before the reservation is — and the identity carries nothing.
 #[tokio::test]
-async fn attaching_a_name_the_catalog_does_not_carry_is_accepted() {
+async fn attaching_a_name_the_catalog_does_not_carry_is_refused() {
     let router = router();
     assert!(
         state::aws_managed_policy_named(UNCARRIED_NAME).is_none(),
-        "the row's name must be one the catalog carries no entry for, so the subset \
-         caveat is what this asserts"
+        "the row's name must be one the catalog carries no entry for, so what this asserts \
+         is the resolution of an unpublished name"
     );
 
     for (index, path) in PUBLISHED_PATHS.iter().enumerate() {
@@ -250,34 +250,27 @@ async fn attaching_a_name_the_catalog_does_not_carry_is_accepted() {
         create_role(&router, &role).await;
 
         let (status, body) = attach_role_policy(&router, &role, &arn).await;
-        // The path AWS reserves for service-linked roles is the one exception, and not a
-        // resolution one: a policy filed there belongs to that role alone, so it is
-        // refused as a policy that may not be attached rather than as one that is absent.
-        if state::is_service_linked_role_path(path) {
-            assert_eq!(
-                status, 400,
-                "case {case:?}: a policy under the path reserved for service-linked roles \
-                 may not be attached, got {status}: {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "PolicyNotAttachable",
-                "case {case:?}: expected the reserved-policy refusal, got {:?}: {body}",
-                error_code(&body)
-            );
-            continue;
-        }
         assert_eq!(
-            status, 200,
-            "case {case:?}: a name the catalog carries no entry for cannot be judged \
-             absent, so the attach must be served, got {status}: {body}"
+            status, 404,
+            "case {case:?}: a name the catalog carries no entry for names no policy, so the \
+             attach must answer 404, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "NoSuchEntity",
+            "case {case:?}: the refusal must be NoSuchEntity, got {:?}: {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            element(&body, "Message"),
+            not_attachable(&arn),
+            "case {case:?}: expected IAM's attachment-family wording, got {:?}",
+            element(&body, "Message")
         );
         let attached = attached_role_policies(&router, &role).await;
-        assert_eq!(
-            attached,
-            vec![arn.clone()],
-            "case {case:?}: the role must carry the ARN it was attached with, got \
-             {attached:?}"
+        assert!(
+            attached.is_empty(),
+            "case {case:?}: a refused attach must persist nothing, got {attached:?}"
         );
     }
 }

@@ -546,13 +546,15 @@ fn collect_entity_policies(
             .policy_by_arn(arn)
             .and_then(default_version_document)
             .or_else(|| {
-                iam_store::aws_managed_policy(arn).map(|managed| managed.document.to_string())
+                iam_store::aws_managed_policy(arn)
+                    .and_then(|managed| managed.document)
+                    .map(ToString::to_string)
             });
         match document {
             Some(document) => caller.documents.push(document),
-            // An AWS-managed ARN the catalog does not carry is a grant AWS owns and this
-            // emulator cannot read; an attachment naming a CUSTOMER-managed policy the
-            // account does not hold grants nothing, because the account is the authority
+            // An AWS-managed ARN the catalog carries no document for is a grant AWS owns
+            // and this emulator cannot read; an attachment naming a CUSTOMER-managed policy
+            // the account does not hold grants nothing, because the account is the authority
             // on its own policies.
             None if iam_store::is_aws_managed_policy_arn(arn) => {
                 caller.unreadable_attachment = true;

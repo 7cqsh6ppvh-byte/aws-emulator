@@ -427,10 +427,10 @@ async fn the_enumerated_catalog_reports_the_published_attachability_of_each_poli
 async fn a_policy_aws_reserves_is_refused_by_every_use() {
     let router = router();
 
-    // Rows: every reserved catalog entry, plus ARNs in that same namespace the catalog
-    // does not carry — the refusal is about AWS's reservation of the path, not about which
-    // entries this emulator happens to hold.
-    let mut policies: Vec<(String, String)> = reserved_entries()
+    // Rows: every reserved catalog entry. An ARN in that same namespace the catalog carries
+    // no entry for names no policy, so it is refused as the missing entity before the
+    // reservation is reached (`tests/all/unpublished_aws_managed_policy_arn.rs`).
+    let policies: Vec<(String, String)> = reserved_entries()
         .iter()
         .map(|entry| (format!("the catalog entry {}", entry.policy_name), entry.arn()))
         .collect();
@@ -438,12 +438,6 @@ async fn a_policy_aws_reserves_is_refused_by_every_use() {
         !policies.is_empty(),
         "the catalog must carry a reserved policy for this suite to span anything"
     );
-    for arn in [
-        "arn:aws:iam::aws:policy/aws-service-role/AWSRoboMakerServicePolicy",
-        "arn:aws:iam::aws:policy/aws-service-role/elasticbeanstalk/ServicePolicy",
-    ] {
-        policies.push((format!("an uncarried {arn}"), arn.to_string()));
-    }
 
     for (row, (case, policy_arn)) in policies.iter().enumerate() {
         for (index, which) in Use::ALL.iter().enumerate() {

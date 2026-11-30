@@ -422,12 +422,14 @@ async fn a_service_role_policy_cannot_bound_a_user() {
     let user = "OrdinaryBoundedUser";
     create_user(&router, user, "/").await;
 
-    // Rows spanning the service the policy belongs to and the depth below the
-    // reserved path.
+    // Rows spanning the service the policy belongs to. Each is an entry the catalog
+    // carries: an ARN in AWS's namespace it holds no entry for names no policy, so it is
+    // refused as the missing entity before the reservation is reached
+    // (`tests/all/unpublished_aws_managed_policy_arn.rs`).
     let service_role_policies = [
         "arn:aws:iam::aws:policy/aws-service-role/AWSRoboMakerServicePolicy",
         "arn:aws:iam::aws:policy/aws-service-role/AmazonEKSServiceRolePolicy",
-        "arn:aws:iam::aws:policy/aws-service-role/elasticbeanstalk/ServicePolicy",
+        "arn:aws:iam::aws:policy/aws-service-role/AWSSupportServiceRolePolicy",
     ];
     for boundary in service_role_policies {
         let (status, body) = put_boundary(&router, user, boundary).await;
