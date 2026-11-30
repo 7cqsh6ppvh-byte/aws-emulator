@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDashboard
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDashboard`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDashboard::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a dashboard under `(AwsAccountId, DashboardId)` and mints its first version
+//! (`VersionNumber` 1), holding the submitted `Definition` — or the `SourceEntity` the
+//! dashboard was copied from — so every later dashboard read reports the contents this
+//! call was given. The create publishes that version, and the version is created in the
+//! non-terminal `CREATION_IN_PROGRESS` status this response reports, with the clock owing
+//! it `CREATION_SUCCESSFUL` once [`crate::state::DASHBOARD_CREATION_SPAN`] has elapsed.
 //!
 //! ## Shape of an operation
 //!
@@ -216,18 +214,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDashboard` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDashboardErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDashboard"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateDashboardErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(crate::state::next_request_id()),
+                },
+            )
+            .into());
+        };
+
+        let request_id = crate::state::next_request_id();
+
+        // A dashboard is built either from a definition of its own or from a template it
+        // is copied from, and the model documents that one of the two is what makes the
+        // request valid: "Either a SourceEntity or a Definition must be provided in order
+        // for the request to be valid". A request carrying neither names no contents for
+        // the version it asks for, so nothing is stored for it.
+        if input.definition.is_none() && input.source_entity.is_none() {
+            return Err(CreateDashboardErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(
+                        "Either a SourceEntity or a Definition must be provided in order for \
+                         the request to be valid."
+                            .to_string(),
+                    ),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let arn = crate::state::dashboard_arn(&region, &input.aws_account_id, &input.dashboard_id);
+        let version_number = crate::state::DASHBOARD_INITIAL_VERSION_NUMBER;
+        let version_arn = crate::state::dashboard_version_arn(
+            &region,
+            &input.aws_account_id,
+            &input.dashboard_id,
+            version_number,
+        );
+        let now = std::time::SystemTime::now();
+        let created_time = crate::state::now_timestamp(now);
+
+        let mut store = state.lock();
+        let key = (input.aws_account_id.clone(), input.dashboard_id.clone());
+        if store.dashboards.contains_key(&key) {
+            return Err(CreateDashboardErrorModeled::ResourceExistsException(
+                ResourceExistsException {
+                    message: Some(crate::state::dashboard_exists_message(
+                        &region, &key.0, &key.1,
+                    )),
+                    // `ExceptionResourceType` declares no member for a dashboard, so this
+                    // refusal reports none rather than an unmodelled value.
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // Both halves of the store key come from the request — the account id is an
+        // `@httpLabel` the caller chooses — so the total-records ceiling is what bounds
+        // this process and the per-account one is the fidelity limit on top of it.
+        if store.dashboards.len() >= crate::state::MAX_DASHBOARDS {
+            return Err(CreateDashboardErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "This QuickSight emulator holds the maximum of {} dashboards.",
+                        crate::state::MAX_DASHBOARDS
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+        if store.dashboard_count(&input.aws_account_id) >= crate::state::MAX_DASHBOARDS_PER_ACCOUNT
+        {
+            return Err(CreateDashboardErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "The account already holds the maximum of {} dashboards.",
+                        crate::state::MAX_DASHBOARDS_PER_ACCOUNT
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // A dashboard is its version history, and a create starts that history at
+        // version 1: the submitted contents, description, theme and publishing options
+        // belong to that version rather than to the dashboard, so an update appends
+        // another beside it.
+        let version = crate::state::DashboardVersionRecord {
+            version_number,
+            arn: version_arn.clone(),
+            created_time,
+            description: input.version_description,
+            theme_arn: input.theme_arn,
+            definition: input.definition,
+            source_entity: input.source_entity,
+            publish_options: input.dashboard_publish_options,
+            parameters: input.parameters,
+            creation_settles_at: now + crate::state::DASHBOARD_CREATION_SPAN,
+        };
+
+        store.dashboards.insert(
+            key,
+            crate::state::DashboardRecord {
+                arn: arn.clone(),
+                dashboard_id: input.dashboard_id.clone(),
+                name: input.name,
+                created_time,
+                last_updated_time: created_time,
+                // The create publishes the version it mints, so the dashboard has a
+                // published version from this instant on.
+                last_published_time: created_time,
+                published_version_number: version_number,
+                versions: vec![version],
+                permissions: input.permissions.unwrap_or_default(),
+                link_sharing_permissions: input
+                    .link_sharing_configuration
+                    .and_then(|configuration| configuration.permissions)
+                    .unwrap_or_default(),
+                link_entities: input.link_entities.unwrap_or_default(),
+                tags: input.tags.unwrap_or_default(),
+                folder_arns: input.folder_arns.unwrap_or_default(),
+            },
+        );
+
+        Ok(CreateDashboardOutput {
+            arn: Some(arn),
+            version_arn: Some(version_arn),
+            dashboard_id: Some(input.dashboard_id),
+            // The version this call minted is in flight until the clock owes it its
+            // terminal status, so that is the status this response reports.
+            creation_status: Some(crate::state::RESOURCE_STATUS_CREATION_IN_PROGRESS.to_string()),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

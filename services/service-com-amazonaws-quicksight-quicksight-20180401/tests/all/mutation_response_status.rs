@@ -552,6 +552,169 @@ async fn a_write_the_service_completes_at_once_still_answers_200() {
     }
 }
 
+async fn create_dashboard(
+    harness: &Harness,
+    account: &str,
+    dashboard_id: &str,
+    body: Value,
+) -> (u16, Value) {
+    harness
+        .call(
+            "POST",
+            &format!("/accounts/{account}/dashboards/{dashboard_id}"),
+            Some(body),
+        )
+        .await
+}
+
+async fn describe_dashboard(harness: &Harness, account: &str, dashboard_id: &str) -> (u16, Value) {
+    harness
+        .call(
+            "GET",
+            &format!("/accounts/{account}/dashboards/{dashboard_id}"),
+            None,
+        )
+        .await
+}
+
+/// Bring the creation transition the clock owes the dashboard's first version forward, so
+/// a case observes the terminal status without waiting for the span to pass.
+fn settle_dashboard(harness: &Harness, case: &str, account: &str, dashboard_id: &str) {
+    let state = qs_state::service_state(&*harness.engine).expect("the QuickSight store");
+    let mut store = state.lock();
+    let record = store
+        .dashboards
+        .get_mut(&(account.to_string(), dashboard_id.to_string()))
+        .unwrap_or_else(|| panic!("case {case:?}: the created dashboard is not stored"));
+    let version = record
+        .versions
+        .last_mut()
+        .unwrap_or_else(|| panic!("case {case:?}: the dashboard holds no version"));
+    version.creation_settles_at = SystemTime::now() - Duration::from_millis(1);
+}
+
+#[tokio::test]
+async fn a_created_dashboard_answers_200_and_its_version_settles_through_the_read() {
+    // A dashboard create is the model's plain-success class (`CreateDashboard` binds
+    // `code: 200`), and the version it mints is still in flight: the create reports the
+    // non-terminal `CreationStatus`, the read reports it too, and the clock — not a later
+    // call — is what moves it to the terminal one. The rows vary what the rule generalises
+    // over: which contents the create carries (a definition of its own or a source
+    // template it is copied from), how much of the definition is filled in, and the
+    // account.
+    let harness = Harness::new();
+    let span = qs_state::DASHBOARD_CREATION_SPAN;
+    assert!(
+        span >= Duration::from_secs(2) && span <= Duration::from_secs(5),
+        "the dashboard creation span must be between 2 and 5 seconds, got {span:?}"
+    );
+
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "a definition with one dataset and one sheet",
+            ACCOUNT,
+            "status-dashboard",
+            json!({
+                "Name": "Sales",
+                "Definition": {
+                    "DataSetIdentifierDeclarations": [{
+                        "Identifier": "orders",
+                        "DataSetArn": format!(
+                            "arn:aws:quicksight:{REGION}:{ACCOUNT}:dataset/orders"
+                        ),
+                    }],
+                    "Sheets": [{ "SheetId": "sheet-1", "Name": "Overview" }],
+                },
+            }),
+        ),
+        (
+            "a definition carrying a description and a theme",
+            ACCOUNT,
+            "status_dashboard_2",
+            json!({
+                "Name": "Finance",
+                "VersionDescription": "the first cut",
+                "ThemeArn": format!("arn:aws:quicksight:{REGION}:{ACCOUNT}:theme/midnight"),
+                "Definition": { "DataSetIdentifierDeclarations": [], "Sheets": [] },
+            }),
+        ),
+        (
+            "a dashboard copied from a source template, in another account",
+            OTHER_ACCOUNT,
+            "status-copied",
+            json!({
+                "Name": "Copied",
+                "SourceEntity": {
+                    "SourceTemplate": {
+                        "Arn": format!(
+                            "arn:aws:quicksight:{REGION}:{OTHER_ACCOUNT}:template/monthly"
+                        ),
+                        "DataSetReferences": [{
+                            "DataSetPlaceholder": "orders",
+                            "DataSetArn": format!(
+                                "arn:aws:quicksight:{REGION}:{OTHER_ACCOUNT}:dataset/orders"
+                            ),
+                        }],
+                    },
+                },
+            }),
+        ),
+    ];
+
+    for (case, account, dashboard_id, body) in rows {
+        let name = body["Name"].as_str().expect("a name").to_string();
+        let (status, response) = create_dashboard(&harness, account, dashboard_id, body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a dashboard create is a plain success, so it expected 200, got \
+             {status} with {response}"
+        );
+        assert_eq!(
+            response["CreationStatus"],
+            json!(CREATION_IN_PROGRESS),
+            "case {case:?}: expected CreationStatus {CREATION_IN_PROGRESS}, got {response}"
+        );
+        assert_status_is_not_a_body_member(case, &response);
+
+        // The create persisted the dashboard, so the read answers from that record while
+        // the creation is still in flight.
+        let (status, response) = describe_dashboard(&harness, account, dashboard_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describe expected 200, got {status} with {response}"
+        );
+        assert_eq!(
+            response["Dashboard"]["Name"],
+            json!(name),
+            "case {case:?}: the read must report the name the create stored: {response}"
+        );
+        assert_eq!(
+            response["Dashboard"]["Version"]["VersionNumber"],
+            json!(1),
+            "case {case:?}: a create mints version 1: {response}"
+        );
+        assert_eq!(
+            response["Dashboard"]["Version"]["Status"],
+            json!(CREATION_IN_PROGRESS),
+            "case {case:?}: the stored version is still being created: {response}"
+        );
+
+        // Once the transition the clock owes has fallen due, the same read reports the
+        // terminal status — no further call was needed to move it.
+        settle_dashboard(&harness, case, account, dashboard_id);
+        let (status, response) = describe_dashboard(&harness, account, dashboard_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describe after the span expected 200, got {status} with {response}"
+        );
+        assert_eq!(
+            response["Dashboard"]["Version"]["Status"],
+            json!(CREATION_SUCCESSFUL),
+            "case {case:?}: once due, the creation is successful: {response}"
+        );
+    }
+}
+
 /// The transition a data-source write leaves owed is a real, non-zero span, and the
 /// stored record — not a later call — is what decides which side of it a read is on.
 #[test]

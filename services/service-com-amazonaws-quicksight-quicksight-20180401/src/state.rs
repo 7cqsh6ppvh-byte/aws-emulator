@@ -13,6 +13,7 @@
 mod authorization;
 mod connection_target;
 mod connection_test;
+mod dashboards;
 mod data_source_kind;
 mod external_login;
 mod folder_members;
@@ -28,6 +29,7 @@ mod users;
 pub use authorization::*;
 pub use connection_target::*;
 pub use connection_test::*;
+pub use dashboards::*;
 pub use data_source_kind::*;
 pub use external_login::*;
 pub use folder_members::*;
@@ -82,6 +84,12 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     pub topics: HashMap<(String, String), TopicRecord>,
     /// Themes by `(AwsAccountId, ThemeId)`.
     pub themes: HashMap<(String, String), ThemeRecord>,
+    /// Dashboards by `(AwsAccountId, DashboardId)`.
+    ///
+    /// A dashboard's versions are held on its own record rather than in a map beside
+    /// this one: a dashboard IS its version history, so every version read answers from
+    /// the one record this key reaches.
+    pub dashboards: HashMap<(String, String), DashboardRecord>,
     /// Folders by `(AwsAccountId, FolderId)`.
     ///
     /// Nesting is held on the record as the ancestors' ARNs rather than as a tree of
@@ -1746,6 +1754,20 @@ pub fn analysis_arn(region: &str, aws_account_id: &str, analysis_id: &str) -> St
 /// The ARN of a dashboard: `.../dashboard/<DashboardId>`.
 pub fn dashboard_arn(region: &str, aws_account_id: &str, dashboard_id: &str) -> String {
     quicksight_arn(region, aws_account_id, &format!("dashboard/{dashboard_id}"))
+}
+
+/// The ARN of one version of a dashboard: `.../dashboard/<DashboardId>/version/<VersionNumber>`.
+pub fn dashboard_version_arn(
+    region: &str,
+    aws_account_id: &str,
+    dashboard_id: &str,
+    version_number: i64,
+) -> String {
+    quicksight_arn(
+        region,
+        aws_account_id,
+        &format!("dashboard/{dashboard_id}/version/{version_number}"),
+    )
 }
 
 /// The ARN of a theme: `.../theme/<ThemeId>`.

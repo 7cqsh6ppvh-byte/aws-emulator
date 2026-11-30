@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDashboard
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDashboard`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDashboard::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the dashboard stored under `(AwsAccountId, DashboardId)`, with the version the
+//! request selects: the one its `VersionNumber` names, the one its `AliasName` resolves to,
+//! or — when it selects neither — the dashboard's latest PUBLISHED version, as the model
+//! documents. The version's `ResourceStatus` is the one the clock has already made due,
+//! computed from the stored due instant; this handler writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +158,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDashboard` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDashboardErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDashboard"))
+        // A report on stored state: nothing here writes to the store. The version status
+        // it reports is the one the clock has already made due, computed from the stored
+        // due instant.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeDashboardErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(crate::state::next_request_id()),
+                },
+            )
+            .into());
+        };
+
+        let request_id = crate::state::next_request_id();
+        let region = crate::state::request_region(ctx.parts());
+        let now = std::time::SystemTime::now();
+        let store = state.lock();
+        let Some(record) = store.dashboard(&input.aws_account_id, &input.dashboard_id) else {
+            return Err(DescribeDashboardErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    // A dashboard is addressed by its ARN, so the miss names the dashboard
+                    // the request addressed by that ARN.
+                    message: Some(crate::state::dashboard_not_found_message(
+                        &region,
+                        &input.aws_account_id,
+                        &input.dashboard_id,
+                    )),
+                    // `ExceptionResourceType` declares no member for a dashboard, so this
+                    // refusal reports none rather than an unmodelled value.
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // Which version to report: the alias the request names, else the version number it
+        // names, else — the model's documented default — the latest published version.
+        let selected = match (input.alias_name.as_deref(), input.version_number) {
+            (Some(crate::state::ALIAS_LATEST), _) => record.latest_version(),
+            (Some(crate::state::ALIAS_PUBLISHED), _) => record.published_version(),
+            // The service mints no alias of its own for a dashboard — the model binds no
+            // operation that creates one — so a name that is neither keyword names no
+            // version of it.
+            (Some(alias_name), _) => {
+                return Err(DescribeDashboardErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::dashboard_alias_not_found_message(
+                            &region,
+                            &input.aws_account_id,
+                            &input.dashboard_id,
+                            alias_name,
+                        )),
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into());
+            }
+            (None, Some(version_number)) => record.version(version_number),
+            (None, None) => record.published_version(),
+        };
+
+        let Some(version) = selected else {
+            return Err(DescribeDashboardErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::dashboard_version_not_found_message(
+                        &region,
+                        &input.aws_account_id,
+                        &input.dashboard_id,
+                        input
+                            .version_number
+                            .unwrap_or(record.published_version_number),
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        Ok(DescribeDashboardOutput {
+            dashboard: Some(record.to_dashboard(version, now)),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

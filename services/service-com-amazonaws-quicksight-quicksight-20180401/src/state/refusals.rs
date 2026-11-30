@@ -7,7 +7,8 @@
 //! template, so the wording a client reads does not depend on which operation it
 //! called. These templates cover the resources this crate holds:
 //!
-//! * a resource addressed by an ARN (a data source, a data set, a theme) is named by
+//! * a resource addressed by an ARN (a data source, a data set, a theme, a dashboard or
+//!   one of its versions) is named by
 //!   that ARN — `"<Kind> <arn> already exists"` for a conflict and
 //!   `"<Kind> <arn> is not found"` for a miss, neither ending in a period; a folder,
 //!   whose miss the service words differently, is named by its ARN after a colon —
@@ -37,7 +38,7 @@
 
 use std::fmt::Write as _;
 
-use super::{data_set_arn, data_source_arn, folder_arn, theme_arn};
+use super::{data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, theme_arn};
 
 /// The resource kind a folder refusal names.
 const FOLDER: &str = "Folder";
@@ -49,6 +50,10 @@ const MEMBER: &str = "Member";
 /// The resource kind a theme refusal names, as the service's own `Theme` shape spells
 /// it.
 const THEME: &str = "Theme";
+
+/// The resource kind a dashboard refusal names, as the service's own `Dashboard` shape
+/// spells it.
+const DASHBOARD: &str = "Dashboard";
 
 /// The resource kind a data-source refusal names — one word, as the service's own
 /// `DataSource` shape spells it, not the two words its documentation prose uses.
@@ -134,6 +139,62 @@ pub fn theme_not_found_message(region: &str, aws_account_id: &str, theme_id: &st
 /// data set's permissions, or addresses a refresh schedule through it.
 pub fn data_set_not_found_message(region: &str, aws_account_id: &str, data_set_id: &str) -> String {
     arn_not_found_message(DATA_SET, &data_set_arn(region, aws_account_id, data_set_id))
+}
+
+/// The conflict `CreateDashboard` reports for a `DashboardId` the account already holds.
+pub fn dashboard_exists_message(region: &str, aws_account_id: &str, dashboard_id: &str) -> String {
+    arn_exists_message(
+        DASHBOARD,
+        &dashboard_arn(region, aws_account_id, dashboard_id),
+    )
+}
+
+/// The miss a dashboard operation reports for a `DashboardId` the account holds no
+/// dashboard under — the same text whether the call reads the dashboard, its definition or
+/// its permissions, or deletes it.
+pub fn dashboard_not_found_message(
+    region: &str,
+    aws_account_id: &str,
+    dashboard_id: &str,
+) -> String {
+    arn_not_found_message(
+        DASHBOARD,
+        &dashboard_arn(region, aws_account_id, dashboard_id),
+    )
+}
+
+/// The miss a dashboard read reports for a version the dashboard does not hold.
+///
+/// A dashboard version has an ARN of its own — the dashboard's with the version number
+/// under it — so the refusal names the version the request selected by that ARN, the same
+/// way a miss on the dashboard itself names the dashboard.
+pub fn dashboard_version_not_found_message(
+    region: &str,
+    aws_account_id: &str,
+    dashboard_id: &str,
+    version_number: i64,
+) -> String {
+    arn_not_found_message(
+        DASHBOARD,
+        &dashboard_version_arn(region, aws_account_id, dashboard_id, version_number),
+    )
+}
+
+/// The miss a dashboard read reports for an alias the dashboard does not hold.
+///
+/// The only alias names a dashboard answers to are the service's own keywords, so any
+/// other name selects no version: the refusal names the dashboard by its ARN and the alias
+/// the request asked for.
+pub fn dashboard_alias_not_found_message(
+    region: &str,
+    aws_account_id: &str,
+    dashboard_id: &str,
+    alias_name: &str,
+) -> String {
+    format!(
+        "{DASHBOARD} {} has no alias {alias_name}",
+        dashboard_arn(region, aws_account_id, dashboard_id)
+    )
 }
 
 /// The refusal a data-set write reports for a physical table naming a data source
