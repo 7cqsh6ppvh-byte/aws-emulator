@@ -131,15 +131,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it. Everything about the envelope this service answers is
+        // already the framework's — HTTP 400, the `ValidationException` code, the
+        // `N validation error(s) detected: ` prefix, the member paths and every
+        // requirement clause — so the whole body below is the two RENDERINGS that
+        // envelope's interpolated slots take, stated once in `service-common` for
+        // every service on a JSON protocol (this one answers restJson1) rather than
+        // spelled here. See [`stated_refusal`].
+        stated_refusal(refusal)
     }
 
     fn override_routing_error(
@@ -169,4 +168,48 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let _ = error;
         None
     }
+}
+
+/// `refusal` stated the way this service states a boundary constraint refusal, or `None`
+/// for a refusal that is not one (an unauthenticated caller keeps the framework's 403 and
+/// its wording).
+///
+/// The envelope is the framework's and is NOT restated here: same HTTP 400, same
+/// `ValidationException` code, same `N validation error(s) detected: ` prefix, same
+/// `Value '<value>' at '<member>' failed to satisfy constraint: <requirement>` clause, same
+/// member paths and same requirement sentences. What this service states is the RENDERING
+/// of two of that clause's interpolated slots, and each is a value a client matches on
+/// verbatim:
+///
+/// * the REQUIREMENT slot for a `@pattern`: the expression is quoted as the API publishes
+///   it, WITHOUT the `^` / `$` the model wraps it in to turn Smithy's find into a
+///   whole-value match. That pair is how a model spells "the whole value matches", not part
+///   of the character grammar the service publishes, so a client that lifts the expression
+///   out of the message and re-validates locally gets the one the API documents rather than
+///   a doubly anchored one. The CHECK is unchanged: it still runs the model's pattern as
+///   written, anchors included.
+/// * the VALUE slot for a COLLECTION whose `@length` a request broke: a list or a map is
+///   quoted as the wire rendering of the collection the request carried (`[]` for an empty
+///   list, `{}` for an empty map), never as the walk's own `<n> items` / `<n> entries`
+///   summary of it — text no caller sent and no client can match the submitted value
+///   against. This seam is handed the violations and not the request they were found in, so
+///   the collections it can state are the ones that summary determines completely, which is
+///   the shared rule for this layer; a summary of any OTHER size needs the request's own
+///   elements, and the clause then names the member and the requirement and quotes nothing,
+///   which is the one thing that slot can report about a collection it cannot render.
+///
+/// Both renderings are shared by every service on a JSON protocol (this one answers
+/// restJson1), so both are reached in `service-common` rather than spelled here, and they
+/// cover every constrained member of every operation this service models — not the members
+/// a recording happened to break.
+fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    let stated = violations
+        .iter()
+        .cloned()
+        .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
+        .collect();
+    ::service_common::validation_message::aws_validation_refusal(&Refusal::Invalid(stated))
 }

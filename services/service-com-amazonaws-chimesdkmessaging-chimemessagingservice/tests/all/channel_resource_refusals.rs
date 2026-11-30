@@ -24,6 +24,13 @@
 //! ELASTIC channel has, so every operation that accepts the member refuses it on a channel
 //! created without an `ElasticChannelConfiguration` with HTTP 400 `BadRequestException`,
 //! `Code` `BadRequest` and one fixed sentence that carries no value from the request.
+//!
+//! Last, the BOUNDARY refusal every operation shares: a request whose value falls outside a
+//! constraint the model declares is refused before any handler runs, in the framework
+//! envelope, and the two slots that envelope interpolates from the model carry the form the
+//! API publishes — a `@pattern` quoted WITHOUT the whole-value anchors the model wraps it
+//! in, and a collection quoted as the wire rendering of what the request sent rather than as
+//! a count of its elements.
 
 use serde_json::{json, Value};
 
@@ -2085,4 +2092,375 @@ async fn create_channel_refuses_last_message_expiration_with_an_elastic_configur
             }
         }
     }
+}
+
+/// The expression the API publishes for `com.amazonaws.chimesdkmessaging#MessageId` — the
+/// same one `SubChannelId` declares.
+///
+/// Source: `smithy_query(query="shape", shape="MessageId")`, which reports the `@pattern`
+/// as the model writes it, `^[-_a-zA-Z0-9]*$`. That `^`/`$` pair is how a Smithy `@pattern`
+/// spells "the WHOLE value matches" — Smithy's own semantics are a find — so the expression
+/// the API publishes, and the one a refusal quotes, is that text without the pair.
+const PUBLISHED_MESSAGE_ID_PATTERN: &str = "[-_a-zA-Z0-9]*";
+
+/// The expression the API publishes for `com.amazonaws.chimesdkmessaging#ChimeArn`, the
+/// shape every ARN member of this model targets.
+///
+/// Source: `smithy_query(query="shape", shape="ChimeArn")` — the model declares it wrapped
+/// in the same anchor pair, which this published form drops.
+const PUBLISHED_CHIME_ARN_PATTERN: &str =
+    r"arn:[a-z0-9-\.]{1,63}:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:[^/].{0,1023}";
+
+/// The error shape, and the `__type`, a boundary constraint refusal names.
+const BOUNDARY_REFUSAL: &str = "ValidationException";
+
+/// The framework envelope over ONE clause.
+fn one_violation(clause: &str) -> String {
+    format!("1 validation error detected: {clause}")
+}
+
+/// The clause a `@pattern` violation states: the value the request submitted, the member's
+/// wire name, and the expression that value had to satisfy.
+fn pattern_clause(submitted: &str, member: &str, pattern: &str) -> String {
+    format!(
+        "Value '{submitted}' at '{member}' failed to satisfy constraint: Member must satisfy \
+         regular expression pattern: {pattern}"
+    )
+}
+
+/// The clause a COLLECTION member's `@length` minimum states: the collection's own wire
+/// rendering, the member's wire name, and the bound it broke.
+fn min_length_clause(rendered: &str, member: &str, min: usize) -> String {
+    format!(
+        "Value '{rendered}' at '{member}' failed to satisfy constraint: Member must have \
+         length greater than or equal to {min}"
+    )
+}
+
+/// One row of the boundary-refusal table: a request that breaks exactly one declared
+/// constraint, and the clause the refusal owes it.
+struct BoundaryCase {
+    label: String,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    bearer: String,
+    clause: String,
+}
+
+/// Drive `case` and assert the boundary refusal it owes: HTTP 400, the `ValidationException`
+/// shape in both the header and the body's `__type`, and the framework envelope over the
+/// one clause.
+async fn assert_boundary_refusal(emulator: &Emulator, case: &BoundaryCase) {
+    let reply = emulator
+        .call(&case.bearer, case.method, &case.uri, case.body.as_ref())
+        .await;
+    let expected = one_violation(&case.clause);
+    assert_eq!(
+        (
+            reply.status,
+            error_shape(&reply),
+            reply.error_code(),
+            refusal_message(&reply)
+        ),
+        (400, BOUNDARY_REFUSAL, BOUNDARY_REFUSAL, expected.as_str()),
+        "case {:?}: expected HTTP 400 {BOUNDARY_REFUSAL} {expected:?}, got {} {:?}",
+        case.label,
+        reply.status,
+        reply.body
+    );
+}
+
+/// RULE: the `@pattern` a boundary refusal quotes is the expression the API PUBLISHES — the
+/// model's text without the `^`/`$` pair that turns Smithy's find into a whole-value match —
+/// whatever member broke it and wherever that member is bound. The rest of the sentence is
+/// the framework's: HTTP 400 `ValidationException`, the `N validation error detected:`
+/// envelope, the member's wire name, and the value the request submitted echoed back.
+///
+/// The rows span what the rule generalises over: the operation (five of them), the HTTP
+/// method, the binding the member takes (a URI label, a header, a query parameter, a body
+/// member), the pattern itself (two distinct expressions), and the form of the offending
+/// value (a dotted id, one with reserved characters, one with a space, one too malformed to
+/// be an ARN).
+#[tokio::test]
+async fn a_pattern_refusal_quotes_the_expression_the_api_publishes() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("patterns", "patterns-token", "RESTRICTED", "PUBLIC")
+        .await;
+    let held = encode(&channel);
+    // An ARN-shaped value this service holds no app instance for: the ARN pattern is
+    // satisfied, so a row that breaks another member breaks only that one.
+    let foreign_arn = "arn:aws:chime:us-east-1:111122223333:app-instance/other";
+
+    let mut cases = Vec::new();
+    // The three message-addressed operations, each with a MessageId of a different
+    // malformed shape: every one of them reads the id out of the same `@httpLabel`.
+    for (operation, method, suffix, submitted, body) in [
+        (
+            "DeleteChannelMessage",
+            "DELETE",
+            "",
+            "bad.message.id",
+            None::<Value>,
+        ),
+        (
+            "RedactChannelMessage",
+            "POST",
+            "?operation=redact",
+            "not.a+valid+id",
+            None,
+        ),
+        ("GetChannelMessage", "GET", "", "bad id", None),
+        (
+            "UpdateChannelMessage",
+            "PUT",
+            "",
+            "msg!1",
+            Some(json!({ "Content": "an edit" })),
+        ),
+    ] {
+        cases.push(BoundaryCase {
+            label: format!("{operation}: MessageId {submitted:?}"),
+            method,
+            uri: format!(
+                "/channels/{held}/messages/{}{suffix}",
+                encode(submitted)
+            ),
+            body,
+            bearer: CREATOR.to_string(),
+            clause: pattern_clause(submitted, "messageId", PUBLISHED_MESSAGE_ID_PATTERN),
+        });
+    }
+    // The same expression on a member bound to the QUERY STRING instead, with the label it
+    // sits beside left valid.
+    cases.push(BoundaryCase {
+        label: "GetChannelMessage: SubChannelId in the query string".to_string(),
+        method: "GET",
+        uri: format!("/channels/{held}/messages/mid1?sub-channel-id=sub.1"),
+        body: None,
+        bearer: CREATOR.to_string(),
+        clause: pattern_clause("sub.1", "subChannelId", PUBLISHED_MESSAGE_ID_PATTERN),
+    });
+    // The other expression, on the member bound to a HEADER.
+    cases.push(BoundaryCase {
+        label: "DeleteChannelMessage: ChimeBearer in the header".to_string(),
+        method: "DELETE",
+        uri: format!("/channels/{held}/messages/mid1"),
+        body: None,
+        bearer: "not-an-arn".to_string(),
+        clause: pattern_clause("not-an-arn", "chimeBearer", PUBLISHED_CHIME_ARN_PATTERN),
+    });
+    // The other expression, on a member bound to a URI LABEL.
+    cases.push(BoundaryCase {
+        label: "GetChannelMessage: ChannelArn in the label".to_string(),
+        method: "GET",
+        uri: "/channels/not-an-arn/messages/mid1".to_string(),
+        body: None,
+        bearer: CREATOR.to_string(),
+        clause: pattern_clause("not-an-arn", "channelArn", PUBLISHED_CHIME_ARN_PATTERN),
+    });
+    // The other expression, on a member read out of the BODY.
+    cases.push(BoundaryCase {
+        label: "CreateChannel: AppInstanceArn in the body".to_string(),
+        method: "POST",
+        uri: "/channels".to_string(),
+        body: Some(json!({
+            "AppInstanceArn": "not-an-arn",
+            "Name": "patterned",
+            "ClientRequestToken": "pattern-body-token",
+        })),
+        bearer: CREATOR.to_string(),
+        clause: pattern_clause("not-an-arn", "appInstanceArn", PUBLISHED_CHIME_ARN_PATTERN),
+    });
+    // A member of the same shape as the one above, in the same body, so the rule is not
+    // keyed to one member name.
+    cases.push(BoundaryCase {
+        label: "CreateChannel: a MemberArn element in the body".to_string(),
+        method: "POST",
+        uri: "/channels".to_string(),
+        body: Some(json!({
+            "AppInstanceArn": foreign_arn,
+            "Name": "patterned",
+            "ClientRequestToken": "pattern-element-token",
+            "MemberArns": ["not-an-arn"],
+        })),
+        bearer: CREATOR.to_string(),
+        clause: pattern_clause(
+            "not-an-arn",
+            // The walk numbers a list's positions from 1.
+            "memberArns.1.member",
+            PUBLISHED_CHIME_ARN_PATTERN,
+        ),
+    });
+
+    for case in &cases {
+        assert_boundary_refusal(&emulator, case).await;
+        // The published form is what no refusal of this service may anchor: the pair is
+        // dropped, so neither end of the quoted expression carries one.
+        let quoted = case
+            .clause
+            .rsplit("regular expression pattern: ")
+            .next()
+            .unwrap_or_default();
+        assert!(
+            !quoted.starts_with('^') && !quoted.ends_with('$'),
+            "case {:?}: the quoted expression must carry neither anchor, got {quoted:?}",
+            case.label
+        );
+    }
+}
+
+/// RULE: a COLLECTION member whose declared `@length` a request broke is quoted as the WIRE
+/// RENDERING of the collection the request sent — an empty list as `[]` — and never as a
+/// count of the elements it held, which is text no caller sent and no client can match the
+/// submitted value against.
+///
+/// The rows span the operation, the list's element type (a structure, an ARN string, a tag)
+/// and the member's declared minimum, so nothing here can pass by keying on one member.
+#[tokio::test]
+async fn an_empty_collection_refusal_quotes_the_collection_the_request_sent() {
+    let emulator = Emulator::new();
+    let app_instance = APP_INSTANCE;
+
+    let cases = vec![
+        BoundaryCase {
+            label: "SearchChannels: an empty Fields list".to_string(),
+            method: "POST",
+            uri: "/channels?operation=search".to_string(),
+            body: Some(json!({ "Fields": [] })),
+            bearer: CREATOR.to_string(),
+            clause: min_length_clause("[]", "fields", 1),
+        },
+        BoundaryCase {
+            label: "CreateChannel: an empty MemberArns list".to_string(),
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({
+                "AppInstanceArn": app_instance,
+                "Name": "empty-members",
+                "ClientRequestToken": "empty-members-token",
+                "MemberArns": [],
+            })),
+            bearer: CREATOR.to_string(),
+            clause: min_length_clause("[]", "memberArns", 1),
+        },
+        BoundaryCase {
+            label: "CreateChannel: an empty ModeratorArns list".to_string(),
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({
+                "AppInstanceArn": app_instance,
+                "Name": "empty-moderators",
+                "ClientRequestToken": "empty-moderators-token",
+                "ModeratorArns": [],
+            })),
+            bearer: CREATOR.to_string(),
+            clause: min_length_clause("[]", "moderatorArns", 1),
+        },
+        BoundaryCase {
+            label: "CreateChannel: an empty Tags list".to_string(),
+            method: "POST",
+            uri: "/channels".to_string(),
+            body: Some(json!({
+                "AppInstanceArn": app_instance,
+                "Name": "empty-tags",
+                "ClientRequestToken": "empty-tags-token",
+                "Tags": [],
+            })),
+            bearer: CREATOR.to_string(),
+            clause: min_length_clause("[]", "tags", 1),
+        },
+    ];
+
+    for case in &cases {
+        assert_boundary_refusal(&emulator, case).await;
+        assert!(
+            !case.clause.contains(" items") && !case.clause.contains(" entries"),
+            "case {:?}: the clause must quote the collection, not a summary of it, got {:?}",
+            case.label,
+            case.clause
+        );
+    }
+}
+
+/// RULE: only the RENDERING changes. The check itself still runs the model's pattern as
+/// written, anchors included — so a value the published expression would merely be FOUND
+/// inside is still refused — and a value the model admits is not refused at the boundary at
+/// all.
+///
+/// The rows span values that differ in where the published expression stops matching (a
+/// dotted id, a trailing reserved character, a leading one, an embedded space) and, on the
+/// other side, values the model admits across its whole character class.
+#[tokio::test]
+async fn the_pattern_check_still_applies_the_models_whole_value_expression() {
+    let emulator = Emulator::new();
+    let channel = emulator
+        .channel("anchoring", "anchoring-token", "RESTRICTED", "PUBLIC")
+        .await;
+    let held = encode(&channel);
+
+    // Every one of these contains a run the published expression matches, so a check that
+    // dropped the anchors along with the rendering would admit them all.
+    for submitted in ["abc.def", "abc!", "!abc", "ab cd", "a/b"] {
+        let case = BoundaryCase {
+            label: format!("GetChannelMessage: MessageId {submitted:?}"),
+            method: "GET",
+            uri: format!("/channels/{held}/messages/{}", encode(submitted)),
+            body: None,
+            bearer: CREATOR.to_string(),
+            clause: pattern_clause(submitted, "messageId", PUBLISHED_MESSAGE_ID_PATTERN),
+        };
+        assert_boundary_refusal(&emulator, &case).await;
+    }
+
+    // The other side: a value the model's expression admits reaches the handler, which
+    // answers about the MESSAGE rather than about the request's shape.
+    for submitted in ["abc", "A-_9", "no-such-message", "0"] {
+        let reply = emulator
+            .call(
+                CREATOR,
+                "GET",
+                &format!("/channels/{held}/messages/{submitted}"),
+                None,
+            )
+            .await;
+        assert!(
+            reply.status != 400 && error_shape(&reply) != BOUNDARY_REFUSAL,
+            "case {submitted:?}: a MessageId the model admits must not be refused at the \
+             boundary, got {} {:?}",
+            reply.status,
+            reply.body
+        );
+    }
+}
+
+/// RULE, where two of them meet: one request can break two constraints, and the envelope
+/// states the count the framework states and both clauses in their own rendering — the
+/// collection quoted as what the request sent, the pattern as the API publishes it.
+#[tokio::test]
+async fn two_violations_of_one_request_each_keep_their_own_rendering() {
+    let emulator = Emulator::new();
+    let reply = emulator
+        .call(
+            "not-an-arn",
+            "POST",
+            "/channels?operation=search",
+            Some(&json!({ "Fields": [] })),
+        )
+        .await;
+    let message = refusal_message(&reply);
+    let collection = min_length_clause("[]", "fields", 1);
+    let pattern = pattern_clause("not-an-arn", "chimeBearer", PUBLISHED_CHIME_ARN_PATTERN);
+    assert!(
+        reply.status == 400
+            && error_shape(&reply) == BOUNDARY_REFUSAL
+            && message.starts_with("2 validation errors detected: ")
+            && message.contains(&collection)
+            && message.contains(&pattern),
+        "case a search with an empty Fields list and a malformed bearer: expected HTTP 400 \
+         {BOUNDARY_REFUSAL} over {collection:?} and {pattern:?}, got {} {:?}",
+        reply.status,
+        reply.body
+    );
 }
