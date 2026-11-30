@@ -1,28 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What happens to a SECOND destination change submitted while the first is still
-//! being carried out, driven end to end over the same `MultiServiceRouter` the
-//! emulator serves from.
+//! What happens to a SECOND destination change submitted straight after the first,
+//! driven end to end over the same `MultiServiceRouter` the emulator serves from.
 //!
 //! RULE, asserted over a table of inputs rather than for one recorded request: an
-//! update the service answers with a cluster-operation handle is an ASYNCHRONOUS
-//! operation — `UpdateChannel`'s output carries `ClusterOperationArn` and echoes no
-//! destination member
-//! (`smithy_query(query="operation",operation="UpdateChannel")`) — so an accepted
-//! call leaves the channel in the non-terminal `ChannelStatus` that operation holds
-//! it in, every reader of the channel reports that status and the operation behind
-//! it, and a further update of the same channel is refused while the status is not
-//! `ACTIVE`: HTTP 400 `BadRequestException` naming the status the channel is in
-//! now. The channel returns to `ACTIVE` when the clock owes that operation its
-//! completion, and only the value an ACCEPTED call carried stands — a refused one
-//! leaves no trace.
+//! accepted `UpdateChannel` APPLIES the change — its output carries a
+//! `ChannelArn` and a `ClusterOperationArn` and no status at all
+//! (`smithy_query(query="operation",operation="UpdateChannel")`) and the stored
+//! destination already carries the new value — so the channel keeps the `ACTIVE`
+//! status it was accepted in, the cluster operation the call answered reports a
+//! finished operation to the FIRST read of it, and a further update of the same
+//! channel is accepted in turn, each under its own operation, with the value the
+//! last accepted call carried standing. An update is refused only for a channel
+//! that is not `ACTIVE` — HTTP 400 `BadRequestException` naming the status the
+//! channel is in — which is the status a create or a delete really does leave it
+//! in, and a refused call leaves no trace.
 //!
 //! The rows differ along what the rule generalises over: the destination kind, the
-//! value the accepted update carries (each published bound of the documented range
-//! and a value between them, from
+//! value the first accepted update carries (each published bound of the documented
+//! range and a value between them, from
 //! `smithy_query(query="shape",shape="S3DestinationUpdate")`: "Allowed range: 300
-//! to 900"), the value the refused one carries, and how many overlapping calls are
-//! made inside the one window.
+//! to 900"), the value the calls behind it carry, and how many of them follow
+//! inside the one window.
 //!
 //! Every wait here polls for the CONDITION under a deadline far longer than any
 //! span the service owes a transition, never for a fixed time, so nothing below
@@ -30,16 +29,14 @@
 //! `poll_until_channel_active`, `poll_until_operation_complete` — is the shared one
 //! in `all/kafka_harness.rs`.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
     MAX_DATA_FRESHNESS_SECONDS, MIN_DATA_FRESHNESS_SECONDS,
 };
 
 use crate::kafka_harness::{
-    pct, poll_until_channel_active, poll_until_operation_complete, ClusterRequest, Emulator, Reply,
-    REGION,
+    pct, poll_until_channel_active, poll_until_operation_complete, ChannelDestination,
+    ClusterRequest, Emulator, Reply, REGION,
 };
 
 /// The role a channel assumes to write to its destination; any role ARN does.
@@ -49,95 +46,54 @@ const DLQ_BUCKET_ARN: &str = "arn:aws:s3:::msk-race-dlq";
 /// The destination bucket the S3 rows deliver into.
 const RECORDS_BUCKET_ARN: &str = "arn:aws:s3:::msk-race-records";
 
-/// How long a row keeps looking for the window in which the first update is still
-/// in flight before the suite calls it a failure: far longer than any span the
-/// service owes a transition, so the deadline says nothing about how fast the host
-/// runs.
-const WINDOW_DEADLINE: Duration = Duration::from_secs(60);
-
-/// Where a channel delivers: the two values `ChannelDestinationType` names, which
-/// is the kind an update's payload has to agree with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Destination {
-    S3,
-    Iceberg,
-}
-
-impl Destination {
-    /// The member a `CreateChannel` carries this destination's configuration under.
-    fn configuration_member(self) -> &'static str {
-        match self {
-            Self::S3 => "s3DestinationConfiguration",
-            Self::Iceberg => "icebergDestinationConfiguration",
-        }
-    }
-
-    /// The member an `UpdateChannel` carries this destination's change under.
-    fn update_member(self) -> &'static str {
-        match self {
-            Self::S3 => "s3DestinationUpdate",
-            Self::Iceberg => "icebergDestinationUpdate",
-        }
-    }
-
-    /// Where `DescribeChannel` reports this destination's buffering parameter.
-    fn freshness_pointer(self) -> &'static str {
-        match self {
-            Self::S3 => "/s3DestinationConfiguration/dataFreshnessInSeconds",
-            Self::Iceberg => "/icebergDestinationConfiguration/dataFreshnessInSeconds",
-        }
-    }
-}
-
-/// One row: the channel to create, the value the update that WINS the window
-/// carries, the value each refused overlapping update carries, and how many of
-/// those overlapping calls are made.
+/// One row: the channel to create, the value the first accepted update carries, the
+/// value each call behind it carries, and how many of those follow.
 #[derive(Debug, Clone)]
 struct Row {
     case: &'static str,
     name: &'static str,
-    destination: Destination,
+    destination: ChannelDestination,
     /// The `dataFreshnessInSeconds` the create submits.
     created: i32,
-    /// The value the accepted update asks for.
+    /// The value the first accepted update asks for.
     accepted: i32,
-    /// The value every refused overlapping update asks for — different from
-    /// `accepted`, so a lost write would be visible as that value.
-    refused: i32,
-    /// How many overlapping updates are submitted inside the one window.
+    /// The value every call made straight behind it asks for — different from
+    /// `accepted`, so a lost write is visible as the wrong one of the two.
+    behind: i32,
+    /// How many of those calls are made, back to back.
     overlaps: usize,
 }
 
 /// The rows: both destination kinds, the published bounds of the documented range
-/// and a value between them as the accepted value, a different value as the
-/// refused one, and one row that submits more than one overlapping call.
+/// and a value between them as the first accepted value, a different value behind
+/// it, and one row that makes more than one call back to back.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "s3 at the documented floor, one overlap",
+            case: "s3 at the documented floor, one call behind",
             name: "race-s3-floor",
-            destination: Destination::S3,
+            destination: ChannelDestination::S3,
             created: 600,
             accepted: MIN_DATA_FRESHNESS_SECONDS,
-            refused: MAX_DATA_FRESHNESS_SECONDS,
+            behind: MAX_DATA_FRESHNESS_SECONDS,
             overlaps: 1,
         },
         Row {
-            case: "s3 between the bounds, two overlaps",
+            case: "s3 between the bounds, two calls behind",
             name: "race-s3-middle",
-            destination: Destination::S3,
+            destination: ChannelDestination::S3,
             created: MIN_DATA_FRESHNESS_SECONDS,
             accepted: 450,
-            refused: 601,
+            behind: 601,
             overlaps: 2,
         },
         Row {
-            case: "iceberg at the documented ceiling, one overlap",
+            case: "iceberg at the documented ceiling, one call behind",
             name: "race-iceberg-ceiling",
-            destination: Destination::Iceberg,
+            destination: ChannelDestination::Iceberg,
             created: 450,
             accepted: MAX_DATA_FRESHNESS_SECONDS,
-            refused: MIN_DATA_FRESHNESS_SECONDS,
+            behind: MIN_DATA_FRESHNESS_SECONDS,
             overlaps: 1,
         },
     ]
@@ -146,7 +102,7 @@ fn rows() -> Vec<Row> {
 /// The `CreateChannel` body this row submits.
 fn channel_body(row: &Row) -> Value {
     let destination = match row.destination {
-        Destination::S3 => json!({
+        ChannelDestination::S3 => json!({
             "dataFreshnessInSeconds": row.created,
             "deadLetterQueueS3": { "bucketArn": DLQ_BUCKET_ARN },
             "serviceExecutionRoleArn": ROLE_ARN,
@@ -157,7 +113,7 @@ fn channel_body(row: &Row) -> Value {
                 "outputPrefix": "records/",
             },
         }),
-        Destination::Iceberg => json!({
+        ChannelDestination::Iceberg => json!({
             "dataFreshnessInSeconds": row.created,
             "appendOnly": true,
             "deadLetterQueueS3": { "bucketArn": DLQ_BUCKET_ARN },
@@ -190,7 +146,7 @@ async fn update_channel(
     emulator: &Emulator,
     cluster_arn: &str,
     channel_arn: &str,
-    destination: Destination,
+    destination: ChannelDestination,
     seconds: i32,
 ) -> Reply {
     emulator
@@ -251,75 +207,80 @@ async fn listed_channel(emulator: &Emulator, cluster_arn: &str, channel_arn: &st
     entries[0].clone()
 }
 
-/// RULE: while the cluster operation an accepted `UpdateChannel` handed back is
-/// still in flight, the channel reports the non-terminal `UPDATING` status to every
-/// reader, together with that operation, and a further `UpdateChannel` is refused
-/// with HTTP 400 `BadRequestException` naming that status — the refused call
-/// changing neither the status, nor the stored buffering parameter, nor the
-/// operation in flight.
+/// A read of one cluster operation, which is what a caller polls after an accepted
+/// channel lifecycle call.
+async fn describe_operation(emulator: &Emulator, operation_arn: &str) -> Reply {
+    emulator
+        .call("GET", &format!("/v1/operations/{}", pct(operation_arn)), None)
+        .await
+}
+
+/// The operation ARN an accepted `UpdateChannel` answered, which is what the caller
+/// polls.
+fn operation_of(accepted: &Reply, case: &str) -> String {
+    accepted
+        .at("/clusterOperationArn")
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: UpdateChannel returned no operation ARN"))
+        .to_string()
+}
+
+/// RULE: an accepted `UpdateChannel` applies the change, so the FIRST read after it
+/// reports an `ACTIVE` channel carrying the new value and the operation it answered
+/// reports a finished operation; every call made straight behind it is accepted in
+/// turn under its own operation, and the value the last accepted call carried is
+/// the one every reader sees.
 #[tokio::test]
-async fn an_update_overlapping_one_in_flight_is_refused_naming_the_status_the_channel_is_in() {
+async fn updates_made_back_to_back_are_each_applied_with_the_last_value_standing() {
     let emulator = Emulator::new();
     let cluster = emulator.create_ok(&ClusterRequest::named("racing")).await;
 
     for row in rows() {
         let channel = settled_channel(&emulator, &cluster, &row).await;
 
-        // Look for the window the first update holds open. The service may have
-        // finished carrying the change out before the second call is made — which
-        // is the other behaviour AWS is permitted here — so a round that misses it
-        // settles the channel and tries again, under a deadline rather than a
-        // fixed wait.
-        let deadline = Instant::now() + WINDOW_DEADLINE;
-        let mut rounds = 0_u32;
-        let operation = loop {
-            rounds += 1;
-            let accepted =
-                update_channel(&emulator, &cluster, &channel, row.destination, row.accepted).await;
-            assert_eq!(
-                accepted.status, 200,
-                "case {}: expected UpdateChannel to be accepted, got {} {}",
-                row.case, accepted.status, accepted.body
-            );
-            let operation = accepted
-                .at("/clusterOperationArn")
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!("case {}: UpdateChannel returned no operation ARN", row.case)
-                })
-                .to_string();
-            let described = emulator.describe_channel(&cluster, &channel).await;
-            if described.at("/status").as_str() == Some("UPDATING") {
-                assert_eq!(
-                    described.at("/clusterOperationArn").as_str(),
-                    Some(operation.as_str()),
-                    "case {}: expected the channel to report the operation carrying its \
-                     change, got {}",
-                    row.case,
-                    described.body
-                );
-                assert_eq!(
-                    described.at(row.destination.freshness_pointer()).as_i64(),
-                    Some(i64::from(row.accepted)),
-                    "case {}: expected the accepted value stored by the accepting call, \
-                     got {}",
-                    row.case,
-                    described.body
-                );
-                break operation;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "case {}: the channel was never observed under its in-flight update after \
-                 {rounds} rounds, last read {}",
-                row.case,
-                described.body
-            );
-            poll_until_channel_active(&emulator, &cluster, &channel, row.case).await;
-        };
+        let accepted =
+            update_channel(&emulator, &cluster, &channel, row.destination, row.accepted).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {}: expected UpdateChannel to be accepted, got {} {}",
+            row.case, accepted.status, accepted.body
+        );
+        let operation = operation_of(&accepted, row.case);
+
+        // The FIRST read after the accepting call: the value is already stored and
+        // the channel never left the status it was accepted in.
+        let described = emulator.describe_channel(&cluster, &channel).await;
+        assert_eq!(
+            (
+                described.at("/status").as_str(),
+                described.at(row.destination.freshness_pointer()).as_i64(),
+            ),
+            (Some("ACTIVE"), Some(i64::from(row.accepted))),
+            "case {}: expected the first read after the update to report an ACTIVE channel at \
+             the accepted value, got {}",
+            row.case,
+            described.body
+        );
+        // And the operation that call answered has ended by the first read of it:
+        // there is no work left behind it to report as running.
+        let reported = describe_operation(&emulator, &operation).await;
+        assert_eq!(
+            (
+                reported.status,
+                reported
+                    .at("/clusterOperationInfo/operationState")
+                    .as_str(),
+            ),
+            (200, Some("UPDATE_COMPLETE")),
+            "case {}: expected the first read of the update's operation to report it finished, \
+             got {} {}",
+            row.case,
+            reported.status,
+            reported.body
+        );
 
         // The listing agrees with the read of the one channel: the same status, and
-        // the same in-flight operation, which `ChannelInfo$ClusterOperationArn` is
+        // no operation in flight, which `ChannelInfo$ClusterOperationArn` is
         // reported for exactly while the channel is not settled.
         let listed = listed_channel(&emulator, &cluster, &channel, row.case).await;
         assert_eq!(
@@ -327,98 +288,63 @@ async fn an_update_overlapping_one_in_flight_is_refused_naming_the_status_the_ch
                 listed.get("status").and_then(Value::as_str),
                 listed.get("clusterOperationArn").and_then(Value::as_str),
             ),
-            (Some("UPDATING"), Some(operation.as_str())),
-            "case {}: expected the listing to report the channel under its in-flight \
+            (Some("ACTIVE"), None),
+            "case {}: expected the listing to report a settled channel under no in-flight \
              operation, got {listed}",
             row.case
         );
 
-        // Every overlapping update inside that window is refused, and refusing it
-        // moves nothing.
+        // Every call made straight behind it is accepted in turn, each under an
+        // operation of its own, and each is observable on the read that follows it.
+        let mut operations = vec![operation.clone()];
         for attempt in 1..=row.overlaps {
-            let case = format!("{} (overlap {attempt})", row.case);
-            let refused =
-                update_channel(&emulator, &cluster, &channel, row.destination, row.refused).await;
+            let case = format!("{} (behind {attempt})", row.case);
+            let behind =
+                update_channel(&emulator, &cluster, &channel, row.destination, row.behind).await;
             assert_eq!(
-                (
-                    refused.status,
-                    refused.error_code(),
-                    refused.error_message()
-                ),
-                (
-                    400,
-                    "BadRequestException",
-                    not_updatable_message("UPDATING").as_str()
-                ),
-                "case {case}: expected the overlapping update to be refused for the status \
-                 the channel is in, got {} {}",
-                refused.status,
-                refused.body
+                behind.status, 200,
+                "case {case}: expected the update behind the first to be accepted, got {} {}",
+                behind.status, behind.body
             );
+            let later = operation_of(&behind, &case);
+            assert!(
+                !operations.contains(&later),
+                "case {case}: every accepted update is its own operation, got {later:?} again"
+            );
+            operations.push(later);
             let described = emulator.describe_channel(&cluster, &channel).await;
             assert_eq!(
                 (
                     described.at("/status").as_str(),
-                    described.at("/clusterOperationArn").as_str(),
                     described.at(row.destination.freshness_pointer()).as_i64(),
                 ),
-                (
-                    Some("UPDATING"),
-                    Some(operation.as_str()),
-                    Some(i64::from(row.accepted))
-                ),
-                "case {case}: a refused update must move neither the status, nor the \
-                 operation in flight, nor the stored value, got {}",
+                (Some("ACTIVE"), Some(i64::from(row.behind))),
+                "case {case}: expected the read after it to report an ACTIVE channel at the \
+                 value that call carried, got {}",
                 described.body
             );
         }
 
-        // Once the operation is done, the channel is `ACTIVE` again and only the
-        // accepted value stands: the refused one left no trace.
+        // The value the LAST accepted call carried stands, and so does every
+        // operation's completion: nothing was lost between the calls.
         let settled = poll_until_channel_active(&emulator, &cluster, &channel, row.case).await;
         assert_eq!(
             settled.at(row.destination.freshness_pointer()).as_i64(),
-            Some(i64::from(row.accepted)),
-            "case {}: expected the settled channel to report the accepted value only, got {}",
+            Some(i64::from(row.behind)),
+            "case {}: expected the last accepted value to stand, got {}",
             row.case,
             settled.body
         );
-        poll_until_operation_complete(&emulator, &operation, row.case).await;
-
-        // And a settled channel takes the next update, so the refusal was about the
-        // in-flight operation rather than about the channel.
-        let again =
-            update_channel(&emulator, &cluster, &channel, row.destination, row.refused).await;
-        assert_eq!(
-            again.status, 200,
-            "case {}: expected the settled channel to accept a further update, got {} {}",
-            row.case, again.status, again.body
-        );
-        let later = again
-            .at("/clusterOperationArn")
-            .as_str()
-            .unwrap_or_else(|| panic!("case {}: UpdateChannel returned no operation ARN", row.case))
-            .to_string();
-        assert_ne!(
-            later, operation,
-            "case {}: every accepted update is its own operation, got {later:?} again",
-            row.case
-        );
-        let settled = poll_until_channel_active(&emulator, &cluster, &channel, row.case).await;
-        assert_eq!(
-            settled.at(row.destination.freshness_pointer()).as_i64(),
-            Some(i64::from(row.refused)),
-            "case {}: expected the later accepted value to stand, got {}",
-            row.case,
-            settled.body
-        );
+        for operation in &operations {
+            poll_until_operation_complete(&emulator, operation, row.case).await;
+        }
     }
 }
 
 /// RULE, from the other side: the status the refusal names is the channel's OWN,
-/// read from its record at the instant the call is served — so the same gate that
-/// refuses an update overlapping one in flight refuses a channel on its way out
-/// naming `DELETING` instead, and nothing in the sentence comes from the request.
+/// read from its record at the instant the call is served — so the gate that takes
+/// an update of a channel in service refuses a channel on its way out naming
+/// `DELETING`, and nothing in the sentence comes from the request.
 #[tokio::test]
 async fn the_refusal_names_whichever_non_terminal_status_the_channel_holds() {
     let emulator = Emulator::new();
@@ -427,10 +353,10 @@ async fn the_refusal_names_whichever_non_terminal_status_the_channel_holds() {
     let row = Row {
         case: "a channel on its way out",
         name: "state-deleting",
-        destination: Destination::S3,
+        destination: ChannelDestination::S3,
         created: 600,
         accepted: 450,
-        refused: 900,
+        behind: 900,
         overlaps: 1,
     };
     let channel = settled_channel(&emulator, &cluster, &row).await;

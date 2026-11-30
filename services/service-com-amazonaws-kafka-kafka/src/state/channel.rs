@@ -84,44 +84,40 @@ impl Channel {
     }
 
     /// Apply the transition to `ACTIVE` once `now` has reached
-    /// [`Self::active_due`] — out of `CREATING` for a channel whose delivery
-    /// pipeline is still being stood up, and out of `UPDATING` for one an accepted
-    /// destination change is still being carried out on. Idempotent, and a no-op
-    /// for every other status: only a transition the clock already owed is
-    /// materialised here.
-    ///
-    /// Both non-terminal statuses a channel of this emulator leaves on a clock are
-    /// work another call left behind, owed at the instant that call recorded. A
-    /// channel that is `DELETING` never goes back to `ACTIVE`.
+    /// [`Self::active_due`]: out of the `CREATING` of a channel whose delivery
+    /// pipeline is still being stood up — the one status a channel of this emulator
+    /// leaves on a clock, owed at the instant the create recorded. Idempotent, and
+    /// a no-op for every other status: only a transition the clock already owed is
+    /// materialised here, and a channel that is `DELETING` never goes back to
+    /// `ACTIVE`.
     pub fn settle(&mut self, now: SystemTime) {
-        if matches!(
-            self.status.as_str(),
-            CHANNEL_STATUS_CREATING | CHANNEL_STATUS_UPDATING
-        ) && now >= self.active_due
-        {
+        if self.status == CHANNEL_STATUS_CREATING && now >= self.active_due {
             self.status = CHANNEL_STATUS_ACTIVE.to_string();
         }
     }
 
     /// Accept a destination change at `now`: write `data_freshness_in_seconds`
-    /// onto the destination this channel was created with, move the channel into
-    /// `UPDATING` for the span the clock owes the change, and mint the cluster
-    /// operation that carries it — whose ARN is handed back, since that is what the
-    /// caller polls.
+    /// onto the destination this channel was created with and mint the cluster
+    /// operation that carried it out — whose ARN is handed back, since that is what
+    /// the caller polls.
     ///
-    /// An accepted update is an ASYNCHRONOUS cluster operation: the call answers a
-    /// `ClusterOperationArn` and echoes no destination member, so the channel is
-    /// left in the non-terminal status that operation holds it in and returns to
-    /// `ACTIVE` when the clock owes the operation its completion
-    /// ([`Self::settle`]). While it is not `ACTIVE` it is not updatable, which is
-    /// what makes an overlapping update a refusal
-    /// ([`channel_not_updatable`]) rather than a silently lost write.
+    /// The change is APPLIED BY THIS CALL, exactly as an accepted topic change is
+    /// ([`ComAmazonawsKafkaKafkaState::start_topic_update`]): the record holds it
+    /// from the instant the service accepted it. Nothing is therefore left for a
+    /// non-terminal status to stand for — `UpdateChannel` answers no status at all,
+    /// only a `ChannelArn` and a `ClusterOperationArn` — so the channel keeps the
+    /// terminal status it was accepted in and the operation this call files is due
+    /// at `now`: the first reader of either sees an `ACTIVE` channel carrying the
+    /// new value and an operation that has completed, rather than a status and an
+    /// end time for work nothing is doing.
     ///
-    /// The submitted value is written by this call, exactly as an accepted topic
-    /// change is ([`ComAmazonawsKafkaKafkaState::start_topic_update`]): the record
-    /// holds the change the service accepted from the instant it accepted it, and
-    /// the `UPDATING` span stands for the delivery pipeline being reconfigured
-    /// behind it, so no reader is ever shown a value no accepted call asked for.
+    /// The statuses a channel of this emulator does dwell in are the ones whose
+    /// work the answering call really deferred: the `CREATING` of a channel whose
+    /// delivery pipeline is still being stood up, and the `DELETING` of one on its
+    /// way out ([`Self::settle`], [`Self::begin_deletion`]). An update of a channel
+    /// in either is refused by its own status ([`channel_not_updatable`]), which is
+    /// what still makes a change to a channel that is not in service a refusal
+    /// rather than a silently lost write.
     ///
     /// Only the member the request named is written: every other stored attribute
     /// of the channel — its name, its tags, its topic list, the rest of its
@@ -149,11 +145,11 @@ impl Channel {
         if let Some(destination) = self.iceberg_destination_configuration.as_mut() {
             destination.data_freshness_in_seconds = Some(data_freshness_in_seconds);
         }
-        // The channel is held in the status its in-flight operation puts it in,
-        // and the instant the clock owes its return to `ACTIVE` is the same field
-        // the create's transition is owed at: one record, one settling path.
-        self.status = CHANNEL_STATUS_UPDATING.to_string();
-        self.active_due = now + CHANNEL_UPDATE_DELAY;
+        // The change is already in the record, so the instant the clock owes this
+        // channel anything is NOW: the same field the create's transition is owed
+        // at — one record, one settling path — which is also the instant the
+        // operation filed for this change ended.
+        self.active_due = now;
         self.update_operation_arn.as_deref().unwrap_or_default()
     }
 

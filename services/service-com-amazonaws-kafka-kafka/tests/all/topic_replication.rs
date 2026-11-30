@@ -9,8 +9,11 @@
 //! cluster that the flow's `TopicsToReplicate` patterns select and its
 //! `TopicsToExclude` patterns do not is reported by the flow's target cluster —
 //! named after the source topic, prefixed with the source cluster's alias unless
-//! the flow asks for identical names — from the instant the clock owes the
-//! propagation until the source topic or the replicator is gone.
+//! the flow asks for identical names — from the instant the flow and the topic are
+//! both in place until the source topic or the replicator is gone. What a reader
+//! waits for is the REPLICATOR: nothing is carried before it is replicating, and
+//! nothing is carried afterwards by anything a reader has to wait for, since the
+//! target's topics are derived from the source's as they are read.
 //!
 //! The rows differ along what that rule generalises over: the pattern form (an
 //! exact name, a wildcard, a prefix, an alternation, none at all), the exclusion
@@ -29,11 +32,11 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
     MAX_TOPIC_NAME_LENGTH, MAX_TOPIC_PATTERNS_PER_FLOW, MAX_TOPIC_PATTERN_LENGTH,
-    TOPIC_ACTIVATION_DELAY, TOPIC_DELETION_DELAY, TOPIC_REPLICATION_DELAY,
+    REPLICATOR_ACTIVATION_DELAY, TOPIC_ACTIVATION_DELAY, TOPIC_DELETION_DELAY,
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    msk_cluster_alias, pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// The IAM role every replicator below is created with. `ServiceExecutionRoleArn`
@@ -48,12 +51,15 @@ const IDENTICAL: &str = "IDENTICAL";
 /// alias — the naming a flow that configures nothing gets.
 const PREFIXED: &str = "PREFIXED_WITH_SOURCE_CLUSTER_ALIAS";
 
-/// Wait past the span the clock owes a replicated topic: the source topic's own
-/// activation plus the propagation onto the target. `std::thread::sleep` because
-/// the workspace's tokio carries no timer feature; nothing else has to make
+/// Wait past the spans a replicated topic sits behind: the replicator's own start,
+/// which is the one span in front of a flow, and the source topic's activation,
+/// which the rows below read the source through as well. `std::thread::sleep`
+/// because the workspace's tokio carries no timer feature; nothing else has to make
 /// progress here.
 fn sleep_past_replication() {
-    std::thread::sleep(TOPIC_ACTIVATION_DELAY + TOPIC_REPLICATION_DELAY + Duration::from_millis(250));
+    std::thread::sleep(
+        REPLICATOR_ACTIVATION_DELAY + TOPIC_ACTIVATION_DELAY + Duration::from_millis(250),
+    );
 }
 
 /// Wait past the span the clock owes a deleted topic's removal.
@@ -70,28 +76,10 @@ async fn cluster(emulator: &Emulator, name: &str, brokers: i64) -> String {
     emulator.create_ok(&request).await
 }
 
-/// The alias MSK derives for the cluster `cluster_arn` names: the cluster NAME
-/// truncated to 28 characters, a hyphen, and the final group of the uuid in the
-/// ARN's id segment (12 hex digits). That is what `KafkaClusterAlias` reports and
-/// what prefixes the names of topics replicated FROM that cluster. Spelled out
-/// here rather than built from the service's own helper, so the form is pinned by
-/// the suite instead of by the code under test.
+/// The alias MSK derives for the cluster `cluster_arn` names, from the shared
+/// harness so every replication suite reads one spelling of it.
 fn alias_of(cluster_arn: &str) -> String {
-    let mut segments = cluster_arn
-        .splitn(6, ':')
-        .nth(5)
-        .unwrap_or_default()
-        .split('/')
-        .skip(1);
-    let name: String = segments
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(28)
-        .collect();
-    let id = segments.next().unwrap_or_default();
-    let tail = id.split('-').nth(4).unwrap_or_default();
-    format!("{name}-{tail}")
+    msk_cluster_alias(cluster_arn)
 }
 
 /// The ARN a topic named `topic` has on the cluster `cluster_arn`: that cluster's
@@ -780,7 +768,7 @@ async fn a_name_past_the_kafka_limit_is_not_reported_on_the_target() {
 }
 
 #[tokio::test]
-async fn the_target_reports_nothing_before_the_clock_owes_the_propagation() {
+async fn the_target_reports_nothing_before_its_replicator_is_replicating() {
     let emulator = Emulator::new();
     let case = "a topic created on the source a moment ago";
     let source = cluster(&emulator, "spansource", 3).await;
@@ -797,20 +785,20 @@ async fn the_target_reports_nothing_before_the_clock_owes_the_propagation() {
     .await;
     create_topic_ok(&emulator, &source, "orders", 1, 2, None, case).await;
 
-    // Neither the replicator's activation nor the propagation is due yet, so the
-    // target holds no replicated topic: the span is never zero.
+    // The replicator has not started replicating yet, so its flow carries nothing:
+    // that span is the one a reader of the target waits out.
     let name = format!("{}.orders", alias_of(&source));
     let reported = topic_names(&emulator, &target, case).await;
     assert!(
         reported.is_empty(),
-        "case {case}: expected the target cluster to report no topic before the propagation \
-         is due, got {reported:?}"
+        "case {case}: expected the target cluster to report no topic before its replicator is \
+         replicating, got {reported:?}"
     );
     let early = describe_topic(&emulator, &target, &name).await;
     assert_eq!(
         early.status, 404,
-        "case {case}: expected DescribeTopic({name}) to return 404 before the propagation is \
-         due, got {} {}",
+        "case {case}: expected DescribeTopic({name}) to return 404 before the replicator is \
+         replicating, got {} {}",
         early.status, early.body
     );
 
@@ -819,8 +807,8 @@ async fn the_target_reports_nothing_before_the_clock_owes_the_propagation() {
     assert_eq!(
         reported,
         vec![name.clone()],
-        "case {case}: expected the target cluster to report [{name}] once the propagation is \
-         due, got {reported:?}"
+        "case {case}: expected the target cluster to report [{name}] once the replicator is \
+         replicating, got {reported:?}"
     );
 }
 

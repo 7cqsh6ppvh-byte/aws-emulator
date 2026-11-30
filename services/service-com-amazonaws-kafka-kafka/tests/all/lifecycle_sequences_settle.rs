@@ -28,7 +28,7 @@ use service_com_amazonaws_kafka_kafka::state::vpc_connection_admission::CLIENT_S
 use service_com_amazonaws_kafka_kafka::state::{
     unassumable_service_execution_role_message, CONFIGURATION_IN_USE_MESSAGE,
     KAFKA_SERVICE_PRINCIPAL, REPLICATOR_ACTIVATION_DELAY, REPLICATOR_VERSION_NOT_CURRENT_MESSAGE,
-    RESOURCE_NOT_FOUND_MESSAGE, TOPIC_ACTIVATION_DELAY, TOPIC_REPLICATION_DELAY,
+    RESOURCE_NOT_FOUND_MESSAGE, TOPIC_ACTIVATION_DELAY,
 };
 
 use crate::kafka_harness::{
@@ -52,11 +52,6 @@ fn sleep_past_replicator_span() {
 /// Sleep past the span a topic takes to become `ACTIVE`.
 fn sleep_past_topic_span() {
     std::thread::sleep(TOPIC_ACTIVATION_DELAY + std::time::Duration::from_millis(250));
-}
-
-/// Sleep past the span a replicated topic takes to appear on its target cluster.
-fn sleep_past_replication_span() {
-    std::thread::sleep(TOPIC_REPLICATION_DELAY + std::time::Duration::from_millis(250));
 }
 
 /// The cluster's `CurrentVersion`, which every update quotes.
@@ -412,8 +407,9 @@ async fn the_replicator_sequence_settles_at_every_step() {
         "expected CreateTopic to be accepted, got {} {}",
         topic.status, topic.body
     );
-    sleep_past_topic_span();
-    sleep_past_replication_span();
+    // The topics a target cluster reports are DERIVED from the source topics a
+    // running flow covers, so there is no propagation to wait for: the FIRST
+    // listing after the create already reports the replicated topic.
     let listed = emulator
         .call("GET", &format!("/v1/clusters/{}/topics", pct(&target)), None)
         .await;
@@ -427,7 +423,7 @@ async fn the_replicator_sequence_settles_at_every_step() {
         .collect();
     assert!(
         names.iter().any(|name| name.ends_with(".orders")),
-        "the first read after the replication span must report the replicated topic, got \
+        "the first read after the source topic's create must report the replicated topic, got \
          {names:?}"
     );
 
@@ -680,10 +676,9 @@ fn channel_body(name: &str, topic_arn: &str, freshness: i64) -> Value {
 /// RULE, for the channel family: a created channel reaches `ACTIVE` within one
 /// channel span and the create's own cluster operation finishes at that same
 /// instant, an accepted `UpdateChannel` carries the new destination from the FIRST
-/// read after it while holding the channel in `UPDATING` under the operation it
-/// handed back, with both settling together one update span later, and a deleted
-/// channel disappears — each on the FIRST read after its own span, with the
-/// wrong-state refusal on the same path.
+/// read after it on a channel that never leaves `ACTIVE` and under an operation
+/// that has already ended, and a deleted channel disappears — each on the FIRST
+/// read after its own span, with the wrong-state refusal on the same path.
 #[tokio::test]
 async fn the_channel_sequence_settles_at_every_step() {
     let emulator = Emulator::new();
@@ -796,9 +791,9 @@ async fn the_channel_sequence_settles_at_every_step() {
         listed.body
     );
 
-    // Step 2: the destination change, which the accepting call stores and an
-    // in-flight cluster operation carries out, so the client's next read already
-    // carries the value while the channel is still `UPDATING`.
+    // Step 2: the destination change, which the accepting call applies, so the
+    // client's next read already carries the value on a channel that never left
+    // `ACTIVE`, and the operation that call answered has already ended.
     let updated = emulator
         .call(
             "PUT",
@@ -822,16 +817,16 @@ async fn the_channel_sequence_settles_at_every_step() {
             reported.at("/status").as_str(),
             reported.at("/s3DestinationConfiguration/dataFreshnessInSeconds").as_i64(),
         ),
-        (Some("UPDATING"), Some(900)),
-        "the first read after the update must report UPDATING with the new destination, \
+        (Some("ACTIVE"), Some(900)),
+        "the first read after the update must report ACTIVE with the new destination, \
          got {}",
         reported.body
     );
     assert_operation_state(
         &emulator,
         &update_operation,
-        "UPDATE_IN_PROGRESS",
-        "the channel update inside its span",
+        "UPDATE_COMPLETE",
+        "the channel update on the first read after it",
     )
     .await;
     let reported =
@@ -848,7 +843,7 @@ async fn the_channel_sequence_settles_at_every_step() {
         &emulator,
         &update_operation,
         "UPDATE_COMPLETE",
-        "the channel update once its span is over",
+        "the channel update on a later read",
     )
     .await;
 

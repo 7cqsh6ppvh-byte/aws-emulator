@@ -1376,6 +1376,46 @@ pub fn sleep_past_channel_activation() {
     std::thread::sleep(CHANNEL_ACTIVATION_DELAY + Duration::from_millis(250));
 }
 
+/// Where a channel delivers: the two values the model's `ChannelDestinationType`
+/// names, which is what the member an `UpdateChannel` carries its change under has
+/// to agree with.
+///
+/// Shared by the channel suites that drive both destination kinds from one table,
+/// so the member names and the pointers a reader reads them back at live in one
+/// place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelDestination {
+    S3,
+    Iceberg,
+}
+
+impl ChannelDestination {
+    /// The member a `CreateChannel` carries this destination's configuration under.
+    pub fn configuration_member(self) -> &'static str {
+        match self {
+            Self::S3 => "s3DestinationConfiguration",
+            Self::Iceberg => "icebergDestinationConfiguration",
+        }
+    }
+
+    /// The member an `UpdateChannel` carries this destination's change under.
+    pub fn update_member(self) -> &'static str {
+        match self {
+            Self::S3 => "s3DestinationUpdate",
+            Self::Iceberg => "icebergDestinationUpdate",
+        }
+    }
+
+    /// Where `DescribeChannel` reports this destination's
+    /// `dataFreshnessInSeconds`.
+    pub fn freshness_pointer(self) -> &'static str {
+        match self {
+            Self::S3 => "/s3DestinationConfiguration/dataFreshnessInSeconds",
+            Self::Iceberg => "/icebergDestinationConfiguration/dataFreshnessInSeconds",
+        }
+    }
+}
+
 /// How long [`poll_until_channel_active`] and [`poll_until_operation_complete`]
 /// wait for the value the clock owes a channel or its cluster operation before a
 /// suite calls it a failure: far longer than any span this service owes a
@@ -1675,6 +1715,32 @@ pub async fn poll_until_vpc_connection_reports(
         );
         std::thread::sleep(VPC_CONNECTION_POLL_INTERVAL);
     }
+}
+
+/// The alias Amazon MSK derives for the cluster `cluster_arn` names: the cluster
+/// NAME truncated to 28 characters, a hyphen, and the final group of the uuid in
+/// the ARN's id segment (12 hex digits). That is what `KafkaClusterAlias` reports
+/// and what prefixes the names of topics replicated FROM that cluster.
+///
+/// Spelled out here rather than built from the service's own helper, so the form is
+/// pinned by the suites instead of by the code under test — and shared, so the
+/// replication suites that need it hold one copy.
+pub fn msk_cluster_alias(cluster_arn: &str) -> String {
+    let mut segments = cluster_arn
+        .splitn(6, ':')
+        .nth(5)
+        .unwrap_or_default()
+        .split('/')
+        .skip(1);
+    let name: String = segments
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(28)
+        .collect();
+    let id = segments.next().unwrap_or_default();
+    let tail = id.split('-').nth(4).unwrap_or_default();
+    format!("{name}-{tail}")
 }
 
 /// Sleep past the emulator's own `UPDATING` -> `ACTIVE` span, so a later read

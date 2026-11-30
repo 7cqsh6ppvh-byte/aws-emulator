@@ -1435,11 +1435,17 @@ impl ComAmazonawsKafkaKafkaState {
     /// reported exactly while a replicator that is replicating has a flow into
     /// this cluster whose filter covers a topic its source cluster still holds,
     /// so deleting that topic — or the replicator — withdraws it with nothing
-    /// having to remember to. A flow's own source topics are reported from the
-    /// moment the clock owes the propagation ([`TOPIC_REPLICATION_DELAY`] after
-    /// the flow and the topic are both in place), and a flow that does not detect
-    /// new topics carries only the ones its source cluster already held when the
-    /// replicator was created.
+    /// having to remember to. Because it is derived at the instant it is read, and
+    /// nothing runs to carry it over, there is no propagation span in front of it:
+    /// a flow's source topics are reported from the instant the flow and the topic
+    /// are both in place, which for the flow is the instant its replicator starts
+    /// replicating ([`REPLICATOR_ACTIVATION_DELAY`], the span this service owes
+    /// there) and for the topic is the instant its create was accepted. What the
+    /// target reports it AS follows the source: the replica of a topic the source
+    /// cluster is still creating is itself still being created, and reaches
+    /// `ACTIVE` when the source topic's own create is due. A flow that does not
+    /// detect new topics carries only the ones its source cluster already held when
+    /// the replicator was created.
     ///
     /// The work is bounded for every reader: the per-target index narrows it to
     /// the flows INTO this cluster, [`MAX_REPLICATION_FLOWS_PER_TARGET`] bounds how
@@ -1531,7 +1537,11 @@ impl ComAmazonawsKafkaKafkaState {
                     if wanted.is_some_and(|wanted| wanted != name) {
                         continue;
                     }
-                    let visible_at = source.active_due.max(flow_start) + TOPIC_REPLICATION_DELAY;
+                    // The instant both halves of the derivation were in place:
+                    // the flow's replicator was replicating and the source
+                    // cluster held the topic. A reader before it is a reader of a
+                    // target cluster this topic was not being replicated onto yet.
+                    let visible_at = source.created_at.max(flow_start);
                     if now < visible_at {
                         continue;
                     }
@@ -1542,9 +1552,16 @@ impl ComAmazonawsKafkaKafkaState {
                     };
                     // The first flow to replicate a name keeps it: two flows that
                     // carry one name onto a cluster are carrying the same topic
-                    // there, and the cluster holds one topic per name.
+                    // there, and the cluster holds one topic per name. The derived
+                    // topic settles at the reading instant, like every other record
+                    // a reader resolves, so a replica of a topic whose own create
+                    // the service has not finished is reported as being created
+                    // rather than as serving.
                     replicated.entry(name.clone()).or_insert_with(|| {
-                        Topic::replicated(target, name, source, configs, visible_at)
+                        let mut carried =
+                            Topic::replicated(target, name, source, configs, visible_at);
+                        carried.settle(now);
+                        carried
                     });
                 }
             }
@@ -1923,11 +1940,11 @@ impl ComAmazonawsKafkaKafkaState {
     /// Accept a destination change on the channel `channel_arn` names under
     /// `cluster_arn`, as an endpoint for `region` sees it, handing back the
     /// record as the caller must now see it: the new `DataFreshnessInSeconds`
-    /// written onto the destination it was created with, the channel `UPDATING`,
-    /// and the update's own cluster operation filed as ending at the instant the
-    /// clock owes that channel its return to `ACTIVE` — the operation and the
-    /// channel settle together, so the two cannot disagree about whether the work
-    /// is done ([`Channel::begin_update`]).
+    /// written onto the destination it was created with, the channel still in the
+    /// `ACTIVE` status it was accepted in, and the update's own cluster operation
+    /// filed as having ended at the instant the change was applied — the operation
+    /// and the channel are due at the same instant, so the two cannot disagree
+    /// about whether the work is done ([`Channel::begin_update`]).
     ///
     /// Answers `None` when this region holds no such channel under that cluster,
     /// resolved exactly as every channel reader resolves it. The STATUS gate is
@@ -1937,8 +1954,9 @@ impl ComAmazonawsKafkaKafkaState {
     /// The ONE path a channel's destination change comes through, which is what
     /// serializes two concurrent ones the way [`Self::start_topic_update`] does:
     /// a caller holds this registry while it resolves the channel and applies the
-    /// change, so the second of two overlapping updates meets the `UPDATING`
-    /// record the first left behind rather than the state both started from.
+    /// change, so of two concurrent updates the second meets the record the first
+    /// left behind rather than the state both started from, and the value the
+    /// later accepted call carried is the one every reader then sees.
     pub fn begin_channel_update(
         &mut self,
         region: &str,

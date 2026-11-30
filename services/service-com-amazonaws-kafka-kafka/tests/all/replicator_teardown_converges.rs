@@ -54,14 +54,6 @@ fn sleep_past_topic_span() {
     );
 }
 
-/// Sleep past the span a replicated topic takes to appear on its target cluster.
-fn sleep_past_replication_span() {
-    std::thread::sleep(
-        service_com_amazonaws_kafka_kafka::state::TOPIC_REPLICATION_DELAY
-            + std::time::Duration::from_millis(250),
-    );
-}
-
 /// Sleep past the span a deleted topic takes to leave the cluster.
 fn sleep_past_topic_deletion_span() {
     std::thread::sleep(
@@ -224,8 +216,8 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
             accepted.status, accepted.body
         );
 
-        // One span for the topic itself, then one for the flow to carry it: the
-        // first read after each reports the terminal value.
+        // One span for the topic itself; the flow carries no span of its own, so
+        // the target reports it from the create.
         sleep_past_topic_span();
         let on_source = describe_topic(&emulator, &source, topic).await;
         assert_eq!(
@@ -242,12 +234,11 @@ async fn the_cross_cluster_topic_sync_and_teardown_converges_at_every_step() {
             on_source.body
         );
 
-        sleep_past_replication_span();
         let carried = listed_topic_names(&emulator, &target).await;
         assert!(
             carried.iter().any(|name| name.ends_with(&format!(".{topic}"))),
-            "case {topic:?}: the first read after the replication span must list the replicated \
-             topic under the source cluster's alias, got {carried:?}"
+            "case {topic:?}: a running flow's target must list the replicated topic under the \
+             source cluster's alias, got {carried:?}"
         );
 
         // The teardown: the source topic is answered as absent once its own span is

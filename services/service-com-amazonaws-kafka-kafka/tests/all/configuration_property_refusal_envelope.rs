@@ -12,8 +12,8 @@
 //! <value>`, carrying the declaration's `name` and `value` as the body gave them
 //! and an `errorMessages` array, on the member's own line with a space inside its
 //! brackets, holding the one sentence about the name and the Apache Kafka versions
-//! the service checked it against. Those versions are the versions the SERVICE
-//! publishes, so the refusal names the same ones whatever the request's
+//! the service checked it against. Those versions are the SERVICE's own sequence,
+//! so the refusal names the same ones in the same order whatever the request's
 //! `KafkaVersions` carried.
 //!
 //! The rows differ along what the rule generalises over: how many declarations
@@ -27,11 +27,12 @@
 
 use serde_json::Value;
 
-use service_com_amazonaws_kafka_kafka::state::{
-    offered_kafka_versions, server_properties::SERVER_PROPERTIES_MEMBER,
-};
+use service_com_amazonaws_kafka_kafka::state::server_properties::SERVER_PROPERTIES_MEMBER;
 
 use super::kafka_harness::{ConfigurationRequest, Emulator, Reply, REGION};
+use crate::configuration_refusal_quotes_the_published_versions::{
+    checked_against_clause, CHECKED_AGAINST_ORDER,
+};
 
 /// One row: the versions the request names, the body it submits, and the
 /// declarations the service must report, in the order the body declares them.
@@ -93,11 +94,12 @@ const ROWS: &[Row] = &[
 ];
 
 /// The envelope the service must answer for `offending`, written out byte for
-/// byte: the layout, the sentence, and the versions the service still OFFERS
-/// (`offered_kafka_versions`, the `ACTIVE` half of the one catalogue
-/// `ListKafkaVersions` serves).
+/// byte: the layout, the sentence, and the sequence of versions a property key is
+/// checked against — which `all/configuration_refusal_quotes_the_published_versions.rs`
+/// holds written out as well, and holds to the catalogue `ListKafkaVersions`
+/// serves, so nothing here is asserted against the renderer under test.
 fn expected_envelope(offending: &[(&str, &str)]) -> String {
-    let versions = offered_kafka_versions().join(", ");
+    let versions = checked_against_clause();
     let entries: Vec<String> = offending
         .iter()
         .map(|(name, value)| {
@@ -280,12 +282,13 @@ async fn the_named_versions_do_not_depend_on_the_request() {
             named[index]
         );
     }
-    // The service's own LIVE offering is what the list is read from, so the
-    // sentence names every version it still offers — asserted on a version this
-    // suite's rows never name — and none it has deprecated.
+    // The sequence the service enumerates is what the list is read from, so the
+    // sentence names a release the suite's rows never name — asserted on the oldest
+    // the service still offers — and nothing from a release it has deprecated.
     assert!(
-        first.contains("3.6.0") && first.contains(&offered_kafka_versions().join(", ")),
-        "expected the offered versions in the sentence, got {first:?}"
+        first.contains("3.6.0") && first.contains(&checked_against_clause()),
+        "expected the service's own checked versions {CHECKED_AGAINST_ORDER:?} in the sentence, \
+         got {first:?}"
     );
     assert!(
         !first.contains("2.8.2.tiered"),

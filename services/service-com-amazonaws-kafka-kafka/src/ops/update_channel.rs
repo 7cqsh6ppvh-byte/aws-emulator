@@ -3,16 +3,16 @@
 //! @op UpdateChannel
 //! Accepts a destination change on a channel of the cluster named in the request
 //! path: the `DataFreshnessInSeconds` the update payload carries is written onto
-//! the destination the channel was created with, and the channel is parked in the
-//! non-terminal `UPDATING` status under the cluster operation this call answers,
-//! which the clock settles back to `ACTIVE`
-//! ([`crate::state::Channel::begin_update`]). The update is an ASYNCHRONOUS
-//! cluster operation — the model's output carries a `ClusterOperationArn` and
-//! echoes no destination member — so the `ClusterOperationArn` this call answers
-//! names a record `DescribeClusterOperation`/`DescribeClusterOperationV2` resolve
-//! and report in flight until the same instant the channel returns to `ACTIVE`,
-//! and a second update issued while the first is still in flight is refused
-//! rather than silently overwriting it.
+//! the destination the channel was created with BY THIS CALL, and the cluster
+//! operation this call answers is filed as having ended at that same instant
+//! ([`crate::state::Channel::begin_update`]). The model's output carries a
+//! `ChannelArn` and a `ClusterOperationArn` and no status at all, and the change
+//! is already in the record the next reader resolves, so nothing is left in
+//! flight: the channel keeps the `ACTIVE` status it was accepted in and the
+//! `ClusterOperationArn` names a record
+//! `DescribeClusterOperation`/`DescribeClusterOperationV2` resolve and report
+//! complete to the first read that follows — reporting it as still running would
+//! be a state, and an end time, for work nothing is doing.
 //!
 //! Nothing else about the channel moves: its name, its tags, its topic list and the
 //! rest of its destination configuration are the stored record's, byte for byte, both
@@ -34,9 +34,9 @@
 //! member documents ([`crate::state::is_data_freshness_in_range`]). The update must then
 //! name the destination kind the channel actually has ("Use only when the channel was
 //! created with an Amazon S3 destination"), and only an `ACTIVE` channel is updatable
-//! ([`crate::state::channel_not_updatable`]) — which is what refuses an update that
-//! overlaps one already in flight, as well as one of a channel still being created or
-//! already on its way out.
+//! ([`crate::state::channel_not_updatable`]) — which refuses an update of a channel
+//! still being created or already on its way out, the two statuses whose work this
+//! service really does leave in flight.
 //!
 //! The operation is modelled `@idempotent`, so a repeat of an accepted update writes
 //! the same value again; it is nonetheless its own accepted change, so it files its
@@ -338,9 +338,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // Only a settled channel is updatable: one still being created, one being
-        // updated already and one on its way out are each reported with the status
-        // they are in, and the refusal names it.
+        // Only a settled channel is updatable: one still being created and one on
+        // its way out are each reported with the status they are in, and the
+        // refusal names it.
         if status != crate::state::CHANNEL_STATUS_ACTIVE {
             return Err(UpdateChannelErrorModeled::BadRequestException(
                 crate::state::channel_not_updatable(&status),

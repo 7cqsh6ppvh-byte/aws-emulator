@@ -543,6 +543,87 @@ pub fn valid_kafka_versions() -> &'static [&'static str] {
     &ORDERED
 }
 
+/// The Apache Kafka builds Amazon MSK states it checked a `server.properties` KEY
+/// against, in the SEQUENCE it names them in — the service's own enumeration of
+/// the broker software a configuration key is consulted against, repeats included
+/// ([`crate::state::server_properties`] renders it into that refusal's sentence).
+///
+/// A SEQUENCE and not a set: the service names two of its releases twice, which is
+/// what a client comparing the sentence reads, so the enumeration is recorded here
+/// as the service states it rather than rebuilt from something else. It is NOT the
+/// published catalog and is not derived from it: the catalog is a sequence of
+/// published ROWS ordered by release ([`KAFKA_VERSION_CATALOG`], which
+/// `ListKafkaVersions` pages), this is the configuration validator's own list of
+/// builds, and the two disagree in both order and spelling — the newest release is
+/// named here on its base line (`4.2.x`) where the catalog publishes it on its
+/// KRaft line (`4.2.x.kraft`). Narrowed to the releases the service still OFFERS
+/// ([`property_key_checked_versions`]), which is the one thing the two share: a key
+/// is consulted against the software the service still runs brokers on.
+///
+/// Source: the sentence the service itself renders in this refusal, which is both
+/// the builds it names and the order it names them in — the same kind of recorded
+/// fact about one sentence as [`KAFKA_VERSIONS_FOR_A_CONFIGURATION`], and a
+/// separate fact from the gate the key is admitted on
+/// ([`crate::state::server_properties::is_configurable_property`], which is about
+/// the property and not about any version).
+const KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST: &[&str] = &[
+    "3.7.x.kraft",
+    "4.1.x.kraft",
+    "3.9.x",
+    "3.6.0",
+    "3.8.x.kraft",
+    "3.9.x.kraft",
+    "3.7.x",
+    "3.8.x",
+    "4.2.x",
+    "3.8.x",
+    "3.9.x",
+    "4.0.x.kraft",
+];
+
+/// The versions a `server.properties` key is checked against, as the per-property
+/// refusal quotes them: the builds the service enumerates
+/// ([`KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST`]), narrowed to the ones whose
+/// RELEASE the service still offers.
+///
+/// The LIVE half of that sentence, and the only part of it this service derives: a
+/// key is consulted against the software a cluster could be given, so a build of a
+/// release the catalog has stopped offering — one it goes on publishing so the
+/// clusters already on it stay discoverable — is named no longer, while a release
+/// the catalog offers under any line is named by the build the sentence lists it
+/// as. Narrowing by RELEASE rather than by version string is what makes the two
+/// agree despite the spelling: `4.2.x` and the catalog's `4.2.x.kraft` are the same
+/// release ([`kafka_version_release`]), and the variant component names a line
+/// rather than a release.
+///
+/// A property of the SERVICE, not of the request, and derived once like
+/// [`catalogued_kafka_versions`]: both factors are constants.
+pub fn property_key_checked_versions() -> &'static [&'static str] {
+    static CHECKED: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        KAFKA_BUILDS_A_PROPERTY_KEY_IS_CHECKED_AGAINST
+            .iter()
+            .filter(|build| is_offered_kafka_release(build))
+            .copied()
+            .collect::<Vec<&'static str>>()
+    });
+    &CHECKED
+}
+
+/// Whether the service still OFFERS the release `version` names, under any of the
+/// lines it publishes that release on: whether some version it offers
+/// ([`offered_kafka_versions`]) names the same release
+/// ([`kafka_version_release`]).
+///
+/// The release-level reading of [`is_offered_kafka_version`], for an answer that is
+/// about the broker software of a release rather than about one published spelling
+/// of it.
+pub fn is_offered_kafka_release(version: &str) -> bool {
+    let release = kafka_version_release(version);
+    offered_kafka_versions()
+        .iter()
+        .any(|offered| kafka_version_release(offered) == release)
+}
+
 /// Whether a configuration may name `version`: whether the service PUBLISHES it
 /// ([`kafka_version_index`]), on a row of any status.
 ///

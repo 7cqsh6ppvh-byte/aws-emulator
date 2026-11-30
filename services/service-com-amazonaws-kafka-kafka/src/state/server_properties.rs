@@ -33,8 +33,8 @@
 //!   index, slice or arithmetic on anything the request carries;
 //! * the refusal's size is capped at BOTH its factors, so no request can amplify
 //!   itself into a large response: at most [`MAX_REPORTED_PROPERTIES`] (10)
-//!   declarations are reported, and the versions each names are the set this
-//!   service still offers ([`checked_versions`]) rather than anything the request
+//!   declarations are reported, and the versions each names are the service's own
+//!   enumeration ([`checked_versions`]) rather than anything the request
 //!   carried.
 
 /// The published set of broker properties, which is data rather than reading.
@@ -99,27 +99,31 @@ pub fn is_configurable_property(name: &str) -> bool {
     catalog::CONFIGURABLE_PROPERTIES.contains(&name)
 }
 
-/// The Apache Kafka versions a declaration's name is checked against: the
-/// versions this service still OFFERS, in the order it publishes them
-/// ([`crate::state::offered_kafka_versions`], which names each offered version
-/// once however many rows the catalogue publishes it under).
+/// The Apache Kafka versions a declaration's name is checked against: the builds
+/// the service enumerates for that question, in the sequence it names them in and
+/// narrowed to the releases it still OFFERS
+/// ([`crate::state::property_key_checked_versions`]).
 ///
-/// The LIVE set rather than the whole published catalogue: the check asks whether
-/// a broker of a version the service runs would take the property, and the
-/// service runs the versions it still offers — it goes on PUBLISHING the ones it
-/// has retired so the clusters already on them stay discoverable, and a name is
-/// never consulted against software no cluster could be given. The versions a
-/// refusal names are therefore versions a caller can still target, which is the
-/// only part of that refusal it can act on.
+/// The service's own enumeration rather than the published catalogue: the catalogue
+/// is a sequence of rows ordered by release, while this sentence names the builds
+/// the configuration validator consults — in its own order, naming two releases
+/// twice and the newest on its base line — so the sequence is the service's fact
+/// and the LIVE narrowing is what this service derives. The check asks whether a
+/// broker of software the service still runs would take the property, and the
+/// service runs the releases it still offers; it goes on PUBLISHING the ones it has
+/// retired so the clusters already on them stay discoverable, and a name is never
+/// consulted against software no cluster could be given. The versions a refusal
+/// names are therefore versions a caller can still target, which is the only part
+/// of that refusal it can act on.
 ///
 /// A property of the SERVICE, not of the request: the versions a refusal names
 /// are the same ones whatever a request's `KafkaVersions` carried — a caller
 /// pinning one version is not told the name was checked against that version
-/// alone. Its length is therefore bounded by the catalogue however long a list a
-/// request carried, and the offered list is borrowed rather than copied, so a
-/// refusal allocates nothing for it.
+/// alone. Its length is therefore bounded by that enumeration however long a list a
+/// request carried, and the list is borrowed rather than copied, so a refusal
+/// allocates nothing for it.
 fn checked_versions() -> &'static [&'static str] {
-    crate::state::offered_kafka_versions()
+    crate::state::property_key_checked_versions()
 }
 
 /// The message Amazon MSK refuses a body declaring properties it does not
@@ -184,7 +188,8 @@ mod tests {
 
     /// RULE: the refusal is bounded at both its factors — at most
     /// [`MAX_REPORTED_PROPERTIES`] declarations, and the versions each is checked
-    /// against are the service's own checked set, each once.
+    /// against are the service's own enumeration, narrowed to the releases it
+    /// still offers.
     #[test]
     fn the_refusal_is_bounded_at_both_factors() {
         let many: Vec<u8> = (0..MAX_REPORTED_PROPERTIES * 3)
@@ -204,44 +209,36 @@ mod tests {
             "case \"many offenders\": expected the body's order, got {reported:?}"
         );
 
-        // The checked set is a PROPERTY of the catalogue rather than a list of
-        // its own: every version it names is one the service still offers, no
-        // version it has deprecated is in it, and each is named once — which is
-        // what bounds the refusal's second factor whatever the catalogue comes
-        // to publish.
+        // The checked list is a PROPERTY of the service rather than of the
+        // request, and its live half is derived from the catalogue: every build it
+        // names belongs to a release the service still offers, and a release the
+        // service has retired is named by none — which is what bounds the
+        // refusal's second factor whatever the catalogue comes to publish.
         let checked = checked_versions();
         assert!(
             !checked.is_empty(),
             "case \"the checked versions\": expected the service to offer at least one version"
         );
         for version in checked {
-            assert_eq!(
-                crate::state::kafka_version_status(version),
-                Some(crate::state::KAFKA_VERSION_ACTIVE),
-                "case \"the checked versions\": expected {version} to be a version the service \
+            assert!(
+                crate::state::is_offered_kafka_release(version),
+                "case \"the checked versions\": expected {version} to name a release the service \
                  still offers"
             );
         }
         for entry in crate::state::KAFKA_VERSION_CATALOG {
-            let offered =
-                crate::state::kafka_version_status(entry.version)
-                    == Some(crate::state::KAFKA_VERSION_ACTIVE);
+            let names_the_release = checked.iter().any(|named| {
+                crate::state::kafka_version_release(named)
+                    == crate::state::kafka_version_release(entry.version)
+            });
             assert_eq!(
-                checked.contains(&entry.version),
-                offered,
-                "case \"the checked versions\": expected {} to be checked against only while the \
-                 service offers it, got {checked:?}",
+                names_the_release,
+                crate::state::is_offered_kafka_release(entry.version),
+                "case \"the checked versions\": expected the release of {} to be named exactly \
+                 while the service offers it, got {checked:?}",
                 entry.version
             );
         }
-        let mut once: Vec<&str> = checked.to_vec();
-        once.sort_unstable();
-        once.dedup();
-        assert_eq!(
-            once.len(),
-            checked.len(),
-            "case \"the checked versions\": expected each version named once, got {checked:?}"
-        );
     }
 
     /// RULE: the refusal names each reported declaration, its value and the
@@ -260,7 +257,7 @@ mod tests {
                 "[ {{\n  \"name\" : \"broker.id\",\n  \"value\" : \"7\",\n  \
                  \"errorMessages\" : [ \"Key 'broker.id' is not supported by at least one \
                  Apache Kafka version. Key checked against versions: [{}]\" ]\n}} ]",
-                crate::state::offered_kafka_versions().join(", ")
+                crate::state::property_key_checked_versions().join(", ")
             ),
             "case \"one offending declaration\": got {message}"
         );

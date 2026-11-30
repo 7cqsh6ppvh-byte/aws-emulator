@@ -701,34 +701,32 @@ pub const CHANNEL_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// before it leaves the registry.
 pub const CHANNEL_DELETION_DELAY: Duration = Duration::from_millis(500);
 
-/// How long after an accepted `UpdateChannel` the channel it changed leaves
-/// `UPDATING` for `ACTIVE` again.
-///
-/// CHOSEN, not documented, and the same span the rest of this service's
-/// clock-owed channel transitions take ([`CHANNEL_ACTIVATION_DELAY`],
-/// [`CHANNEL_DELETION_DELAY`]), which the project fixes at 250–750 ms:
-/// `UpdateChannel` answers a cluster-operation handle and echoes no destination
-/// member, so the change it accepts is carried out by an operation that is in
-/// flight for a span — long enough that a caller reading the channel straight
-/// afterwards still observes `UPDATING`, and with it the refusal an overlapping
-/// update gets ([`channel_not_updatable`]), while one that waits sees `ACTIVE`.
-pub const CHANNEL_UPDATE_DELAY: Duration = Duration::from_millis(500);
+// An accepted `UpdateChannel` has NO span of its own, which is why no constant
+// stands here beside [`CHANNEL_ACTIVATION_DELAY`] and [`CHANNEL_DELETION_DELAY`]:
+// the accepting call writes the submitted `DataFreshnessInSeconds` onto the stored
+// destination before it answers ([`Channel::begin_update`]), so there is no later
+// work for a non-terminal status to stand for, and holding the channel in
+// `UPDATING` afterwards would report work nothing is doing. A create's
+// provisioning and a delete's teardown DO leave work behind — a created channel
+// has no delivery pipeline yet and a deleted one is still readable — so those keep
+// their spans, and the status they put the channel in is what makes an update of a
+// channel that is not `ACTIVE` a refusal ([`channel_not_updatable`]).
 
 /// The `ChannelStatus` values this emulator reports, spelled as the model's enum
 /// declares them. Named here so every channel operation reports the same
 /// spellings.
 ///
-/// (`FAILED`, `SUSPENDING` and `SUSPENDED`, the model's other values, belong to
-/// failures and to a suspend surface this emulator does not serve, so no stored
-/// channel is ever in one of them.)
+/// The model's other values belong to surfaces this emulator does not serve, so no
+/// stored channel is ever in one of them: `FAILED`, `SUSPENDING` and `SUSPENDED` to
+/// failures and to a suspend surface, and `UPDATING` to a destination change
+/// carried out behind the call that accepted it — this service applies an accepted
+/// change before it answers ([`Channel::begin_update`]), so there is no later work
+/// for that status to stand for. The whole enum stays available to a reader through
+/// [`crate::ops::types::CHANNEL_STATUS_VALUES`], and the status GATE reports
+/// whichever status it finds ([`channel_not_updatable`]) rather than a fixed list.
 pub const CHANNEL_STATUS_CREATING: &str = "CREATING";
 /// The status of a channel whose delivery pipeline is up.
 pub const CHANNEL_STATUS_ACTIVE: &str = "ACTIVE";
-/// The status of a channel a destination change the service has accepted is still
-/// being applied to — what an accepted `UpdateChannel` leaves the channel in
-/// until the clock owes its cluster operation completion
-/// ([`Channel::begin_update`]).
-pub const CHANNEL_STATUS_UPDATING: &str = "UPDATING";
 /// The status of a channel whose deletion has been accepted but not completed.
 pub const CHANNEL_STATUS_DELETING: &str = "DELETING";
 
@@ -834,16 +832,14 @@ pub const MAX_CLIENT_VPC_SUBNETS: usize = 3;
 /// carrying neither the submitted count, nor the subnet ids, nor the bounds.
 pub const SUBNET_COUNT_MESSAGE: &str = "Too many or too few subnet ids specified.";
 
-/// How long after a replication flow and a source topic it covers are both in
-/// place the clock owes that topic's appearance on the flow's target cluster.
-///
-/// CHOSEN, not documented: AWS documents that a matching source topic becomes
-/// visible on the target cluster but no propagation latency. The project fixes an
-/// emulated clock-owed transition at 250–750 ms, so a caller that lists the target
-/// cluster's topics immediately still sees the topic absent while one that waits
-/// sees it — the same span, and the same reasoning, as
-/// [`TOPIC_ACTIVATION_DELAY`].
-pub const TOPIC_REPLICATION_DELAY: Duration = Duration::from_millis(500);
+// A replicated topic has no span of its own either, which is why no constant
+// stands here: the topics a flow's target cluster reports are DERIVED, at the
+// instant they are read, from the source topics and the flow that covers them
+// ([`ComAmazonawsKafkaKafkaState::replicated_topics_into`]) — no record is written
+// for one and nothing runs to carry one over, so there is no propagation for a
+// delay to stand for. What a reader waits for instead is the REPLICATOR: a flow
+// carries nothing until the replicator holding it is replicating
+// ([`REPLICATOR_ACTIVATION_DELAY`]), which is the span this service owes there.
 
 /// The most `TopicsToReplicate` / `TopicsToExclude` patterns one replication flow
 /// may carry.
@@ -2984,7 +2980,8 @@ impl Topic {
     /// INTO, `name` the name the flow gives the topic there, `source` the source
     /// cluster's topic it is carried from, `configs` the topic-level
     /// configuration the flow copies over (if any), and `visible_at` the instant
-    /// the clock owed its appearance on the target.
+    /// the flow and the source topic were both in place, from which the target
+    /// reports it at all.
     ///
     /// Every member is DERIVED from that source topic and that target cluster: a
     /// replicated topic carries the source topic's partitions, and its replication
@@ -2992,6 +2989,12 @@ impl Topic {
     /// to place replicas on — the same bound `CreateTopic` enforces for a topic of
     /// that cluster, since Apache Kafka cannot place more replicas of a partition
     /// than there are brokers.
+    ///
+    /// Its STATE is derived too, and the caller materialises it at the reading
+    /// instant ([`Self::settle`]): the replica of a topic the source cluster is
+    /// still creating is itself being created, and it is `ACTIVE` once the source
+    /// topic's own create is due — a target never reports a serving replica of a
+    /// topic that is not serving on its source.
     pub fn replicated(
         target: &Cluster,
         name: String,
@@ -3008,12 +3011,12 @@ impl Topic {
                 .replication_factor
                 .clamp(1, target.number_of_broker_nodes.max(1)),
             configs,
-            // The flow has finished carrying the topic over by the instant the
-            // target reports it at all, so the target reports the created topic it
-            // is: before that instant the target holds no such topic.
-            state: TOPIC_STATE_ACTIVE.to_string(),
+            state: TOPIC_STATE_CREATING.to_string(),
             created_at: visible_at,
-            active_due: visible_at,
+            // The flow cannot carry the topic over before it holds it, so the
+            // replica is due when the source topic's own create is, and never
+            // before the flow had both halves in place.
+            active_due: source.active_due.max(visible_at),
             removal_due: None,
         }
     }
