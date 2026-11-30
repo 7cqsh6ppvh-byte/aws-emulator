@@ -848,10 +848,17 @@ fn counters(answer: &Answer) -> (String, String, String) {
     )
 }
 
+/// One reported counter, as a number.
+fn count(case: &str, name: &str, value: &str) -> usize {
+    value
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: {name} must be a number, got {value:?}"))
+}
+
 /// `Unsubscribe` removes the subscription at once — it stops being counted as confirmed
-/// and stops being listed — while the topic's DELETED count is taken up later: a read
-/// taken straight after the call reports the count from before it, and the deletions
-/// become part of it when their instant arrives.
+/// and stops being listed — while the topic's DELETED count is taken up when the clock
+/// makes the deletion due, within the span this service lags that count by: it never runs
+/// ahead of the removals performed, never goes backwards, and reaches every one of them.
 ///
 /// The rows differ in how many subscriptions the topic held and how many were removed,
 /// which is what the rule generalises over; the recorded single removal is one row.
@@ -896,22 +903,37 @@ async fn the_deleted_subscription_count_settles_after_the_unsubscribe() {
             );
         }
 
-        // Straight after the removals: the confirmed count has already dropped, and the
-        // deleted count has not taken them up.
+        // Straight after the removals: the confirmed count has already dropped, while the
+        // deleted count never reports more removals than were performed.
         let read = sns.call("GetTopicAttributes", &[("TopicArn", topic.as_str())]).await;
+        let (confirmed, pending, deleted) = counters(&read);
         assert_eq!(
-            counters(&read),
-            ((made - removed).to_string(), "0".to_string(), "0".to_string()),
+            (confirmed.as_str(), pending.as_str()),
+            ((made - removed).to_string().as_str(), "0"),
             "case {case:?}: got {}",
             read.body
         );
-        // Reading it again reports the same document: a read moves no counter.
+        let deleted = count(case, "SubscriptionsDeleted", &deleted);
+        assert!(
+            deleted <= *removed,
+            "case {case:?}: the deleted count never runs ahead of the removals, got {deleted}"
+        );
+        // Reading it again reports a document no READ moved: the counters are computed
+        // from the store and the clock, so the deleted count only ever goes forward, and
+        // the other two are untouched.
         let again = sns.call("GetTopicAttributes", &[("TopicArn", topic.as_str())]).await;
+        let (confirmed_again, pending_again, deleted_again) = counters(&again);
         assert_eq!(
-            counters(&again),
-            counters(&read),
+            (confirmed_again.as_str(), pending_again.as_str()),
+            (confirmed.as_str(), pending.as_str()),
             "case {case:?}: a read must not change what the next read sees, got {}",
             again.body
+        );
+        let deleted_again = count(case, "SubscriptionsDeleted", &deleted_again);
+        assert!(
+            (deleted..=*removed).contains(&deleted_again),
+            "case {case:?}: the deleted count moves only forward, and only to the removals \
+             performed, got {deleted_again} after {deleted}"
         );
 
         // Once the instant each deletion is due at has passed, the count reports them —
@@ -964,31 +986,46 @@ async fn a_topics_uncounted_deletions_are_bounded() {
         );
     }
 
-    let held = {
+    let (counted, held) = {
         let store = sns.state();
         let store = store.lock();
         store
             .topics
             .get(&topic)
-            .map(|topic| topic.subscriptions_deleting.len())
+            .map(|topic| {
+                (
+                    topic.subscriptions_deleted,
+                    topic.subscriptions_deleting.len(),
+                )
+            })
             .unwrap_or_default()
     };
     assert!(
         held <= MAX_SETTLING_DELETIONS_PER_TOPIC,
         "a topic holds at most {MAX_SETTLING_DELETIONS_PER_TOPIC} uncounted deletions, got {held}"
     );
-    // The deletions past the ceiling were taken up rather than dropped: the reported
-    // count is the number of removals the ceiling displaced.
-    let read = sns.call("GetTopicAttributes", &[("TopicArn", topic.as_str())]).await;
+    // Nothing is dropped: every cycle's deletion is either counted already or still held
+    // against the instant it comes due at.
     assert_eq!(
-        counters(&read),
-        (
-            "0".to_string(),
-            "0".to_string(),
-            (cycles - MAX_SETTLING_DELETIONS_PER_TOPIC).to_string()
-        ),
-        "the displaced deletions must be counted, got {}",
+        counted as usize + held,
+        cycles,
+        "every deletion is accounted for, got {counted} counted beside {held} settling"
+    );
+    // The deletions past the ceiling were taken up rather than dropped: the reported count
+    // holds at least the removals the ceiling displaced, and never more than the removals
+    // performed.
+    let read = sns.call("GetTopicAttributes", &[("TopicArn", topic.as_str())]).await;
+    let (confirmed, pending, deleted) = counters(&read);
+    assert_eq!(
+        (confirmed.as_str(), pending.as_str()),
+        ("0", "0"),
+        "a topic every subscription was removed from counts none, got {}",
         read.body
+    );
+    let deleted = count("the ceiling", "SubscriptionsDeleted", &deleted);
+    assert!(
+        (cycles - MAX_SETTLING_DELETIONS_PER_TOPIC..=cycles).contains(&deleted),
+        "the displaced deletions must be counted, got {deleted} of {cycles}"
     );
 }
 

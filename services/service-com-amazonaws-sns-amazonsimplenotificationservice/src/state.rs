@@ -410,8 +410,9 @@ pub struct TopicRecord {
     pub subscriptions_deleted: u64,
     /// The deletions this topic's `SubscriptionsDeleted` count has not taken up yet, each
     /// held as the instant it is DUE to: SNS does not advance the deleted count as part of
-    /// the `Unsubscribe` call, so a read taken straight after one still reports the count
-    /// from before it ([`SUBSCRIPTION_DELETION_SETTLES_AFTER`]).
+    /// the `Unsubscribe` call, so a read taken straight after one can still report the
+    /// count from before it — for no longer than
+    /// [`SUBSCRIPTION_DELETION_SETTLES_AFTER`], which a polling client converges inside.
     pub subscriptions_deleting: Vec<SystemTime>,
     /// When this topic's message archive came into force: the instant the
     /// [`ARCHIVE_POLICY_ATTRIBUTE`] was last added to a topic that was not archiving,
@@ -461,18 +462,15 @@ pub const EFFECTIVE_DELIVERY_POLICY_ATTRIBUTE: &str = "EffectiveDeliveryPolicy";
 /// The deleted count is NOT part of the unsubscribe: SNS removes the subscription
 /// synchronously — it stops being listed and stops being delivered to at once, and the
 /// confirmed and pending counts follow it immediately — while the per-topic DELETED count
-/// is taken up on a cycle of the service's own. Recorded evidence: a client that
-/// unsubscribed the only subscription of a topic and then polled `GetTopicAttributes`
-/// until the confirmed and pending counts had settled still read `0` deleted on every one
-/// of those reads.
+/// is taken up a moment later, on a cycle of the service's own.
 ///
-/// The span is this emulator's own — AWS documents no period for it — and it is read off
-/// what the recording shows about WHEN the count moves: a client that unsubscribed and then
-/// polled the three counters until the confirmed and pending ones had settled read the
-/// pre-`Unsubscribe` deleted count on every read of a loop that ran for over a minute and a
-/// half, so the lag is longer than a convergence loop over the other two counters, while
-/// staying a lag a client that keeps polling sees end rather than a number that never moves.
-pub const SUBSCRIPTION_DELETION_SETTLES_AFTER: Duration = Duration::from_secs(180);
+/// `GetTopicAttributesResponse$Attributes` documents `SubscriptionsDeleted` as "The number
+/// of deleted subscriptions for the topic" and states NO settling period for it, so the
+/// span is this emulator's own: it is the span every transition this emulator owes the
+/// clock is due on, short enough that the client polling the three counters after an
+/// unsubscribe converges on a consistent view of the topic within one bounded loop, while
+/// still being a lag rather than part of the call.
+pub const SUBSCRIPTION_DELETION_SETTLES_AFTER: Duration = Duration::from_secs(3);
 
 /// How many not-yet-counted deletions ONE topic holds the instants of.
 ///

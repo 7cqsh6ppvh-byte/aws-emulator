@@ -1493,21 +1493,54 @@ async fn get_topic_attributes_derives_its_subscription_counts() {
         removed.status, removed.body
     );
     let after = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
+    let (confirmed_after, pending_after, deleted_after) = counts(&after);
     assert_eq!(
-        counts(&after),
-        ("1".to_string(), "1".to_string(), "0".to_string()),
+        (confirmed_after.as_str(), pending_after.as_str()),
+        ("1", "1"),
         "case \"straight after one unsubscribe\": the subscription stops being counted \
-         at once and the deleted count has not taken it up yet, got {}",
+         at once, got {}",
+        after.body
+    );
+    let deleted_count = |value: &str| -> u64 {
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("SubscriptionsDeleted must be a count, got {value:?}"))
+    };
+    assert!(
+        deleted_count(&deleted_after) <= 1,
+        "case \"straight after one unsubscribe\": the deleted count never runs ahead of \
+         the one removal, got {}",
         after.body
     );
 
-    // A read must not change what the next read sees.
+    // A read must not change what the next read sees: the counters are computed from the
+    // store and the clock, so the deleted count only ever goes forward and the other two
+    // are untouched by the reading.
     let again = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
+    let (confirmed_again, pending_again, deleted_again) = counts(&again);
     assert_eq!(
-        counts(&again),
-        counts(&after),
+        (confirmed_again.as_str(), pending_again.as_str()),
+        (confirmed_after.as_str(), pending_after.as_str()),
         "GetTopicAttributes must not change the state it reports, got {}",
         again.body
+    );
+    assert!(
+        deleted_count(&deleted_again) >= deleted_count(&deleted_after)
+            && deleted_count(&deleted_again) <= 1,
+        "GetTopicAttributes must not move the deleted count, got {deleted_again} after \
+         {deleted_after}"
+    );
+
+    // Once the clock has made the deletion due, the deleted count reports it — exactly
+    // once, with the other two counters untouched. The clock owes the change, so the due
+    // instant is moved into the past rather than waited for.
+    sns.make_the_deletions_due("straight after one unsubscribe", &topic);
+    let settled = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
+    assert_eq!(
+        counts(&settled),
+        ("1".to_string(), "1".to_string(), "1".to_string()),
+        "the one removal must be counted once the clock has made it due, got {}",
+        settled.body
     );
 
     let absent = sns

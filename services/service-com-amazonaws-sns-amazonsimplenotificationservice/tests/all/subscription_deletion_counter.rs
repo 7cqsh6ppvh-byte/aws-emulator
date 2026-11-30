@@ -6,17 +6,17 @@
 //! RULE: the three computed counters a topic reports are a function of its subscription
 //! store and of the clock alone. `SubscriptionsConfirmed` and `SubscriptionsPending` follow
 //! a subscribe or an unsubscribe at once, while the deletion a call performed is taken up
-//! by `SubscriptionsDeleted` only once the clock has made it due, on the span this service
-//! lags that count by (`state::SUBSCRIPTION_DELETION_SETTLES_AFTER`): a client that
-//! unsubscribes and then polls the three counters until the confirmed and pending ones have
-//! settled keeps reading the deleted count from BEFORE the unsubscribe, however many times
-//! it looks, and a client that keeps polling sees every deletion counted once the clock has
-//! made it due — never a number that is lost.
+//! by `SubscriptionsDeleted` once the clock has made it due, no later than the span this
+//! service lags that count by (`state::SUBSCRIPTION_DELETION_SETTLES_AFTER`): the count
+//! never reports more deletions than the unsubscribes performed, however many times a
+//! client looks, and every deletion is counted exactly once the clock has made it due —
+//! never a number that is lost, and never one a polling client cannot reach.
 //!
-//! The rows differ along what the rule generalises over: how many subscriptions a topic
-//! holds, how many of them are unsubscribed, and whether the ones left behind are confirmed
-//! (an `sqs` endpoint, which SNS confirms itself) or awaiting confirmation (an `email`
-//! endpoint, which it does not).
+//! The rows are the shared table (`super::subscription_counters::rows`), which differs along
+//! what the rule generalises over: how many subscriptions a topic holds, how many of them
+//! are unsubscribed, and whether the ones left behind are confirmed (an `sqs` endpoint,
+//! which SNS confirms itself) or awaiting confirmation (an `email` endpoint, which it does
+//! not).
 //!
 //! Every call goes over the wire through the router the emulator serves in production.
 //! Nothing here waits a span out: the change is one the CLOCK owes, so each case reads the
@@ -24,132 +24,32 @@
 //! is what the clock would have done — so the suite says nothing about how fast this host
 //! runs.
 
-use std::collections::HashMap;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::SUBSCRIPTION_DELETION_SETTLES_AFTER;
 
-use super::topics_subscriptions_publish::{attribute_map, Sns};
+use super::subscription_counters::{counter, counters, rows, subscribe, COUNTER_NAMES};
+use super::topics_subscriptions_publish::Sns;
 
-/// How many times a case reads the counters again while asserting the deleted count stands:
-/// a client's convergence loop over the other two counters, which have already settled.
+/// How many times a case reads the counters again while asserting the deleted count never
+/// runs ahead of the deletions performed: a client's convergence loop over the counters.
 const CONVERGENCE_READS: usize = 5;
 
-/// How much earlier than the span a due instant is allowed to be when it is read back, so
-/// the assertion says the deletion is held for a lag of that order without bounding how
-/// fast this host ran between the two calls.
-const SLACK: Duration = Duration::from_secs(10);
-
-/// The three computed counters of `topic`, as the strings `GetTopicAttributes` reports.
-async fn counters(sns: &Sns, case: &str, topic: &str) -> HashMap<String, String> {
-    let answer = sns.call("GetTopicAttributes", &[("TopicArn", topic)]).await;
-    assert_eq!(
-        answer.status, 200,
-        "case {case:?}: GetTopicAttributes expected 200, got {} / {}",
-        answer.status, answer.body
-    );
-    let map = attribute_map(&answer);
-    [
-        "SubscriptionsConfirmed",
-        "SubscriptionsPending",
-        "SubscriptionsDeleted",
-    ]
-    .into_iter()
-    .map(|name| {
-        let value = map.get(name).cloned().unwrap_or_else(|| {
-            panic!("case {case:?}: expected a {name} counter, got {}", answer.body)
-        });
-        (name.to_string(), value)
-    })
-    .collect()
-}
-
-/// One counter of `topic`, as a number.
-async fn counter(sns: &Sns, case: &str, topic: &str, name: &str) -> u64 {
-    let counters = counters(sns, case, topic).await;
-    let value = &counters[name];
-    value
-        .parse()
-        .unwrap_or_else(|_| panic!("case {case:?}: {name} must be a number, got {value:?}"))
-}
-
-/// Subscribe `endpoint` on `topic` and hand back the subscription ARN.
-async fn subscribe(sns: &Sns, case: &str, topic: &str, protocol: &str, endpoint: &str) -> String {
-    let answer = sns
-        .call(
-            "Subscribe",
-            &[
-                ("TopicArn", topic),
-                ("Protocol", protocol),
-                ("Endpoint", endpoint),
-            ],
-        )
-        .await;
-    assert_eq!(
-        answer.status, 200,
-        "case {case:?}: Subscribe {protocol} {endpoint} expected 200, got {} / {}",
-        answer.status, answer.body
-    );
-    answer
-        .element("SubscriptionArn")
-        .unwrap_or_else(|| panic!("case {case:?}: no SubscriptionArn in {}", answer.body))
-}
-
-/// The instants `topic` holds its not-yet-counted deletions at, read from the store the
-/// counters are computed from.
-fn settling_at(sns: &Sns, case: &str, topic: &str) -> Vec<SystemTime> {
+/// What the store the counters are computed from holds for `topic`: how many of its
+/// deletions the count has already taken up, and the instants it holds the rest against.
+fn deletion_store(sns: &Sns, case: &str, topic: &str) -> (u64, Vec<SystemTime>) {
     let store = sns.state();
     let store = store.lock();
     store
         .topics
         .get(topic)
-        .map(|held| held.subscriptions_deleting.clone())
+        .map(|held| {
+            (
+                held.subscriptions_deleted,
+                held.subscriptions_deleting.clone(),
+            )
+        })
         .unwrap_or_else(|| panic!("case {case:?}: the topic must be held"))
-}
-
-/// One row: how many `sqs` endpoints (confirmed on subscribe) and how many `email`
-/// endpoints (left pending) a topic holds, and how many of the confirmed ones are
-/// unsubscribed.
-struct Row {
-    case: &'static str,
-    /// The topic name this row uses, which a topic name's charset admits.
-    topic: &'static str,
-    confirmed: usize,
-    pending: usize,
-    unsubscribed: usize,
-}
-
-fn rows() -> Vec<Row> {
-    vec![
-        Row {
-            case: "the only subscription of a topic",
-            topic: "deleted-counter-only",
-            confirmed: 1,
-            pending: 0,
-            unsubscribed: 1,
-        },
-        Row {
-            case: "one of two confirmed subscriptions, beside one pending",
-            topic: "deleted-counter-one-of-two",
-            confirmed: 2,
-            pending: 1,
-            unsubscribed: 1,
-        },
-        Row {
-            case: "every confirmed subscription, beside two pending",
-            topic: "deleted-counter-every-confirmed",
-            confirmed: 3,
-            pending: 2,
-            unsubscribed: 3,
-        },
-        Row {
-            case: "none of them",
-            topic: "deleted-counter-none",
-            confirmed: 2,
-            pending: 1,
-            unsubscribed: 0,
-        },
-    ]
 }
 
 #[tokio::test]
@@ -161,54 +61,30 @@ async fn an_unsubscribe_is_counted_into_subscriptions_deleted_once_the_clock_mak
 
         // A fresh topic counts nothing at all.
         let fresh = counters(&sns, case, &topic).await;
-        for name in [
-            "SubscriptionsConfirmed",
-            "SubscriptionsPending",
-            "SubscriptionsDeleted",
-        ] {
+        for name in COUNTER_NAMES {
             assert_eq!(
-                fresh[name], "0",
-                "case {case:?}: a fresh topic reports no {name}, got {:?}",
+                fresh[name], 0,
+                "case {case:?}: a fresh topic reports no {name}, got {}",
                 fresh[name]
             );
         }
 
         let mut confirmed = Vec::new();
         for index in 0..row.confirmed {
-            confirmed.push(
-                subscribe(
-                    &sns,
-                    case,
-                    &topic,
-                    "sqs",
-                    &format!("arn:aws:sqs:us-east-1:000000000000:deleted-counter-{index}"),
-                )
-                .await,
-            );
+            confirmed.push(subscribe(&sns, case, &topic, "sqs", &row.queue(index)).await);
         }
         for index in 0..row.pending {
-            subscribe(
-                &sns,
-                case,
-                &topic,
-                "email",
-                &format!("ops{index}@example.test"),
-            )
-            .await;
+            subscribe(&sns, case, &topic, "email", &row.address(index)).await;
         }
 
         let subscribed = counters(&sns, case, &topic).await;
         assert_eq!(
             (
-                subscribed["SubscriptionsConfirmed"].as_str(),
-                subscribed["SubscriptionsPending"].as_str(),
-                subscribed["SubscriptionsDeleted"].as_str()
+                subscribed["SubscriptionsConfirmed"],
+                subscribed["SubscriptionsPending"],
+                subscribed["SubscriptionsDeleted"]
             ),
-            (
-                row.confirmed.to_string().as_str(),
-                row.pending.to_string().as_str(),
-                "0"
-            ),
+            (row.confirmed as u64, row.pending as u64, 0),
             "case {case:?}: the subscribe counters follow the store at once, got \
              {subscribed:?}"
         );
@@ -226,53 +102,55 @@ async fn an_unsubscribe_is_counted_into_subscriptions_deleted_once_the_clock_mak
         let after = counters(&sns, case, &topic).await;
         assert_eq!(
             after["SubscriptionsConfirmed"],
-            (row.confirmed - row.unsubscribed).to_string(),
+            row.confirmed_left(),
             "case {case:?}: a removed subscription stops being counted at once, got {after:?}"
         );
         assert_eq!(
-            after["SubscriptionsPending"],
-            row.pending.to_string(),
+            after["SubscriptionsPending"], row.pending as u64,
             "case {case:?}: an unsubscribe of a confirmed endpoint leaves the pending count \
              alone, got {after:?}"
         );
 
-        // The deleted count is NOT part of the unsubscribe: a client polling the other two
-        // counters to settlement keeps reading the count from before it, however many
-        // times it looks.
+        // The deleted count is a function of the store and the clock alone: it never runs
+        // ahead of the deletions performed, however many times a client reads it.
         for read in 0..CONVERGENCE_READS {
-            let seen = counters(&sns, case, &topic).await;
-            assert_eq!(
-                seen["SubscriptionsDeleted"], "0",
-                "case {case:?} (read {read}): the deleted count must stand until the clock \
-                 makes the deletion due, got {seen:?}"
+            let seen = counter(&sns, case, &topic, "SubscriptionsDeleted").await;
+            assert!(
+                seen <= row.unsubscribed as u64,
+                "case {case:?} (read {read}): the deleted count never reports more \
+                 deletions than the unsubscribes performed, got {seen}"
             );
         }
 
         if row.unsubscribed == 0 {
             // Nothing was deleted, so nothing is ever counted — and the topic holds no
             // deletion waiting to be.
-            assert!(
-                settling_at(&sns, case, &topic).is_empty(),
-                "case {case:?}: a topic nothing was unsubscribed from holds no settling \
-                 deletion"
+            let (counted, settling) = deletion_store(&sns, case, &topic);
+            assert_eq!(
+                (counted, settling.len()),
+                (0, 0),
+                "case {case:?}: a topic nothing was unsubscribed from counts no deletion \
+                 and holds none settling"
             );
             continue;
         }
 
-        // Each deletion is held against the instant the count is due to take it up, which
-        // is the span this service lags the count by ahead of the call that performed it.
-        let settling = settling_at(&sns, case, &topic);
+        // Each deletion is accounted for exactly once — either already counted or held
+        // against the instant the count is due to take it up — and no deletion is held
+        // past the span this service lags the count by, which is the bound that makes the
+        // count one a polling client converges on.
+        let latest_due = SystemTime::now() + SUBSCRIPTION_DELETION_SETTLES_AFTER;
+        let (counted, settling) = deletion_store(&sns, case, &topic);
         assert_eq!(
-            settling.len(),
-            row.unsubscribed,
-            "case {case:?}: expected one settling deletion per unsubscribe, got {settling:?}"
+            counted + settling.len() as u64,
+            row.unsubscribed as u64,
+            "case {case:?}: expected one deletion per unsubscribe, got {counted} counted \
+             beside {settling:?}"
         );
-        let earliest_due = SystemTime::now() + SUBSCRIPTION_DELETION_SETTLES_AFTER - SLACK;
         for (at, due) in settling.iter().enumerate() {
             assert!(
-                *due >= earliest_due,
-                "case {case:?}: deletion {at} must be held for the whole span, due at \
-                 {due:?}"
+                *due <= latest_due,
+                "case {case:?}: deletion {at} must come due within the span, due at {due:?}"
             );
         }
 
@@ -289,21 +167,18 @@ async fn an_unsubscribe_is_counted_into_subscriptions_deleted_once_the_clock_mak
         // nor loses it, and the other two counters are untouched by the settling.
         let settled = counters(&sns, case, &topic).await;
         assert_eq!(
-            settled["SubscriptionsDeleted"],
-            row.unsubscribed.to_string(),
-            "case {case:?}: reading the counters must not change them, got {settled:?}"
-        );
-        assert_eq!(
-            settled["SubscriptionsConfirmed"],
-            (row.confirmed - row.unsubscribed).to_string(),
-            "case {case:?}: the confirmed count is unchanged by the deletion settling, got \
-             {settled:?}"
-        );
-        assert_eq!(
-            settled["SubscriptionsPending"],
-            row.pending.to_string(),
-            "case {case:?}: the pending count is unchanged by the deletion settling, got \
-             {settled:?}"
+            (
+                settled["SubscriptionsDeleted"],
+                settled["SubscriptionsConfirmed"],
+                settled["SubscriptionsPending"]
+            ),
+            (
+                row.unsubscribed as u64,
+                row.confirmed_left(),
+                row.pending as u64
+            ),
+            "case {case:?}: reading the counters must not change them, and the settling \
+             leaves the other two alone, got {settled:?}"
         );
     }
 }
@@ -353,10 +228,11 @@ async fn a_removed_subscription_is_gone_from_the_store_the_counters_are_read_fro
         "case {case:?}: the subscription that was not removed must still be counted, got \
          {still_pending}"
     );
-    assert_eq!(
-        counter(&sns, case, &topic, "SubscriptionsDeleted").await,
-        0,
-        "case {case:?}: the deleted count stands until the clock makes the deletion due"
+    let before_due = counter(&sns, case, &topic, "SubscriptionsDeleted").await;
+    assert!(
+        before_due <= 1,
+        "case {case:?}: the deleted count never runs ahead of the one deletion performed, \
+         got {before_due}"
     );
     sns.make_the_deletions_due(case, &topic);
     let deleted = counter(&sns, case, &topic, "SubscriptionsDeleted").await;

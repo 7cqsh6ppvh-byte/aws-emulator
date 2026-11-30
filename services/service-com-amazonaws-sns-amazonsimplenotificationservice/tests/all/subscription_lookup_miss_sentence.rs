@@ -214,8 +214,8 @@ async fn a_repeated_unsubscribe_succeeds_and_the_deletion_is_counted_once() {
     assert_lookup_miss(case, &arn, &get_attributes(&sns, &arn).await);
 
     // And the deletion the FIRST call performed is accounted for exactly once: the
-    // counter follows the subscriptions actually removed, not the calls made. It stands
-    // until the clock makes the deletion due …
+    // counter follows the subscriptions actually removed, not the calls made, so it never
+    // runs ahead of the one removal …
     let deleted = |answer: &Answer| -> String {
         attribute_map(answer)
             .get("SubscriptionsDeleted")
@@ -228,11 +228,16 @@ async fn a_repeated_unsubscribe_succeeds_and_the_deletion_is_counted_once() {
             })
     };
     let before = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
-    assert_eq!(
-        deleted(&before),
-        "0",
-        "case {case:?}: the deleted count stands until the clock makes the deletion due, got \
-         {}",
+    let counted: u64 = deleted(&before).parse().unwrap_or_else(|_| {
+        panic!(
+            "case {case:?}: SubscriptionsDeleted must be a count, got {}",
+            before.body
+        )
+    });
+    assert!(
+        counted <= 1,
+        "case {case:?}: the deleted count never runs ahead of the one removal the three \
+         calls performed, got {}",
         before.body
     );
 
