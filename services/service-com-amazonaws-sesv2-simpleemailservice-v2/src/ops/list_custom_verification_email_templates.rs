@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCustomVerificationEmailTemplates
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCustomVerificationEmailTemplates`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCustomVerificationEmailTemplates::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the custom verification email templates the ACCOUNT holds — every member the
+//! modelled `CustomVerificationEmailTemplateMetadata` carries — in one stable order, a page
+//! at a time. The set is the account's rather than this API's
+//! ([`crate::state::custom_verification_templates`]), so a template recorded through the
+//! classic SES surface is listed here too.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -116,6 +115,20 @@ impl From<ListCustomVerificationEmailTemplatesErrorModeled> for ListCustomVerifi
     }
 }
 
+/// The page sizes `ListCustomVerificationEmailTemplatesRequest$PageSize` admits, from its own
+/// documentation: "The value you specify has to be at least 1, and can be no more than 50."
+/// The model carries no `@range` on `MaxItems`, so the boundary validator passes a value
+/// outside it and this operation answers for it itself — refusing it, as this service's other
+/// listings over a documented page-size range do (`list_email_templates.rs`,
+/// `list_recommendations.rs`).
+const PAGE_SIZE_RANGE: ::std::ops::RangeInclusive<i32> = 1..=50;
+
+/// The page size used when the request names none: "Pass this token to a subsequent call to
+/// ListCustomVerificationEmailTemplates to retrieve the next 50 custom verification email
+/// templates" (`ListCustomVerificationEmailTemplatesResponse$NextToken`), which is the
+/// member's own ceiling and never the whole store.
+const DEFAULT_PAGE_SIZE: usize = *PAGE_SIZE_RANGE.end() as usize;
+
 /// The `ListCustomVerificationEmailTemplates` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -152,18 +165,98 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCustomVerificationEmailTemplates` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCustomVerificationEmailTemplatesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCustomVerificationEmailTemplates"))
+        // Request metadata is not needed: the listing covers the one emulated account.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // No store at all, which is not a modelled SES state: answer the scaffold's
+            // 501 rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListCustomVerificationEmailTemplates without the shared emulator state",
+            ));
+        };
+
+        let page_size = match input.page_size {
+            // Absent `PageSize`: the operation's own default page size, never the whole
+            // store.
+            None => DEFAULT_PAGE_SIZE,
+            Some(size) if PAGE_SIZE_RANGE.contains(&size) => size as usize,
+            Some(size) => {
+                return Err(bad_request(format!(
+                    "PageSize {size} is outside the supported range of {} to {}.",
+                    PAGE_SIZE_RANGE.start(),
+                    PAGE_SIZE_RANGE.end()
+                )))
+            }
+        };
+
+        // The token is this listing's own: it names the last template the previous page
+        // returned, so the next page resumes strictly after it. A value this listing never
+        // handed out names no position in it and is refused in the one sentence this service
+        // words that condition in (`crate::state::invalid_next_token`). Checked before the
+        // store is reached, because the answer does not depend on it.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_tagged_page_token(
+                    crate::state::CUSTOM_VERIFICATION_EMAIL_TEMPLATES_PAGE_TOKEN_TAG,
+                    token,
+                )
+                .ok_or_else(|| bad_request(crate::state::invalid_next_token()))?,
+            ),
+        };
+
+        // A read: the stored records are projected, never written.
+        let store = state.lock();
+        // The table is keyed by the template name, so iteration is in one stable
+        // (lexicographic) order for every caller — which is what makes a `NextToken`
+        // resumable at all. The cursor names the last template of the previous page, so a
+        // page boundary neither repeats nor skips an entry even when templates are created
+        // or deleted between calls.
+        let page = match resume_after.as_deref() {
+            Some(last) => (
+                ::std::ops::Bound::Excluded(last),
+                ::std::ops::Bound::Unbounded,
+            ),
+            None => (::std::ops::Bound::Unbounded, ::std::ops::Bound::Unbounded),
+        };
+        let mut remaining = store
+            .custom_verification_email_templates
+            .range::<str, _>(page);
+        // Every member of the modelled metadata shape, from the stored record. That shape
+        // carries no `TemplateContent` and no `Tags` — only
+        // `GetCustomVerificationEmailTemplate` reports those — so neither is part of a
+        // listing.
+        let templates: Vec<CustomVerificationEmailTemplateMetadata> = remaining
+            .by_ref()
+            .take(page_size)
+            .map(|(_, record)| record.metadata())
+            .collect();
+        // A token only when templates remain behind this page, so a walk terminates: it
+        // names the last template this page reported.
+        let next_token = remaining
+            .next()
+            .and(templates.last())
+            .and_then(|last| last.template_name.as_deref())
+            .map(|last| {
+                crate::state::encode_tagged_page_token(
+                    crate::state::CUSTOM_VERIFICATION_EMAIL_TEMPLATES_PAGE_TOKEN_TAG,
+                    last,
+                )
+            });
+
+        Ok(ListCustomVerificationEmailTemplatesOutput {
+            // Present even when empty: an account with no custom verification email template
+            // has an empty list, which is a different answer from an absent member.
+            custom_verification_email_templates: Some(templates),
+            next_token,
+        })
     }
+}
+
+/// Refuse the request with this operation's input error: "The input you provided is invalid."
+fn bad_request(message: impl Into<String>) -> ListCustomVerificationEmailTemplatesError {
+    ListCustomVerificationEmailTemplatesErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
 }

@@ -149,14 +149,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries only request metadata; this operation needs none of it.
         let _ = ctx;
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        // Reaching the store is also what brings this surface's view of the account's
+        // custom verification email templates up to date, so a template recorded
+        // through the SES v2 surface is one this call can delete; the removal itself is
+        // served below, through the account-wide remover, which takes the store's lock
+        // itself.
+        if crate::state::service_state(&*self.engine).is_none() {
             // See `verify_email_identity.rs`: an engine with no store for this
             // service cannot serve the operation at all, and it models no server
             // error of its own.
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "DeleteCustomVerificationEmailTemplate",
             ));
-        };
+        }
 
         // Keyed by the template name exactly as the writer recorded it
         // (`create_custom_verification_email_template.rs` stores a template under the
@@ -168,11 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // absence afterwards, which `GetCustomVerificationEmailTemplate` states and
         // `ListCustomVerificationEmailTemplates` shows by omission. Removing the
         // record also frees one of the slots the store bounds this account's
-        // templates at, so a later create is measured against what is left.
-        state
-            .lock()
-            .custom_verification_email_templates
-            .remove(&input.template_name);
+        // templates at, so a later create is measured against what is left. The
+        // template belongs to the ACCOUNT rather than to this API, so it goes from the
+        // account's registry too: neither SES surface reports it afterwards.
+        crate::state::forget_custom_verification_template(&*self.engine, &input.template_name);
 
         Ok(DeleteCustomVerificationEmailTemplateOutput)
     }

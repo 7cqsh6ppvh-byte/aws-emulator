@@ -69,6 +69,9 @@ fn seed_template(engine: &Arc<engine::InMemoryEngine>, name: &str, sender: &str)
         template_content: "<html><body>Please verify your address.</body></html>".to_string(),
         success_redirection_url: "https://example.com/verified".to_string(),
         failure_redirection_url: "https://example.com/failed".to_string(),
+        // Not published to the account's registry yet, exactly as a template this
+        // surface has just recorded stands until it is published.
+        registered: false,
     });
     assert!(
         stored.is_some(),

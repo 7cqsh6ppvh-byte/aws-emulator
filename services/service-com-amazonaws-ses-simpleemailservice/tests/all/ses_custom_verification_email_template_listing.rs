@@ -76,6 +76,9 @@ fn seeded(name: &str) -> CustomVerificationEmailTemplate {
         template_content: format!("<html><body>Content of {name}</body></html>"),
         success_redirection_url: format!("https://example.com/ok/{name}"),
         failure_redirection_url: format!("https://example.com/no/{name}"),
+        // Not published to the account's registry yet, exactly as a template this
+        // surface has just recorded stands until it is published.
+        registered: false,
     }
 }
 

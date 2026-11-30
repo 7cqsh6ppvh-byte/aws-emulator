@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCustomVerificationEmailTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCustomVerificationEmailTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCustomVerificationEmailTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records one custom verification email template for the ACCOUNT — the sender, the subject,
+//! the content, the two redirection URLs and the tags the request carries — under the name it
+//! names. The set it joins is the account's rather than this API's
+//! ([`crate::state::custom_verification_templates`]), so the template is read, listed and
+//! sent with through the classic SES surface as well from the moment this call returns.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +159,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCustomVerificationEmailTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCustomVerificationEmailTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCustomVerificationEmailTemplate"))
+        // `ctx` carries the SigV4 credential scope, which names the Region whose identity
+        // list the template's sender is weighed against below.
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // No store at all, which is not a modelled SES state: answer the scaffold's
+            // 501 rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateCustomVerificationEmailTemplate without the shared emulator state",
+            ));
+        };
+
+        let name = input.template_name;
+
+        // The size the model documents for this email is what this operation can refuse
+        // content on: `TemplateContent` is "The content of the custom verification email.
+        // The total size of the email must be less than 10 MB", so content from that size
+        // on is content no custom verification email can be built from. The refusal is
+        // worded once in `crate::state`, and nothing is stored for it.
+        if input.template_content.len()
+            >= crate::state::MAX_CUSTOM_VERIFICATION_EMAIL_CONTENT_BYTES
+        {
+            return Err(bad_request(
+                crate::state::custom_verification_email_exceeds_maximum_size(),
+            ));
+        }
+
+        let tags: Vec<(String, String)> = input
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tag| (tag.key, tag.value))
+            .collect();
+        // "A resource can have as many as 50 tags" (the model's `Tag` documentation),
+        // refused in this service's one wording for that condition
+        // (`crate::state::too_many_tags`).
+        if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(bad_request(crate::state::too_many_tags(tags.len())));
+        }
+        // The inner layer, as every other write of a tag set of this service applies it
+        // (`tag_resource.rs`): a tag the shapes accept but this service will not store —
+        // one outside the character set, or one carrying the prefix reserved for Amazon
+        // Web Services. The WHOLE batch is read before anything is written, so a create
+        // carrying one tag it may not define stores no template at all.
+        for (key, value) in &tags {
+            if let Some(message) = crate::state::tag_restriction_refusal(key, value) {
+                return Err(bad_request(message));
+            }
+        }
+
+        let mut store = state.lock();
+        // One instant for the whole call, with the transitions the clock already owes this
+        // account's records materialised against it — the verification move each identity is
+        // waiting on among them: the sender gate below reads the status a caller reading the
+        // same identity at this instant is reported.
+        store.settle(::std::time::SystemTime::now());
+        // The template's sender is the address the verification email would be sent FROM, so
+        // it has to be an identity this account has verified: a template for an address the
+        // account has not proved it owns is refused, and the refusal names that address
+        // rather than the template. Weighed BEFORE the name is looked up, so a request that
+        // names both an unverified sender and a name the account holds nothing under is
+        // refused on the sender, and before anything is written, so a refused create leaves
+        // no template behind.
+        if !crate::state::custom_verification_sender_is_verified(
+            &store,
+            &region,
+            &input.from_email_address,
+        ) {
+            return Err(
+                CreateCustomVerificationEmailTemplateErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(crate::state::unverified_from_email_address(
+                            &input.from_email_address,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Creating is not replacing: a name the account already holds a template under is
+        // the naming conflict this operation models, and replacing that template is what
+        // `UpdateCustomVerificationEmailTemplate` is for. The stored template is left
+        // exactly as it was, so the refused create changes nothing a later read sees.
+        if store.custom_verification_email_templates.contains_key(&name) {
+            return Err(
+                CreateCustomVerificationEmailTemplateErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(
+                            crate::state::custom_verification_email_template_already_exists(&name),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The account's ceiling on these templates, so a create past it is refused with the
+        // modelled service-limit error rather than growing the table without end.
+        if store.custom_verification_email_templates.len()
+            >= crate::state::MAX_CUSTOM_VERIFICATION_EMAIL_TEMPLATES
+        {
+            return Err(
+                CreateCustomVerificationEmailTemplateErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(
+                            crate::state::custom_verification_email_template_limit_exceeded(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The members are kept exactly as they were sent: a custom verification email is
+        // built from them when a send names the template, never rewritten here.
+        store.custom_verification_email_templates.insert(
+            name.clone(),
+            crate::state::CustomVerificationEmailTemplateRecord {
+                name: name.clone(),
+                from_email_address: input.from_email_address,
+                subject: input.template_subject,
+                content: input.template_content,
+                success_redirection_url: input.success_redirection_url,
+                failure_redirection_url: input.failure_redirection_url,
+                tags,
+                // Published just below, which is what sets this.
+                registered: false,
+            },
+        );
+
+        // The template belongs to the ACCOUNT rather than to this API, so it is published
+        // to the account's registry: the classic SES surface reads it, lists it, refuses a
+        // second create under its name and sends with it from the moment this call returns.
+        // The store lock is dropped first, since the publication takes it itself.
+        drop(store);
+        crate::state::publish_custom_verification_template(&*self.engine, &name);
+
+        // `CreateCustomVerificationEmailTemplateResponse` carries no members: the stored
+        // template is read back with `GetCustomVerificationEmailTemplate`.
+        Ok(CreateCustomVerificationEmailTemplateOutput {})
     }
+}
+
+/// Refuse the request with this operation's input error: "The input you provided is invalid."
+fn bad_request(message: impl Into<String>) -> CreateCustomVerificationEmailTemplateError {
+    CreateCustomVerificationEmailTemplateErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
 }

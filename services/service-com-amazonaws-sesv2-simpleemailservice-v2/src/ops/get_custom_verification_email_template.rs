@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCustomVerificationEmailTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCustomVerificationEmailTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCustomVerificationEmailTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the custom verification email template the ACCOUNT holds under the name the
+//! request names — every member the modelled response carries — or states its absence. The
+//! set read is the account's rather than this API's
+//! ([`crate::state::custom_verification_templates`]), so a template recorded through the
+//! classic SES surface is reported here too.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +154,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCustomVerificationEmailTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCustomVerificationEmailTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCustomVerificationEmailTemplate"))
+        // Request metadata is not needed: a template is keyed by its name within the one
+        // emulated account.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // No store at all, which is not a modelled SES state: answer the scaffold's
+            // 501 rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "GetCustomVerificationEmailTemplate without the shared emulator state",
+            ));
+        };
+
+        let name = input.template_name;
+        // A read: the stored record is projected, never written.
+        let store = state.lock();
+        let Some(record) = store.custom_verification_email_templates.get(&name) else {
+            return Err(
+                GetCustomVerificationEmailTemplateErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(
+                            crate::state::custom_verification_email_template_not_found(&name),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(GetCustomVerificationEmailTemplateOutput {
+            // Reported as it was stored: the members a create or an update supplied, byte
+            // for byte.
+            template_name: Some(record.name.clone()),
+            from_email_address: Some(record.from_email_address.clone()),
+            template_subject: Some(record.subject.clone()),
+            template_content: Some(record.content.clone()),
+            success_redirection_url: Some(record.success_redirection_url.clone()),
+            failure_redirection_url: Some(record.failure_redirection_url.clone()),
+            // The template's tag set, reported as the list it is: a template that carries no
+            // tag is read back with an EMPTY `Tags` list rather than no member at all, so a
+            // client reading the member of a template that exists always gets a list — the
+            // same reading every other read of a taggable resource of this service takes
+            // (`get_email_template.rs`).
+            tags: Some(record.tag_list()),
+        })
     }
 }

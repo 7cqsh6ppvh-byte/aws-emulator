@@ -71,6 +71,11 @@ pub mod s3_action_authorization;
 pub mod templates;
 pub use templates::*;
 
+/// This surface's view of the ACCOUNT's custom verification email templates — one set for both
+/// SES APIs.
+pub mod custom_verification_templates;
+pub use custom_verification_templates::*;
+
 /// How an email template is RENDERED against a request's replacement values, and the MIME
 /// message the rendered parts compose — the ONE rendering every operation of this service
 /// that renders a template performs.
@@ -1237,6 +1242,12 @@ pub struct CustomVerificationEmailTemplate {
     /// `FailureRedirectionURL` — where a recipient whose address was not
     /// verified is sent.
     pub failure_redirection_url: String,
+    /// Whether the account's registry already carries this template
+    /// ([`custom_verification_templates`]). False on a record this surface has just
+    /// recorded and not published yet; a record that is registered here and gone from
+    /// the registry was DELETED through the SES v2 surface, so a reconciliation drops
+    /// it.
+    pub registered: bool,
 }
 
 /// Per-service state for com-amazonaws-ses-simpleemailservice. A handler reaches it through [`service_state`].
@@ -3534,7 +3545,9 @@ fn system_entropy() -> u64 {
 /// the account's configuration-set registry the same way
 /// ([`reconcile_configuration_sets`]), and for the same reason. Its email templates are
 /// reconciled against the account's email-template registry the same way
-/// ([`reconcile_templates`]), and for the same reason. Its copy of the account's
+/// ([`reconcile_templates`]), and for the same reason, as are its custom verification email
+/// templates against the account's registry of those
+/// ([`reconcile_custom_verification_templates`]). Its copy of the account's
 /// sending switch is reconciled against the account's own switch the same way
 /// ([`reconcile_account_sending`]), so this surface's reads and its send path are
 /// gated on the one switch the account holds.
@@ -3548,6 +3561,8 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     reconcile_configuration_sets(&state, &configuration_sets, SystemTime::now());
     let templates = template_registry(engine)?;
     reconcile_templates(&state, &templates);
+    let custom_verification_templates = custom_verification_template_registry(engine)?;
+    reconcile_custom_verification_templates(&state, &custom_verification_templates);
     let sending = account_sending_switch(engine)?;
     reconcile_account_sending(&state, &sending);
     Some(state)

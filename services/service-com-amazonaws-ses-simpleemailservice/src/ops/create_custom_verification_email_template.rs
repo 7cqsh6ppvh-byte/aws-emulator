@@ -285,6 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     template_content: input.template_content,
                     success_redirection_url: input.success_redirection_url,
                     failure_redirection_url: input.failure_redirection_url,
+                    registered: false,
                 },
             )
             .is_none()
@@ -302,6 +303,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // The template belongs to the ACCOUNT rather than to this API, so it is
+        // published to the account's registry: the SES v2 surface reads it, lists it
+        // and refuses a second create under its name from the moment this call
+        // returns. The store lock is dropped first, since the publication takes it
+        // itself.
+        drop(state);
+        crate::state::publish_custom_verification_template(&*self.engine, &input.template_name);
 
         Ok(CreateCustomVerificationEmailTemplateOutput)
     }

@@ -260,6 +260,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failure_redirection_url: input
                 .failure_redirection_url
                 .unwrap_or_else(|| stored.failure_redirection_url.clone()),
+            // The record keeps its place in the account's registry: this call replaces
+            // what the account holds for the template, and publishes it below.
+            registered: stored.registered,
         };
 
         // The sender this template would be left with must be an identity this
@@ -294,6 +297,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a name the store already holds, so the record is replaced and the
         // count of templates this account holds is unchanged.
         state.put_custom_verification_email_template(updated);
+
+        // The template belongs to the ACCOUNT rather than to this API, so the
+        // replacement is published to the account's registry: the SES v2 surface reads
+        // and lists what this call wrote from the moment it returns. The store lock is
+        // dropped first, since the publication takes it itself.
+        drop(state);
+        crate::state::publish_custom_verification_template(&*self.engine, &input.template_name);
 
         Ok(UpdateCustomVerificationEmailTemplateOutput)
     }

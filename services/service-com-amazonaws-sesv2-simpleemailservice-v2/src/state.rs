@@ -42,6 +42,9 @@ pub mod account_receiving;
 /// wording every operation that addresses one refuses with. Re-exported below, so a
 /// handler reaches each item as `crate::state::…`.
 mod configuration_sets;
+/// This surface's view of the ACCOUNT's custom verification email templates — one set for
+/// both SES APIs — and everything an operation over one answers from.
+pub mod custom_verification_templates;
 /// The dedicated-IP plane: the pools, the addresses in them, and the blocklist
 /// listings observed for those addresses.
 mod dedicated_ips;
@@ -118,6 +121,7 @@ mod email_identities;
 pub use constraint_refusals::*;
 
 pub use configuration_sets::*;
+pub use custom_verification_templates::*;
 pub use dedicated_ips::*;
 pub use dkim_publication::*;
 pub use email_identities::*;
@@ -1381,6 +1385,13 @@ pub struct ComAmazonawsSesv2SimpleemailserviceV2State {
     /// supplied. Ordered, so `ListEmailTemplates` enumerates and pages
     /// deterministically. Bounded by [`MAX_EMAIL_TEMPLATES`].
     pub email_templates: BTreeMap<String, EmailTemplateRecord>,
+    /// Custom verification email templates, keyed by the `TemplateName` they were
+    /// created with — the name a `SendCustomVerificationEmail` refers to and the API
+    /// echoes back as given, so it is keyed exactly as supplied. Ordered, so
+    /// `ListCustomVerificationEmailTemplates` enumerates and pages deterministically.
+    /// Bounded by [`MAX_CUSTOM_VERIFICATION_EMAIL_TEMPLATES`]. This is this surface's
+    /// view of one ACCOUNT-wide set ([`custom_verification_templates`]).
+    pub custom_verification_email_templates: CustomVerificationEmailTemplateTable,
     /// Multi-region endpoints, keyed by their primary region and then by the
     /// `EndpointName` they were created with. An endpoint is managed only from its
     /// primary region, so the region is part of the key: the same name in another
@@ -4243,7 +4254,9 @@ pub fn decode_tagged_page_token(tag: &str, token: &str) -> Option<String> {
 /// against the account's configuration-set registry the same way
 /// ([`reconcile_configuration_sets`]), and for the same reason. Its email templates are
 /// reconciled against the account's email-template registry the same way
-/// ([`reconcile_templates`]), and for the same reason. Its copy of the account's sending
+/// ([`reconcile_templates`]), and for the same reason, as are its custom verification email
+/// templates against the account's registry of those
+/// ([`reconcile_custom_verification_templates`]). Its copy of the account's sending
 /// switch is reconciled against the account's own switch the same way
 /// ([`reconcile_account_sending`]), so this surface's reads and its send paths are gated
 /// on the one switch the account holds.
@@ -4258,6 +4271,8 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     reconcile_configuration_sets(&state, &configuration_sets, SystemTime::now());
     let templates = template_registry(engine)?;
     reconcile_templates(&state, &templates);
+    let custom_verification_templates = custom_verification_template_registry(engine)?;
+    reconcile_custom_verification_templates(&state, &custom_verification_templates);
     let sending = account_sending_switch(engine)?;
     reconcile_account_sending(&state, &sending);
     Some(state)

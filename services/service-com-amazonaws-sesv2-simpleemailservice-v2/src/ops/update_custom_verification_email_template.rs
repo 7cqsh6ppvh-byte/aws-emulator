@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateCustomVerificationEmailTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateCustomVerificationEmailTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateCustomVerificationEmailTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces what the ACCOUNT holds under one custom verification email template name — the
+//! sender, the subject, the content and the two redirection URLs, every one of which this
+//! request carries as required — or states the name's absence. The set written is the
+//! account's rather than this API's ([`crate::state::custom_verification_templates`]), so the
+//! classic SES surface reports what this call wrote from the moment it returns.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +152,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateCustomVerificationEmailTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateCustomVerificationEmailTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateCustomVerificationEmailTemplate"))
+        // `ctx` carries the SigV4 credential scope, which names the Region whose identity
+        // list the template's sender is weighed against below.
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // No store at all, which is not a modelled SES state: answer the scaffold's
+            // 501 rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UpdateCustomVerificationEmailTemplate without the shared emulator state",
+            ));
+        };
+
+        let name = input.template_name;
+
+        // The request-level bound first, exactly as the creating operation applies it:
+        // `TemplateContent` is "The content of the custom verification email. The total size
+        // of the email must be less than 10 MB", so content from that size on is content no
+        // custom verification email can be built from. Read BEFORE anything is written, so a
+        // refused update leaves the stored template exactly as it stood.
+        if input.template_content.len()
+            >= crate::state::MAX_CUSTOM_VERIFICATION_EMAIL_CONTENT_BYTES
+        {
+            return Err(bad_request(
+                crate::state::custom_verification_email_exceeds_maximum_size(),
+            ));
+        }
+
+        let mut store = state.lock();
+        // One instant for the whole call, with the transitions the clock already owes this
+        // account's records materialised against it — the verification move each identity is
+        // waiting on among them: the sender gate below reads the status a caller reading the
+        // same identity at this instant is reported.
+        store.settle(::std::time::SystemTime::now());
+        // The sender this template would be left with is the address the verification email
+        // would be sent FROM, so it has to be an identity this account has verified, exactly
+        // as the creating operation requires: the refusal names that address rather than the
+        // template. Weighed BEFORE the name is looked up, so a request that names both an
+        // unverified sender and a name the account holds nothing under is refused on the
+        // sender, and before anything is written, so a refused update leaves the stored
+        // template exactly as it stood.
+        if !crate::state::custom_verification_sender_is_verified(
+            &store,
+            &region,
+            &input.from_email_address,
+        ) {
+            return Err(
+                UpdateCustomVerificationEmailTemplateErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(crate::state::unverified_from_email_address(
+                            &input.from_email_address,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "Updates an EXISTING custom verification email template": this operation replaces
+        // what the account holds under a name and never creates one, so a name it holds
+        // nothing under is the modelled absence — the same sentence every operation of this
+        // service that resolves one of these templates by name answers with.
+        let Some(record) = store.custom_verification_email_templates.get_mut(&name) else {
+            return Err(
+                UpdateCustomVerificationEmailTemplateErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(
+                            crate::state::custom_verification_email_template_not_found(&name),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Every member but the name is REQUIRED on this request, so the update replaces all
+        // of them with what it carries, kept verbatim. The name is the record's key, so it is
+        // the one member an update cannot change — and the tags this surface holds beside the
+        // template are not members of this request, so they stay as they were.
+        record.from_email_address = input.from_email_address;
+        record.subject = input.template_subject;
+        record.content = input.template_content;
+        record.success_redirection_url = input.success_redirection_url;
+        record.failure_redirection_url = input.failure_redirection_url;
+
+        // The template belongs to the ACCOUNT rather than to this API, so the replacement is
+        // published to the account's registry: the classic SES surface reports what this call
+        // wrote from the moment it returns. The store lock is dropped first, since the
+        // publication takes it itself.
+        drop(store);
+        crate::state::publish_custom_verification_template(&*self.engine, &name);
+
+        // `UpdateCustomVerificationEmailTemplateResponse` carries no members: the written
+        // template is read back with `GetCustomVerificationEmailTemplate`.
+        Ok(UpdateCustomVerificationEmailTemplateOutput {})
     }
+}
+
+/// Refuse the request with this operation's input error: "The input you provided is invalid."
+fn bad_request(message: impl Into<String>) -> UpdateCustomVerificationEmailTemplateError {
+    UpdateCustomVerificationEmailTemplateErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
 }

@@ -126,6 +126,9 @@
 //! * [`ses_account`], the account's one email-sending switch — the flag those same two
 //!   APIs both write and read, so a pause made through either is reported by the other
 //!   and refuses a send made through either;
+//! * [`ses_custom_verification_templates`], the account's custom verification email template
+//!   registry — the ONE set of them those same two APIs publish, written by whichever surface
+//!   records, replaces or deletes one and read by both;
 //! * [`service_principal_calls`], the cross-service calls one service is making as its own
 //!   SERVICE PRINCIPAL on behalf of one of its resources — written by the calling service
 //!   while its call is in flight and read by the service that authorizes that call, which
@@ -957,6 +960,10 @@ pub mod ses_account;
 /// records, replaces or deletes one and read by both — and the continuation token of the
 /// one template listing those two APIs page.
 pub mod ses_templates;
+/// The account's CUSTOM VERIFICATION EMAIL TEMPLATE registry, shared by the two SES surfaces:
+/// the set of custom verification email templates one account holds and what each of them
+/// carries, written by whichever surface records, replaces or deletes one and read by both.
+pub mod ses_custom_verification_templates;
 /// The ONE reading of the SCHEDULE EXPRESSION a caller hands a service that fires work on a
 /// schedule — `rate(value unit)`, `cron(fields)`, `at(instant)` — and the ONE wording of a
 /// refusal of one that cannot be read.
