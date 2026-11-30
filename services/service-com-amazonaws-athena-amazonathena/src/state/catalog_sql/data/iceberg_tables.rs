@@ -81,14 +81,31 @@ const MAX_CONTAINER_NODES: usize = 4096;
 /// container hold entries the budget never bounds.
 const MIN_ENTRY_BYTES: usize = 1024;
 
-/// One DATA FILE of a table's current snapshot: where it lives, and the format it holds its
-/// records in.
+/// One DATA FILE of a table's snapshot, as the manifest entry naming it records it.
+///
+/// A READ needs where the file lives and the format it holds its records in. The members
+/// beside those are what a later COMMIT of the table has to carry forward about the file
+/// ([`super::iceberg_commits`]): a commit that keeps the file writes a fresh entry for it, and
+/// an entry states the counts the file holds and the commit that added it rather than the one
+/// writing the entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DataFile {
     /// The `s3://` location of the file, as its manifest entry records it.
     pub path: String,
     /// The format the file's records are written in, as its manifest entry records it.
     pub format: String,
+    /// How many records the file holds (`record_count`), and `0` for an entry that states
+    /// none.
+    pub records: i64,
+    /// How many bytes it is stored as (`file_size_in_bytes`), and `0` for an entry that states
+    /// none.
+    pub bytes: i64,
+    /// The snapshot whose commit ADDED the file (`snapshot_id`), and `None` for an entry that
+    /// states none — a value Iceberg has such an entry inherit from the manifest naming it.
+    pub snapshot: Option<i64>,
+    /// The sequence number the file was added at (`sequence_number`), `None` for the same
+    /// reason.
+    pub sequence: Option<i64>,
 }
 
 impl DataFile {
@@ -102,23 +119,35 @@ impl DataFile {
     }
 }
 
-/// The data files the table whose metadata lives at `metadata_location` currently holds: the
-/// files its current snapshot's manifests name and have not removed, in the order the
+/// The data files the table whose metadata lives at `metadata_location` holds as of one
+/// snapshot: the files that snapshot's manifests name and have not removed, in the order the
 /// manifests name them.
 ///
-/// EMPTY for a table whose metadata names no current snapshot, and for one whose current
-/// snapshot names no manifest: a table nothing has committed to holds no data file, which is
-/// not a failure of the read.
+/// `pinned` is the snapshot the read asked for, and `None` a read of the snapshot the
+/// metadata reports as CURRENT. A snapshot the metadata holds no commit for is a read of a
+/// commit the table never made, which is the refusal for that id rather than an empty answer.
+///
+/// EMPTY for a table whose metadata names no current snapshot, and for a snapshot that names
+/// no manifest: a table nothing has committed to holds no data file, which is not a failure of
+/// the read.
 pub(super) fn committed_data_files(
     objects: &s3_state::ComAmazonawsS3Amazons3State,
     metadata_location: &str,
+    pinned: Option<i64>,
     relation: &Relation,
     budget: &mut Budget,
 ) -> Result<Vec<DataFile>, Failure> {
     budget.charge_deadline()?;
     let document = metadata_document(objects, metadata_location, relation, budget)?;
-    let Some(snapshot) = current_snapshot(&document) else {
-        return Ok(Vec::new());
+    let snapshot = match pinned {
+        Some(pinned) => match snapshot_of(&document, pinned) {
+            Some(snapshot) => snapshot,
+            None => return Err(Failure::snapshot_not_found(relation, pinned)),
+        },
+        None => match current_snapshot(&document) {
+            Some(snapshot) => snapshot,
+            None => return Ok(Vec::new()),
+        },
     };
     let Some(manifest_list) = snapshot
         .get("manifest-list")
@@ -146,7 +175,7 @@ pub(super) fn committed_data_files(
 /// dereferenced, which is the same filesystem class as a location that is not there
 /// ([`Failure::location_not_readable`]) — the read never reaches a row of the table. One
 /// whose bytes are not that document at all is a split this reader cannot open.
-fn metadata_document(
+pub(super) fn metadata_document(
     objects: &s3_state::ComAmazonawsS3Amazons3State,
     metadata_location: &str,
     relation: &Relation,
@@ -167,13 +196,104 @@ fn current_snapshot(document: &::serde_json::Value) -> Option<&::serde_json::Val
         .get("current-snapshot-id")
         .and_then(::serde_json::Value::as_i64)
         .filter(|id| *id != NO_CURRENT_SNAPSHOT)?;
+    snapshot_of(document, current)
+}
+
+/// The snapshot of the id `wanted` a metadata document holds, and `None` for a document whose
+/// snapshot list holds no commit of that id.
+fn snapshot_of(
+    document: &::serde_json::Value,
+    wanted: i64,
+) -> Option<&::serde_json::Value> {
     document
         .get("snapshots")?
         .as_array()?
         .iter()
         .find(|snapshot| {
-            snapshot.get("snapshot-id").and_then(::serde_json::Value::as_i64) == Some(current)
+            snapshot.get("snapshot-id").and_then(::serde_json::Value::as_i64) == Some(wanted)
         })
+}
+
+/// ONE SNAPSHOT of a table, as the table's own `$snapshots` metadata table reports it: the
+/// members the metadata document states for the commit that wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Snapshot {
+    /// When the commit was made (`timestamp-ms`), as epoch milliseconds.
+    pub committed_at: Option<i64>,
+    /// The snapshot's own id.
+    pub snapshot_id: Option<i64>,
+    /// The snapshot this one follows (`parent-snapshot-id`), and `None` for the FIRST commit
+    /// of the table, which follows none.
+    pub parent_id: Option<i64>,
+    /// What the commit did to the table (`summary.operation`).
+    pub operation: Option<String>,
+    /// Where the manifests of this snapshot are listed (`manifest-list`).
+    pub manifest_list: Option<String>,
+    /// The whole of the commit's `summary`, as the pairs it holds in the order the document
+    /// states them.
+    pub summary: Vec<(String, String)>,
+}
+
+/// The snapshots the table whose metadata lives at `metadata_location` holds, in the order
+/// its metadata document states them — which is the order they were committed in.
+///
+/// EMPTY for a table nothing has committed to: such a table has a commit log, and nothing in
+/// it.
+pub(super) fn snapshots(
+    objects: &s3_state::ComAmazonawsS3Amazons3State,
+    metadata_location: &str,
+    relation: &Relation,
+    budget: &mut Budget,
+) -> Result<Vec<Snapshot>, Failure> {
+    let document = metadata_document(objects, metadata_location, relation, budget)?;
+    let held = document
+        .get("snapshots")
+        .and_then(::serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if held.len() > MAX_CONTAINER_ENTRIES {
+        return Err(too_many(relation, MAX_CONTAINER_ENTRIES, "snapshots"));
+    }
+    let number = |snapshot: &::serde_json::Value, member: &str| {
+        snapshot.get(member).and_then(::serde_json::Value::as_i64)
+    };
+    let mut snapshots: Vec<Snapshot> = Vec::with_capacity(held.len());
+    for snapshot in held {
+        budget.charge_deadline()?;
+        let summary = snapshot
+            .get("summary")
+            .and_then(::serde_json::Value::as_object)
+            .map(|summary| {
+                summary
+                    .iter()
+                    .map(|(name, value)| (name.clone(), stated(value)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        snapshots.push(Snapshot {
+            committed_at: number(snapshot, "timestamp-ms"),
+            snapshot_id: number(snapshot, "snapshot-id"),
+            parent_id: number(snapshot, "parent-snapshot-id")
+                .filter(|parent| *parent != NO_CURRENT_SNAPSHOT),
+            operation: snapshot
+                .get("summary")
+                .and_then(|summary| summary.get("operation"))
+                .map(stated),
+            manifest_list: snapshot.get("manifest-list").map(stated),
+            summary,
+        });
+    }
+    Ok(snapshots)
+}
+
+/// One value of a metadata document as the text a reader of it reports: the string itself
+/// where the document states one, and the JSON it is written as otherwise — a summary's
+/// values are strings, and nothing is invented for a document that wrote something else.
+fn stated(value: &::serde_json::Value) -> String {
+    match value {
+        ::serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// The manifests the snapshot's MANIFEST LIST at `manifest_list` names: every entry that
@@ -219,6 +339,10 @@ fn data_file_of(entry: &::apache_avro::types::Value) -> Option<DataFile> {
         path: text(file, "file_path")?,
         format: text(file, "file_format")
             .unwrap_or_else(|| DEFAULT_DATA_FILE_FORMAT.to_string()),
+        records: number(file, "record_count").unwrap_or_default(),
+        bytes: number(file, "file_size_in_bytes").unwrap_or_default(),
+        snapshot: number(entry, "snapshot_id"),
+        sequence: number(entry, "sequence_number"),
     })
 }
 
@@ -377,8 +501,16 @@ fn readable(body: &[u8], at: &str) -> Result<(), Failure> {
     collection_free(&entries, at)
 }
 
-/// Whether the schema document `declared` names no collection, and nests no deeper and holds
-/// no more nodes than this reader walks.
+/// Whether the schema document `declared` names no collection and no type of its OWN, and
+/// nests no deeper and holds no more nodes than this reader walks.
+///
+/// A document may DECLARE a named type and then reference that name again, which the format
+/// reads as the same type: a record one of whose fields is typed by the record itself is three
+/// lines long and decodes to a value as deep as the entry's own bytes carry union tags for, so
+/// how far the format's decoder recurses over ONE entry would be the container's to choose
+/// rather than this reader's — and the bound on the value it builds ([`retained_bytes`]) is
+/// reached only once that value is built. So such a reference is refused with the collections,
+/// before the decoder is handed the container at all.
 ///
 /// Iterative, with a node budget and a depth bound: how far a walk of a caller-written
 /// document goes is this reader's own business and never the document's.
@@ -390,36 +522,105 @@ fn collection_free(declared: &::serde_json::Value, at: &str) -> Result<(), Failu
              whose values this emulator's query engine does not read"
         ))
     };
-    let mut walking: Vec<(&::serde_json::Value, usize)> = vec![(declared, 0)];
-    let mut nodes = 0usize;
-    while let Some((node, depth)) = walking.pop() {
-        nodes = nodes.saturating_add(1);
-        if nodes > MAX_CONTAINER_NODES || depth > MAX_CONTAINER_DEPTH {
-            return Err(refused("more involved than this reader walks, with a"));
+    let nodes = schema_nodes(declared, &refused)?;
+    // What the document declares a NAME for, which is what tells a reference to a type of its
+    // own from a reference to one of the format's own types. A declaration's name is matched
+    // by the LAST part of it ([`simple_name`]): the format resolves a reference by the type's
+    // full name, which carries the namespace the declaration states or inherits, so a
+    // reference written either way reaches the same type and either way is refused.
+    let mut names: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    for node in &nodes {
+        let Some(members) = node.as_object() else {
+            continue;
+        };
+        let Some(kind) = members.get("type").and_then(::serde_json::Value::as_str) else {
+            continue;
+        };
+        if collection(kind) {
+            return Err(refused(kind));
         }
+        if NAMED_TYPES.contains(&kind) {
+            if let Some(name) = members.get("name").and_then(::serde_json::Value::as_str) {
+                names.insert(simple_name(name));
+            }
+        }
+    }
+    // A TYPE REFERENCE is a string: the `type` of a declaration, or one branch of a union,
+    // which is the array a schema document writes a union as.
+    let references = |named: &str| names.contains(simple_name(named));
+    for node in &nodes {
+        let referenced = match node {
+            ::serde_json::Value::Object(members) => {
+                members.get("type").and_then(::serde_json::Value::as_str)
+            }
+            ::serde_json::Value::Array(branches) => branches
+                .iter()
+                .find_map(|branch| branch.as_str().filter(|named| references(named))),
+            _ => None,
+        };
+        if referenced.is_some_and(references) {
+            return Err(refused(DOCUMENTS_OWN_TYPE));
+        }
+    }
+    Ok(())
+}
+
+/// The LAST part of a type name the format resolves by its full name: the name itself where it
+/// states no namespace, and the name inside the namespace where it does.
+///
+/// A declaration states its namespace beside its name or inherits one from the declaration
+/// enclosing it, and a reference may be written as either the full name or, inside that same
+/// namespace, the name alone — so what two of them have in common, whichever way each is
+/// written, is this last part. Comparing it refuses a reference a namespace would otherwise
+/// hide, and never admits one.
+fn simple_name(named: &str) -> &str {
+    named.rsplit('.').next().unwrap_or(named)
+}
+
+/// The type names a schema document DECLARES rather than references: the three the Avro
+/// specification gives a name of their own.
+const NAMED_TYPES: &[&str] = &["record", "enum", "fixed"];
+
+/// How a refusal names a type the document declared itself; see [`collection_free`].
+const DOCUMENTS_OWN_TYPE: &str = "a type it declares itself, whose values nest as deep as the \
+                                  container states and not as deep as this reader walks, as a";
+
+/// How a refusal names a document this reader will not walk at all; see [`collection_free`].
+const INVOLVED_DOCUMENT: &str = "more involved than this reader walks, with a";
+
+/// Every node of the schema document `declared`, or the refusal for one that nests deeper or
+/// holds more nodes than this reader walks.
+///
+/// ONE bounded walk, so every reading of the document below it is over at most
+/// [`MAX_CONTAINER_NODES`] nodes however many the document states.
+fn schema_nodes<'d>(
+    declared: &'d ::serde_json::Value,
+    refused: &impl Fn(&str) -> Failure,
+) -> Result<Vec<&'d ::serde_json::Value>, Failure> {
+    let mut held: Vec<&::serde_json::Value> = Vec::new();
+    let mut walking: Vec<(&::serde_json::Value, usize)> = vec![(declared, 0)];
+    while let Some((node, depth)) = walking.pop() {
+        if held.len() >= MAX_CONTAINER_NODES || depth > MAX_CONTAINER_DEPTH {
+            return Err(refused(INVOLVED_DOCUMENT));
+        }
+        held.push(node);
+        let deeper = depth.saturating_add(1);
         match node {
             ::serde_json::Value::Object(members) => {
-                if let Some(named) = members
-                    .get("type")
-                    .and_then(::serde_json::Value::as_str)
-                    .filter(|named| collection(named))
-                {
-                    return Err(refused(named));
-                }
                 for (_, value) in members {
-                    walking.push((value, depth.saturating_add(1)));
+                    walking.push((value, deeper));
                 }
             }
             // A JSON array in a schema document is a UNION of the schemas it holds.
-            ::serde_json::Value::Array(held) => {
-                for value in held {
-                    walking.push((value, depth.saturating_add(1)));
+            ::serde_json::Value::Array(branches) => {
+                for value in branches {
+                    walking.push((value, deeper));
                 }
             }
             _ => {}
         }
     }
-    Ok(())
+    Ok(held)
 }
 
 /// How many bytes one decoded entry RETAINS, near enough to charge a read for it: every
@@ -609,10 +810,52 @@ mod tests {
         writer.into_inner().expect("the container")
     }
 
+    /// The Avro schema of a container whose entries are declared with a type the document
+    /// DECLARES ITSELF: a record one of whose fields the record is again, so the value one
+    /// entry decodes to nests as deep as that entry's own union tags go.
+    const RECURSIVE_SCHEMA: &str = r#"{
+      "type": "record",
+      "name": "entry",
+      "fields": [{ "name": "next", "type": ["null", "entry"], "default": null }]
+    }"#;
+
+    /// The same document with the declaration inside a NAMESPACE and the reference written as
+    /// the type's full name, which the format resolves to that same type.
+    const NAMESPACED_RECURSIVE_SCHEMA: &str = r#"{
+      "type": "record",
+      "namespace": "ns",
+      "name": "entry",
+      "fields": [{ "name": "next", "type": ["null", "ns.entry"], "default": null }]
+    }"#;
+
+    /// One container whose entry is `deep` levels of the type `declared` declares, written by
+    /// the format's own writer: each level is one union tag, so the container stays small
+    /// however deep the value it holds.
+    fn recursive_container(declared: &str, deep: usize) -> Vec<u8> {
+        use ::apache_avro::types::Value;
+        let schema = ::apache_avro::Schema::parse_str(declared).expect("the schema");
+        let mut entry = Value::Record(vec![(
+            "next".to_string(),
+            Value::Union(0, Box::new(Value::Null)),
+        )]);
+        for _ in 0..deep {
+            entry = Value::Record(vec![(
+                "next".to_string(),
+                Value::Union(1, Box::new(entry)),
+            )]);
+        }
+        let mut writer = ::apache_avro::Writer::new(&schema, Vec::new());
+        writer
+            .append(entry)
+            .expect("the container takes its entry");
+        writer.into_inner().expect("the container")
+    }
+
     /// A container a read goes through is one whose entries its own stored bytes bound: its
-    /// blocks stored as they stand, and its schema naming no collection — because what a
-    /// compressed block expands to, and how many values a declared count names, are both
-    /// independent of the bytes the container was stored as.
+    /// blocks stored as they stand, and its schema naming neither a collection nor a type of
+    /// its own — because what a compressed block expands to, how many values a declared count
+    /// names, and how deep a self-referencing type nests are all independent of the bytes the
+    /// container was stored as.
     #[test]
     fn only_a_container_its_own_bytes_bound_is_read() {
         // (case, the container, whether a read takes it)
@@ -635,6 +878,26 @@ mod tests {
             (
                 "entries declaring a collection of many values in few bytes",
                 collection_container(100_000),
+                false,
+            ),
+            (
+                "entries declared with a type the document declares itself",
+                recursive_container(RECURSIVE_SCHEMA, 1),
+                false,
+            ),
+            (
+                "entries nesting that type deeper than this reader walks",
+                recursive_container(RECURSIVE_SCHEMA, MAX_CONTAINER_DEPTH + 2),
+                false,
+            ),
+            (
+                "that type declared in a namespace and referenced by its full name",
+                recursive_container(NAMESPACED_RECURSIVE_SCHEMA, 1),
+                false,
+            ),
+            (
+                "a namespaced type nesting deeper than this reader walks",
+                recursive_container(NAMESPACED_RECURSIVE_SCHEMA, MAX_CONTAINER_DEPTH + 2),
                 false,
             ),
         ];
@@ -694,7 +957,7 @@ mod tests {
     }
 
     /// A manifest entry as the Avro reader hands one back: the status, and the data file
-    /// with the content, path and format its members carry.
+    /// with the content, path, format and counts its members carry.
     fn manifest_entry(
         status: i32,
         content: i32,
@@ -705,6 +968,11 @@ mod tests {
         let mut file = vec![
             ("content".to_string(), Value::Int(content)),
             ("file_path".to_string(), Value::String(path.to_string())),
+            ("record_count".to_string(), Value::Long(ENTRY_RECORDS)),
+            (
+                "file_size_in_bytes".to_string(),
+                Value::Long(ENTRY_BYTES),
+            ),
         ];
         if let Some(format) = format {
             file.push((
@@ -716,15 +984,25 @@ mod tests {
             ("status".to_string(), Value::Int(status)),
             (
                 "snapshot_id".to_string(),
-                Value::Union(1, Box::new(Value::Long(7))),
+                Value::Union(1, Box::new(Value::Long(ENTRY_SNAPSHOT))),
             ),
             ("data_file".to_string(), Value::Record(file)),
         ])
     }
 
+    /// What the entries above state about the file each one names: how many records it holds,
+    /// how many bytes it is stored as, and the snapshot whose commit added it.
+    const ENTRY_RECORDS: i64 = 3;
+    /// See [`ENTRY_RECORDS`].
+    const ENTRY_BYTES: i64 = 128;
+    /// See [`ENTRY_RECORDS`].
+    const ENTRY_SNAPSHOT: i64 = 7;
+
     /// Which manifest entries a read takes the data files of: an added or existing data
     /// file, and neither a deleted one nor a delete file. The format a read decodes such a
-    /// file as is the one the entry names, and Iceberg's default where it names none.
+    /// file as is the one the entry names, and Iceberg's default where it names none; the
+    /// counts and the adding snapshot are the ones the entry states, which is what a later
+    /// commit of the table carries forward about the file.
     #[test]
     fn a_read_takes_the_data_files_the_entries_hold() {
         // (case, the entry, the data file it contributes)
@@ -735,6 +1013,10 @@ mod tests {
                 Some(DataFile {
                     path: "s3://lake/t/data/a.parquet".to_string(),
                     format: "PARQUET".to_string(),
+                    records: ENTRY_RECORDS,
+                    bytes: ENTRY_BYTES,
+                    snapshot: Some(ENTRY_SNAPSHOT),
+                    sequence: None,
                 }),
             ),
             (
@@ -743,6 +1025,10 @@ mod tests {
                 Some(DataFile {
                     path: "s3://lake/t/data/b.parquet".to_string(),
                     format: "parquet".to_string(),
+                    records: ENTRY_RECORDS,
+                    bytes: ENTRY_BYTES,
+                    snapshot: Some(ENTRY_SNAPSHOT),
+                    sequence: None,
                 }),
             ),
             (
@@ -751,6 +1037,10 @@ mod tests {
                 Some(DataFile {
                     path: "s3://lake/t/data/c.parquet".to_string(),
                     format: DEFAULT_DATA_FILE_FORMAT.to_string(),
+                    records: ENTRY_RECORDS,
+                    bytes: ENTRY_BYTES,
+                    snapshot: Some(ENTRY_SNAPSHOT),
+                    sequence: None,
                 }),
             ),
             (

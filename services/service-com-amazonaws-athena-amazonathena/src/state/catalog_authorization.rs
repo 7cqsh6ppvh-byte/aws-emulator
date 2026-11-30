@@ -178,6 +178,27 @@ fn needed<Eng: Send + Sync + 'static>(
             let (action, resources) = catalog_statement_action(statement, region);
             push(&mut asked, action, resources);
         }
+        // A statement that REWRITES the rows of a table of an OPEN TABLE FORMAT resolves the
+        // relations it names through the catalog, exactly as the read above does, and writes
+        // that table's own entry: what such a statement commits is reached through the
+        // table's definition, which the commit then repoints. A statement whose target is
+        // anything else never reaches the catalog at all — the query engine runs it over what
+        // that engine itself holds — so it asks for nothing
+        // ([`super::catalog_sql::rewrites_an_iceberg_table`], the same reading that decides
+        // how the statement runs). The write is named on the account whose catalog the target
+        // really lives in, as the reads beside it are ([`push_relations`]).
+        Plan::Rewritten(rewriting) => {
+            if super::catalog_sql::rewrites_an_iceberg_table(engine, rewriting) {
+                push_relations(&mut asked, engine, &rewriting.query.relations, region);
+                if let Some(account) = catalog_account(engine, &rewriting.target.catalog) {
+                    push(
+                        &mut asked,
+                        UPDATE_TABLE,
+                        table_arns(&account, region, &rewriting.target),
+                    );
+                }
+            }
+        }
     }
     asked
 }
@@ -480,6 +501,19 @@ mod tests {
                 let mut asked = Vec::new();
                 let (action, resources) = catalog_statement_action(statement, region);
                 push(&mut asked, action, resources);
+                asked
+            }
+            // A statement that rewrites the rows of a table the catalog holds as one of an
+            // OPEN TABLE FORMAT reads the relations it names and writes that table's own
+            // entry; see [`needed`], which asks for nothing where the target is any other
+            // relation.
+            Plan::Rewritten(rewriting) => {
+                let mut asked = relation_actions(&rewriting.query.relations);
+                push(
+                    &mut asked,
+                    UPDATE_TABLE,
+                    table_arns(account, region, &rewriting.target),
+                );
                 asked
             }
         }

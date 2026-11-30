@@ -273,6 +273,22 @@ pub enum Plan {
     /// query is run exactly as [`Plan::Relations`] runs one, and what it produced is then
     /// written rather than answered with.
     Written(Box<WritingStatement>),
+    /// A statement that REWRITES the rows of ONE table the catalog holds: an `UPDATE` or a
+    /// `DELETE` whose target it resolves. The statement runs over that table's materialised
+    /// rows exactly as [`Plan::Relations`] runs a read of them, and what it left the table
+    /// holding is then written back.
+    Rewritten(Box<RewritingStatement>),
+}
+
+/// A statement whose effect is on the ROWS of one table the catalog holds: `UPDATE <table>
+/// SET … [WHERE …]` and `DELETE FROM <table> [WHERE …]`.
+#[derive(Debug)]
+pub struct RewritingStatement {
+    /// The statement, as the statement it is run as: its target and every relation its own
+    /// predicate reads are resolved and it is handed to the engine exactly like a read.
+    pub query: RelationalStatement,
+    /// The table whose rows it rewrites, which is the one its target names.
+    pub target: Relation,
 }
 
 /// A statement whose result is OBJECTS rather than rows: `CREATE TABLE … AS <query>` and
@@ -912,6 +928,12 @@ pub fn parse_statements(sql: &str) -> Option<Vec<SqlStatement>> {
     if token_count(sql)? > MAX_STATEMENT_TOKENS {
         return None;
     }
+    // A statement naming WHICH SNAPSHOT of a table it reads carries a clause neither grammar
+    // has a production for, so the clause is read off the tokens and taken out of the text
+    // the parser is handed (see [`super::iceberg_time_travel`]). A statement carrying none is
+    // parsed exactly as submitted.
+    let pinned = super::iceberg_time_travel::read(sql);
+    let sql = pinned.as_ref().map_or(sql, |travel| travel.sql.as_str());
     let generic = GenericDialect {};
     let hive = HiveDialect {};
     Parser::new(&generic)
@@ -1481,17 +1503,92 @@ fn read_plan(statement: SqlStatement, context: &QueryContext) -> Plan {
                 filter: filter_of(show_options),
             }))
         }
-        _ => {
-            let relations = relations_of(&statement, context);
-            if relations.is_empty() {
-                return Plan::Engine;
-            }
-            Plan::Relations(Box::new(RelationalStatement {
-                statement,
-                relations,
-            }))
+        // A statement that changes the ROWS of one table rewrites that table: its target is
+        // resolved like any relation, and what it left the table holding is written back
+        // ([`rewrite_plan`]).
+        SqlStatement::Update { .. } | SqlStatement::Delete(..) => {
+            rewrite_plan(statement, context)
+        }
+        _ => relational_plan(statement, context),
+    }
+}
+
+/// How a statement whose target the catalog resolves REWRITES that table's rows, or how it
+/// runs where its target is not one relation the catalog holds.
+///
+/// A row-level `UPDATE` or `DELETE` names ONE table and changes the rows it holds, so the
+/// table is resolved like any relation a read names — its rows are materialised, the
+/// statement runs over them, and what it left behind is written back to the table. A form
+/// whose target is not one such relation (a multi-table delete, a target the catalog resolves
+/// nothing for) is run exactly as it was before: over the relations it reads, or as submitted.
+fn rewrite_plan(statement: SqlStatement, context: &QueryContext) -> Plan {
+    let target = rewritten_target(&statement).and_then(|name| relation_of(name, context));
+    let Some(target) = target else {
+        return relational_plan(statement, context);
+    };
+    // The TARGET is a relation the statement reads as well as writes — the predicate decides
+    // which of its rows change — so it leads the relations to resolve, and a relation the
+    // statement's own subqueries read is resolved beside it exactly as a read's are.
+    let mut relations = vec![target.clone()];
+    for relation in relations_of(&statement, context) {
+        if !relations.iter().any(|held| held.written == relation.written) {
+            relations.push(relation);
         }
     }
+    Plan::Rewritten(Box::new(RewritingStatement {
+        query: RelationalStatement {
+            statement,
+            relations,
+        },
+        target,
+    }))
+}
+
+/// The ONE relation a statement's target names, for the forms that rewrite the rows of a
+/// single table: an `UPDATE <table>` with no `FROM` beside it, and a `DELETE FROM <table>`
+/// naming one table and no `USING`.
+///
+/// `None` for every other form, which is a statement this layer claims no rewrite for: a
+/// multi-table delete, a target that is not a plain table name, and a target with a join on
+/// it.
+fn rewritten_target(statement: &SqlStatement) -> Option<&ObjectName> {
+    use ::sqlparser::ast::{FromTable, TableFactor};
+    let only = match statement {
+        SqlStatement::Update { table, from, .. } if from.is_none() => table,
+        SqlStatement::Delete(delete)
+            if delete.tables.is_empty() && delete.using.is_none() =>
+        {
+            match &delete.from {
+                FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => {
+                    match tables.as_slice() {
+                        [only] => only,
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        _ => return None,
+    };
+    if !only.joins.is_empty() {
+        return None;
+    }
+    match &only.relation {
+        TableFactor::Table { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+/// How a statement that is none of the catalog's own runs: over the relations it names, and
+/// as the submitted text where it names none at all.
+fn relational_plan(statement: SqlStatement, context: &QueryContext) -> Plan {
+    let relations = relations_of(&statement, context);
+    if relations.is_empty() {
+        return Plan::Engine;
+    }
+    Plan::Relations(Box::new(RelationalStatement {
+        statement,
+        relations,
+    }))
 }
 
 /// The property change an `ALTER TABLE` states, or `None` for an alteration that sets no
@@ -2634,6 +2731,24 @@ mod tests {
                 "INSERT INTO sales.rollup (item, day) SELECT item, day FROM sales.events",
                 "insert into sales.rollup columns item,day over sales.events",
             ),
+            // A statement that changes the ROWS of one table REWRITES that table: its target
+            // is a relation it reads as well as writes, so the target leads the relations the
+            // catalog resolves for it.
+            (
+                "the rows of a table changed in place",
+                "UPDATE sales.events SET item = 'desk' WHERE id = 1",
+                "rewrite sales.events over sales.events",
+            ),
+            (
+                "rows of a table deleted",
+                "DELETE FROM sales.events WHERE id = 1",
+                "rewrite sales.events over sales.events",
+            ),
+            (
+                "rows deleted by a predicate over another table",
+                "DELETE FROM sales.events WHERE item IN (SELECT item FROM sales.rollup)",
+                "rewrite sales.events over sales.events,sales.rollup",
+            ),
         ];
 
         for (case, sql, expected) in cases {
@@ -2808,6 +2923,18 @@ mod tests {
                         ),
                     },
                     writing
+                        .query
+                        .relations
+                        .iter()
+                        .map(Relation::local_name)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                Plan::Rewritten(rewriting) => format!(
+                    "rewrite {}.{} over {}",
+                    rewriting.target.database,
+                    rewriting.target.table,
+                    rewriting
                         .query
                         .relations
                         .iter()

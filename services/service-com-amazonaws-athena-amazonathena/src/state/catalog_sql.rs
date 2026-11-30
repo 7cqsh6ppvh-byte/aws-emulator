@@ -41,6 +41,8 @@ mod default_database;
 pub mod expression_types;
 /// What Athena says about text its query grammar cannot read as a statement.
 pub mod grammar;
+/// Which SNAPSHOT of a table of an open table format a read of it sees.
+pub mod iceberg_time_travel;
 /// The `ALTER TABLE` column changes Hive's DDL grammar takes beyond the general parser.
 pub mod hive_alter_table;
 /// The `CREATE DATABASE` clauses Hive's DDL grammar takes beyond the general parser.
@@ -79,7 +81,8 @@ use data::{Budget, DataSource};
 use query_output::{Destination, OutputFormat, Sheet, SheetColumn};
 use statement::{
     CatalogStatement, DeclaredColumn, ExternalTable, Plan, Position, QueryContext, Reading,
-    Relation, RelationalStatement, TableAsSelect, WriteDestination, WritingStatement,
+    Relation, RelationalStatement, RewritingStatement, TableAsSelect, WriteDestination,
+    WritingStatement,
 };
 
 /// The `AthenaError$ErrorCategory` of a failure the SERVICE is the cause of: the
@@ -239,6 +242,15 @@ pub const ERROR_TYPE_PATH_ALREADY_EXISTS: i32 = 1109;
 /// form of a statement Athena does not support belongs to. Fixed text, and the error code a
 /// client reads off the message.
 const NOT_SUPPORTED: &str = "NOT_SUPPORTED";
+
+/// What Athena's message for an ARGUMENT a statement got wrong opens with: the class a value
+/// the statement named that is not one of the table's belongs to. Fixed text, and the error
+/// code a client reads off the message.
+const INVALID_ARGUMENTS: &str = "INVALID_ARGUMENTS";
+
+/// What that message says for a SNAPSHOT a table's metadata holds no commit for: fixed text in
+/// front of the id the statement named.
+const ICEBERG_SNAPSHOT_ABSENT: &str = "Iceberg snapshot ID does not exists";
 
 /// What Athena's message for a statement whose own COLUMN LAYOUT contradicts the partitioning
 /// it declares opens with: the class a `CREATE TABLE … AS <query>` whose partition keys are
@@ -732,6 +744,33 @@ impl Failure {
         )
     }
 
+    /// A statement reads a relation AS OF a snapshot, and that relation keeps no snapshots:
+    /// only a table of an open table format does, so a versioned read of any other relation
+    /// asks for something the relation does not support.
+    ///
+    /// Athena's NOT-SUPPORTED class, which is what a statement form a relation cannot answer
+    /// belongs to: the code, the position of the relation in the submitted text and the rule
+    /// are fixed text, and the relation it names is the one variable part.
+    pub fn unversioned_relation(relation: &Relation) -> Self {
+        Self::user(format!(
+            "{NOT_SUPPORTED}: line {}:{}: Table {} does not support versioned queries",
+            relation.at.line,
+            relation.at.column,
+            relation.qualified()
+        ))
+    }
+
+    /// A statement reads a table AS OF a snapshot the table's metadata holds no commit for.
+    ///
+    /// The caller named a snapshot that is not one of the table's, so the statement has to
+    /// change: fixed text in front of the id it named, which is the one variable part.
+    pub fn snapshot_not_found(relation: &Relation, snapshot: i64) -> Self {
+        Self::user(format!(
+            "{INVALID_ARGUMENTS}: line {}:{}: {ICEBERG_SNAPSHOT_ABSENT}: {snapshot}",
+            relation.at.line, relation.at.column
+        ))
+    }
+
     /// An `UNLOAD` names a destination that already holds objects.
     ///
     /// Athena's own class for a write whose target directory is already there: the code is
@@ -990,10 +1029,16 @@ pub fn execute<Eng: Send + Sync + 'static>(
         context,
         parameters,
         access,
-        now,
         scan_cutoff,
         ..
     } = *submission;
+    // WHICH SNAPSHOT of a table of an open table format each relation is pinned to, read off
+    // the submitted text: a clause naming one is no part of the parse
+    // ([`iceberg_time_travel`]), so the pins are resolved from the text the submission
+    // carried and attributed to the relations by the names it wrote them as.
+    let pinned = iceberg_time_travel::read(sql)
+        .map(|travel| travel.pinned)
+        .unwrap_or_default();
     match reading.plan {
         Plan::Engine => query_engine::run(handle, sql, reading.counts_rows, parameters),
         // A `DROP TABLE` naming a database the catalog does not hold addresses no catalog
@@ -1022,7 +1067,7 @@ pub fn execute<Eng: Send + Sync + 'static>(
         }
         Plan::Catalog(statement) => {
             let started = Instant::now();
-            let outcome = match perform(engine, &statement, now) {
+            let outcome = match perform(engine, &statement, submission) {
                 Ok(result) => Outcome::Succeeded {
                     result,
                     update_count: None,
@@ -1047,7 +1092,16 @@ pub fn execute<Eng: Send + Sync + 'static>(
         }
         Plan::Relations(relational) => {
             let started = Instant::now();
-            match resolved_sql(engine, handle, *relational, context, access, scan_cutoff, sql) {
+            match resolved_sql(
+                engine,
+                handle,
+                *relational,
+                context,
+                access,
+                scan_cutoff,
+                sql,
+                &pinned,
+            ) {
                 Ok(prepared) => {
                     // Resolving the statement's relations against the catalog and reading
                     // the objects at their locations is what Athena measures as the query
@@ -1096,7 +1150,16 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     Err(failure) => return refused(failure, started),
                 };
             }
-            match resolved_sql(engine, handle, query, context, access, scan_cutoff, sql) {
+            match resolved_sql(
+                engine,
+                handle,
+                query,
+                context,
+                access,
+                scan_cutoff,
+                sql,
+                &pinned,
+            ) {
                 Ok(prepared) => {
                     // The query is run exactly as any other read is, and measured the same
                     // way: its relations are resolved first and the engine is handed SQL
@@ -1132,6 +1195,46 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     // What the query produced is now in hand: it is WRITTEN rather than
                     // answered with, and what the statement defines over it is registered.
                     written(engine, &destination, &output, completion, submission)
+                }
+                Err(failure) => refused(failure, started),
+            }
+        }
+        // A statement that rewrites the rows of a table the ENGINE itself holds is the
+        // engine's to perform, exactly as a drop or an insert over such a table is: the
+        // catalog holds no table of that name for the rows to be written back to.
+        Plan::Rewritten(rewriting) if !rewrites_an_iceberg_table(engine, &rewriting) => {
+            query_engine::run(handle, sql, reading.counts_rows, parameters)
+        }
+        Plan::Rewritten(rewriting) => {
+            let started = Instant::now();
+            let RewritingStatement { query, target } = *rewriting;
+            match resolved_sql(
+                engine,
+                handle,
+                query,
+                context,
+                access,
+                scan_cutoff,
+                sql,
+                &pinned,
+            ) {
+                Ok(prepared) => {
+                    // The statement runs over the target's materialised rows exactly as a
+                    // read of them runs, and is measured the same way.
+                    let planning_time = started.elapsed();
+                    let mut completion = query_engine::run_over(
+                        handle,
+                        &prepared.objects,
+                        &prepared.sql,
+                        reading.counts_rows,
+                        parameters,
+                        prepared.scanned_bytes,
+                    );
+                    completion.planning_time = planning_time;
+                    classify_unresolvable_name(&mut completion, sql, &prepared.hidden_columns);
+                    // What the statement left the table holding is now written back to it;
+                    // a run the engine refused changed nothing, so there is nothing to write.
+                    rewritten(engine, handle, &target, completion, submission)
                 }
                 Err(failure) => refused(failure, started),
             }
@@ -1207,7 +1310,7 @@ fn resolved_destination<Eng: Send + Sync + 'static>(
         WriteDestination::Insert(insert) => {
             // The target is the table the catalog ALREADY holds: where its data lives and
             // the format its objects are stored in are its own, not the statement's.
-            let target = insert_target(engine, insert)?;
+            let target = write_target(engine, &insert.target)?;
             let output = Destination::of(
                 &target.location,
                 OutputFormat::of_stored(target.format),
@@ -1226,7 +1329,8 @@ fn resolved_destination<Eng: Send + Sync + 'static>(
     }
 }
 
-/// What the Data Catalog holds for the table an `INSERT INTO` appends to.
+/// What the Data Catalog holds for the table a statement WRITES: the one an `INSERT INTO`
+/// appends to, and the one a row-level `UPDATE` or `DELETE` rewrites.
 #[derive(Debug, Clone)]
 struct InsertTarget {
     /// Where the table's data lives, as its storage descriptor records it.
@@ -1234,6 +1338,11 @@ struct InsertTarget {
     /// The format its objects hold their records in, which is the format the appended
     /// object is written in so the table's own reader reads it back.
     format: data::StoredFormat,
+    /// WHERE the Iceberg metadata of a table of that open table format lives, as its catalog
+    /// entry records it: a write to such a table COMMITS a snapshot through that metadata
+    /// rather than dropping an object at the location ([`data::iceberg_commits`]). `None` for
+    /// a Hive table, whose data IS the objects there.
+    iceberg: Option<String>,
     /// The table's columns, in order: the storage descriptor's, and then the partition keys
     /// ([`ddl::relation_columns`]).
     columns: Vec<DeclaredColumn>,
@@ -1247,35 +1356,35 @@ struct InsertTarget {
     projects_partitions: bool,
 }
 
-/// What the catalog holds for `insert`'s target, or why nothing can be appended to it.
+/// What the catalog holds for the table `target` names, or why nothing can be written to it.
 ///
 /// A name the catalog resolves nothing for is the not-found refusal for the relation, exactly
-/// as a READ of that name reports it; a VIEW is not a relation rows can be appended to; and a
+/// as a READ of that name reports it; a VIEW is not a relation rows can be written to; and a
 /// table whose data this emulator could not write back in the format the table's own reader
 /// reads is reported rather than written as something else.
-fn insert_target<Eng: Send + Sync + 'static>(
+fn write_target<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    insert: &statement::InsertStatement,
+    target: &Relation,
 ) -> Result<InsertTarget, Failure> {
-    let catalog_id = catalog_id_of(engine, &insert.target.catalog, insert.target.at)?;
+    let catalog_id = catalog_id_of(engine, &target.catalog, target.at)?;
     let Some(state) = glue_state::service_state(engine) else {
         return Err(Failure::emulator(CATALOG_UNREACHABLE));
     };
     let store = state.lock();
-    let database = match store.database(&catalog_id, &insert.target.database) {
+    let database = match store.database(&catalog_id, &target.database) {
         Some(database) => database,
         // A database the catalog SERVES without holding a record of it holds no relation at
         // all, so what the statement named is the relation that is not there.
-        None if served_without_record(&insert.target.database) => {
-            return Err(Failure::table_not_found(&insert.target))
+        None if served_without_record(&target.database) => {
+            return Err(Failure::table_not_found(target))
         }
-        None => return Err(Failure::schema_not_found(&insert.target)),
+        None => return Err(Failure::schema_not_found(target)),
     };
-    let Some(table) = database.tables.get(&insert.target.table) else {
-        return Err(Failure::table_not_found(&insert.target));
+    let Some(table) = database.tables.get(&target.table) else {
+        return Err(Failure::table_not_found(target));
     };
     if ddl::is_view(table) {
-        return Err(Failure::insert_into_a_view(&insert.target));
+        return Err(Failure::insert_into_a_view(target));
     }
     let location = table
         .storage_descriptor
@@ -1284,13 +1393,20 @@ fn insert_target<Eng: Send + Sync + 'static>(
         .map(|location| location.trim().to_string())
         .filter(|location| !location.is_empty())
         .ok_or_else(|| Failure::user(statement::NO_TABLE_LOCATION.to_string()))?;
-    let format = data::stored_format(table).ok_or_else(|| {
-        Failure::emulator(format!(
-            "the data of {}.{} is stored in a format this emulator's query engine does not \
-             write, so no statement can append rows to it",
-            insert.target.database, insert.target.table
-        ))
-    })?;
+    let iceberg = data::iceberg_metadata(table)?;
+    let format = match iceberg {
+        // A data file of an Iceberg table is written in the format that table's own
+        // properties declare, whatever storage format its Hive-style entry carries: its data
+        // is not read through that entry at all.
+        Some(_) => data::iceberg_data_format(table, target)?,
+        None => data::stored_format(table).ok_or_else(|| {
+            Failure::emulator(format!(
+                "the data of {}.{} is stored in a format this emulator's query engine does \
+                 not write, so no statement can append rows to it",
+                target.database, target.table
+            ))
+        })?,
+    };
     let keys: Vec<String> = ddl::partition_key_columns(table)
         .iter()
         .map(|column| column.name.clone())
@@ -1303,6 +1419,7 @@ fn insert_target<Eng: Send + Sync + 'static>(
     Ok(InsertTarget {
         location,
         format,
+        iceberg: data::iceberg_metadata(table)?,
         columns: ddl::relation_columns(table),
         partition_keys: keys.len(),
         projects_partitions,
@@ -1487,7 +1604,7 @@ fn written_insert<Eng: Send + Sync + 'static>(
     // The target is read again rather than carried from the destination resolution: what the
     // write needs of it is the COLUMNS the rows are laid out against, and the catalog's guard
     // is taken once for each read and released before the objects are written.
-    let target = insert_target(engine, insert)?;
+    let target = write_target(engine, &insert.target)?;
     let data_columns = target.columns.len().saturating_sub(target.partition_keys);
     let keys: Vec<String> = target
         .columns
@@ -1517,6 +1634,22 @@ fn written_insert<Eng: Send + Sync + 'static>(
             }
         }
         values.push(laid_out);
+    }
+    // A table of an open table format is WRITTEN through its own metadata: the rows become a
+    // data file and a COMMIT names it, rather than one object per Hive partition directory
+    // ([`committed_rows`]).
+    if let Some(metadata_location) = target.iceberg.as_deref() {
+        return committed_rows(
+            engine,
+            &insert.target,
+            &target,
+            metadata_location,
+            &columns,
+            &values,
+            data::iceberg_commits::Change::Appended,
+            output,
+            submission,
+        );
     }
     let partitions = query_output::partitioned(&values, keys.len())?;
     let mut objects = Vec::new();
@@ -1563,6 +1696,210 @@ fn written_insert<Eng: Send + Sync + 'static>(
         )?;
     }
     Ok(written)
+}
+
+/// COMMIT the rows `values` to the Iceberg table `target`, and point its catalog entry at the
+/// metadata the commit wrote.
+///
+/// This is how a write to a table of an open table format lands: the rows become ONE data file
+/// under the table's own `data` directory, and the commit writes the manifest, the manifest
+/// list and the metadata document that make that file part of what the table holds
+/// ([`data::iceberg_commits::committed`]). `change` says what becomes of the files the current
+/// snapshot already holds — kept for an append, replaced for a statement that rewrote the
+/// rows.
+///
+/// The data file carries EVERY column of the table, in the table's own order: an Iceberg data
+/// file holds the table's fields, and which of them a later read resolves is the file's own
+/// schema and not a path under the location.
+///
+/// The POINTER is written last, under the catalog's own guard and after the objects are really
+/// there, so no read ever resolves a metadata document that was not written. A statement that
+/// changed nothing commits nothing, and the entry is left exactly as it stands.
+#[allow(clippy::too_many_arguments)]
+fn committed_rows<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    target: &Relation,
+    held: &InsertTarget,
+    metadata_location: &str,
+    columns: &[SheetColumn<'_>],
+    values: &[Vec<Option<&str>>],
+    change: data::iceberg_commits::Change,
+    output: &Destination,
+    submission: &Submission<'_>,
+) -> Result<Vec<String>, Failure> {
+    let added = match values.is_empty() {
+        true => None,
+        false => {
+            let sheet = Sheet {
+                columns: columns.to_vec(),
+                rows: values.to_vec(),
+            };
+            let directory = data::iceberg_commits::data_file_directory(&held.location);
+            Some(data::iceberg_commits::DataObject {
+                object: query_output::object_of(output, &directory, &sheet)?,
+                records: values.len(),
+            })
+        }
+    };
+    let committed = data::iceberg_commits::committed(
+        engine,
+        target,
+        &held.location,
+        metadata_location,
+        added,
+        change,
+        submission.now,
+        submission.encryption,
+    )?;
+    let Some(committed) = committed else {
+        return Ok(Vec::new());
+    };
+    let catalog_id = catalog_id_of(engine, &target.catalog, target.at)?;
+    let Some(state) = glue_state::service_state(engine) else {
+        return Err(Failure::emulator(CATALOG_UNREACHABLE));
+    };
+    let mut store = state.lock();
+    ddl::change_table_properties(
+        &mut store,
+        &catalog_id,
+        target,
+        &[(
+            glue_state::ICEBERG_METADATA_LOCATION_PARAMETER.to_string(),
+            committed.metadata_location,
+        )],
+        submission.now,
+    )?;
+    Ok(committed.data_files)
+}
+
+/// Whether a statement that rewrites rows rewrites a table of an OPEN TABLE FORMAT the
+/// catalog holds.
+///
+/// Such a table's rows are what its metadata names, so a statement over one is run by
+/// materialising those rows, letting the engine change them and COMMITTING what it left
+/// behind ([`rewritten`]). Every other target is left exactly as it was handled before: a
+/// table of the engine's own that an earlier statement defined is the engine's to rewrite,
+/// and a Hive table the catalog holds is no table whose rows this statement layer writes.
+/// So this is also what decides whether such a statement reaches the DATA CATALOG at all,
+/// which is what the actions it is authorized against follow from
+/// ([`crate::state::catalog_authorization`]).
+pub(crate) fn rewrites_an_iceberg_table<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    rewriting: &statement::RewritingStatement,
+) -> bool {
+    let target = &rewriting.target;
+    let Some(catalog_id) = catalog_id(engine, &target.catalog) else {
+        return false;
+    };
+    let Some(state) = glue_state::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store
+        .database(&catalog_id, &target.database)
+        .and_then(|database| database.tables.get(&target.table))
+        .and_then(|table| data::iceberg_metadata(table).ok().flatten())
+        .is_some()
+}
+
+/// COMMIT what a row-level `UPDATE` or `DELETE` left its target holding.
+///
+/// The statement ran over the rows the target was materialised as, so what the table holds
+/// now is what the engine holds now: those rows are read back and committed as a snapshot
+/// that REPLACES the files the table's current snapshot named, which is how such a statement
+/// lands on a table of an open table format.
+///
+/// A run the engine refused changed nothing, and one that changed no row left the table
+/// exactly as it stands — neither commits a snapshot, because a snapshot is a change to what
+/// the table holds.
+fn rewritten<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    handle: &DatabaseHandle,
+    target: &Relation,
+    completion: Completion,
+    submission: &Submission<'_>,
+) -> Completion {
+    let mut completion = completion;
+    let changed = match &completion.outcome {
+        Outcome::Succeeded { update_count, .. } => *update_count != Some(0),
+        Outcome::Failed { .. } | Outcome::Aborted { .. } => false,
+    };
+    if !changed {
+        return completion;
+    }
+    match committed_rewrite(engine, handle, target, submission) {
+        Ok(written) => {
+            if let Outcome::Succeeded {
+                written_objects, ..
+            } = &mut completion.outcome
+            {
+                *written_objects = Some(written);
+            }
+            completion
+        }
+        Err(failure) => Completion {
+            outcome: failure.outcome(),
+            ..completion
+        },
+    }
+}
+
+/// The rows the engine holds for `target` now, committed as the table's next snapshot; see
+/// [`rewritten`].
+fn committed_rewrite<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    handle: &DatabaseHandle,
+    target: &Relation,
+    submission: &Submission<'_>,
+) -> Result<Vec<String>, Failure> {
+    let held = write_target(engine, target)?;
+    let Some(metadata_location) = held.iceberg.clone() else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<String> = held
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+    let rows = match query_engine::held_rows(handle, &target.local_name(), &names).outcome {
+        Outcome::Succeeded { result, .. } => result,
+        Outcome::Failed { message, .. } | Outcome::Aborted { reason: message, .. } => {
+            return Err(Failure::emulator(format!(
+                "the rows {}.{} holds after this statement could not be read back, so what \
+                 it changed could not be committed: {message}",
+                target.database, target.table
+            )))
+        }
+    };
+    let columns: Vec<SheetColumn<'_>> = held
+        .columns
+        .iter()
+        .map(|column| SheetColumn {
+            name: column.name.as_str(),
+            data_type: data::engine_type(&column.data_type),
+        })
+        .collect();
+    let values = sheet_values(&rows);
+    let output = Destination::of(
+        &held.location,
+        OutputFormat::of_stored(held.format),
+        submission.id,
+        target.at,
+    )?;
+    if output.bucket_is_absent(engine) {
+        return Err(Failure::destination_not_writable(&output.written));
+    }
+    committed_rows(
+        engine,
+        target,
+        &held,
+        &metadata_location,
+        &columns,
+        &values,
+        data::iceberg_commits::Change::Replaced,
+        &output,
+        submission,
+    )
 }
 
 /// Which of the target table's columns each value the query produced is written into, in
@@ -1684,7 +2021,9 @@ fn written_table<Eng: Send + Sync + 'static>(
         return Err(Failure::emulator(CATALOG_UNREACHABLE));
     };
     let mut store = state.lock();
-    ddl::create_external_table(&mut store, &catalog_id, &definition, now)?;
+    // A `CREATE TABLE … AS <query>` writes the rows as the objects at the table's location,
+    // so the table it registers is a HIVE table and mints no open-table-format metadata.
+    ddl::create_external_table(&mut store, &catalog_id, &definition, None, now)?;
     ddl::register_partitions(&mut store, &catalog_id, &table.target, &directories, now)?;
     Ok(written)
 }
@@ -1897,8 +2236,9 @@ const ENGINE_QUOTE: char = '"';
 fn perform<Eng: Send + Sync + 'static>(
     engine: &Eng,
     statement: &CatalogStatement,
-    now: SystemTime,
+    submission: &Submission<'_>,
 ) -> Result<StoredResultSet, Failure> {
+    let now = submission.now;
     let (catalog, at) = match statement {
         CatalogStatement::CreateDatabase(database) => {
             (database.target.catalog.clone(), database.target.at)
@@ -1952,6 +2292,10 @@ fn perform<Eng: Send + Sync + 'static>(
         if location_denotes_an_object(engine, table.location.as_deref()) {
             return Err(Failure::location_on_file());
         }
+        // The entry and, for a table of an OPEN TABLE FORMAT, the metadata tree the entry
+        // points at are written by this one statement, each store's guard taken and released
+        // on its own ([`create_table`]).
+        return create_table(engine, &catalog_id, table, submission);
     }
     let Some(state) = glue_state::service_state(engine) else {
         return Err(Failure::emulator(CATALOG_UNREACHABLE));
@@ -1974,8 +2318,15 @@ fn perform<Eng: Send + Sync + 'static>(
         CatalogStatement::ShowDatabases { filter, .. } => {
             ddl::show_databases(&store, &catalog_id, filter.as_ref())
         }
-        CatalogStatement::CreateExternalTable(table) => {
-            ddl::create_external_table(&mut store, &catalog_id, table, now)
+        CatalogStatement::CreateExternalTable(..) => {
+            // Performed before the catalog's guard was taken, because a create of a table of
+            // an open table format writes the object store as well ([`create_table`]), so
+            // nothing reaches this arm — and a statement that did would have written no
+            // entry and no metadata, which is no table at all.
+            Err(Failure::emulator(
+                "this emulator reached the table definition this statement declares without \
+                 performing it, so the table was not registered",
+            ))
         }
         CatalogStatement::CreateView(view) => {
             ddl::create_view(&mut store, &catalog_id, view, now)
@@ -2029,6 +2380,82 @@ fn perform<Eng: Send + Sync + 'static>(
         // as well.
         CatalogStatement::RepairTable { .. } => Ok(StoredResultSet::default()),
     }
+}
+
+/// Register the table a `CREATE EXTERNAL TABLE` defines, and materialise everything beside
+/// the entry that makes the table readable.
+///
+/// A HIVE table's data IS the objects at its location, so there is nothing to write: the
+/// catalog entry is the whole of the statement. A table of the ICEBERG open table format is
+/// read through its own METADATA instead, so this create mints that metadata, records the
+/// pointer to it on the entry it registers, and writes the document the pointer names — a
+/// pointer to an object that is not there is a table no reader can open, and a `table_type`
+/// marker with no pointer at all is the registration Athena refuses every read of.
+///
+/// Each store's guard is taken and released on its own, in turn: the catalog takes the entry,
+/// and the object store then takes the metadata document. The entry is written FIRST, so a
+/// statement the catalog refuses — a table that is already there — writes no object at all,
+/// and a create that tolerated an existing entry (`IF NOT EXISTS`) writes none either: the
+/// table that is there keeps the metadata IT was created with.
+fn create_table<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    catalog_id: &str,
+    table: &ExternalTable,
+    submission: &Submission<'_>,
+) -> Result<StoredResultSet, Failure> {
+    let minted = if ddl::declares_iceberg(table) {
+        Some(iceberg_metadata_of(table, submission.now)?)
+    } else {
+        None
+    };
+    let registered = {
+        let Some(state) = glue_state::service_state(engine) else {
+            return Err(Failure::emulator(CATALOG_UNREACHABLE));
+        };
+        let mut store = state.lock();
+        ddl::create_external_table(
+            &mut store,
+            catalog_id,
+            table,
+            minted.as_ref().map(|minted| &minted.marker),
+            submission.now,
+        )?
+    };
+    if let Some(minted) = minted.filter(|_| registered) {
+        query_output::store(engine, vec![minted.object], submission.encryption)?;
+    }
+    Ok(StoredResultSet::default())
+}
+
+/// The Iceberg metadata a `CREATE TABLE` of that open table format mints for the table it
+/// defines, or why the statement defines no such table.
+///
+/// The metadata lives UNDER the table's own location, so a statement that names none has
+/// nowhere to put it — which is the refusal a table definition naming no location carries
+/// anyway ([`statement::NO_TABLE_LOCATION`]). The format version is the one the statement's
+/// own properties ask for, and the documented default where they ask for none.
+fn iceberg_metadata_of(
+    table: &ExternalTable,
+    now: SystemTime,
+) -> Result<data::iceberg_commits::Minted, Failure> {
+    let location = table
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|location| !location.is_empty())
+        .ok_or_else(|| Failure::user(statement::NO_TABLE_LOCATION.to_string()))?;
+    let columns: Vec<(String, String)> = table
+        .columns
+        .iter()
+        .chain(table.partition_columns.iter())
+        .map(|column| (column.name.clone(), column.data_type.clone()))
+        .collect();
+    data::iceberg_commits::minted(
+        location,
+        &columns,
+        ddl::declared_property(table, glue_state::ICEBERG_FORMAT_VERSION_PARAMETER),
+        now,
+    )
 }
 
 /// Register the partitions the OBJECTS under one table's location are laid out under, which
@@ -2463,7 +2890,9 @@ struct Prepared {
 /// Resolve every relation one statement reads, and render the SQL the engine runs.
 ///
 /// `sql` is the text the statement was SUBMITTED as, which is where a refusal about the
-/// statement reports a line and a column from.
+/// statement reports a line and a column from. `pinned` is the SNAPSHOT each relation the
+/// statement time-travelled is read as of, by the name the statement wrote it as.
+#[allow(clippy::too_many_arguments)]
 fn resolved_sql<Eng: Send + Sync + 'static>(
     engine: &Eng,
     handle: &DatabaseHandle,
@@ -2472,6 +2901,7 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
     access: &DataLakeAccess,
     scan_cutoff: Option<i64>,
     sql: &str,
+    pinned: &HashMap<String, iceberg_time_travel::Pinned>,
 ) -> Result<Prepared, Failure> {
     let RelationalStatement {
         mut statement,
@@ -2483,8 +2913,21 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
     // data the workgroup's own cutoff lets the query scan, and when the resolution must stop
     // whatever it has reached.
     let mut budget = Budget::for_scan_cutoff(scan_cutoff);
-    let mut resolution = Resolution::default();
+    let mut resolution = Resolution {
+        pinned: pinned.clone(),
+        unpinned: pinned.keys().cloned().collect(),
+        ..Resolution::default()
+    };
     let resolved = resolve(engine, &relations, 0, &mut resolution, &mut budget, access)?;
+    // A pin this resolution could not attribute to a relation it read would leave the
+    // statement reading the CURRENT snapshot of a table it asked an earlier one of, so it is
+    // reported rather than passed over.
+    if let Some(named) = resolution.unpinned.iter().next() {
+        return Err(Failure::emulator(format!(
+            "this statement reads {named} as of a snapshot, which is not one of the \
+             relations this emulator resolved for it"
+        )));
+    }
 
     // The catalog's guard is released before the object store's is taken, so no two
     // stores are ever held at once.
@@ -2638,6 +3081,12 @@ struct Resolution {
     /// The local names already resolved, ACROSS the whole statement, so a relation two
     /// branches of it share is resolved and read exactly once.
     resolved: HashSet<String>,
+    /// Which SNAPSHOT each relation the statement TIME-TRAVELLED is read as of, by the name
+    /// the statement wrote it as ([`iceberg_time_travel`]).
+    pinned: HashMap<String, iceberg_time_travel::Pinned>,
+    /// The names above that no relation this resolution read answered to, which is a pin
+    /// nothing applied.
+    unpinned: HashSet<String>,
 }
 
 /// What resolving ONE list of relations established for the statement that names them.
@@ -2683,9 +3132,13 @@ fn resolve<Eng: Send + Sync + 'static>(
         let catalog_id = catalog_id_of(engine, &relation.catalog, relation.at)?;
         // What LAKE FORMATION lets this caller read of the relation, decided before the
         // catalog is asked what it holds: a relation no `SELECT` of the caller's reaches is
-        // hidden from it, and its cells are never read.
+        // hidden from it, and its cells are never read. A relation addressing a METADATA
+        // TABLE of another is governed by that table, which is the resource it reports
+        // ([`base_of`]).
         let permitted =
-            access.table_access(&catalog_id, &relation.database, &relation.table);
+            access.table_access(&catalog_id, &relation.database, base_of(relation));
+        // WHICH SNAPSHOT of it this statement reads, where it named one.
+        let pinned = resolution.pinned.get(&relation.written).copied();
         // What the catalog holds for this relation is read under its guard, and the guard
         // is released before anything else is reached.
         let held = {
@@ -2703,7 +3156,14 @@ fn resolve<Eng: Send + Sync + 'static>(
                     None if served_without_record(&relation.database) => Held::NoTable,
                     None => Held::NoDatabase,
                     Some(database) => match database.tables.get(&relation.table) {
-                        None => Held::NoTable,
+                        // A name the catalog holds no table for may still address a
+                        // METADATA TABLE of one it does hold: what an Iceberg table's own
+                        // metadata states about it, rather than the data that table holds
+                        // ([`iceberg_metadata_table`]).
+                        None => match metadata_table_of(database, relation, &permitted) {
+                            Some(held) => held,
+                            None => Held::NoTable,
+                        },
                         // A relation Lake Formation hides is not there for this caller,
                         // whether it is a table or a view: the governance decision is taken
                         // on the relation the statement NAMES, and the relations a view
@@ -2726,6 +3186,16 @@ fn resolve<Eng: Send + Sync + 'static>(
                         ),
                         Some(table) => {
                             let source = DataSource::of(relation, table)?;
+                            // A read of a NAMED snapshot of the table goes through that
+                            // snapshot rather than through the current one; a table that
+                            // keeps no snapshot at all is one no such read can be answered
+                            // from.
+                            let source = match pinned {
+                                Some(iceberg_time_travel::Pinned::Snapshot(snapshot)) => {
+                                    source.as_of(snapshot)?
+                                }
+                                None => source,
+                            };
                             match &permitted {
                                 TableAccess::Readable(scope) if !scope.is_unrestricted() => {
                                     let narrowed = source.narrowed(scope);
@@ -2751,9 +3221,34 @@ fn resolve<Eng: Send + Sync + 'static>(
                 resolution.resolved.insert(local.clone());
                 resolved.rewrites.insert(relation.written.clone(), local);
             }
+            // The rows are read out of the table's own metadata document, which lives in the
+            // OBJECT STORE: the catalog's guard was released above, so this one is taken on
+            // its own and no two are ever held at once.
+            Held::MetadataTable {
+                table,
+                metadata_location,
+            } => {
+                let Some(state) = s3_state::service_state(engine) else {
+                    return Err(Failure::emulator(OBJECT_STORE_UNREACHABLE));
+                };
+                let reported = {
+                    let store = state.lock();
+                    data::metadata_table(
+                        &store,
+                        table,
+                        &metadata_location,
+                        relation,
+                        budget,
+                    )?
+                };
+                resolution.schema_tables.push(reported);
+                resolution.resolved.insert(local.clone());
+                resolved.rewrites.insert(relation.written.clone(), local);
+            }
             Held::Table(source) => {
                 resolution.sources.push(*source);
                 resolution.resolved.insert(local.clone());
+                resolution.unpinned.remove(&relation.written);
                 resolved.rewrites.insert(relation.written.clone(), local);
             }
             Held::View(definition) => {
@@ -2799,6 +3294,14 @@ enum Held {
     Table(Box<DataSource>),
     /// One of the catalog's own reporting tables, already built.
     ReportingTable(LocalTable),
+    /// A METADATA TABLE of a table of an open table format: which one, and where the
+    /// metadata it reports lives.
+    MetadataTable {
+        /// Which metadata table of the base table the relation addresses.
+        table: data::MetadataTable,
+        /// Where the base table's metadata document lives, as its catalog entry records it.
+        metadata_location: String,
+    },
     /// A view, carrying the query it is defined by.
     View(String),
     /// No database of that name.
@@ -2807,6 +3310,43 @@ enum Held {
     NoTable,
     /// A relation that IS there, which Lake Formation does not let this caller read.
     Hidden,
+}
+
+/// The METADATA TABLE `relation` addresses of a table `database` holds, or `None` where it
+/// addresses no such thing.
+///
+/// A metadata table is addressed by the base table's own name followed by a `$` suffix
+/// ([`data::MetadataTable`]), so what decides is whether the name closes with one of those
+/// suffixes AND the catalog holds a table of an open table format under the name in front of
+/// it: a Hive table has no metadata of its own to report, and a suffix over a name the catalog
+/// holds nothing for addresses no relation at all.
+///
+/// `permitted` is what Lake Formation said about the BASE table, which is the resource this
+/// read is governed by: the metadata table reports what that table's metadata states, so a
+/// table the caller may not read is one whose metadata is not there for it either.
+fn metadata_table_of(
+    database: &glue_state::DatabaseEntry,
+    relation: &Relation,
+    permitted: &TableAccess,
+) -> Option<Held> {
+    let (base, table) = data::MetadataTable::addressed(&relation.table)?;
+    let held = database.tables.get(base)?;
+    if matches!(permitted, TableAccess::Hidden) {
+        return Some(Held::Hidden);
+    }
+    let metadata_location = data::iceberg_metadata(held).ok().flatten()?;
+    Some(Held::MetadataTable {
+        table,
+        metadata_location,
+    })
+}
+
+/// The TABLE whose metadata `relation` reports, where it addresses a metadata table of one,
+/// and the relation's own name otherwise — which is the resource an access decision about the
+/// read is taken on.
+fn base_of(relation: &Relation) -> &str {
+    data::MetadataTable::addressed(&relation.table)
+        .map_or(relation.table.as_str(), |(base, _)| base)
 }
 
 /// The SQL one view's rows come from: its own definition, with every relation IT reads

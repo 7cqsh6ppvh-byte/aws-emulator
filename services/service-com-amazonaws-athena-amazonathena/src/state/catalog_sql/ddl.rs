@@ -131,6 +131,17 @@ pub const RCFILE_OUTPUT_FORMAT: &str = "org.apache.hadoop.hive.ql.io.RCFileOutpu
 pub const COLUMNAR_SERDE: &str =
     "org.apache.hadoop.hive.serde2.columnar.LazyBinaryColumnarSerDe";
 
+/// The `InputFormat` an ICEBERG table's storage descriptor carries: a table of that open
+/// table format is read through its own metadata rather than through this entry, so the
+/// descriptor names the Iceberg classes a Hive-metastore client reads such a table with.
+pub const ICEBERG_INPUT_FORMAT: &str = "org.apache.iceberg.mr.hive.HiveIcebergInputFormat";
+
+/// The `OutputFormat` that goes with [`ICEBERG_INPUT_FORMAT`].
+pub const ICEBERG_OUTPUT_FORMAT: &str = "org.apache.iceberg.mr.hive.HiveIcebergOutputFormat";
+
+/// The serialization library that goes with [`ICEBERG_INPUT_FORMAT`].
+pub const ICEBERG_SERDE: &str = "org.apache.iceberg.mr.hive.HiveIcebergSerDe";
+
 /// The column a `SHOW TABLES` or `SHOW VIEWS` result set carries, as the Hive DDL engine
 /// that answers those statements names it.
 const RELATION_NAME_COLUMN: &str = "tab_name";
@@ -380,12 +391,19 @@ fn registered_in<'s>(
 /// `IF NOT EXISTS` over an entry that is already there changes NOTHING and succeeds;
 /// without it, an existing entry is the catalog's own already-exists refusal and the
 /// stored entry is left exactly as it was.
+///
+/// `iceberg` is the metadata a create of an ICEBERG table minted for it, which is recorded on
+/// the entry so every read of the table resolves that metadata; `None` for a Hive table. The
+/// answer says whether the entry was REGISTERED — `false` for an `IF NOT EXISTS` over a table
+/// that was already there, which is what tells a caller holding objects for the table whether
+/// they belong to it.
 pub fn create_external_table(
     store: &mut glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
     table: &ExternalTable,
+    iceberg: Option<&glue_state::IcebergTableMarker>,
     now: SystemTime,
-) -> Result<StoredResultSet, Failure> {
+) -> Result<bool, Failure> {
     let store_can_hold_another = store.can_store_table();
     let Some(database) = registered_in(store, catalog_id, &table.target.database, now) else {
         // The statement is one the Hive DDL engine performs, so a database it cannot
@@ -394,7 +412,7 @@ pub fn create_external_table(
     };
     if database.tables.contains_key(&table.target.table) {
         if table.if_not_exists {
-            return Ok(StoredResultSet::default());
+            return Ok(false);
         }
         return Err(Failure::table_already_exists(&table.target));
     }
@@ -405,7 +423,7 @@ pub fn create_external_table(
             glue_state::MAX_TABLES_PER_DATABASE, table.target.table
         )));
     }
-    let mut input = external_table_input(table)?;
+    let mut input = external_table_input(table, iceberg)?;
     // The definition a Hive metastore client writes is a WHOLE Hive table object, so the
     // members the statement declared nothing for are stored as that client stores them.
     glue_state::materialise_hive_registration(&mut input, now);
@@ -418,7 +436,7 @@ pub fn create_external_table(
         now,
     );
     database.tables.insert(table.target.table.clone(), entry);
-    Ok(StoredResultSet::default())
+    Ok(true)
 }
 
 /// The catalog definition a `CREATE EXTERNAL TABLE` DECLARES, or why the statement names a
@@ -427,7 +445,15 @@ pub fn create_external_table(
 /// What the statement itself says, and nothing more: the members a Hive registration
 /// materialises beside them are filled in by the caller, so there is one place that decides
 /// each.
-fn external_table_input(table: &ExternalTable) -> Result<TableInput, Failure> {
+///
+/// A table of the ICEBERG open table format is the one thing the statement does not state in
+/// full: its data is reached through the metadata the create minted rather than through the
+/// objects at its location, so the entry carries the Iceberg storage classes and the
+/// parameters that point at that metadata ([`glue_state::IcebergTableMarker`]).
+fn external_table_input(
+    table: &ExternalTable,
+    iceberg: Option<&glue_state::IcebergTableMarker>,
+) -> Result<TableInput, Failure> {
     let mut parameters: HashMap<String, String> = table
         .table_properties
         .iter()
@@ -453,7 +479,7 @@ fn external_table_input(table: &ExternalTable) -> Result<TableInput, Failure> {
             }
         ))
     })?;
-    Ok(TableInput {
+    let mut input = TableInput {
         name: table.target.table.clone(),
         description: table.comment.clone(),
         owner: Some(DDL_TABLE_OWNER.to_string()),
@@ -462,20 +488,30 @@ fn external_table_input(table: &ExternalTable) -> Result<TableInput, Failure> {
         storage_descriptor: Some(StorageDescriptor {
             columns: Some(table.columns.iter().map(glue_column).collect()),
             location: table.location.as_deref().map(trimmed_location),
-            input_format: Some(storage.input.clone()),
-            output_format: Some(storage.output.clone()),
+            input_format: Some(match iceberg {
+                Some(_) => ICEBERG_INPUT_FORMAT.to_string(),
+                None => storage.input.clone(),
+            }),
+            output_format: Some(match iceberg {
+                Some(_) => ICEBERG_OUTPUT_FORMAT.to_string(),
+                None => storage.output.clone(),
+            }),
             number_of_buckets: UNBUCKETED,
             serde_info: Some(SerDeInfo {
                 name: None,
                 // The serialization library is the one the statement named, and with none
                 // the one the DECLARED storage format is read with — never a library the
-                // statement did not ask for.
-                serialization_library: Some(
-                    table
+                // statement did not ask for. An ICEBERG table is read with Iceberg's own
+                // library whatever format its data files are written in: that library is
+                // what tells a reader of this entry to resolve the table through its
+                // metadata.
+                serialization_library: Some(match iceberg {
+                    Some(_) => ICEBERG_SERDE.to_string(),
+                    None => table
                         .serde_library
                         .clone()
                         .unwrap_or_else(|| storage.serde.to_string()),
-                ),
+                }),
                 parameters: Some(serde_parameters),
             }),
             ..StorageDescriptor::default()
@@ -483,6 +519,35 @@ fn external_table_input(table: &ExternalTable) -> Result<TableInput, Failure> {
         partition_keys: (!table.partition_columns.is_empty())
             .then(|| table.partition_columns.iter().map(glue_column).collect()),
         ..TableInput::default()
+    };
+    // The three parameters that make the stored entry an Iceberg table — the marker, the
+    // pointer to the metadata this create minted, and the format version — are recorded
+    // through the catalog's own writer for them, so a table this DDL created and one the
+    // catalog's own open-table-format create wrote carry one record of it.
+    if let Some(marker) = iceberg {
+        marker.apply(&mut input);
+    }
+    Ok(input)
+}
+
+/// Whether a `CREATE TABLE` declares a table of the ICEBERG open table format: its
+/// `TBLPROPERTIES` carry the `table_type` marker the engines that write such a table record
+/// the format in ([`glue_state::ICEBERG_TABLE_TYPE_PARAMETER`]).
+#[must_use]
+pub fn declares_iceberg(table: &ExternalTable) -> bool {
+    declared_property(table, glue_state::ICEBERG_TABLE_TYPE_PARAMETER)
+        .is_some_and(|declared| declared.eq_ignore_ascii_case(glue_state::ICEBERG_TABLE_TYPE))
+}
+
+/// The value the `TBLPROPERTIES` of a `CREATE TABLE` declare for the property `name`, whatever
+/// case the statement spelled the property's own name in — the same reading a property the
+/// catalog already holds is looked up by — and `None` where the statement declared no such
+/// property, or no value for it.
+#[must_use]
+pub fn declared_property<'held>(table: &'held ExternalTable, name: &str) -> Option<&'held str> {
+    table.table_properties.iter().find_map(|(property, value)| {
+        let value = value.trim();
+        (property.trim().eq_ignore_ascii_case(name) && !value.is_empty()).then_some(value)
     })
 }
 

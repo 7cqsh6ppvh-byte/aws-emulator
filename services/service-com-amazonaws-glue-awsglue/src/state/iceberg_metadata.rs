@@ -267,6 +267,91 @@ pub async fn write_table_metadata(
 /// a reader handed the object has to parse it as.
 const ICEBERG_METADATA_CONTENT_TYPE: &str = "application/json";
 
+/// The Avro schema of a MANIFEST, as the Iceberg table specification's manifest-entry schema
+/// declares it: one entry per data file, with the status the commit writing it gave the entry,
+/// the snapshot and sequence number the file was added at, and the file itself.
+///
+/// ONE declaration for every writer of such a table in this emulator, and for the readers that
+/// resolve a table through it: the manifest a delivery appends and the one a query engine's own
+/// statement commits are entries of the same schema, so neither can drift from what the other
+/// reads. It declares no collection, which is what lets a reader bound what one entry of a
+/// container written with it holds.
+pub const ICEBERG_MANIFEST_ENTRY_SCHEMA: &str = r#"{
+  "type": "record",
+  "name": "manifest_entry",
+  "fields": [
+    { "name": "status", "type": "int", "field-id": 0 },
+    { "name": "snapshot_id", "type": ["null", "long"], "default": null, "field-id": 1 },
+    { "name": "sequence_number", "type": ["null", "long"], "default": null, "field-id": 3 },
+    { "name": "file_sequence_number", "type": ["null", "long"], "default": null, "field-id": 4 },
+    { "name": "data_file", "field-id": 2, "type": {
+        "type": "record",
+        "name": "r2",
+        "fields": [
+          { "name": "content", "type": "int", "field-id": 134 },
+          { "name": "file_path", "type": "string", "field-id": 100 },
+          { "name": "file_format", "type": "string", "field-id": 101 },
+          { "name": "partition", "field-id": 102, "type": {
+              "type": "record", "name": "r102", "fields": []
+          } },
+          { "name": "record_count", "type": "long", "field-id": 103 },
+          { "name": "file_size_in_bytes", "type": "long", "field-id": 104 }
+        ]
+    } }
+  ]
+}"#;
+
+/// The Avro schema of a MANIFEST LIST, as that specification's manifest-file schema declares
+/// it: one entry per manifest a snapshot names, with the counts that manifest holds. One
+/// declaration for the same reason [`ICEBERG_MANIFEST_ENTRY_SCHEMA`] is.
+pub const ICEBERG_MANIFEST_FILE_SCHEMA: &str = r#"{
+  "type": "record",
+  "name": "manifest_file",
+  "fields": [
+    { "name": "manifest_path", "type": "string", "field-id": 500 },
+    { "name": "manifest_length", "type": "long", "field-id": 501 },
+    { "name": "partition_spec_id", "type": "int", "field-id": 502 },
+    { "name": "content", "type": "int", "field-id": 517 },
+    { "name": "sequence_number", "type": "long", "field-id": 515 },
+    { "name": "min_sequence_number", "type": "long", "field-id": 516 },
+    { "name": "added_snapshot_id", "type": "long", "field-id": 503 },
+    { "name": "added_files_count", "type": "int", "field-id": 504 },
+    { "name": "existing_files_count", "type": "int", "field-id": 505 },
+    { "name": "deleted_files_count", "type": "int", "field-id": 506 },
+    { "name": "added_rows_count", "type": "long", "field-id": 512 },
+    { "name": "existing_rows_count", "type": "long", "field-id": 513 },
+    { "name": "deleted_rows_count", "type": "long", "field-id": 514 }
+  ]
+}"#;
+
+/// The `content` of a DATA file, and of a manifest holding data files: Iceberg's own
+/// file-content enumeration, in which zero is DATA — as against the delete files the other
+/// values name.
+pub const ICEBERG_CONTENT_DATA: i32 = 0;
+
+/// The `status` of a manifest entry whose file was already part of the table, of one whose file
+/// the commit writing it ADDED, and of one whose file that commit REMOVED: Iceberg's own
+/// manifest-entry status enumeration.
+pub const ICEBERG_STATUS_EXISTING: i32 = 0;
+/// See [`ICEBERG_STATUS_EXISTING`].
+pub const ICEBERG_STATUS_ADDED: i32 = 1;
+/// See [`ICEBERG_STATUS_EXISTING`].
+pub const ICEBERG_STATUS_DELETED: i32 = 2;
+
+/// The file format the writers of such a table in this emulator store its data files in, as a
+/// manifest entry names one: Iceberg's own default (`write.format.default`).
+pub const ICEBERG_DATA_FILE_FORMAT: &str = "PARQUET";
+
+/// The branch a commit moves: Iceberg's own main branch, which is the reference a table's
+/// current snapshot is reached through.
+pub const ICEBERG_MAIN_BRANCH: &str = "main";
+
+/// The `operation` a snapshot's summary states, from Iceberg's own operation vocabulary: a
+/// commit that only ADDS data files, and one that REPLACES the files it rewrote.
+pub const ICEBERG_APPEND_OPERATION: &str = "append";
+/// See [`ICEBERG_APPEND_OPERATION`].
+pub const ICEBERG_OVERWRITE_OPERATION: &str = "overwrite";
+
 /// `IcebergInput$Version` as the number the metadata document states it as, and the documented
 /// default for a value that is no version at all.
 fn format_version_number(format_version: &str) -> u64 {

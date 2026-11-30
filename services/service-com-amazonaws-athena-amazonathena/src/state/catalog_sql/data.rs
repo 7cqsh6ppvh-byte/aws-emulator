@@ -12,6 +12,8 @@
 
 /// The data files a table of the Iceberg open table format holds.
 mod iceberg_tables;
+/// The metadata tree of such a table that this service's own statements WRITE.
+pub(super) mod iceberg_commits;
 /// The records one object of the columnar Parquet format holds.
 pub(super) mod parquet_objects;
 /// Whether a column may be read from the leaf a self-describing object stores for it.
@@ -105,11 +107,18 @@ const PARQUET_INDEX_ACCESS_PROPERTY: &str = "parquet.column.index.access";
 /// its snapshots and the data files of each are named there rather than in the catalog.
 const METADATA_LOCATION_PROPERTY: &str = "metadata_location";
 
-/// The serialization library an Iceberg table's storage descriptor carries.
-const ICEBERG_SERDE: &str = "org.apache.iceberg.mr.hive.HiveIcebergSerDe";
+/// The serialization library an Iceberg table's storage descriptor carries, and the input
+/// format beside it: read through the DDL that writes them, so a writer and a reader of such
+/// an entry can never spell either differently.
+const ICEBERG_SERDE: &str = ddl::ICEBERG_SERDE;
 
-/// The `InputFormat` an Iceberg table's storage descriptor carries.
-const ICEBERG_INPUT_FORMAT: &str = "org.apache.iceberg.mr.hive.HiveIcebergInputFormat";
+/// See [`ICEBERG_SERDE`].
+const ICEBERG_INPUT_FORMAT: &str = ddl::ICEBERG_INPUT_FORMAT;
+
+/// The table properties that declare WHICH FORMAT the data files of a table of the Iceberg
+/// open table format are written in: the `format` property Athena's own Iceberg
+/// `CREATE TABLE` takes, and the property Iceberg itself records a table's write format in.
+const ICEBERG_DATA_FORMAT_PROPERTIES: &[&str] = &["format", "write.format.default"];
 
 /// How the objects at a table's location are decoded into rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,6 +227,10 @@ pub struct DataSource {
     /// and not what its location happens to hold ([`iceberg_tables`]). `None` for a Hive
     /// table, whose data is every object at its location.
     iceberg_metadata: Option<String>,
+    /// WHICH SNAPSHOT of that metadata this read sees: the one the statement named, and
+    /// `None` for a read that named none — which is a read of the snapshot the table's
+    /// metadata reports as CURRENT.
+    snapshot: Option<i64>,
     /// Whether a Parquet object's leaves are resolved by their POSITION in the file rather
     /// than by the column's name, which is what this table's own properties declare
     /// ([`PARQUET_INDEX_ACCESS_PROPERTY`]).
@@ -522,12 +535,9 @@ impl DataSource {
         // catalog marks as such and holds no metadata location for cannot be read at all
         // — which is a failure of the caller's own catalog entry, of Athena's published
         // class for it, and not a storage format this engine merely does not decode.
-        let iceberg = is_iceberg(&table_parameters, &library, input_format.as_deref());
-        let iceberg_metadata =
-            property(&table_parameters, METADATA_LOCATION_PROPERTY).map(str::to_string);
-        if iceberg && iceberg_metadata.is_none() {
-            return Err(Failure::iceberg_without_metadata_location());
-        }
+        let iceberg_metadata = iceberg_metadata(table)?;
+        let iceberg = iceberg_metadata.is_some()
+            || is_iceberg(&table_parameters, &library, input_format.as_deref());
         // How the objects of a table are decoded is what its catalog entry records — for a
         // HIVE table, whose data IS those objects. An Iceberg table's data files are not read
         // through that entry at all: each one is decoded as the format its own manifest entry
@@ -581,6 +591,9 @@ impl DataSource {
             columns,
             location,
             iceberg_metadata,
+            // Every read sees what the table's metadata reports as CURRENT, until the
+            // statement names a snapshot of its own ([`Self::as_of`]).
+            snapshot: None,
             decoder,
             index_access: property(&table_parameters, PARQUET_INDEX_ACCESS_PROPERTY)
                 .is_some_and(|declared| declared.trim().eq_ignore_ascii_case("true")),
@@ -593,6 +606,20 @@ impl DataSource {
                 .cloned()
                 .unwrap_or_else(|| DEFAULT_NULL_TEXT.to_string()),
         })
+    }
+
+    /// This source read AS OF the snapshot `snapshot`, which is the commit the statement
+    /// named rather than the one the table's metadata reports as current.
+    ///
+    /// Only a table of an OPEN TABLE FORMAT keeps its commits, so only such a table can be
+    /// read as of one: a Hive table holds whatever is at its location now, and a read naming
+    /// a snapshot of one is the refusal for a relation that supports no versioned query.
+    pub fn as_of(mut self, snapshot: i64) -> Result<Self, Failure> {
+        if self.iceberg_metadata.is_none() {
+            return Err(Failure::unversioned_relation(&self.relation));
+        }
+        self.snapshot = Some(snapshot);
+        Ok(self)
     }
 
     /// This source as the reader `scope` describes may read it: the columns that scope
@@ -885,6 +912,7 @@ impl DataSource {
         let files = iceberg_tables::committed_data_files(
             objects,
             metadata_location,
+            self.snapshot,
             &self.relation,
             budget,
         )?;
@@ -1436,8 +1464,28 @@ fn timestamp_text(field: &str) -> String {
 /// UTC calendar date and the time of day, to the same digits of a second a stored timestamp
 /// is read to ([`TIMESTAMP_FRACTION_DIGITS`]).
 fn instant_text(at: ::std::time::SystemTime) -> String {
-    let instant: ::chrono::DateTime<::chrono::Utc> = at.into();
-    instant.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+    let epoch = ::std::time::SystemTime::UNIX_EPOCH;
+    let millis = match at.duration_since(epoch) {
+        Ok(since) => i64::try_from(since.as_millis()).unwrap_or(i64::MAX),
+        // An instant BEFORE the epoch is that many milliseconds the other side of it.
+        Err(before) => {
+            i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |millis| -millis)
+        }
+    };
+    epoch_millis_text(millis)
+}
+
+/// One instant stated as EPOCH MILLISECONDS, as that same text.
+///
+/// The number is read through the calendar this crate reads every other instant with, and a
+/// value that calendar cannot state is answered as the number it is: an instant is a value a
+/// caller's own metadata can carry ([`metadata_table`]), so one outside the years the calendar
+/// holds is reported rather than converted through a reading that would not come back.
+fn epoch_millis_text(at: i64) -> String {
+    ::chrono::DateTime::<::chrono::Utc>::from_timestamp_millis(at)
+        .map_or_else(|| at.to_string(), |instant| {
+            instant.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+        })
 }
 
 /// Whether `text` names an instant as a timestamp writes one: a date, a separator and a
@@ -1503,6 +1551,197 @@ pub(super) fn property<'held>(
         let value = value.trim();
         (property.trim().eq_ignore_ascii_case(name) && !value.is_empty()).then_some(value)
     })
+}
+
+/// WHERE the Iceberg metadata of a table of that open table format lives, as its catalog
+/// entry records it ([`METADATA_LOCATION_PROPERTY`]) — the one object every read and every
+/// write of such a table goes through — or `None` for a Hive table, whose data IS the objects
+/// at its location.
+///
+/// An entry the catalog marks as an Iceberg table and holds no metadata location for is the
+/// refusal for that class ([`Failure::iceberg_without_metadata_location`]): there is no table
+/// metadata to read it through, so no statement can read or write it. ONE derivation of both,
+/// so a read and a write of one entry can never disagree about which it is.
+pub fn iceberg_metadata(table: &glue_state::TableEntry) -> Result<Option<String>, Failure> {
+    let parameters = table.parameters.clone().unwrap_or_default();
+    let storage = table.storage_descriptor.as_ref();
+    let serde = storage.and_then(|storage| storage.serde_info.as_ref());
+    let library = serde
+        .and_then(|serde| serde.serialization_library.clone())
+        .unwrap_or_else(|| ddl::LAZY_SIMPLE_SERDE.to_string());
+    let input_format = storage.and_then(|storage| storage.input_format.as_deref());
+    let metadata = property(&parameters, METADATA_LOCATION_PROPERTY).map(str::to_string);
+    if metadata.is_none() && is_iceberg(&parameters, &library, input_format) {
+        return Err(Failure::iceberg_without_metadata_location());
+    }
+    Ok(metadata)
+}
+
+/// One METADATA TABLE of a table of the Iceberg open table format: the relation a statement
+/// addresses by the table's own name followed by `$` and the metadata table's name, which is
+/// how Athena exposes what a table's metadata — rather than its data — holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataTable {
+    /// `<table>$snapshots`: the table's COMMIT LOG, one row per snapshot its metadata holds.
+    Snapshots,
+}
+
+/// The `$` suffix each metadata table is addressed by, and the columns it reports — each as
+/// the name and the declared Athena type `<table>$snapshots` carries, which is what a read of
+/// it reports for the column.
+///
+/// Source: Athena's documented `$snapshots` metadata table ("committed_at timestamp,
+/// snapshot_id bigint, parent_id bigint, operation varchar, manifest_list varchar, summary
+/// map<varchar, varchar>"), in the order it lists them.
+const METADATA_TABLES: &[MetadataTableEntry] = &[(
+    MetadataTable::Snapshots,
+    "$snapshots",
+    &[
+        ("committed_at", "timestamp"),
+        ("snapshot_id", "bigint"),
+        ("parent_id", "bigint"),
+        ("operation", "varchar"),
+        ("manifest_list", "varchar"),
+        ("summary", "map<varchar, varchar>"),
+    ],
+)];
+
+/// One entry of [`METADATA_TABLES`]: which metadata table it is, the `$` suffix a relation
+/// addresses it by, and the columns it reports.
+type MetadataTableEntry = (MetadataTable, &'static str, MetadataColumns);
+
+/// The columns one metadata table reports, each as its name and the declared Athena type it
+/// carries.
+type MetadataColumns = &'static [(&'static str, &'static str)];
+
+impl MetadataTable {
+    /// The TABLE a relation named `named` reports the metadata of, and which metadata table
+    /// of it — or `None` for a name that addresses no metadata table at all, which is every
+    /// relation a `$` suffix does not close.
+    ///
+    /// The name is the one the catalog folds a relation to, so the suffix is matched as the
+    /// catalog holds it.
+    #[must_use]
+    pub fn addressed(named: &str) -> Option<(&str, Self)> {
+        METADATA_TABLES.iter().find_map(|(table, suffix, _)| {
+            let base = named.strip_suffix(suffix)?;
+            (!base.is_empty()).then_some((base, *table))
+        })
+    }
+
+    /// The columns this metadata table reports, each as its name and the Athena type it
+    /// carries.
+    fn columns(self) -> MetadataColumns {
+        METADATA_TABLES
+            .iter()
+            .find(|(table, _, _)| *table == self)
+            .map_or(&[], |(_, _, columns)| *columns)
+    }
+}
+
+/// The rows ONE metadata table of the Iceberg table `relation` holds, read out of that
+/// table's own metadata at `metadata_location`.
+///
+/// The rows are what the metadata DOCUMENT states, never anything about the objects at the
+/// table's location: the commit log of such a table is its snapshot list, so a table nothing
+/// has committed to reports no row and a table with a commit per write reports one row each,
+/// oldest first.
+pub fn metadata_table(
+    objects: &s3_state::ComAmazonawsS3Amazons3State,
+    table: MetadataTable,
+    metadata_location: &str,
+    relation: &Relation,
+    budget: &mut Budget,
+) -> Result<LocalTable, Failure> {
+    let columns = table.columns();
+    let mut rows: Vec<Vec<::rusqlite::types::Value>> = Vec::new();
+    match table {
+        MetadataTable::Snapshots => {
+            for snapshot in
+                iceberg_tables::snapshots(objects, metadata_location, relation, budget)?
+            {
+                budget.charge_row(relation, columns.len())?;
+                rows.push(vec![
+                    snapshot
+                        .committed_at
+                        .map_or(::rusqlite::types::Value::Null, |at| {
+                            ::rusqlite::types::Value::Text(epoch_millis_text(at))
+                        }),
+                    number_value(snapshot.snapshot_id),
+                    number_value(snapshot.parent_id),
+                    text_value(snapshot.operation),
+                    text_value(snapshot.manifest_list),
+                    ::rusqlite::types::Value::Text(mapping_text(&snapshot.summary)),
+                ]);
+            }
+        }
+    }
+    Ok(LocalTable {
+        name: relation.local_name(),
+        columns: columns
+            .iter()
+            .map(|(name, declared)| LocalColumn {
+                name: (*name).to_string(),
+                declared: engine_type(declared),
+            })
+            .collect(),
+        rows,
+    })
+}
+
+/// One number a metadata table reports, and the absent value where the metadata states none.
+fn number_value(value: Option<i64>) -> ::rusqlite::types::Value {
+    value.map_or(::rusqlite::types::Value::Null, ::rusqlite::types::Value::Integer)
+}
+
+/// One text a metadata table reports, and the absent value where the metadata states none.
+fn text_value(value: Option<String>) -> ::rusqlite::types::Value {
+    value.map_or(::rusqlite::types::Value::Null, ::rusqlite::types::Value::Text)
+}
+
+/// A MAP as a result set reports one: the entries between braces, each written as its key, an
+/// equals sign and its value, which is how this engine renders a map-typed value.
+fn mapping_text(entries: &[(String, String)]) -> String {
+    format!(
+        "{{{}}}",
+        entries
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<String>>()
+            .join(", ")
+    )
+}
+
+/// The format the DATA FILES of a table of the Iceberg open table format are written in, as
+/// the table's own properties declare it, or the refusal for a format this emulator does not
+/// write.
+///
+/// Iceberg writes a table's data files in one format unless the table asks for another
+/// ([`ICEBERG_DATA_FORMAT_PROPERTIES`]), and the one it writes by default
+/// ([`iceberg_commits::DATA_FILE_FORMAT`]) is the one format this emulator both writes and
+/// reads a data file of — so a table whose own declaration names another is reported rather
+/// than written in a format that declaration contradicts.
+pub fn iceberg_data_format(
+    table: &glue_state::TableEntry,
+    relation: &Relation,
+) -> Result<StoredFormat, Failure> {
+    let parameters = table.parameters.clone().unwrap_or_default();
+    let declared = ICEBERG_DATA_FORMAT_PROPERTIES
+        .iter()
+        .find_map(|named| property(&parameters, named));
+    match declared {
+        None => Ok(StoredFormat::Parquet),
+        Some(named)
+            if named.eq_ignore_ascii_case(iceberg_commits::DATA_FILE_FORMAT) =>
+        {
+            Ok(StoredFormat::Parquet)
+        }
+        Some(named) => Err(Failure::emulator(format!(
+            "the data files of {}.{} are written in the {named} format, which this \
+             emulator's query engine does not write, so no statement can write rows to it",
+            relation.database, relation.table
+        ))),
+    }
 }
 
 /// Whether the catalog marks this entry as a table of the ICEBERG open table format.
@@ -2076,6 +2315,48 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {stored:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// An instant stated as EPOCH MILLISECONDS is reported as the calendar text for it, and
+    /// as the number itself where the calendar holds no such instant.
+    ///
+    /// The number comes out of a metadata document a caller can store, so the rows run to the
+    /// numbers a document can state at all: the bounds of the type it is written in, which no
+    /// calendar holds.
+    #[test]
+    fn an_instant_the_calendar_cannot_state_is_reported_as_the_number_it_is() {
+        // (case, the epoch milliseconds, the text they are reported as)
+        let cases: Vec<(&str, i64, String)> = vec![
+            ("the epoch itself", 0, "1970-01-01 00:00:00.000".to_string()),
+            (
+                "an instant with a fraction of a second",
+                1_767_225_600_123,
+                "2026-01-01 00:00:00.123".to_string(),
+            ),
+            (
+                "an instant before the epoch",
+                -1,
+                "1969-12-31 23:59:59.999".to_string(),
+            ),
+            (
+                "the largest number a document can state",
+                i64::MAX,
+                i64::MAX.to_string(),
+            ),
+            (
+                "the smallest number a document can state",
+                i64::MIN,
+                i64::MIN.to_string(),
+            ),
+        ];
+
+        for (case, millis, expected) in cases {
+            let reported = epoch_millis_text(millis);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected:?}, got {reported:?}"
             );
         }
     }

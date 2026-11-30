@@ -68,22 +68,26 @@ pub(super) const ICEBERG_MALFORMED_FIELD: DeliveryFailure = DeliveryFailure {
     error_message: "this record carries a field the destination table does not hold",
 };
 
-/// The `content` value of a data file and of a manifest holding data files: Iceberg's own
-/// enumeration, in which zero is DATA (as against the delete files the other values name).
-const CONTENT_DATA: i32 = 0;
+/// The `content` value of a data file and of a manifest holding data files, the `status` of an
+/// entry a commit ADDS, the file format of the data objects this writer appends, the snapshot
+/// operation a delivery commits and the branch it commits onto — each read through the
+/// catalog, which is the ONE place every writer of such a table in this emulator takes these
+/// from, so no two of them can state the same member differently.
+const CONTENT_DATA: i32 = ::service_com_amazonaws_glue_awsglue::state::ICEBERG_CONTENT_DATA;
 
-/// The `status` of an entry a commit ADDS, from Iceberg's manifest-entry enumeration.
-const STATUS_ADDED: i32 = 1;
+/// See [`CONTENT_DATA`].
+const STATUS_ADDED: i32 = ::service_com_amazonaws_glue_awsglue::state::ICEBERG_STATUS_ADDED;
 
-/// The file format of the data objects this writer appends, as Iceberg names it.
-const DATA_FILE_FORMAT: &str = "PARQUET";
+/// See [`CONTENT_DATA`].
+const DATA_FILE_FORMAT: &str =
+    ::service_com_amazonaws_glue_awsglue::state::ICEBERG_DATA_FILE_FORMAT;
 
-/// The snapshot operation a delivery commits: Iceberg's own name for a commit that only adds
-/// data files.
-const APPEND_OPERATION: &str = "append";
+/// See [`CONTENT_DATA`].
+const APPEND_OPERATION: &str =
+    ::service_com_amazonaws_glue_awsglue::state::ICEBERG_APPEND_OPERATION;
 
-/// The branch an append commits onto, which Iceberg names in a table's refs.
-const MAIN_BRANCH: &str = "main";
+/// See [`CONTENT_DATA`].
+const MAIN_BRANCH: &str = ::service_com_amazonaws_glue_awsglue::state::ICEBERG_MAIN_BRANCH;
 
 /// How many rows one row group of a committed data object holds. A CHOSEN bound, the same
 /// shape as the one the data-format conversion writes with: the rows of a chunk are written and
@@ -1385,55 +1389,16 @@ fn write_row_group(
 // The commit's Avro objects: the manifest and the manifest list
 // ---------------------------------------------------------------------------
 
-/// The Avro schema of a MANIFEST: one entry per data file a commit added, as Iceberg's
-/// manifest-entry schema declares it (the entry's status and the snapshot and sequence number
-/// it was added by, plus the data file itself).
-const MANIFEST_ENTRY_SCHEMA: &str = r#"{
-  "type": "record",
-  "name": "manifest_entry",
-  "fields": [
-    { "name": "status", "type": "int", "field-id": 0 },
-    { "name": "snapshot_id", "type": ["null", "long"], "default": null, "field-id": 1 },
-    { "name": "sequence_number", "type": ["null", "long"], "default": null, "field-id": 3 },
-    { "name": "file_sequence_number", "type": ["null", "long"], "default": null, "field-id": 4 },
-    { "name": "data_file", "field-id": 2, "type": {
-        "type": "record",
-        "name": "r2",
-        "fields": [
-          { "name": "content", "type": "int", "field-id": 134 },
-          { "name": "file_path", "type": "string", "field-id": 100 },
-          { "name": "file_format", "type": "string", "field-id": 101 },
-          { "name": "partition", "field-id": 102, "type": {
-              "type": "record", "name": "r102", "fields": []
-          } },
-          { "name": "record_count", "type": "long", "field-id": 103 },
-          { "name": "file_size_in_bytes", "type": "long", "field-id": 104 }
-        ]
-    } }
-  ]
-}"#;
+/// The Avro schema of a MANIFEST, and the one of a MANIFEST LIST: the schemas of the
+/// containers a commit writes, read through the catalog for the same reason the values above
+/// are — one declaration for every writer of such a table in this emulator and for every
+/// reader that resolves a table through them ([`CONTENT_DATA`]).
+const MANIFEST_ENTRY_SCHEMA: &str =
+    ::service_com_amazonaws_glue_awsglue::state::ICEBERG_MANIFEST_ENTRY_SCHEMA;
 
-/// The Avro schema of a MANIFEST LIST: one entry per manifest a snapshot holds, as Iceberg's
-/// manifest-file schema declares it.
-const MANIFEST_FILE_SCHEMA: &str = r#"{
-  "type": "record",
-  "name": "manifest_file",
-  "fields": [
-    { "name": "manifest_path", "type": "string", "field-id": 500 },
-    { "name": "manifest_length", "type": "long", "field-id": 501 },
-    { "name": "partition_spec_id", "type": "int", "field-id": 502 },
-    { "name": "content", "type": "int", "field-id": 517 },
-    { "name": "sequence_number", "type": "long", "field-id": 515 },
-    { "name": "min_sequence_number", "type": "long", "field-id": 516 },
-    { "name": "added_snapshot_id", "type": "long", "field-id": 503 },
-    { "name": "added_files_count", "type": "int", "field-id": 504 },
-    { "name": "existing_files_count", "type": "int", "field-id": 505 },
-    { "name": "deleted_files_count", "type": "int", "field-id": 506 },
-    { "name": "added_rows_count", "type": "long", "field-id": 512 },
-    { "name": "existing_rows_count", "type": "long", "field-id": 513 },
-    { "name": "deleted_rows_count", "type": "long", "field-id": 514 }
-  ]
-}"#;
+/// See [`MANIFEST_ENTRY_SCHEMA`].
+const MANIFEST_FILE_SCHEMA: &str =
+    ::service_com_amazonaws_glue_awsglue::state::ICEBERG_MANIFEST_FILE_SCHEMA;
 
 /// The MANIFEST object of a commit: the one data file this delivery added, recorded as the
 /// entry a reader of the snapshot resolves it through.

@@ -1142,6 +1142,23 @@ pub fn holds_relation(handle: &DatabaseHandle, name: &str) -> bool {
         .is_ok()
 }
 
+/// The rows the table `name` holds in this database NOW, projected over `columns` in that
+/// order.
+///
+/// The read seam for a statement that CHANGED a materialised table: a row-level `UPDATE` or
+/// `DELETE` runs over the rows the catalog's table was materialised as, and what the table
+/// holds afterwards is what has to be written back to it — so this is that table read again,
+/// through the same engine and in the same result set a read of it answers with.
+pub fn held_rows(handle: &DatabaseHandle, name: &str, columns: &[String]) -> Completion {
+    let projection: Vec<String> = columns.iter().map(|column| quoted_name(column)).collect();
+    let sql = format!(
+        "SELECT {} FROM {}",
+        projection.join(", "),
+        quoted_name(name)
+    );
+    run(handle, &sql, false, &[])
+}
+
 /// One identifier as the engine reads it: quoted, so a name carrying a separator is one
 /// name and not a qualified one.
 fn quoted_name(name: &str) -> String {
