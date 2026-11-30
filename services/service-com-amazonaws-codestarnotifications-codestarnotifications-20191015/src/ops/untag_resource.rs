@@ -8,6 +8,11 @@
 //! adds one). The map `DescribeNotificationRule` and `ListTagsForResource` then report is
 //! what is left.
 //!
+//! A tag key the service keeps for itself may not be NAMED by a caller, on this path as
+//! on the paths that supply keys to apply: a request naming one is refused with 400
+//! `ValidationException` in [`crate::state`]'s one text for the class, and removes
+//! nothing.
+//!
 //! A call that removed a key MODIFIED the rule, so it also moves the instant the rule
 //! reports as the one it was most recently updated at; a call that removed nothing
 //! modified nothing and moves nothing.
@@ -107,6 +112,15 @@ fn not_authorized(arn: &str) -> UntagResourceError {
     .into()
 }
 
+/// HTTP 400 `ValidationException`, the modelled shape — "One or more parameter values
+/// are not valid."
+fn invalid(message: impl Into<String>) -> UntagResourceError {
+    UntagResourceErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
 /// HTTP 404 `ResourceNotFoundException`: no resource of this account and region matches
 /// the ARN the request named. The TAGGING paths state it over the whole submitted ARN,
 /// which is how they address the resource.
@@ -178,6 +192,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused before anything is walked.
         if input.tag_keys.len() > st::MAX_TAGS_PER_RULE {
             return Err(over_tag_limit());
+        }
+        // The reserved-prefix test belongs to a caller-supplied TAG KEY, not to one
+        // operation, so the path that names keys to remove applies it — and words the
+        // refusal — through the same helper the paths that name keys to apply use.
+        //
+        // It follows the count bound, as it does on the path that supplies keys: the bound
+        // is a property of the request as a whole, so a request that breaks it is refused
+        // before any of its keys is looked at.
+        if let Some(message) =
+            st::reserved_tag_key_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(invalid(message));
         }
 
         let Some(state) = st::service_state(&*self.engine) else {

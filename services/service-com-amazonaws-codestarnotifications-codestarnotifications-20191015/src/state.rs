@@ -8,7 +8,7 @@
 //! ledger, and the small set of helpers (ARNs, ids, page tokens, request fingerprints)
 //! the handlers share so no two operations keep their own copy of a resource.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
 /// Per-service state for com-amazonaws-codestarnotifications-codestarnotifications-20191015. A handler reaches it through [`service_state`].
@@ -975,6 +975,29 @@ pub fn reserved_tag_keys(keys: &[String]) -> String {
     )
 }
 
+/// The refusal for a submitted set of tag keys, or `None` when the service reserves none
+/// of them.
+///
+/// This is the ONE place a caller-supplied set of tag keys is tested, so every path that
+/// takes tag keys from a caller — naming them to apply or to remove — applies the same
+/// test and states the same refusal. The keys the refusal lists are the submitted ones
+/// that carry [`RESERVED_TAG_KEY_PREFIX`], as submitted, in key order and without
+/// repeats, so the text does not depend on the order or the multiplicity the request
+/// happened to name them in.
+///
+/// `Some` carries the reason, which each handler words in its own modelled error.
+pub fn reserved_tag_key_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let reserved: BTreeSet<&str> = keys
+        .into_iter()
+        .filter(|key| is_reserved_tag_key(key))
+        .collect();
+    if reserved.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = reserved.into_iter().map(str::to_string).collect();
+    Some(reserved_tag_keys(&listed))
+}
+
 /// The tags a rule stores, refusing the key names the API documents as reserved.
 ///
 /// `CreateNotificationRule$Tags`: "A list of tags to apply to this notification rule.
@@ -990,15 +1013,11 @@ pub fn rule_tags_from(
     for (key, value) in tags.into_iter().flatten() {
         stored.insert(key.clone(), value.clone());
     }
-    // `stored` is key-ordered, so which keys the refusal lists — and in which order — does
-    // not depend on the order the request's map happened to iterate in.
-    let reserved: Vec<String> = stored
-        .keys()
-        .filter(|key| is_reserved_tag_key(key))
-        .cloned()
-        .collect();
-    if !reserved.is_empty() {
-        return Err(reserved_tag_keys(&reserved));
+    // The key test is the one every tagging path applies, through the one helper: which
+    // keys the refusal lists — and in which order — does not depend on the order the
+    // request's map happened to iterate in.
+    if let Some(message) = reserved_tag_key_refusal(stored.keys().map(String::as_str)) {
+        return Err(message);
     }
     Ok(stored)
 }

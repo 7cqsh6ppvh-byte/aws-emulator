@@ -326,7 +326,10 @@ async fn tagging_an_absent_rule_is_a_404_over_the_submitted_arn() {
 /// one fixed sentence, whose ONLY variable part is the bracketed list of those keys. The
 /// list here is written out literally rather than taken from the service, so the wording
 /// is asserted and not merely echoed.
-fn reserved_message(keys: &[&str]) -> String {
+///
+/// `pub(crate)`: every suite of this test target that asserts the reserved-key refusal
+/// asserts it against this ONE statement of the wording, whichever path stated it.
+pub(crate) fn reserved_message(keys: &[&str]) -> String {
     format!(
         "One or more of the following tag keys is reserved: [{}]. Tag keys cannot begin \
          with the characters \"aws:\". For more information, see the AWS CodeStar \

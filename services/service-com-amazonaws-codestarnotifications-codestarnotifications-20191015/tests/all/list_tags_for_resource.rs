@@ -11,6 +11,10 @@
 //! * `UntagResource` removes exactly the keys the request names from that rule: a key the
 //!   rule carries leaves it, a key it does not carry is nothing to remove, and every other
 //!   key stays;
+//! * a tag key the service keeps for itself may not be NAMED by a caller on any path that
+//!   takes tag keys, so naming one for removal is HTTP 400 `ValidationException` in the
+//!   service's one text for the class — the sentence the paths that supply keys to apply
+//!   state — and removes nothing;
 //! * both address the rule by ARN, so a value outside the notification-rule ARN form is
 //!   HTTP 403 `AccessDeniedException` and a well-formed ARN this account and region holds
 //!   no rule for is HTTP 404 `ResourceNotFoundException` over the whole submitted ARN —
@@ -31,6 +35,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
 use crate::notification_rule_lifecycle::{error_code, message, string, tags_of, Emulator};
+use crate::tag_resource::reserved_message;
 
 /// A well-formed `CreateNotificationRule` body, tagged with `tags`.
 fn create_body(name: &str, tags: &[(&str, &str)]) -> Value {
@@ -738,4 +743,148 @@ async fn an_arn_outside_the_rule_form_is_not_authorized() {
         tag_map(&[("team", "dev")]),
         "a refused call must not have changed the rule's tags, got {listed}"
     );
+}
+
+/// RULE: the reserved-prefix test belongs to a caller-supplied TAG KEY, not to one
+/// operation, so NAMING a key that carries the prefix for removal is refused with HTTP 400
+/// `ValidationException` stating the service's one text for the class — naming every
+/// submitted key that carries the prefix, in key order — and the refused call removes
+/// nothing.
+///
+/// The rows differ in how many submitted keys carry the prefix, how many ordinary keys
+/// travel beside them, what follows the prefix, the casing of the prefix and whether the
+/// same reserved key is named twice: the dimensions the refusal generalises over. A
+/// reserved key is never a key the rule holds, because no path lets one be stored, so what
+/// a refused call must leave alone is the ordinary keys travelling with it.
+#[tokio::test]
+async fn naming_a_reserved_tag_key_for_removal_is_refused_in_the_services_words() {
+    // (case, the keys the request names, the keys the refusal must list)
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
+    let rows: &[Row] = &[
+        ("one reserved key", &["aws:owner"], &["aws:owner"]),
+        (
+            "a reserved key naming an AWS-managed namespace",
+            &["aws:cloudformation:stack-name"],
+            &["aws:cloudformation:stack-name"],
+        ),
+        (
+            "a reserved key beside a key the rule holds",
+            &["aws:owner", "team"],
+            &["aws:owner"],
+        ),
+        (
+            "two reserved keys, listed in key order",
+            &["aws:second", "aws:first"],
+            &["aws:first", "aws:second"],
+        ),
+        (
+            "three reserved keys beside two keys the rule holds",
+            &["aws:c", "aws:a", "env", "aws:b", "team"],
+            &["aws:a", "aws:b", "aws:c"],
+        ),
+        (
+            "the prefix spelled in upper case",
+            &["AWS:Owner"],
+            &["AWS:Owner"],
+        ),
+        ("the prefix with nothing after it", &["aws:"], &["aws:"]),
+        (
+            "the same reserved key named twice in one call",
+            &["aws:owner", "aws:owner"],
+            &["aws:owner"],
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    let held = &[("team", "dev"), ("env", "prod")][..];
+
+    for (index, (case, named, listed)) in rows.iter().enumerate() {
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &create_body(&format!("untag-reserved-{index}"), held),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+
+        let (status, body) = emulator.post(&untag_path(&arn, named), &json!({})).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: got {body}"
+        );
+        let stated = message(&body);
+        let expected = reserved_message(listed);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+
+        // The refused call removed NOTHING: not the reserved key, and not the ordinary
+        // keys of the rule that travelled beside it.
+        let remaining = emulator
+            .ok(case, "/listTagsForResource", &json!({ "Arn": arn }))
+            .await;
+        let want = tag_map(held);
+        assert_eq!(
+            tags_of(&remaining),
+            want,
+            "case {case:?}: a refused untag must leave {want:?}, got {remaining}"
+        );
+    }
+}
+
+/// RULE: only the four characters `aws:` are reserved, so a key that begins with the
+/// letters `aws` without the colon — or carries them anywhere but at the start — is an
+/// ordinary key: it is stored by the create path and removed by this one.
+///
+/// The rows differ in where the letters sit in the key and in their casing. Each key stays
+/// inside `TagKey` (`@length(min: 1, max: 128)`, pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`).
+#[tokio::test]
+async fn a_tag_key_that_only_resembles_the_reserved_prefix_is_removed() {
+    let keys = [
+        "aws",
+        "awsome",
+        "AWSteam",
+        "aws-owner",
+        "aws.account",
+        "aws/team",
+        "team-aws",
+        "lawsuit",
+        "team:aws:owner",
+    ];
+
+    let emulator = Emulator::new();
+    let tags: Vec<(&str, &str)> = keys.iter().map(|key| (*key, "ok")).collect();
+    let created = emulator
+        .ok(
+            "resembling",
+            "/createNotificationRule",
+            &create_body("untag-resembling", &tags),
+        )
+        .await;
+    let arn = string(&created, "Arn");
+
+    let mut expected = tag_map(&tags);
+    for key in keys {
+        let (status, body) = emulator.post(&untag_path(&arn, &[key]), &json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {key:?}: a key outside the reserved prefix is removed, got {status} with {body}"
+        );
+        expected.remove(key);
+        let remaining = emulator
+            .ok(key, "/listTagsForResource", &json!({ "Arn": arn }))
+            .await;
+        assert_eq!(
+            tags_of(&remaining),
+            expected,
+            "case {key:?}: expected {expected:?}, got {remaining}"
+        );
+    }
 }
