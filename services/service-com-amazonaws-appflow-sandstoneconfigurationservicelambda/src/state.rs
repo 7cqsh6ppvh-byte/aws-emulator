@@ -31,6 +31,9 @@ mod caller_identity;
 /// The CONNECTOR PROFILES of this account: the instance of a connector a flow reads from
 /// or writes to.
 mod connector_profiles;
+/// Which URL properties of a connector profile's configuration AppFlow accepts, asked before
+/// either operation that stores one writes anything.
+mod connector_profile_urls;
 /// The Amazon Web Services Secrets Manager secret this service manages one connector profile's
 /// credentials in.
 mod managed_credentials_secret;
@@ -44,6 +47,7 @@ mod refusals;
 
 pub use caller_identity::*;
 pub use connector_profiles::*;
+pub use connector_profile_urls::*;
 pub use managed_credentials_secret::*;
 pub use service_principal_call::*;
 pub use flow_run::*;

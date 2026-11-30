@@ -194,6 +194,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
 
+        // The request's own PARAMETERS are judged first, ahead of everything that reaches another
+        // service or writes anything: a connector profile's URL properties have to name a host
+        // that could be the application instance the profile is for, and one that could not is a
+        // defect in the request. Refused here, so a profile AppFlow would never have defined is
+        // not stored and no credentials secret is minted for it.
+        if let Some(message) = crate::state::unacceptable_connector_profile_url(
+            &input.connector_profile_config.connector_profile_properties,
+        ) {
+            return Err(CreateConnectorProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Every IAM role the configuration names that AppFlow itself would have to take on
         // has to be one this account's IAM shows it CAN take on, so a profile whose
         // connection test could never reach the connector is not stored. Judged before the

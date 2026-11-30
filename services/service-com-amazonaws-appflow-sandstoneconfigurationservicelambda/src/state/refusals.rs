@@ -71,6 +71,20 @@ pub fn too_many_named_executions(named: usize, ceiling: usize) -> String {
     )
 }
 
+/// The message of the `ValidationException` a request carrying a value AppFlow does not accept
+/// for one member is refused with: the rejected value and the member it was stated under.
+///
+/// AppFlow words this class of refusal one way whatever the member and whatever it was about the
+/// value that failed — fixed text around the two variable parts, both of which come from the
+/// request: the value VERBATIM, so a client parsing the sentence reads back exactly what it sent,
+/// and the member's name as the wire spells it, so the client knows which input to correct.
+///
+/// Raised by the configuration reading in [`super::unacceptable_connector_profile_url`], which is
+/// the one thing that decides WHICH values are refused this way.
+pub fn invalid_input_for_member(value: &str, member: &str) -> String {
+    format!("Invalid inputs: {value} has an invalid character for {member}")
+}
+
 /// The message of the `ResourceNotFoundException` a request that names a connector profile
 /// the account does not hold is refused with.
 ///

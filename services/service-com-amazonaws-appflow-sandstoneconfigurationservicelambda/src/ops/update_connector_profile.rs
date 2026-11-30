@@ -176,6 +176,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
 
+        // The same parameter reading the create makes, before anything is changed: a
+        // configuration whose URL properties name no host AppFlow could reach is refused rather
+        // than applied, so the profile keeps the configuration that is in force.
+        if let Some(message) = crate::state::unacceptable_connector_profile_url(
+            &input.connector_profile_config.connector_profile_properties,
+        ) {
+            return Err(UpdateConnectorProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The same connection TEST the create makes, so one of the two cannot accept a
         // configuration the other would refuse: a profile pointed at an IAM role this
         // account's IAM shows AppFlow cannot take on is one whose test connection fails, so
