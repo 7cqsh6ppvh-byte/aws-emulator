@@ -52,6 +52,12 @@
 //! Any resource of a global network's network-resource inventory can in turn carry
 //! METADATA — the key/value map `UpdateNetworkResourceMetadata` stores for it and
 //! `GetNetworkResources` reports beside its definition — held under that resource's own ARN.
+//! Beside that tree the ACCOUNT holds its SSE CONNECTS: each is a connection to one
+//! third-party Security Service Edge provider, peered in several Regions, and traffic reaches
+//! it either from a transit gateway, over an SSE connect transit gateway attachment, or from
+//! a core network, over an ordinary attachment of that core network whose attached resource
+//! is the connect itself ([`AttachmentDetail::SseConnect`]); the routes a connect holds in
+//! one Region are a function of those attachments. See [`SseConnectRecord`].
 //! Everything
 //! the implemented operations answer is computed from the records below — no handler
 //! echoes its input back without storing it.
@@ -69,6 +75,14 @@ use crate::ops::types::{CoreNetworkChangeEvent, CoreNetworkChangeEventValues};
 // The shapes one change reports a segment's service insertion actions through, imported
 // beside them for the same reason.
 use crate::ops::types::{NetworkFunctionGroup, ServiceInsertionAction, Via};
+// The shapes the SSE connect slice reports a connect, its attachments and its routes
+// through, imported on their own for the same reason.
+use crate::ops::types::{
+    DryRunOperation, SseConnect, SseConnectAttachment, SseConnectAttachmentRegion,
+    SseConnectRoute, SseConnectRouteDestination, SseConnectSseRegion,
+    SseConnectTransitGatewayAttachment, SseRouteCoreNetworkDestination, SseRouteSseDestination,
+    SseRouteTransitGatewayDestination,
+};
 use crate::ops::types::{
     AWSLocation, AccountStatus, Attachment, AttachmentNatConfiguration,
     AttachmentRoutingPolicyAssociationSummary, Bandwidth,
@@ -103,6 +117,7 @@ mod limits;
 mod nat;
 mod policy;
 mod records;
+mod sse;
 mod store;
 
 pub use attachments::*;
@@ -112,6 +127,7 @@ pub use limits::*;
 pub use nat::*;
 pub use policy::*;
 pub use records::*;
+pub use sse::*;
 
 /// Members of `GlobalNetworkState` / `SiteState` / `LinkState` this slice uses. All three
 /// enums carry the same four values (`smithy_query shape=GlobalNetworkState,SiteState,LinkState`:
@@ -2216,6 +2232,30 @@ pub struct ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// another service rather than a stored resource, so no existing quota bounds how many
     /// distinct ARNs a caller can name.
     pub context_store_associations: BTreeMap<String, ContextStoreAssociationRecord>,
+    /// SSE connects by `SseConnectId`, each carrying the SSE provider it peers with and the
+    /// Regions it peers in ([`SseConnectRecord`]). A `BTreeMap`, so listing order is stable
+    /// and a pagination token can name a key offset into it.
+    ///
+    /// Held by the ACCOUNT rather than under a global network, which is what this service's
+    /// own surface has: an SSE connect is created, read, listed, updated and deleted without
+    /// naming one (`smithy_query query="operation" operation="CreateSseConnect,ListSseConnects"`).
+    /// Bounded by [`MAX_SSE_CONNECTS`], and holding one connect per SSE provider, so repeated
+    /// creates cannot grow it without end.
+    pub sse_connects: BTreeMap<String, SseConnectRecord>,
+    /// SSE connect transit gateway attachments by `SseConnectTransitGatewayAttachmentId`,
+    /// each carrying the SSE connect it belongs to and the transit gateway it attaches
+    /// ([`SseConnectTransitGatewayAttachmentRecord`]). A `BTreeMap`, so listing order is
+    /// stable and a pagination token can name a key offset into it.
+    ///
+    /// The attachment that joins an SSE connect to a CORE NETWORK is not here: it is an
+    /// ordinary attachment of that core network ([`AttachmentDetail::SseConnect`]) and lives
+    /// in [`Self::attachments`] with every other kind, so one store serves the operations
+    /// that list, tag, accept and delete an attachment.
+    ///
+    /// Bounded by [`MAX_TRANSIT_GATEWAY_ATTACHMENTS_PER_SSE_CONNECT`] per connect, and only
+    /// ever attaching one gateway once, so repeated creates cannot grow it without end.
+    pub sse_connect_transit_gateway_attachments:
+        BTreeMap<String, SseConnectTransitGatewayAttachmentRecord>,
     /// Monotonic source for generated resource-id suffixes, so ids are unique within a
     /// run and deterministic across runs.
     pub id_counter: u64,
@@ -2288,6 +2328,8 @@ taggable_records!(
     PEERING_KIND => peerings,
     CONNECT_PEER_KIND => connect_peers,
     CONTEXT_STORE_KIND => context_stores,
+    SSE_CONNECT_KIND => sse_connects,
+    SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND => sse_connect_transit_gateway_attachments,
 );
 
 /// The key one network resource is listed under: its resource TYPE, then its id.
@@ -3598,6 +3640,8 @@ client_token_records!(
     CoreNetworkRecord,
     PeeringRecord,
     PrefixListAssociationRecord,
+    SseConnectRecord,
+    SseConnectTransitGatewayAttachmentRecord,
 );
 
 /// The normalisation every idempotency token of this service goes through: an EMPTY token

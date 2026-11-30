@@ -349,7 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             core_network_id: input.core_network_id,
             core_network_arn,
-            attachment_type: crate::state::ATTACHMENT_TYPE_SITE_TO_SITE_VPN,
+            attachment_type: Some(crate::state::ATTACHMENT_TYPE_SITE_TO_SITE_VPN),
             edge_location,
             // The resource this attachment attaches is the VPN connection itself, which is
             // also the `VpnConnectionArn` the shape reports.

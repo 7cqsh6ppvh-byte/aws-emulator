@@ -367,7 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             core_network_id,
             core_network_arn,
-            attachment_type: crate::state::ATTACHMENT_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE,
+            attachment_type: Some(crate::state::ATTACHMENT_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE),
             edge_location,
             // The resource this attachment attaches is the route table itself, which is
             // also the `TransitGatewayRouteTableArn` the shape reports.

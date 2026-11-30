@@ -427,6 +427,71 @@ pub struct SiteToSiteVpnAttachment {
     pub vpn_connection_arn: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#SseConnect")]
+#[derive(Debug, Clone, Default)]
+pub struct SseConnect {
+    pub sse_connect_id: Option<String>,
+    pub sse_connect_arn: Option<String>,
+    pub description: Option<String>,
+    pub sse_regions: Option<Vec<SseConnectSseRegion>>,
+    pub attachment_regions: Option<Vec<SseConnectAttachmentRegion>>,
+    pub sse_vendor: Option<String>,
+    pub state: Option<String>,
+    pub partner_link_status: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#SseConnectSseRegion")]
+#[derive(Debug, Clone, Default)]
+pub struct SseConnectSseRegion {
+    pub region_name: Option<String>,
+    pub peer_health_status: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#SseConnectAttachmentRegion")]
+#[derive(Debug, Clone, Default)]
+pub struct SseConnectAttachmentRegion {
+    pub region_name: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#DryRunOperation")]
+#[derive(Debug, Clone, Default)]
+pub struct DryRunOperation {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#SseConnectAttachment")]
+#[derive(Debug, Clone, Default)]
+pub struct SseConnectAttachment {
+    pub attachment: Option<Attachment>,
+    pub sse_connect_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#SseConnectTransitGatewayAttachment")]
+#[derive(Debug, Clone, Default)]
+pub struct SseConnectTransitGatewayAttachment {
+    pub sse_connect_transit_gateway_attachment_id: Option<String>,
+    pub sse_connect_transit_gateway_attachment_arn: Option<String>,
+    pub sse_connect_id: Option<String>,
+    pub owner_account_id: Option<String>,
+    pub transit_gateway_arn: Option<String>,
+    pub transit_gateway_attachment_id: Option<String>,
+    pub state: Option<String>,
+    pub state_reason: Option<SseConnectTransitGatewayAttachmentStateReason>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#SseConnectTransitGatewayAttachmentStateReason")]
+#[derive(Debug, Clone, Default)]
+pub struct SseConnectTransitGatewayAttachmentStateReason {
+    pub code: Option<String>,
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#TransitGatewayPeering")]
 #[derive(Debug, Clone, Default)]
 pub struct TransitGatewayPeering {
@@ -780,6 +845,38 @@ pub const SEND_VIA_MODE_VALUES: &[&str] = &["dual-hop", "single-hop"];
 
 /// The values `SiteState` accepts on the wire.
 pub const SITE_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETING", "PENDING", "UPDATING"];
+
+
+/// The values `SseConnectPartnerLinkStatus` accepts on the wire.
+pub const SSE_CONNECT_PARTNER_LINK_STATUS_VALUES: &[&str] = &["LINKED", "NOT_LINKED", "PENDING"];
+
+
+/// The values `SseConnectPeerHealthStatus` accepts on the wire.
+pub const SSE_CONNECT_PEER_HEALTH_STATUS_VALUES: &[&str] = &["HEALTHY", "UNHEALTHY"];
+
+
+/// The values `SseConnectRouteSource` accepts on the wire.
+pub const SSE_CONNECT_ROUTE_SOURCE_VALUES: &[&str] = &["ATTACHED_NETWORK", "SSE"];
+
+
+/// The values `SseConnectState` accepts on the wire.
+pub const SSE_CONNECT_STATE_VALUES: &[&str] = &["AVAILABLE", "CREATING", "DELETED", "DELETING", "FAILED", "UPDATING"];
+
+
+/// The values `SseConnectTransitGatewayAttachmentState` accepts on the wire.
+pub const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_STATE_VALUES: &[&str] = &["AVAILABLE", "CREATING", "DELETED", "DELETING", "FAILED", "PENDING_ATTACHMENT_ACCEPTANCE", "REJECTED", "UPDATING"];
+
+
+/// The values `SseConnectTransitGatewayAttachmentStateReasonCode` accepts on the wire.
+pub const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_STATE_REASON_CODE_VALUES: &[&str] = &["TRANSIT_GATEWAY_OWNER_REJECTED"];
+
+
+/// The values `SseLicenseModel` accepts on the wire.
+pub const SSE_LICENSE_MODEL_VALUES: &[&str] = &["AWS_MARKETPLACE", "BRING_YOUR_OWN_LICENSE"];
+
+
+/// The values `SseRouteType` accepts on the wire.
+pub const SSE_ROUTE_TYPE_VALUES: &[&str] = &["DEFAULT", "SNAT"];
 
 
 /// The values `TransitGatewayConnectPeerAssociationState` accepts on the wire.

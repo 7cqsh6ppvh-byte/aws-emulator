@@ -215,15 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // underlying transport mechanism" (`smithy_query query="doc"
         // shape="CreateConnectAttachment"`), so an attachment of any other kind cannot
         // carry one.
-        if transport.attachment_type != crate::state::ATTACHMENT_TYPE_VPC {
+        if transport.attachment_type != Some(crate::state::ATTACHMENT_TYPE_VPC) {
             return Err(CreateConnectAttachmentErrorModeled::ValidationException(
                 crate::state::field_rejection(
                     crate::state::FIELD_TRANSPORT_ATTACHMENT_ID,
                     crate::state::VALIDATION_REASON_OTHER,
                     format!(
-                        "attachment {} is a {} attachment; a Connect attachment's transport must be a {} attachment",
+                        "attachment {} is not a {} attachment; a Connect attachment's transport must be one",
                         transport.id,
-                        transport.attachment_type,
                         crate::state::ATTACHMENT_TYPE_VPC
                     ),
                 ),
@@ -346,6 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::AttachmentDetail::Vpc { .. }
                         | crate::state::AttachmentDetail::SiteToSiteVpn
                         | crate::state::AttachmentDetail::DirectConnectGateway { .. }
+                        | crate::state::AttachmentDetail::SseConnect
                         | crate::state::AttachmentDetail::TransitGatewayRouteTable { .. } => false,
                     }
                     && crate::state::same_tags(&existing.tags, &tags)
@@ -400,7 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             core_network_id: input.core_network_id,
             core_network_arn,
-            attachment_type: crate::state::ATTACHMENT_TYPE_CONNECT,
+            attachment_type: Some(crate::state::ATTACHMENT_TYPE_CONNECT),
             edge_location: input.edge_location,
             // A Connect attachment attaches no resource of its own: what it is built on is
             // its transport attachment, so that is the resource its ARN names.

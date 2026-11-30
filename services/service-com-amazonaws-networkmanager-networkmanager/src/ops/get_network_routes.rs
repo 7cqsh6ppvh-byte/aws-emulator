@@ -696,7 +696,7 @@ fn route_table(
             }
             let attached = store.attachments.values().any(|attachment| {
                 attachment.attachment_type
-                    == crate::state::ATTACHMENT_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE
+                    == Some(crate::state::ATTACHMENT_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE)
                     && attachment.resource_arn == *arn
                     && store
                         .core_networks

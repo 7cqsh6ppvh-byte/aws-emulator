@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     && input
                         .attachment_type
                         .as_deref()
-                        .is_none_or(|want| record.attachment_type == want)
+                        .is_none_or(|want| record.attachment_type == Some(want))
                     && input
                         .edge_location
                         .as_deref()

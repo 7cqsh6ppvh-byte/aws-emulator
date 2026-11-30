@@ -202,15 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                     )
                 })?;
-            if attachment.attachment_type != crate::state::ATTACHMENT_TYPE_CONNECT {
+            if attachment.attachment_type != Some(crate::state::ATTACHMENT_TYPE_CONNECT) {
                 return Err(CreateConnectPeerErrorModeled::ValidationException(
                     crate::state::field_rejection(
                         crate::state::FIELD_CONNECT_ATTACHMENT_ID,
                         crate::state::VALIDATION_REASON_OTHER,
                         format!(
-                            "attachment {} is a {} attachment; a Connect peer is carried over a {} attachment",
+                            "attachment {} is not a {} attachment; a Connect peer is carried over one",
                             attachment.id,
-                            attachment.attachment_type,
                             crate::state::ATTACHMENT_TYPE_CONNECT
                         ),
                     ),
@@ -237,6 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::AttachmentDetail::Vpc { .. }
                 | crate::state::AttachmentDetail::SiteToSiteVpn
                 | crate::state::AttachmentDetail::DirectConnectGateway { .. }
+                | crate::state::AttachmentDetail::SseConnect
                 | crate::state::AttachmentDetail::TransitGatewayRouteTable { .. } => None,
             };
             (

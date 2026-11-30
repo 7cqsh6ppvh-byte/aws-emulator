@@ -553,6 +553,7 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
                 AttachmentDetail::Vpc { .. }
                 | AttachmentDetail::SiteToSiteVpn
                 | AttachmentDetail::DirectConnectGateway { .. }
+                | AttachmentDetail::SseConnect
                 | AttachmentDetail::TransitGatewayRouteTable { .. } => false,
             })
             .count()
@@ -576,6 +577,7 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
                 AttachmentDetail::Connect { .. }
                 | AttachmentDetail::Vpc { .. }
                 | AttachmentDetail::SiteToSiteVpn
+                | AttachmentDetail::SseConnect
                 | AttachmentDetail::DirectConnectGateway { .. } => false,
             })
             .count()
@@ -699,8 +701,9 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
             // An attachment's Describe reader is the one for its OWN kind, so the
             // definition is rendered from that kind's shape — the same shape
             // `GetVpcAttachment` / `GetConnectAttachment` / `GetSiteToSiteVpnAttachment` /
-            // `GetDirectConnectGatewayAttachment` answer. Each conversion answers `None`
-            // for a record of another kind, so exactly one of them builds a shape here.
+            // `GetDirectConnectGatewayAttachment` / `GetSseConnectAttachment` answer. Each
+            // conversion answers `None` for a record of another kind, so exactly one of them
+            // builds a shape here.
             let definition = if let Some(vpc) = record.to_vpc_attachment(now) {
                 resource_definition(&VpcAttachment::SCHEMA, &vpc)
             } else if let Some(connect) = record.to_connect_attachment(now) {
@@ -712,6 +715,8 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
             } else if let Some(route_table) = record.to_transit_gateway_route_table_attachment(now)
             {
                 resource_definition(&TransitGatewayRouteTableAttachment::SCHEMA, &route_table)
+            } else if let Some(sse_connect) = record.to_sse_connect_attachment(now) {
+                resource_definition(&SseConnectAttachment::SCHEMA, &sse_connect)
             } else {
                 None
             };

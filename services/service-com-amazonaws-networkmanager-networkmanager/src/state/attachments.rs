@@ -130,10 +130,20 @@ pub struct AttachmentRecord {
     /// The ARN of [`Self::core_network_id`], kept so a read never has to resolve the
     /// parent to report `Attachment$CoreNetworkArn`.
     pub core_network_arn: String,
-    /// One of `ops::types::ATTACHMENT_TYPE_VALUES` — [`ATTACHMENT_TYPE_VPC`],
-    /// [`ATTACHMENT_TYPE_CONNECT`] or [`ATTACHMENT_TYPE_SITE_TO_SITE_VPN`] for the three
-    /// kinds this slice mints.
-    pub attachment_type: &'static str,
+    /// The modelled `AttachmentType` of this attachment's kind — [`ATTACHMENT_TYPE_VPC`],
+    /// [`ATTACHMENT_TYPE_CONNECT`], [`ATTACHMENT_TYPE_SITE_TO_SITE_VPN`],
+    /// [`ATTACHMENT_TYPE_DIRECT_CONNECT_GATEWAY`] or
+    /// [`ATTACHMENT_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE`] — or `None` for a kind the modelled
+    /// enumeration declares no value for.
+    ///
+    /// `AttachmentType` carries exactly those five values (`smithy_query
+    /// shape=AttachmentType`, mirrored in `ops::types::ATTACHMENT_TYPE_VALUES`) and none for
+    /// the attachment that joins an SSE connect to a core network
+    /// ([`AttachmentDetail::SseConnect`]), so that kind reports NO type rather than a value
+    /// the service's own model says cannot occur. An `attachment-policies` rule comparing
+    /// `attachment-type` therefore matches it against nothing, and so does the
+    /// `AttachmentType` filter of a listing.
+    pub attachment_type: Option<&'static str>,
     /// The edge location the attachment sits at: one of the locations the core network's
     /// policy configures ([`PolicyTopology::has_edge_location`]). For a kind that spans
     /// SEVERAL of them this is the primary of those locations and is not reported on its
@@ -251,6 +261,19 @@ pub enum AttachmentDetail {
     /// location and core network come from a peering rather than from the attached
     /// resource: the route table is reached THROUGH that peering.
     TransitGatewayRouteTable { peering_id: String },
+    /// An SSE CONNECT attachment: the core network's single attachment to one SSE connect.
+    ///
+    /// It carries no member of its own, like the site-to-site VPN kind above: beside
+    /// `Attachment`, `SseConnectAttachment` holds only `SseConnectArn` (`smithy_query
+    /// shape=SseConnectAttachment`), which is the ARN of the resource this attachment
+    /// attaches — [`AttachmentRecord::resource_arn`].
+    ///
+    /// It is the one kind that sits at NO edge location of its core network: "a core network
+    /// uses a single attachment to an SSE connect for all Regions, so you don't specify an
+    /// edge location" (`smithy_query query="doc" shape="CreateSseConnectAttachment"`), so
+    /// [`AttachmentRecord::edge_location`] is empty for it and neither `EdgeLocation` nor
+    /// `EdgeLocations` is reported ([`AttachmentRecord::sole_edge_location`]).
+    SseConnect,
 }
 
 /// The PRIMARY edge of an attachment spanning `edge_locations`: the first of them, or
@@ -380,12 +403,13 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::SiteToSiteVpn
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => false,
         }
     }
 
     /// The ONE edge location this attachment sits at, or `None` for a kind that spans
-    /// several of them instead.
+    /// several of them instead, or sits at none at all.
     ///
     /// ONE place decides it, so every answer that names the single Region an attachment
     /// lives in — the `Attachment$EdgeLocation` of its own reader
@@ -395,10 +419,12 @@ impl AttachmentRecord {
     /// several edges and reports them as `Attachment$EdgeLocations` instead ("This is
     /// returned only for Direct Connect gateway attachments. All other attachment types
     /// retrun EdgeLocation", `smithy_query query="doc" shape="Attachment"
-    /// member="EdgeLocations"`), so it has no single edge to name.
+    /// member="EdgeLocations"`), so it has no single edge to name. An SSE connect attachment
+    /// is the kind that sits at no edge at all ([`AttachmentDetail::SseConnect`]), so it has
+    /// none to name either.
     pub fn sole_edge_location(&self) -> Option<&str> {
         match &self.detail {
-            AttachmentDetail::DirectConnectGateway { .. } => None,
+            AttachmentDetail::DirectConnectGateway { .. } | AttachmentDetail::SseConnect => None,
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::SiteToSiteVpn
@@ -424,6 +450,7 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::SiteToSiteVpn
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => {
                 self.sole_edge_location() == Some(location)
             }
@@ -440,7 +467,9 @@ impl AttachmentRecord {
     /// owning the core network ([`ComAmazonawsNetworkmanagerNetworkmanagerState::register_attachment_telemetry`]).
     /// What the other kinds attach is a VPC, a Direct Connect gateway, a transit gateway
     /// route table or another attachment: resources of the inventory rather than sessions,
-    /// none of them a type `GetNetworkTelemetry` reports on. A Connect attachment carries
+    /// none of them a type `GetNetworkTelemetry` reports on. An SSE connect attachment
+    /// attaches an SSE connect, which carries its own peerings with the SSE provider and is
+    /// no type that listing reports either. A Connect attachment carries
     /// BGP sessions, but each is a CONNECT PEER of its own, registered by the associate that
     /// ties that peer to the global network rather than by the attachment carrying it.
     pub fn telemetry_resource_type(&self) -> Option<&'static str> {
@@ -449,6 +478,7 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::DirectConnectGateway { .. }
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
         }
     }
@@ -489,7 +519,7 @@ impl AttachmentRecord {
             core_network_arn: Some(self.core_network_arn.clone()),
             attachment_id: Some(self.id.clone()),
             owner_account_id: Some(::engine::emulator_account_id().to_string()),
-            attachment_type: Some(self.attachment_type.to_string()),
+            attachment_type: self.attachment_type.map(str::to_string),
             state: Some(state.to_string()),
             // Exactly ONE of the two edge members is reported, and which one is a function
             // of the kind ([`Self::sole_edge_location`]). Neither is a copy of the other:
@@ -502,6 +532,7 @@ impl AttachmentRecord {
                 AttachmentDetail::Vpc { .. }
                 | AttachmentDetail::Connect { .. }
                 | AttachmentDetail::SiteToSiteVpn
+                | AttachmentDetail::SseConnect
                 | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
             },
             resource_arn: Some(self.resource_arn.clone()),
@@ -547,6 +578,7 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::SiteToSiteVpn
             | AttachmentDetail::DirectConnectGateway { .. }
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
         }
     }
@@ -566,6 +598,7 @@ impl AttachmentRecord {
             AttachmentDetail::Connect { .. }
             | AttachmentDetail::SiteToSiteVpn
             | AttachmentDetail::DirectConnectGateway { .. }
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
         }
     }
@@ -588,6 +621,7 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::DirectConnectGateway { .. }
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
         }
     }
@@ -610,6 +644,7 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::SiteToSiteVpn
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
         }
     }
@@ -635,7 +670,27 @@ impl AttachmentRecord {
             AttachmentDetail::Vpc { .. }
             | AttachmentDetail::Connect { .. }
             | AttachmentDetail::SiteToSiteVpn
+            | AttachmentDetail::SseConnect
             | AttachmentDetail::DirectConnectGateway { .. } => None,
+        }
+    }
+
+    /// The modelled `SseConnectAttachment` for this record as of `now`, or `None` when the
+    /// record is not an SSE connect attachment. See [`Self::to_connect_attachment`].
+    ///
+    /// `SseConnectArn` is [`Self::resource_arn`]: the resource this attachment attaches IS
+    /// the SSE connect.
+    pub fn to_sse_connect_attachment(&self, now: SystemTime) -> Option<SseConnectAttachment> {
+        match &self.detail {
+            AttachmentDetail::SseConnect => Some(SseConnectAttachment {
+                attachment: Some(self.to_attachment(now)),
+                sse_connect_arn: Some(self.resource_arn.clone()),
+            }),
+            AttachmentDetail::Vpc { .. }
+            | AttachmentDetail::Connect { .. }
+            | AttachmentDetail::SiteToSiteVpn
+            | AttachmentDetail::DirectConnectGateway { .. }
+            | AttachmentDetail::TransitGatewayRouteTable { .. } => None,
         }
     }
 

@@ -17,6 +17,13 @@
 #[path = "global_network_lifecycle/context_stores.rs"]
 mod context_stores;
 
+/// The SSE CONNECT slice of this service, in its own file beside this one: the account's SSE
+/// connects, the Regions each peers the SSE provider in, and the Regions a provider is
+/// available in. A submodule of this suite for the reason the context stores above are: the
+/// harness here is what it drives the service through.
+#[path = "global_network_lifecycle/sse_connects.rs"]
+pub(crate) mod sse_connects;
+
 use std::sync::Arc;
 use std::time::Duration;
 

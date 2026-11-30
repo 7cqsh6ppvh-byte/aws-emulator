@@ -290,6 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::AttachmentDetail::Connect { .. }
                         | crate::state::AttachmentDetail::SiteToSiteVpn
                         | crate::state::AttachmentDetail::DirectConnectGateway { .. }
+                        | crate::state::AttachmentDetail::SseConnect
                         | crate::state::AttachmentDetail::TransitGatewayRouteTable { .. } => false,
                     }
                     && crate::state::same_tags(&existing.tags, &tags)
@@ -366,7 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             core_network_id: input.core_network_id,
             core_network_arn,
-            attachment_type: crate::state::ATTACHMENT_TYPE_VPC,
+            attachment_type: Some(crate::state::ATTACHMENT_TYPE_VPC),
             edge_location,
             // The resource this attachment attaches is the VPC itself.
             resource_arn: input.vpc_arn,
