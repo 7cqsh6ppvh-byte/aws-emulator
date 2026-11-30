@@ -52,13 +52,21 @@ const ACCOUNT: &str = "000000000000";
 /// reference needs in order to report a platform.
 const BUILD_DOCUMENT: &str = "name: HelloWorld\nschemaVersion: 1.0\nphases:\n  - name: build\n    steps:\n      - name: Greet\n        action: ExecuteBash\n        inputs:\n          commands:\n            - echo hello\n";
 
-/// The status an image reports while the build queued for it is still outstanding, and the
-/// one it reports once that build is due to have finished
+/// The status an image reports while the build queued for it has not reached its first stage,
+/// and the one it reports once that build has run every stage
 /// (`crate::state::IMAGE_STATUS_PENDING` / `IMAGE_STATUS_AVAILABLE`).
 const QUEUED_STATUS: &str = "PENDING";
 
 /// See [`QUEUED_STATUS`].
 const AVAILABLE_STATUS: &str = "AVAILABLE";
+
+/// How long a case waits for a status it polls for before giving up. Generous: a build's own
+/// stages take a few seconds each (`crate::state::IMAGE_BUILD_SPAN`), and what a case asserts
+/// is the CONDITION it polls for, never how fast the host reached it.
+const AVAILABLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How long a case waits between two reads while polling for that condition.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -714,10 +722,23 @@ async fn the_pipeline_reports_the_run_it_last_started() {
         "case \"just after the run\": expected the queued status in {queued}"
     );
 
-    // Nothing has to be polled for the build to finish: the span the queued build was
-    // given is what the status is read against.
-    tokio::time::sleep(std::time::Duration::from_millis(3_200)).await;
-    let settled = read_pipeline("once the build is due", &router, REGION, &pipeline).await;
+    // The build reaches its available status once the last of the stages it passes through is
+    // due, which the pipeline then reports as the status of its last run — waited for by
+    // polling for the CONDITION, never by a fixed sleep and never by asserting how fast the
+    // host got there.
+    let case = "once the build is due";
+    let deadline = std::time::Instant::now() + AVAILABLE_DEADLINE;
+    let settled = loop {
+        let read = read_pipeline(case, &router, REGION, &pipeline).await;
+        if text(case, &read, "lastRunStatus") == AVAILABLE_STATUS {
+            break read;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the available status before the deadline, last read {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         text("once the build is due", &settled, "lastRunStatus"),
         AVAILABLE_STATUS,

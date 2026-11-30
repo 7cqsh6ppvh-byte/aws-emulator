@@ -55,13 +55,21 @@ const ACCOUNT: &str = "000000000000";
 /// reference needs in order to report a platform.
 const BUILD_DOCUMENT: &str = "name: HelloWorld\nschemaVersion: 1.0\nphases:\n  - name: build\n    steps:\n      - name: Greet\n        action: ExecuteBash\n        inputs:\n          commands:\n            - echo hello\n";
 
-/// The status an image reports while the build queued for it is still outstanding, and the
-/// one it reports once that build is due to have finished
+/// The status an image reports while the build queued for it has not reached its first stage,
+/// and the one it reports once that build has run every stage
 /// (`crate::state::IMAGE_STATUS_PENDING` / `IMAGE_STATUS_AVAILABLE`).
 const QUEUED_STATUS: &str = "PENDING";
 
 /// See [`QUEUED_STATUS`].
 const AVAILABLE_STATUS: &str = "AVAILABLE";
+
+/// How long a case waits for a status it polls for before giving up. Generous: a build's own
+/// stages take a few seconds each (`crate::state::IMAGE_BUILD_SPAN`), and what a case asserts
+/// is the CONDITION it polls for, never how fast the host reached it.
+const AVAILABLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How long a case waits between two reads while polling for that condition.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -645,8 +653,8 @@ async fn builds_of_one_image_count_up_whichever_path_queued_them() {
     );
 }
 
-/// The build a create queues is OUTSTANDING: the status it reports moves to available with
-/// the clock, and nothing has to be polled for it.
+/// The build a create queues is OUTSTANDING: it reports the stage it is at while it runs and
+/// reaches its available status with the clock, and nothing has to be polled for it.
 #[tokio::test]
 async fn a_queued_build_becomes_available_with_the_clock() {
     let router = emulator();
@@ -660,27 +668,49 @@ async fn a_queued_build_becomes_available_with_the_clock() {
     let arn = text("the queued build", &answer, "imageBuildVersionArn");
     let version = image_version_arn(REGION, "clocked", "1.0.0");
 
-    for (case, expected, settled) in [
-        ("just after the create", QUEUED_STATUS, false),
-        ("once the build is due", AVAILABLE_STATUS, true),
-    ] {
-        if settled {
-            tokio::time::sleep(std::time::Duration::from_millis(3_200)).await;
+    let case = "just after the create";
+    let listed = listed_status(&router, &version, &arn, case).await;
+    assert_eq!(
+        listed, QUEUED_STATUS,
+        "case {case:?}: expected the status {QUEUED_STATUS:?}, got {listed:?}"
+    );
+
+    // The build reaches its available status once the last of the stages it passes through is
+    // due, which is waited for by polling for the CONDITION — never by a fixed sleep, and
+    // never by asserting how fast the host got there.
+    let case = "once the build is due";
+    let deadline = std::time::Instant::now() + AVAILABLE_DEADLINE;
+    loop {
+        let reported = listed_status(&router, &version, &arn, case).await;
+        if reported == AVAILABLE_STATUS {
+            break;
         }
-        let listed = list_build_versions(&router, REGION, &version).await;
-        let summary = listed
-            .iter()
-            .find(|summary| text(case, summary, "arn") == arn)
-            .unwrap_or_else(|| panic!("case {case:?}: expected {arn:?} among {listed:?}"));
-        let state = summary
-            .get("state")
-            .unwrap_or_else(|| panic!("case {case:?}: expected a state in {summary}"));
-        let actual = text(case, state, "status");
-        assert_eq!(
-            actual, expected,
-            "case {case:?}: expected the status {expected:?}, got {actual:?}"
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the status {AVAILABLE_STATUS:?} before the deadline, \
+             last read {reported:?}"
         );
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// The status the listing of `version`'s build versions reports for `arn`.
+async fn listed_status(
+    router: &MultiServiceRouter,
+    version: &str,
+    arn: &str,
+    case: &str,
+) -> String {
+    let listed = list_build_versions(router, REGION, version).await;
+    let summary = listed
+        .iter()
+        .find(|summary| text(case, summary, "arn") == arn)
+        .unwrap_or_else(|| panic!("case {case:?}: expected {arn:?} among {listed:?}"))
+        .clone();
+    let state = summary
+        .get("state")
+        .unwrap_or_else(|| panic!("case {case:?}: expected a state in {summary}"));
+    text(case, state, "status")
 }
 
 /// The image a create files carries exactly the tags that request named, and a later read

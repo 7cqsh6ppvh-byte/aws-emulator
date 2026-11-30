@@ -27,7 +27,7 @@
 
 use std::time::SystemTime;
 
-use crate::ops::types::{Image, ImageState};
+use crate::ops::types::Image;
 
 use super::{
     managed_image_view, normalized_name, parse_semantic_version, reported_tags, version_admits,
@@ -161,13 +161,11 @@ impl ComAmazonawsImagebuilderImagebuilderState {
             // it — the same answer a listed summary gives
             // ([`ImageBuildVersionRecord::summary`]).
             os_version: record.os_version.clone(),
-            // "The state of the image", which is read from the clock against the instant the
-            // build is due rather than from anything a call had to materialise.
-            state: Some(ImageState {
-                status: Some(record.status_at(at).to_string()),
-                reason: None,
-                failure_context: None,
-            }),
+            // "The state of the image", read the one way this record reports it
+            // ([`ImageBuildVersionRecord::state_at`]): the status the clock decides against
+            // the stages the build passes through, and the reason and failure details of a
+            // build that failed.
+            state: Some(record.state_at(at)),
             // "For images that distribute an AMI, this is the image recipe that Image Builder
             // used to create the image. For container images, this is empty" — and the other
             // way around for `containerRecipe`. Which of the two a build recorded is the kind
@@ -253,11 +251,11 @@ impl ComAmazonawsImagebuilderImagebuilderState {
     /// The PHASE the build was running is recorded on it as well
     /// ([`ImageBuildVersionRecord::stopped_in_phase`]), since that is the stage of the image
     /// creation process the build stopped at, and what decides whether a retry may resume it
-    /// ([`ImageBuildVersionRecord::stopped_in_phase_at`]). A build this emulator runs is in its
-    /// build phase from the instant it was queued until it is due
-    /// ([`super::IMAGE_BUILD_SPAN`]), and only a build that has not ended is stopped here, so
-    /// the phase a cancellation lands in is that one. The phase the cancellation asked for
-    /// FIRST is the one that stands, since that is the cancellation that is due.
+    /// ([`ImageBuildVersionRecord::stopped_in_phase_at`]). It is the stage the build had
+    /// reached when the cancellation was asked for ([`ImageBuildVersionRecord::phase_at`]) —
+    /// and the build stage for a build whose stages had not begun, whose first stage's work is
+    /// then the work the cancellation left undone. The phase the cancellation asked for FIRST
+    /// is the one that stands, since that is the cancellation that is due.
     pub fn cancel_image_build(&mut self, arn: &str, request_region: &str, at: SystemTime) -> bool {
         let Some(record) = self
             .images
@@ -266,9 +264,13 @@ impl ComAmazonawsImagebuilderImagebuilderState {
         else {
             return false;
         };
+        let stopped_in = match record.phase_at(at) {
+            super::IMAGE_STATUS_PENDING => super::IMAGE_PHASE_BUILDING,
+            stage => stage,
+        };
         record
             .stopped_in_phase
-            .get_or_insert_with(|| super::IMAGE_PHASE_BUILDING.to_string());
+            .get_or_insert_with(|| stopped_in.to_string());
         let due = at.checked_add(super::IMAGE_CANCELLATION_SPAN);
         record.cancelled_at = match (record.cancelled_at, due) {
             // A build already being stopped is not made to run longer by a second request to
@@ -284,12 +286,17 @@ impl ComAmazonawsImagebuilderImagebuilderState {
     ///
     /// "The image re-runs asynchronously in place: the same build version returns to the test
     /// or distribution phase where it failed and continues from there. No new image build
-    /// version is created" (`RetryImage`) — so the SAME record is the one that runs: the
-    /// status it ended in, the phase its stopped run ended in
-    /// ([`ImageBuildVersionRecord::stopped_in_phase`]) and any cancellation that stopped it are
-    /// no longer what it reports, its build is outstanding again until it is due
-    /// ([`super::IMAGE_BUILD_SPAN`]), and what the ended run produced is no longer what this
-    /// build version produced.
+    /// version is created" (`RetryImage`) — so the SAME record is the one that runs, and it
+    /// RESUMES: the stage it stopped in is the stage it is at again
+    /// ([`ImageBuildVersionRecord::phase_at`]), the stages behind that one are not run again,
+    /// and the build is due when the stages still ahead of it have each had their span
+    /// ([`super::IMAGE_BUILD_SPAN`]). The status it ended in, the phase its stopped run ended
+    /// in, the reason it failed and any cancellation that stopped it are no longer what it
+    /// reports, and what the ended run produced is no longer what this build version produced.
+    ///
+    /// Whether the re-run ends in failure again is decided by the re-run itself, exactly as it
+    /// was for the first run ([`super::launch_image_build`]), so a build whose infrastructure
+    /// still cannot be realised fails again and one whose infrastructure now exists does not.
     pub fn rerun_image_build(
         &mut self,
         arn: &str,
@@ -303,10 +310,23 @@ impl ComAmazonawsImagebuilderImagebuilderState {
         else {
             return false;
         };
+        let phases = record.build_phases();
+        // The stage the stopped run ended in, which the re-run returns to: a record that
+        // stopped in none of them runs every stage again.
+        let resumed_at = record
+            .stopped_in_phase
+            .as_deref()
+            .and_then(|stopped| phases.iter().position(|stage| *stage == stopped))
+            .unwrap_or_default();
+        let ahead = u32::try_from(phases.len() - resumed_at).unwrap_or(1);
         record.terminal_status = None;
         record.cancelled_at = None;
         record.stopped_in_phase = None;
-        record.available_at = at.checked_add(super::IMAGE_BUILD_SPAN);
+        record.failure_reason = None;
+        record.started_at = at.checked_sub(
+            super::IMAGE_BUILD_SPAN * u32::try_from(resumed_at).unwrap_or_default(),
+        );
+        record.available_at = at.checked_add(super::IMAGE_BUILD_SPAN * ahead);
         record.output_amis.clear();
         true
     }

@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteImage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteImage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteImage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes one image build version of this service, which a running build of it prevents.
 //!
 //! ## Shape of an operation
 //!
@@ -95,6 +87,8 @@
 //!   processed the request. Retrying the request may succeed.
 //! * `ServiceUnavailableException` (HTTP 503) — The service is unable to process your request
 //!   at this time.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   the ARN this operation takes may name no image this service holds.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -110,7 +104,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuild
 // here — hence the `DeleteImageError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.imagebuilder#DeleteImage")]
+// `ResourceNotFoundException` is widened in through `extra_errors`: `imageBuildVersionArn`
+// is an `@httpQuery` member naming an image build version that may not exist, this SERVICE
+// models that shape for exactly that case
+// (`com.amazonaws.imagebuilder#ResourceNotFoundException`, HTTP 404, "At least one of the
+// resources referenced by your request does not exist", declared in `types/shared_types.rs`),
+// and this operation's own `errors` list omits it — exactly as `DeleteImageRecipe`'s does. So
+// an ARN nothing is stored under is reported MISSING rather than answered as a delete that
+// removed something.
+#[smithy_macros::operation_error(
+    "com.amazonaws.imagebuilder#DeleteImage",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum DeleteImageErrorModeled {
     CallRateLimitExceededException(CallRateLimitExceededException),
@@ -118,6 +123,7 @@ pub enum DeleteImageErrorModeled {
     ForbiddenException(ForbiddenException),
     InvalidRequestException(InvalidRequestException),
     ResourceDependencyException(ResourceDependencyException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
     ServiceUnavailableException(ServiceUnavailableException),
 }
@@ -173,18 +179,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteImage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteImageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteImage"))
+        // Every modelled constraint on this input — the ARN's pattern among them — has been
+        // refused by the centralized walk before this body runs, so what is read here is only
+        // what the store can answer.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteImageErrorModeled::ServiceException(ServiceException {
+                message: Some(crate::state::store_unavailable_message()),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // Read ONCE, so the status the build reports and the removal are decided against one
+        // instant.
+        let at = ::std::time::SystemTime::now();
+
+        // The status check and the removal happen under ONE lock, so a build cannot reach a
+        // terminal status between the two and be removed by a call that saw it running.
+        let mut store = state.lock();
+
+        // The modelled input names ONE build version, so the lookup is exact: a build version
+        // of another Region — or of Amazon's published catalog, which no build of this account
+        // created — is reached by no reference of this endpoint and is reported MISSING. The
+        // record's own ARN is read here, which is what the answer below reports.
+        let Some(image) = store.image(&input.image_build_version_arn, &region) else {
+            return Err(DeleteImageErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::required_resource_not_found_message(
+                        &input.image_build_version_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+        let arn = image.arn.clone();
+        let status = image.status_at(at).to_string();
+
+        // "It also fails while the image build is still running. Cancel an in-progress build
+        // with CancelImageCreation before you delete the image" — so a build version whose
+        // build has not ended is one whose workflow is still running, which is the dependency
+        // that prohibits the delete. Every status that is not one a build ENDS in is such a
+        // build ([`crate::state::TERMINAL_IMAGE_STATUSES`]), which the clock decides, so
+        // nothing has to be polled for the refusal to lift.
+        if !crate::state::TERMINAL_IMAGE_STATUSES.contains(&status.as_str()) {
+            return Err(DeleteImageErrorModeled::ResourceDependencyException(
+                ResourceDependencyException {
+                    message: Some(crate::state::running_workflow_dependency_message(
+                        &input.image_build_version_arn,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        store.remove_image(&input.image_build_version_arn, &region);
+        drop(store);
+
+        Ok(DeleteImageOutput {
+            request_id: Some(crate::state::new_request_id()),
+            // The ARN of the record this call removed, read off that record above rather than
+            // echoed from the request.
+            image_build_version_arn: Some(arn),
+        })
     }
 }

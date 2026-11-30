@@ -304,10 +304,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The re-run's output image is Amazon EC2's resource, so it is registered with EC2
-        // outside this store's lock and recorded on the build version afterwards
-        // ([`crate::state::produce_output_ami`]).
-        crate::state::produce_output_ami(
+        // The re-run resolves the network the build was told to build on and registers the
+        // image it produces, both Amazon EC2's resources, so both happen outside this store's
+        // lock and are recorded on the build version afterwards
+        // ([`crate::state::launch_image_build`]).
+        crate::state::launch_image_build(
             &*self.engine,
             ctx,
             &crate::state::QueuedImageBuild {

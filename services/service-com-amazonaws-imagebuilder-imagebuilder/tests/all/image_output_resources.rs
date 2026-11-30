@@ -77,13 +77,26 @@ const BUILD_DOCUMENT: &str = "name: HelloWorld\nschemaVersion: 1.0\nphases:\n  -
 /// A container recipe's Dockerfile template, which the recipe create requires.
 const DOCKERFILE_TEMPLATE: &str = "FROM {{{ imagebuilder:parentImage }}}\n{{{ imagebuilder:environments }}}\n{{{ imagebuilder:components }}}\n";
 
-/// The status an image reports while the build queued for it is still outstanding, and the
-/// one it reports once that build is due to have finished
+/// The status an image reports while the build queued for it has not reached its first stage,
+/// and the one it reports once that build has run every stage
 /// (`crate::state::IMAGE_STATUS_PENDING` / `IMAGE_STATUS_AVAILABLE`).
 const QUEUED_STATUS: &str = "PENDING";
 
 /// See [`QUEUED_STATUS`].
 const AVAILABLE_STATUS: &str = "AVAILABLE";
+
+/// The statuses a build reports while it is still RUNNING: the values of the modelled
+/// `ImageStatus` enum that are not one of the three end states its own documentation names
+/// ("ends in the `AVAILABLE`, `FAILED`, or `CANCELLED` state" —
+/// `smithy_query(query="shape",shape="ImageStatus")`).
+const IN_FLIGHT_STATUSES: &[&str] = &[
+    QUEUED_STATUS,
+    "CREATING",
+    "BUILDING",
+    "TESTING",
+    "DISTRIBUTING",
+    "INTEGRATING",
+];
 
 /// The status a build something cancelled reports, and the one a build that failed reports
 /// (`crate::state::IMAGE_STATUS_CANCELLED` / `IMAGE_STATUS_FAILED`) — the two a build may be
@@ -818,14 +831,14 @@ async fn an_available_build_reports_the_ec2_ami_it_registered() {
         )
         .await;
 
-        // The build is outstanding when it is queued, and a build that has produced nothing
+        // The build is still running when it is queued, and a build that has produced nothing
         // yet reports the empty list rather than an AMI it has not produced.
         let queued = read_image(&router, REGION, &build).await;
-        if image_status(case, &queued) == QUEUED_STATUS {
+        if IN_FLIGHT_STATUSES.contains(&image_status(case, &queued).as_str()) {
             assert_eq!(
                 output_amis(&queued),
                 Some(Vec::new()),
-                "case {case:?}: expected no output AMI while the build is queued, got {queued}"
+                "case {case:?}: expected no output AMI while the build runs, got {queued}"
             );
         }
 
@@ -1064,7 +1077,7 @@ async fn a_retry_re_runs_a_stopped_build_and_refuses_one_that_is_not_ended() {
     let after = read_image(&router, REGION, &running).await;
     let reported = image_status(case, &after);
     assert!(
-        reported == QUEUED_STATUS || reported == AVAILABLE_STATUS,
+        IN_FLIGHT_STATUSES.contains(&reported.as_str()) || reported == AVAILABLE_STATUS,
         "case {case:?}: expected the build to keep running, got {reported:?}"
     );
 

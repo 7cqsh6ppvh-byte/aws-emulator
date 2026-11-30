@@ -205,6 +205,16 @@ pub use workflow_execution::*;
 mod image_retry;
 pub use image_retry::*;
 
+/// The stages an image build passes through before it ends, and the state a read of the image
+/// reports while it is in one of them.
+mod image_build_phases;
+pub use image_build_phases::*;
+
+/// Whether the infrastructure a build was told to build on can be realised, which is what
+/// decides whether that build produces an image at all.
+mod build_infrastructure;
+pub use build_infrastructure::*;
+
 /// The images AWS itself publishes, which a read of this service reaches beside the ones an
 /// account built.
 mod managed_image;
@@ -243,7 +253,7 @@ use crate::ops::types::{
     CreateInfrastructureConfigurationInput, Distribution, DistributionConfiguration, Filter,
     FastLaunchConfiguration, ImageLoggingConfiguration, ImagePipeline,
     ImageRecipe, ImageRecipeSummary,
-    ImageScanningConfiguration, ImageState, ImageSummary, ImageTestsConfiguration,
+    ImageScanningConfiguration, ImageSummary, ImageTestsConfiguration,
     InfrastructureConfiguration, InfrastructureConfigurationSummary, InstanceBlockDeviceMapping,
     InstanceMetadataOptions,
     LatestVersionReferences, Logging, ParentInstanceConfiguration, PipelineLoggingConfiguration,
@@ -1331,6 +1341,18 @@ pub struct ImageBuildVersionRecord {
     /// ([`Self::status_at`]). A record filed for a build that is not outstanding carries
     /// none and is already available.
     pub available_at: Option<SystemTime>,
+    /// The instant the build that produced it STARTED, when one ran: the stage that build is
+    /// at is read from the clock against it ([`Self::phase_at`]), one span per stage
+    /// ([`IMAGE_BUILD_PHASES`]). A record filed by nothing that ran a build carries none and
+    /// is placed in no stage.
+    pub started_at: Option<SystemTime>,
+    /// Why the build that produced it could not produce an image, for a build whose work could
+    /// not be done: "the reason for the status of the image" (the modelled `ImageState`'s
+    /// `reason`), which is reported — with the stage the failure occurred in — once that build
+    /// has reached the end of the stage it failed in
+    /// ([`ComAmazonawsImagebuilderImagebuilderState::fail_image_build`]). A build nothing
+    /// failed holds none and ends available ([`Self::ended_status`]).
+    pub failure_reason: Option<String>,
     /// The status something ENDED this build in, when something did: the modelled `ImageState`
     /// documents that a build "ends in the AVAILABLE, FAILED, or CANCELLED state", and the
     /// last two are reached by an event rather than by the clock, so a build that ended in one
@@ -1382,11 +1404,13 @@ pub struct ImageBuildVersionRecord {
 impl ImageBuildVersionRecord {
     /// The status this build version reports at the instant `at`.
     ///
-    /// A build that was queued is outstanding until the instant it is due to finish
-    /// ([`IMAGE_BUILD_SPAN`]), which the clock decides and no call has to materialise: the
-    /// same read answers [`IMAGE_STATUS_PENDING`] before that instant and
-    /// [`IMAGE_STATUS_AVAILABLE`] from it on. A build something asked to CANCEL is the running
-    /// build until its cancellation is due ([`Self::cancelled_at`]) and reports
+    /// A build that was queued is outstanding until the instant it is due to finish, which the
+    /// clock decides and no call has to materialise: while it runs it reports the STAGE of the
+    /// image creation process it is at ([`Self::phase_at`], one span per stage) and from its
+    /// due instant on the status it ended in — [`IMAGE_STATUS_AVAILABLE`] for a build that
+    /// produced its image and [`IMAGE_STATUS_FAILED`] for one whose work could not be done
+    /// ([`Self::ended_status`]). A build something asked to CANCEL is the running build until
+    /// its cancellation is due ([`Self::cancelled_at`]) and reports
     /// [`IMAGE_STATUS_CANCELLED`] from that instant on, since "cancellation is asynchronous".
     /// A build something ENDED instead reports the status it was ended in
     /// ([`Self::terminal_status`]), which no instant moves it out of.
@@ -1397,14 +1421,14 @@ impl ImageBuildVersionRecord {
         }
         if let Some(cancelled) = self.cancelled_at {
             return if at < cancelled {
-                IMAGE_STATUS_PENDING
+                self.phase_at(at)
             } else {
                 IMAGE_STATUS_CANCELLED
             };
         }
         match self.available_at {
-            Some(due) if at < due => IMAGE_STATUS_PENDING,
-            _ => IMAGE_STATUS_AVAILABLE,
+            Some(due) if at < due => self.phase_at(at),
+            _ => self.ended_status(),
         }
     }
 
@@ -1423,11 +1447,10 @@ impl ImageBuildVersionRecord {
             // it ([`Self::os_version`]) — none for a build whose base image names a catalog
             // nothing here resolves.
             os_version: self.os_version.clone(),
-            state: Some(ImageState {
-                status: Some(self.status_at(at).to_string()),
-                reason: None,
-                failure_context: None,
-            }),
+            // "The state of the image", read the one way this record reports it
+            // ([`Self::state_at`]), so a listed entry and a read of the image it names cannot
+            // disagree.
+            state: Some(self.state_at(at)),
             owner: Some(::engine::EMULATOR_ACCOUNT_ID.to_string()),
             date_created: Some(self.date_created.clone()),
             // "The output resources that Image Builder produces for this image": the AMIs
@@ -4504,6 +4527,18 @@ pub fn component_document_message(member: &str, why: &str) -> String {
 #[must_use]
 pub fn resource_dependency_message(arn: &str) -> String {
     format!("Resource dependency error: The resource ARN '{arn}' has other resources depended on it.")
+}
+
+/// Why a delete of an image whose build is still running is refused.
+///
+/// `DeleteImage` "fails while the image build is still running. Cancel an in-progress build
+/// with `CancelImageCreation` before you delete the image" — so the dependency that stands in
+/// the way is the WORKFLOW that build is running, which is what this sentence states, in the
+/// same class of wording the other dependency refusals of this service carry
+/// ([`resource_dependency_message`]). The one variable part is the ARN the request named.
+#[must_use]
+pub fn running_workflow_dependency_message(arn: &str) -> String {
+    format!("Resource dependency error: The resource ARN '{arn}' has a running workflow.")
 }
 
 /// Why a delete of an INFRASTRUCTURE configuration an image pipeline still references is

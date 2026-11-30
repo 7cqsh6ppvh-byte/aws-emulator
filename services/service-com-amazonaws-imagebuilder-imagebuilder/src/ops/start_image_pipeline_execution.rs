@@ -176,11 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Two steps, in this order, because they belong to two different stores. The build
         // version is filed in THIS service's store, under its guard alone ([`Self::queue`]);
-        // the AMI the build produces is Amazon EC2's resource, so it is registered with EC2
-        // afterwards, with no guard held ([`crate::state::produce_output_ami`]).
+        // the build then RUNS, which resolves the network it was told to build on and
+        // registers the AMI it produces with Amazon EC2 — both that service's resources, so
+        // both are reached afterwards, with no guard held
+        // ([`crate::state::launch_image_build`]).
         let queued = self.queue(input, ctx)?;
         if let Some(build) = &queued.build {
-            crate::state::produce_output_ami(&*self.engine, ctx, build).await;
+            crate::state::launch_image_build(&*self.engine, ctx, build).await;
         }
         Ok(queued.output)
     }
@@ -313,6 +315,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartImagePipelin
         let image_type = built.image_type;
 
         let queued_at = ::std::time::SystemTime::now();
+        // A build moves through the stages of image creation in turn, one span each, so it is
+        // due when the last of them ends ([`crate::state::image_build_due_at`]) — which the
+        // test settings it runs under decide, since a build whose tests are switched off runs
+        // no test stage. Read here, before the record below takes those settings.
+        let build_due_at = crate::state::image_build_due_at(queued_at, &image_tests_configuration);
 
         // What the RUN of this build records about itself, beside the configuration the
         // pipeline holds: the base image it resolved and the operating system that image
@@ -391,7 +398,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartImagePipelin
                 // which is exactly what this operation serves.
                 build_type: Some(crate::state::BUILD_TYPE_USER_INITIATED.to_string()),
                 date_created: crate::state::iso8601(queued_at),
-                available_at: queued_at.checked_add(crate::state::IMAGE_BUILD_SPAN),
+                // A build moves through the stages of image creation in turn, so it is due
+                // when the last of them ends, and the stage it is at until then is read from
+                // the instant it started.
+                available_at: build_due_at,
+                started_at: Some(queued_at),
+                // Nothing has failed this build: what its run finds out is recorded by the
+                // step that runs it ([`crate::state::launch_image_build`]).
+                failure_reason: None,
                 // "Builds that you start manually use the tags from the
                 // StartImagePipelineExecution request instead" of the pipeline's
                 // `imageTags`, so the image carries exactly what this request named.

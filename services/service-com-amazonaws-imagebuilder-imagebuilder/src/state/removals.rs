@@ -16,11 +16,28 @@
 
 use super::{
     ComAmazonawsImagebuilderImagebuilderState, ContainerRecipeRecord,
-    DistributionConfigurationRecord, ImagePipelineRecord, InfrastructureConfigurationRecord,
-    WorkflowRecord,
+    DistributionConfigurationRecord, ImageBuildVersionRecord, ImagePipelineRecord,
+    InfrastructureConfigurationRecord, WorkflowRecord,
 };
 
 impl ComAmazonawsImagebuilderImagebuilderState {
+    /// Forget the image build version `arn` names, when it belongs to `request_region`.
+    ///
+    /// "This does not delete any EC2 AMIs or ECR container images that are created during the
+    /// image build process. You must clean those up separately" (`DeleteImage`), so what goes
+    /// is this service's own record — the build version, the runtime instances of the
+    /// workflows its build ran and the inventory it recorded, all held on it — and the AMI the
+    /// build registered stays exactly where it is, in Amazon EC2.
+    pub fn remove_image(
+        &mut self,
+        arn: &str,
+        request_region: &str,
+    ) -> Option<ImageBuildVersionRecord> {
+        self.image(arn, request_region)?;
+        self.resource_policies.remove(arn);
+        self.images.remove(arn)
+    }
+
     /// Forget the image pipeline `arn` names, when it belongs to `request_region`.
     ///
     /// "Images that the pipeline created aren't deleted - remove those separately with
