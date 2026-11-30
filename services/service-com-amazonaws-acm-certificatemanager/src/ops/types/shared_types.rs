@@ -196,6 +196,85 @@ pub struct RequestInProgressException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#InventoryConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct InventoryConfiguration {
+    pub regional_scope: RegionalScope,
+    pub account_scope: AccountScope,
+    pub data_retention_days: i32,
+    pub status: String,
+    pub provisioning_status: String,
+    pub provisioning_status_reason: Option<ProvisioningStatusReason>,
+    pub home_region: String,
+    pub lifecycle_management: LifecycleManagementConfiguration,
+    pub expiry_notification: InventoryExpiryNotification,
+    pub last_delivery_status: Option<InventoryNotificationDeliveryStatus>,
+    pub inventory_tier_configuration: Option<InventoryTierConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#RegionalScope")]
+#[derive(Debug, Clone, Default)]
+pub struct RegionalScope {
+    pub mode: String,
+    pub regions: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#AccountScope")]
+#[derive(Debug, Clone, Default)]
+pub struct AccountScope {
+    pub mode: String,
+    pub organizational_unit_ids: Option<Vec<String>>,
+    pub account_ids: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#ProvisioningStatusReason")]
+#[derive(Debug, Clone, Default)]
+pub struct ProvisioningStatusReason {
+    pub code: String,
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#LifecycleManagementConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct LifecycleManagementConfiguration {
+    pub status: String,
+    pub provisioning_status: String,
+    pub provisioning_status_reason: Option<ProvisioningStatusReason>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#InventoryExpiryNotification")]
+#[derive(Debug, Clone, Default)]
+pub struct InventoryExpiryNotification {
+    pub enabled: Option<bool>,
+    pub channel: Option<String>,
+    pub topic_arn: Option<String>,
+    pub lead_time_days: Option<i32>,
+    pub frequency: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#InventoryNotificationDeliveryStatus")]
+#[derive(Debug, Clone, Default)]
+pub struct InventoryNotificationDeliveryStatus {
+    pub status: String,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#InventoryTierConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct InventoryTierConfiguration {
+    pub tier: String,
+    pub status: String,
+    pub scheduled_change: Option<InventoryTierScheduledChange>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acm#InventoryTierScheduledChange")]
+#[derive(Debug, Clone)]
+pub struct InventoryTierScheduledChange {
+    pub tier: Option<String>,
+    pub effective_at: ::aws_smithy_types::DateTime,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.acm#LimitExceededException")]
 #[derive(Debug, Clone, Default)]
 pub struct LimitExceededException {
@@ -219,6 +298,74 @@ pub struct InvalidDomainValidationOptionsException {
 pub struct InvalidStateException {
     pub message: Option<String>,
 }
+
+/// The values `AccountScopeMode` accepts on the wire.
+pub const ACCOUNT_SCOPE_MODE_VALUES: &[&str] = &["ALL_ACCOUNTS", "EXCLUDE", "INCLUDE"];
+
+
+/// The values `AcmCertificateArnMatch` accepts on the wire.
+pub const ACM_CERTIFICATE_ARN_MATCH_VALUES: &[&str] = &["ANY", "CURRENT"];
+
+
+/// The values `AcmCertificateExport` accepts on the wire.
+pub const ACM_CERTIFICATE_EXPORT_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `AcmCertificateKeyPairOrigin` accepts on the wire.
+pub const ACM_CERTIFICATE_KEY_PAIR_ORIGIN_VALUES: &[&str] = &["ACME", "AWS_MANAGED", "CUSTOMER_PROVIDED"];
+
+
+/// The values `AcmCertificateManagedBy` accepts on the wire.
+pub const ACM_CERTIFICATE_MANAGED_BY_VALUES: &[&str] = &["CLOUDFRONT"];
+
+
+/// The values `AcmCertificateStatus` accepts on the wire.
+pub const ACM_CERTIFICATE_STATUS_VALUES: &[&str] = &["EXPIRED", "FAILED", "INACTIVE", "ISSUED", "PENDING_VALIDATION", "REVOKED", "VALIDATION_TIMED_OUT"];
+
+
+/// The values `AcmCertificateType` accepts on the wire.
+pub const ACM_CERTIFICATE_TYPE_VALUES: &[&str] = &["AMAZON_ISSUED", "IMPORTED", "PRIVATE"];
+
+
+/// The values `AcmFailureReason` accepts on the wire.
+pub const ACM_FAILURE_REASON_VALUES: &[&str] = &["ADDITIONAL_VERIFICATION_REQUIRED", "CAA_ERROR", "DOMAIN_NOT_ALLOWED", "DOMAIN_VALIDATION_DENIED", "INVALID_PUBLIC_DOMAIN", "NO_AVAILABLE_CONTACTS", "OTHER", "PCA_ACCESS_DENIED", "PCA_INVALID_ARGS", "PCA_INVALID_ARN", "PCA_INVALID_DURATION", "PCA_INVALID_STATE", "PCA_LIMIT_EXCEEDED", "PCA_NAME_CONSTRAINTS_VALIDATION", "PCA_REQUEST_FAILED", "PCA_RESOURCE_NOT_FOUND", "SLR_NOT_FOUND"];
+
+
+/// The values `AcmMetadataCertificateExport` accepts on the wire.
+pub const ACM_METADATA_CERTIFICATE_EXPORT_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `AcmMetadataRevocationReason` accepts on the wire.
+pub const ACM_METADATA_REVOCATION_REASON_VALUES: &[&str] = &["AFFILIATION_CHANGED", "A_A_COMPROMISE", "CA_COMPROMISE", "CERTIFICATE_HOLD", "CESSATION_OF_OPERATION", "KEY_COMPROMISE", "PRIVILEGE_WITHDRAWN", "REMOVE_FROM_CRL", "SUPERCEDED", "SUPERSEDED", "UNSPECIFIED"];
+
+
+/// The values `AcmMetadataValidationMethod` accepts on the wire.
+pub const ACM_METADATA_VALIDATION_METHOD_VALUES: &[&str] = &["DNS", "EMAIL", "HTTP"];
+
+
+/// The values `AcmRenewalEligibility` accepts on the wire.
+pub const ACM_RENEWAL_ELIGIBILITY_VALUES: &[&str] = &["ELIGIBLE", "INELIGIBLE"];
+
+
+/// The values `AcmRenewalStatus` accepts on the wire.
+pub const ACM_RENEWAL_STATUS_VALUES: &[&str] = &["FAILED", "PENDING_AUTO_RENEWAL", "PENDING_VALIDATION", "SUCCESS"];
+
+
+/// The values `AcmRevocationReason` accepts on the wire.
+pub const ACM_REVOCATION_REASON_VALUES: &[&str] = &["AFFILIATION_CHANGED", "A_A_COMPROMISE", "CA_COMPROMISE", "CERTIFICATE_HOLD", "CESSATION_OF_OPERATION", "KEY_COMPROMISE", "PRIVILEGE_WITHDRAWN", "REMOVE_FROM_CRL", "SUPERCEDED", "SUPERSEDED", "UNSPECIFIED"];
+
+
+/// The values `AcmUpdateStatus` accepts on the wire.
+pub const ACM_UPDATE_STATUS_VALUES: &[&str] = &["FAILED", "PENDING_DOMAIN_VALIDATION", "SUCCESS"];
+
+
+/// The values `AcmUpdateType` accepts on the wire.
+pub const ACM_UPDATE_TYPE_VALUES: &[&str] = &["DOMAIN_VALIDATION_METHOD"];
+
+
+/// The values `AcmValidationMethod` accepts on the wire.
+pub const ACM_VALIDATION_METHOD_VALUES: &[&str] = &["DNS", "EMAIL", "HTTP"];
+
 
 /// The values `AcmeAccountStatus` accepts on the wire.
 pub const ACME_ACCOUNT_STATUS_VALUES: &[&str] = &["DEACTIVATED", "REVOKED", "VALID"];
@@ -246,6 +393,10 @@ pub const ACME_ENDPOINT_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETI
 
 /// The values `CertificateExport` accepts on the wire.
 pub const CERTIFICATE_EXPORT_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `CertificateHealthSeverity` accepts on the wire.
+pub const CERTIFICATE_HEALTH_SEVERITY_VALUES: &[&str] = &["CRITICAL", "HEALTHY", "HIGH", "INFORMATIONAL", "LOW", "MEDIUM", "NOT_APPLICABLE", "NOT_EVALUATED"];
 
 
 /// The values `CertificateKeyPairOrigin` accepts on the wire.
@@ -276,6 +427,10 @@ pub const CERTIFICATE_USAGE_VALUES: &[&str] = &["CLIENT_AND_SERVER_AUTH", "CLIEN
 pub const COMPARISON_OPERATOR_VALUES: &[&str] = &["CONTAINS", "EQUALS"];
 
 
+/// The values `DomainMatch` accepts on the wire.
+pub const DOMAIN_MATCH_VALUES: &[&str] = &["CONTAINS", "EQUALS", "IN_DOMAIN"];
+
+
 /// The values `DomainScopeOption` accepts on the wire.
 pub const DOMAIN_SCOPE_OPTION_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
@@ -292,6 +447,78 @@ pub const EXTENDED_KEY_USAGE_NAME_VALUES: &[&str] = &["ANY", "CODE_SIGNING", "CU
 pub const FAILURE_REASON_VALUES: &[&str] = &["ADDITIONAL_VERIFICATION_REQUIRED", "CAA_ERROR", "DOMAIN_NOT_ALLOWED", "DOMAIN_VALIDATION_DENIED", "INVALID_PUBLIC_DOMAIN", "NO_AVAILABLE_CONTACTS", "OTHER", "PCA_ACCESS_DENIED", "PCA_INVALID_ARGS", "PCA_INVALID_ARN", "PCA_INVALID_DURATION", "PCA_INVALID_STATE", "PCA_LIMIT_EXCEEDED", "PCA_NAME_CONSTRAINTS_VALIDATION", "PCA_REQUEST_FAILED", "PCA_RESOURCE_NOT_FOUND", "SLR_NOT_FOUND"];
 
 
+/// The values `FindingReason` accepts on the wire.
+pub const FINDING_REASON_VALUES: &[&str] = &["EXPIRED_NOT_IN_USE", "NOT_IN_USE", "USAGE_NOT_OBSERVABLE"];
+
+
+/// The values `FindingRuleId` accepts on the wire.
+pub const FINDING_RULE_ID_VALUES: &[&str] = &["ACM_RENEWAL_OVERDUE", "EXPIRED_CERTIFICATE_IN_USE", "EXPIRING_SOON", "NO_USAGE_EVIDENCE", "NO_VALID_CERTIFICATE"];
+
+
+/// The values `FindingSeverity` accepts on the wire.
+pub const FINDING_SEVERITY_VALUES: &[&str] = &["CRITICAL", "HIGH", "INFORMATIONAL", "LOW", "MEDIUM"];
+
+
+/// The values `InventoryAggregate` accepts on the wire.
+pub const INVENTORY_AGGREGATE_VALUES: &[&str] = &["EXPIRY_WINDOW", "HIGHEST_FINDING_SEVERITY", "IN_USE", "ISSUANCE_TYPE", "KEY_ALGORITHM", "REGION"];
+
+
+/// The values `InventoryAggregateStatus` accepts on the wire.
+pub const INVENTORY_AGGREGATE_STATUS_VALUES: &[&str] = &["COMPLETE", "FAILED"];
+
+
+/// The values `InventoryAssociationStatus` accepts on the wire.
+pub const INVENTORY_ASSOCIATION_STATUS_VALUES: &[&str] = &["CURRENT", "REPLACED"];
+
+
+/// The values `InventoryCertificateType` accepts on the wire.
+pub const INVENTORY_CERTIFICATE_TYPE_VALUES: &[&str] = &["ACME", "IMPORTED", "OTHER", "PRIVATE_TLS", "PUBLIC_TLS"];
+
+
+/// The values `InventoryHighestFindingSeverityGroupBy` accepts on the wire.
+pub const INVENTORY_HIGHEST_FINDING_SEVERITY_GROUP_BY_VALUES: &[&str] = &["CERTIFICATE_TYPE"];
+
+
+/// The values `InventoryKeyAlgorithm` accepts on the wire.
+pub const INVENTORY_KEY_ALGORITHM_VALUES: &[&str] = &["EC_prime256v1", "EC_secp384r1", "EC_secp521r1", "ED25519", "ED448", "OTHER", "RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096"];
+
+
+/// The values `InventoryNotificationChannel` accepts on the wire.
+pub const INVENTORY_NOTIFICATION_CHANNEL_VALUES: &[&str] = &["SNS"];
+
+
+/// The values `InventoryNotificationDeliveryStatusCode` accepts on the wire.
+pub const INVENTORY_NOTIFICATION_DELIVERY_STATUS_CODE_VALUES: &[&str] = &["DELIVERED", "DELIVERY_FAILED", "PENDING_VERIFICATION", "VERIFICATION_FAILED", "VERIFIED"];
+
+
+/// The values `InventoryNotificationFrequency` accepts on the wire.
+pub const INVENTORY_NOTIFICATION_FREQUENCY_VALUES: &[&str] = &["DAILY", "ONCE", "WEEKLY"];
+
+
+/// The values `InventorySortOrder` accepts on the wire.
+pub const INVENTORY_SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDING"];
+
+
+/// The values `InventoryStatus` accepts on the wire.
+pub const INVENTORY_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `InventoryTier` accepts on the wire.
+pub const INVENTORY_TIER_VALUES: &[&str] = &["ESSENTIALS", "PRO"];
+
+
+/// The values `InventoryTierStatus` accepts on the wire.
+pub const INVENTORY_TIER_STATUS_VALUES: &[&str] = &["ACTIVE", "PENDING"];
+
+
+/// The values `InventoryUsageStatus` accepts on the wire.
+pub const INVENTORY_USAGE_STATUS_VALUES: &[&str] = &["IN_USE", "NOT_IN_USE"];
+
+
+/// The values `IssuanceType` accepts on the wire.
+pub const ISSUANCE_TYPE_VALUES: &[&str] = &["AMAZON_ISSUED", "EXTERNAL", "IMPORTED", "PRIVATE_CA_DIRECT", "PRIVATE_CA_ISSUED"];
+
+
 /// The values `KeyAlgorithm` accepts on the wire.
 pub const KEY_ALGORITHM_VALUES: &[&str] = &["EC_prime256v1", "EC_secp384r1", "EC_secp521r1", "RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096"];
 
@@ -300,8 +527,60 @@ pub const KEY_ALGORITHM_VALUES: &[&str] = &["EC_prime256v1", "EC_secp384r1", "EC
 pub const KEY_USAGE_NAME_VALUES: &[&str] = &["ANY", "CERTIFICATE_SIGNING", "CRL_SIGNING", "CUSTOM", "DATA_ENCIPHERMENT", "DECIPHER_ONLY", "DIGITAL_SIGNATURE", "ENCIPHER_ONLY", "KEY_AGREEMENT", "KEY_ENCIPHERMENT", "NON_REPUDIATION"];
 
 
+/// The values `LifecycleManagementStatus` accepts on the wire.
+pub const LIFECYCLE_MANAGEMENT_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `MaterialType` accepts on the wire.
+pub const MATERIAL_TYPE_VALUES: &[&str] = &["X509_CERTIFICATE"];
+
+
 /// The values `PrevalidationType` accepts on the wire.
 pub const PREVALIDATION_TYPE_VALUES: &[&str] = &["DNS_PREVALIDATION"];
+
+
+/// The values `PrivateCaCertificateAuthorityRelationship` accepts on the wire.
+pub const PRIVATE_CA_CERTIFICATE_AUTHORITY_RELATIONSHIP_VALUES: &[&str] = &["CA_CERTIFICATE", "ISSUED_BY"];
+
+
+/// The values `PrivateCaCertificateAuthorityStatus` accepts on the wire.
+pub const PRIVATE_CA_CERTIFICATE_AUTHORITY_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETED", "DISABLED", "EXPIRED", "FAILED", "PENDING_CERTIFICATE"];
+
+
+/// The values `PrivateCaCertificateAuthorityType` accepts on the wire.
+pub const PRIVATE_CA_CERTIFICATE_AUTHORITY_TYPE_VALUES: &[&str] = &["ROOT", "SUBORDINATE"];
+
+
+/// The values `PrivateCaCertificateAuthorityUsageMode` accepts on the wire.
+pub const PRIVATE_CA_CERTIFICATE_AUTHORITY_USAGE_MODE_VALUES: &[&str] = &["GENERAL_PURPOSE", "SHORT_LIVED_CERTIFICATE"];
+
+
+/// The values `PrivateCaCrlType` accepts on the wire.
+pub const PRIVATE_CA_CRL_TYPE_VALUES: &[&str] = &["COMPLETE", "PARTITIONED"];
+
+
+/// The values `PrivateCaKeyStorageSecurityStandard` accepts on the wire.
+pub const PRIVATE_CA_KEY_STORAGE_SECURITY_STANDARD_VALUES: &[&str] = &["CCPC_LEVEL_1_OR_HIGHER", "FIPS_140_2_LEVEL_2_OR_HIGHER", "FIPS_140_2_LEVEL_3_OR_HIGHER"];
+
+
+/// The values `PrivateCaMetadataCertificateAuthorityStatus` accepts on the wire.
+pub const PRIVATE_CA_METADATA_CERTIFICATE_AUTHORITY_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETED", "DISABLED", "EXPIRED", "FAILED", "PENDING_CERTIFICATE"];
+
+
+/// The values `PrivateCaRevocationReason` accepts on the wire.
+pub const PRIVATE_CA_REVOCATION_REASON_VALUES: &[&str] = &["AFFILIATION_CHANGED", "A_A_COMPROMISE", "CERTIFICATE_AUTHORITY_COMPROMISE", "CESSATION_OF_OPERATION", "KEY_COMPROMISE", "PRIVILEGE_WITHDRAWN", "SUPERSEDED", "UNSPECIFIED"];
+
+
+/// The values `PrivateCaS3ObjectAcl` accepts on the wire.
+pub const PRIVATE_CA_S3_OBJECT_ACL_VALUES: &[&str] = &["BUCKET_OWNER_FULL_CONTROL", "PUBLIC_READ"];
+
+
+/// The values `ProvisioningStatus` accepts on the wire.
+pub const PROVISIONING_STATUS_VALUES: &[&str] = &["DISABLED", "DISABLING", "ENABLED", "ENABLING", "FAILED"];
+
+
+/// The values `ProvisioningStatusReasonCode` accepts on the wire.
+pub const PROVISIONING_STATUS_REASON_CODE_VALUES: &[&str] = &["INTERNAL_FAILURE", "TRUSTED_ACCESS_DISABLED"];
 
 
 /// The values `PublicKeyAlgorithm` accepts on the wire.
@@ -310,6 +589,14 @@ pub const PUBLIC_KEY_ALGORITHM_VALUES: &[&str] = &["EC_prime256v1", "EC_secp384r
 
 /// The values `RecordType` accepts on the wire.
 pub const RECORD_TYPE_VALUES: &[&str] = &["CNAME"];
+
+
+/// The values `RegionalScopeMode` accepts on the wire.
+pub const REGIONAL_SCOPE_MODE_VALUES: &[&str] = &["ALL_REGIONS", "EXCLUDE", "INCLUDE"];
+
+
+/// The values `RelatedResourceType` accepts on the wire.
+pub const RELATED_RESOURCE_TYPE_VALUES: &[&str] = &["ACM_CERTIFICATE", "PCA_CERTIFICATE", "PCA_CERTIFICATE_AUTHORITY"];
 
 
 /// The values `RenewalEligibility` accepts on the wire.
@@ -340,6 +627,10 @@ pub const SEARCH_CERTIFICATES_SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCE
 pub const SORT_BY_VALUES: &[&str] = &["CREATED_AT"];
 
 
+/// The values `SortField` accepts on the wire.
+pub const SORT_FIELD_VALUES: &[&str] = &["HIGHEST_FINDING_SEVERITY", "NOT_AFTER", "NOT_BEFORE", "SUBJECT", "USAGE_COUNT"];
+
+
 /// The values `SortOrder` accepts on the wire.
 pub const SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDING"];
 
@@ -348,12 +639,20 @@ pub const SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDING"];
 pub const TIME_TYPE_VALUES: &[&str] = &["DAYS", "HOURS", "MINUTES"];
 
 
+/// The values `TotalCountRelation` accepts on the wire.
+pub const TOTAL_COUNT_RELATION_VALUES: &[&str] = &["AT_LEAST", "EXACT"];
+
+
 /// The values `UpdateStatus` accepts on the wire.
 pub const UPDATE_STATUS_VALUES: &[&str] = &["FAILED", "PENDING_DOMAIN_VALIDATION", "SUCCESS"];
 
 
 /// The values `UpdateType` accepts on the wire.
 pub const UPDATE_TYPE_VALUES: &[&str] = &["DOMAIN_VALIDATION_METHOD"];
+
+
+/// The values `UsageTargetResourceType` accepts on the wire.
+pub const USAGE_TARGET_RESOURCE_TYPE_VALUES: &[&str] = &["EKS_POD", "HOST"];
 
 
 /// The values `ValidationMethod` accepts on the wire.

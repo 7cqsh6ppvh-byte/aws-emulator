@@ -7,10 +7,15 @@
 //! recorded in `src/ops/SKIPPED_STUBS.md`). Everything here follows the pattern of a
 //! rendered sibling `_types` module.
 //!
+//! Declared from `src/ops/get_account_configuration.rs`, NOT from the `mod.rs` beside
+//! this file: that registry is rendered from the model and names a module only for an
+//! operation the generator emitted, so every model refresh rewrites it without this
+//! one and would strand this module. See that handler's module docs.
+//!
 //! `ExpiryEventsConfiguration` — the one shape this operation's output carries — is
-//! already declared by `put_account_configuration_types`, which writes it, and
-//! `types/mod.rs` re-exports it, so it is NOT redeclared here: each structure is
-//! declared exactly once across this service's `types/` modules.
+//! already declared by `put_account_configuration_types`, which writes it, and the
+//! glob below reaches it through `ops`, so it is NOT redeclared here: each structure
+//! is declared exactly once across this service's `types/` modules.
 #![allow(unused_imports)]
 
 use super::*;

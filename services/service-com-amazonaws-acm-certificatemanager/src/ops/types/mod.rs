@@ -22,15 +22,18 @@ pub mod delete_acme_domain_validation_types;
 pub mod delete_acme_endpoint_types;
 pub mod delete_acme_external_account_binding_types;
 pub mod delete_certificate_types;
+pub mod delete_member_certificate_authority_types;
+pub mod delete_member_certificate_types;
 pub mod describe_acme_account_types;
 pub mod describe_acme_domain_validation_types;
 pub mod describe_acme_endpoint_types;
 pub mod describe_acme_external_account_binding_types;
 pub mod describe_certificate_types;
 pub mod export_certificate_types;
-pub mod get_account_configuration_types;
 pub mod get_acme_external_account_binding_credentials_types;
 pub mod get_certificate_types;
+pub mod get_inventory_configuration_types;
+pub mod get_inventory_insights_types;
 pub mod import_certificate_types;
 pub mod list_acme_accounts_types;
 pub mod list_acme_domain_validations_types;
@@ -38,23 +41,34 @@ pub mod list_acme_endpoints_types;
 pub mod list_acme_external_account_bindings_types;
 pub mod list_certificate_domain_validations_types;
 pub mod list_certificates_types;
+pub mod list_inventory_findings_types;
+pub mod list_inventory_related_resources_types;
+pub mod list_inventory_usages_types;
 pub mod list_tags_for_certificate_types;
 pub mod list_tags_for_resource_types;
 pub mod put_account_configuration_types;
+pub mod put_inventory_configuration_types;
 pub mod remove_tags_from_certificate_types;
 pub mod renew_certificate_types;
+pub mod renew_member_certificate_types;
 pub mod request_certificate_types;
 pub mod resend_validation_email_types;
+pub mod restore_member_certificate_authority_types;
 pub mod revoke_acme_account_types;
 pub mod revoke_acme_external_account_binding_types;
 pub mod revoke_certificate_types;
+pub mod revoke_member_certificate_types;
+pub mod revoke_member_issued_certificate_types;
 pub mod search_certificates_types;
+pub mod search_inventory_types;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_acme_domain_validation_types;
 pub mod update_acme_endpoint_types;
 pub mod update_certificate_options_types;
+pub mod update_member_certificate_authority_types;
+pub mod update_member_certificate_options_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_tags_to_certificate_types::*;
@@ -73,6 +87,10 @@ pub use delete_acme_external_account_binding_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_member_certificate_authority_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_member_certificate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_acme_account_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_acme_domain_validation_types::*;
@@ -85,11 +103,13 @@ pub use describe_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use export_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use get_account_configuration_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_acme_external_account_binding_credentials_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_certificate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_inventory_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_inventory_insights_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use import_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -105,19 +125,31 @@ pub use list_certificate_domain_validations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_certificates_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_inventory_findings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_inventory_related_resources_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_inventory_usages_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_account_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_inventory_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_tags_from_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use renew_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use renew_member_certificate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use request_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use resend_validation_email_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use restore_member_certificate_authority_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use revoke_acme_account_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -125,7 +157,13 @@ pub use revoke_acme_external_account_binding_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use revoke_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use revoke_member_certificate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use revoke_member_issued_certificate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_certificates_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use search_inventory_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -138,4 +176,8 @@ pub use update_acme_domain_validation_types::*;
 pub use update_acme_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_certificate_options_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_member_certificate_authority_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_member_certificate_options_types::*;
 

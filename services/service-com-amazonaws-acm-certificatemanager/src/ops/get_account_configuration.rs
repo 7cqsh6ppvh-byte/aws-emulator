@@ -31,6 +31,16 @@
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
+//! ## Why this operation's own types are declared from HERE
+//!
+//! They live at the usual `types/<operation>_types.rs` path, but `types/mod.rs` — the
+//! registry that declares every sibling `_types` module — is rendered from the model
+//! by the scaffold generator, and the generator emits (and so declares) no module for
+//! an operation it declined. A hand-written file dropped into `src/ops/types/` is
+//! therefore reachable only while that generated registry happens to name it, and the
+//! next model refresh rewrites the registry and strands it. Declaring the module from
+//! this hand-authored handler, which no refresh rewrites, is what keeps it reachable.
+//!
 //! ---
 //!
 //! # Modeled contract for `GetAccountConfiguration`
@@ -63,6 +73,29 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+// This operation's own input and output types, declared here rather than from
+// `types/mod.rs` for the reason the module docs give. The path is relative to this
+// file's own directory, `src/ops/`. The two types are re-exported so this module's
+// `impl Operation` names them unqualified, as every sibling handler names its own
+// (through `use super::types::*`), and so they stay part of this crate's public
+// surface — reached as `ops::get_account_configuration::…` and, through the glob
+// `ops/mod.rs` emits for each operation module, as `ops::…`, rather than under
+// `ops::types::…` where a RENDERED operation's types live.
+//
+// It is declared BEFORE the `smithy_model!` line below on purpose: that line defines
+// a declarative `smithy!` macro in this module, and a macro definition is in textual
+// scope for everything that FOLLOWS it, nested modules included. Declared after it,
+// this module would see both that `smithy!` and the one its own `smithy_model!`
+// defines, and every `#[smithy_macros::smithy(…)]` attribute in it would fail to
+// resolve as ambiguous (`E0659`).
+#[path = "types/get_account_configuration_types.rs"]
+mod own_types;
+
+pub use own_types::{
+    GET_ACCOUNT_CONFIGURATION_INPUT_SCHEMA, GET_ACCOUNT_CONFIGURATION_OUTPUT_SCHEMA,
+    GetAccountConfigurationInput, GetAccountConfigurationOutput,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -121,9 +154,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "GetAccountConfiguration";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        super::types::GET_ACCOUNT_CONFIGURATION_INPUT_SCHEMA;
+        GET_ACCOUNT_CONFIGURATION_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        super::types::GET_ACCOUNT_CONFIGURATION_OUTPUT_SCHEMA;
+        GET_ACCOUNT_CONFIGURATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
