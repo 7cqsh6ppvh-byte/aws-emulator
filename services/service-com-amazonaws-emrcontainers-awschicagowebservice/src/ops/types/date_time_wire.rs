@@ -61,7 +61,9 @@
 //! date_time_wire.rs` carry near-identical macros. Once `vendor/smithy-macros` emits
 //! `with_timestamp_format`, delete these macros and the `emrc_schema_and_codec!` blocks
 //! and put `#[smithy_macros::smithy(shape = ...)]` back on the structures that carry one —
-//! and delete those sibling copies in the same change.
+//! `types/dated_shared_types.rs` holds the shared ones, whose declarations then belong
+//! back in the generated `types/shared_types.rs`, so delete that module too — and delete
+//! those sibling copies in the same change.
 //! `tests/all/created_metadata_wire_form.rs` pins the wire form, so it fails if the format
 //! does not reach the wire.
 //!

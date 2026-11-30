@@ -523,8 +523,8 @@ async fn the_create_time_container_provider_is_echoed_on_read() {
             "case {label:?}: describing a configuration twice answered two different records"
         );
 
-        // The arn is still the one this region's caller signed for, so the extra member
-        // did not displace a modelled one.
+        // The arn is still the one this region's caller signed for, so the create that
+        // carried the extra input member stored the configuration like any other.
         assert_eq!(
             text(&configuration, "/arn", label),
             format!(

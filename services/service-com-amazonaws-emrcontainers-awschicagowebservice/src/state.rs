@@ -126,9 +126,48 @@ pub const DEFAULT_MAX_CONCURRENT_JOB_RUNS: i32 = 1_000;
 
 /// `VirtualClusterState` members this slice uses. Each is a value of the generated
 /// `VIRTUAL_CLUSTER_STATE_VALUES` catalog in `ops::types::shared_types`.
+///
+/// These are the three states this service moves a virtual cluster through. The catalog's
+/// other values (`SUBMITTED`, `BOOTSTRAPPING`, `ARRESTED`, `TERMINATED_WITH_ERRORS`) are
+/// the states of a creation carried out asynchronously and of a cluster or teardown that
+/// went wrong — "virtual clusters that are CREATED ASYNCHRONOUSLY start in `SUBMITTED` and
+/// move through `BOOTSTRAPPING` to `RUNNING`" (smithy_query: shape `VirtualClusterState`).
+/// A virtual cluster here is the registration of a Kubernetes namespace that already
+/// exists and consumes no resource of its own, so this service creates it ready and never
+/// fails it or its teardown: nothing writes any of those four values.
 pub const CLUSTER_RUNNING: &str = "RUNNING";
 pub const CLUSTER_TERMINATING: &str = "TERMINATING";
 pub const CLUSTER_TERMINATED: &str = "TERMINATED";
+
+/// `VirtualCluster$stateDetails` — "the details about the current state of the virtual
+/// cluster" — a cluster reports once it is in `state`, on the same terms as
+/// [`job_run_state_details`]: one mapping for every state this service moves a cluster
+/// INTO, so the detail always describes the state the cluster is reported in rather than
+/// an earlier one.
+///
+/// Each wording restates what `VirtualClusterState` documents that value as
+/// (smithy_query: shape `VirtualClusterState`). A value of the catalog nothing here writes
+/// carries no detail, because no state of this service's is described by it.
+pub fn cluster_state_details(state: &str) -> Option<&'static str> {
+    match state {
+        CLUSTER_RUNNING => Some(CLUSTER_RUNNING_STATE_DETAILS),
+        CLUSTER_TERMINATING => Some(CLUSTER_TERMINATING_STATE_DETAILS),
+        CLUSTER_TERMINATED => Some(CLUSTER_TERMINATED_STATE_DETAILS),
+        _ => None,
+    }
+}
+
+/// `VirtualCluster$stateDetails` for a cluster that is ready ("`RUNNING` - the virtual
+/// cluster is ready").
+pub const CLUSTER_RUNNING_STATE_DETAILS: &str = "The virtual cluster is ready.";
+
+/// `VirtualCluster$stateDetails` for a cluster whose teardown is in flight
+/// ("`TERMINATING` - the virtual cluster is being deleted").
+pub const CLUSTER_TERMINATING_STATE_DETAILS: &str = "The virtual cluster is being deleted.";
+
+/// `VirtualCluster$stateDetails` for a cluster whose teardown is over ("`TERMINATED` - the
+/// virtual cluster is deleted").
+pub const CLUSTER_TERMINATED_STATE_DETAILS: &str = "The virtual cluster is deleted.";
 
 /// `JobRunState` members this slice uses. Each is a value of the generated
 /// `JOB_RUN_STATE_VALUES` catalog in `ops::types::shared_types`.
@@ -1467,6 +1506,14 @@ impl VirtualClusterRecord {
     /// cluster's job runs — so it is counted out of the store by
     /// [`ComAmazonawsEmrcontainersAwschicagowebserviceState::cluster_scheduler_status`]
     /// and handed in, which is why this is not a parameterless rendering.
+    ///
+    /// `stateDetails` describes the state the cluster is reported in, so it is derived
+    /// from that state ([`cluster_state_details`]) rather than stored beside it: the two
+    /// can then never disagree, whichever transition last moved the cluster.
+    /// `failureReason` is "the reason for the virtual cluster to be in its current state",
+    /// and the states this service moves a cluster into are not reached for a failure —
+    /// registering a namespace and tearing that registration down cannot fail here — so
+    /// there is no reason to report.
     fn to_virtual_cluster(&self, scheduler_status: SchedulerStatus) -> VirtualCluster {
         VirtualCluster {
             id: Some(self.id.clone()),
@@ -1480,6 +1527,8 @@ impl VirtualClusterRecord {
             session_enabled: self.session_enabled,
             scheduler_configuration: self.scheduler_configuration.clone(),
             scheduler_status: Some(scheduler_status),
+            state_details: cluster_state_details(&self.state).map(str::to_string),
+            failure_reason: None,
         }
     }
 }
@@ -2069,6 +2118,8 @@ pub struct SecurityConfigurationRecord {
     pub arn: String,
     pub created_at_millis: i64,
     pub security_configuration_data: SecurityConfigurationData,
+    /// The container provider `CreateSecurityConfiguration` carried, persisted because
+    /// every read echoes it back ([`SecurityConfigurationRecord::to_security_configuration`]).
     pub container_provider: Option<ContainerProvider>,
     pub tags: HashMap<String, String>,
     pub client_token: String,
@@ -2089,9 +2140,10 @@ impl SecurityConfigurationRecord {
     /// The modelled `SecurityConfiguration` this record represents.
     ///
     /// `containerProvider` is reported from the record `CreateSecurityConfiguration`
-    /// persisted it on: the create accepts one, and AWS echoes it back on every read of
-    /// the configuration even though the on-disk model does not declare the member — see
-    /// the shape in `ops::types::shared_types` for why it is carried there.
+    /// persisted it on: the create accepts one, and a recorded describe echoes it back on
+    /// every read of the configuration even though the on-disk model declares no such
+    /// member — see the shape in `ops::types::dated_shared_types` for why it is carried
+    /// there.
     pub fn to_security_configuration(&self) -> SecurityConfiguration {
         SecurityConfiguration {
             id: Some(self.id.clone()),

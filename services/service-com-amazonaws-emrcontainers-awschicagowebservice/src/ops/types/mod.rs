@@ -21,6 +21,12 @@
 #[macro_use]
 pub mod date_time_wire;
 
+// The shapes those macros serve that more than one operation reaches. Hand-added, not
+// generated: `shared_types` is re-rendered from the model by every model update, so a
+// shape declared there cannot keep a hand-written schema. Declared after
+// `date_time_wire`, which is what puts the macros in its textual scope.
+pub mod dated_shared_types;
+
 pub mod cancel_job_run_types;
 pub mod create_job_template_types;
 pub mod create_managed_endpoint_types;
@@ -58,6 +64,8 @@ pub use create_managed_endpoint_types::*;
 pub use create_security_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_virtual_cluster_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use dated_shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_job_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
