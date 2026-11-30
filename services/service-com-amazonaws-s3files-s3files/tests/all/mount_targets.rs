@@ -49,11 +49,11 @@ use crate::file_system_lifecycle::{
 /// A generous deadline for a transition the clock owes to have come due. Nothing waits for
 /// it: [`settled_status`] looks again until the condition holds or this passes, so a loaded
 /// or a fast machine both reach the same verdict.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long [`settled_status`] waits between two looks. Inside the poll loop, so it bounds
 /// how often the condition is re-read, never how long the test may take.
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// An IPv4 block of the account's default VPC (`172.31.0.0/16`) that no default subnet
 /// takes: those are the first `/20` blocks of the VPC, one per Availability Zone, so the
@@ -67,12 +67,12 @@ const OTHER_VPC_BLOCK: &str = "10.9.0.0/16";
 /// One subnet of the account, exactly as EC2 reports it. Everything a mount target reports
 /// about its placement is compared against these values.
 #[derive(Debug, Clone)]
-struct SubnetFacts {
-    subnet_id: String,
-    vpc_id: String,
-    zone_name: String,
-    availability_zone_id: String,
-    cidr_block: String,
+pub(crate) struct SubnetFacts {
+    pub(crate) subnet_id: String,
+    pub(crate) vpc_id: String,
+    pub(crate) zone_name: String,
+    pub(crate) availability_zone_id: String,
+    pub(crate) cidr_block: String,
 }
 
 impl SubnetFacts {
@@ -88,7 +88,7 @@ impl SubnetFacts {
     }
 
     /// Whether `address` lies inside this subnet's block.
-    fn holds(&self, address: &str) -> bool {
+    pub(crate) fn holds(&self, address: &str) -> bool {
         match (
             self.cidr_block.parse::<::ipnet::Ipv4Net>(),
             address.parse::<Ipv4Addr>(),
@@ -104,10 +104,10 @@ impl SubnetFacts {
 /// target is placed in one. An EC2 client over the router's own in-process callback comes
 /// with it: the very seam the service resolves a subnet through, and what a case builds its
 /// extra network with.
-struct Network {
-    router: MultiServiceRouter,
-    ec2: ::aws_sdk_ec2::Client,
-    subnets: Vec<SubnetFacts>,
+pub(crate) struct Network {
+    pub(crate) router: MultiServiceRouter,
+    pub(crate) ec2: ::aws_sdk_ec2::Client,
+    pub(crate) subnets: Vec<SubnetFacts>,
 }
 
 /// An EC2 client for [`REGION`] over `callback`, the in-process seam this emulator routes
@@ -155,7 +155,7 @@ async fn account_subnets(ec2: &::aws_sdk_ec2::Client) -> Vec<SubnetFacts> {
     facts
 }
 
-async fn network() -> Network {
+pub(crate) async fn network() -> Network {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signature verification is the emulator's own concern and is exercised elsewhere;
@@ -294,7 +294,7 @@ async fn create_mount_target(router: &MultiServiceRouter, request: Value) -> Ans
 
 /// `CreateMountTarget` for `file_system_id` in `subnet_id`, asserting it was accepted, and
 /// returning the whole answer.
-async fn created_mount_target(
+pub(crate) async fn created_mount_target(
     router: &MultiServiceRouter,
     file_system_id: &str,
     subnet_id: &str,
@@ -352,7 +352,7 @@ fn text_list(value: &Value) -> Vec<String> {
 /// The status `mount_target_id` settles on: looked for again until it is no longer
 /// `creating` or [`SETTLE_DEADLINE`] passes. Nothing sleeps for the transition — the
 /// condition is what is waited on.
-async fn settled_status(router: &MultiServiceRouter, mount_target_id: &str) -> String {
+pub(crate) async fn settled_status(router: &MultiServiceRouter, mount_target_id: &str) -> String {
     let started = Instant::now();
     loop {
         let read = get_mount_target(router, mount_target_id).await;

@@ -16,6 +16,7 @@
 
 pub mod create_access_point_types;
 pub mod create_file_system_types;
+pub mod create_mount_session_types;
 pub mod create_mount_target_types;
 pub mod delete_access_point_types;
 pub mod delete_file_system_policy_types;
@@ -41,6 +42,8 @@ pub mod update_mount_target_types;
 pub use create_access_point_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_file_system_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_mount_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_mount_target_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

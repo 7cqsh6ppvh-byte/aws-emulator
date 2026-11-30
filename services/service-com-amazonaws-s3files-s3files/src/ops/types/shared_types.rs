@@ -104,3 +104,7 @@ pub const IP_ADDRESS_TYPE_VALUES: &[&str] = &["DUAL_STACK", "IPV4_ONLY", "IPV6_O
 pub const LIFE_CYCLE_STATE_VALUES: &[&str] = &["available", "creating", "deleted", "deleting", "error", "misconfigured", "updating"];
 
 
+/// The values `NetworkOrigin` accepts on the wire.
+pub const NETWORK_ORIGIN_VALUES: &[&str] = &["AWS_NETWORK", "EXTERNAL_NETWORK"];
+
+

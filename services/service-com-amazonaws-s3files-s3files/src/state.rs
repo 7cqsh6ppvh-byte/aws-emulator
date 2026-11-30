@@ -21,16 +21,20 @@
 //! What a file system HOLDS — the POSIX tree a client that mounted it reads and writes, and
 //! the write-through that makes every file in it an object of the backing bucket — lives in
 //! [`file_data`], and the mount itself (the client programs a machine inside the VPC mounts
-//! the file system with) in [`nfs_data_plane`].
+//! the file system with) in [`nfs_data_plane`]. Which of those endpoints a client is handed
+//! when it asks to mount — the set a mount session is issued over — is in
+//! [`mount_sessions`].
 
 mod ec2_network;
 mod file_data;
+mod mount_sessions;
 mod mount_targets;
 mod nfs_data_plane;
 mod projection;
 
 pub use ec2_network::*;
 pub use file_data::*;
+pub use mount_sessions::*;
 pub use mount_targets::*;
 pub use nfs_data_plane::*;
 pub use projection::*;
