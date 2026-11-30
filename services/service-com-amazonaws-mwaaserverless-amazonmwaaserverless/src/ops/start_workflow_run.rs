@@ -293,6 +293,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The identity context THIS caller's request carries, which is what the run it
+        // starts executes with beside the version's execution role — whatever `OnBehalfOf`
+        // the workflow was created with, because that setting governs the runs the
+        // workflow's own trigger fires and this run is the caller's
+        // (`crate::state::origin_identity`). Read with no store of this service held, for
+        // the same reason the role above is resolved that way: the identity a credential
+        // speaks for is another service's record.
+        let identity_context =
+            crate::state::origin_identity::request_identity_context(&*self.engine, ctx);
+
         let mut store = state.lock();
 
         // Finish every workflow teardown the clock already made due, so a workflow
@@ -460,6 +470,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             log_group_name,
             pending_log_lines: Vec::new(),
             sequence,
+            identity_context,
         };
         // The first line this run's output owes: the caller's start admitted it.
         run.log_admitted();

@@ -143,6 +143,22 @@ pub(crate) async fn stage(router: &MultiServiceRouter, key: &str, content: &[u8]
 /// Call one operation of this service over the wire and return its status and parsed
 /// body.
 pub(crate) async fn call(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+    call_as(router, DEFAULT_ACCESS_KEY_ID, operation, body).await
+}
+
+/// The access key id [`call`] signs with: a long-term key id, which the IAM Identity
+/// Center portal never issued, so a request signed with it carries no identity context.
+pub(crate) const DEFAULT_ACCESS_KEY_ID: &str = "AKIDEMULATOR";
+
+/// [`call`] signed by the credential `access_key_id` names, for a suite whose rule is
+/// about WHO called: the key id is the only difference, and it is what this service
+/// resolves the caller's identity through.
+pub(crate) async fn call_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    operation: &str,
+    body: Value,
+) -> (u16, Value) {
     let payload = serde_json::to_vec(&body).expect("serialize the request body");
     let request = http::Request::builder()
         .method("POST")
@@ -152,7 +168,7 @@ pub(crate) async fn call(router: &MultiServiceRouter, operation: &str, body: Val
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20240101/{REGION}/\
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20240101/{REGION}/\
                  airflow-serverless/aws4_request, SignedHeaders=host;x-amz-target, \
                  Signature=00"
             ),

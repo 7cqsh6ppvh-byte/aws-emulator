@@ -278,6 +278,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 run_state: Some(run.status.clone()),
             }),
+            // The identity context this run EXECUTES with, reported only for a run that
+            // carries one: the context its caller's own start carried, or the one its
+            // workflow's version froze for the firing that produced it
+            // (`crate::state::origin_identity`).
+            on_behalf_of: run
+                .identity_context
+                .as_ref()
+                .map(crate::state::origin_identity::IdentityContext::details),
         };
 
         // Delivered with NO store of this service held, so the two services' stores are

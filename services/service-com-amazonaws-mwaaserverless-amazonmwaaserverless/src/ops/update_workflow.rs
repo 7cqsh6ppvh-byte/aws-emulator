@@ -293,6 +293,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let definition = read.snapshot();
 
+        // The identity context THIS request carries, judged against the two requirements
+        // the model states for asking that the appended version's scheduled runs carry one
+        // — the definition it snapshots declares a schedule, and the credentials carry an
+        // identity context — exactly as `CreateWorkflow` judges them, and before the
+        // version is appended. The request that creates a version is the request the
+        // context comes from, which is also what makes an update the way a caller renews
+        // one.
+        let carried = crate::state::origin_identity::request_identity_context(&*self.engine, ctx);
+        crate::state::origin_identity::check_origin_identity(
+            input.on_behalf_of.as_deref(),
+            definition
+                .as_ref()
+                .and_then(|snapshot| snapshot.schedule_configuration.as_ref()),
+            carried.as_ref(),
+        )
+        .map_err(|refusal| {
+            UpdateWorkflowError::from(UpdateWorkflowErrorModeled::ValidationException(refusal))
+        })?;
+        let identity_context = crate::state::origin_identity::frozen_identity_context(
+            input.on_behalf_of.as_deref(),
+            carried,
+        );
+
         let mut store = state.lock();
 
         // Finish every workflow teardown the clock already made due, so a workflow
@@ -407,6 +430,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.trigger_mode.as_deref(),
                 schedule_configuration.as_ref(),
             )),
+            identity_context,
         };
 
         let workflow = store.workflow_in_mut(&region, &arn).ok_or_else(unavailable)?;
@@ -480,6 +504,13 @@ fn request_fingerprint(input: &UpdateWorkflowInput) -> String {
         environment: input.environment.as_ref(),
     }
     .digest_group(&mut fields);
+    // `OnBehalfOf` is no part of the configuration a version freezes (`@notProperty`), so
+    // it is digested beside that group and as the value in force, exactly as
+    // `CreateWorkflow` digests it: two updates that differ only in it append two different
+    // versions.
+    fields.field(crate::state::origin_identity::applied_on_behalf_of(
+        input.on_behalf_of.as_deref(),
+    ));
     fields.digest()
 }
 
@@ -509,6 +540,11 @@ fn validate_input(input: &UpdateWorkflowInput) -> Result<(), ValidationException
     }
     if let Some(trigger_mode) = input.trigger_mode.as_deref() {
         members.push((&crate::state::M_TRIGGER_MODE, Text(trigger_mode)));
+    }
+    // Handed over exactly as `CreateWorkflow` hands it over, so a value outside the
+    // `OnBehalfOfIdentity` set is refused by both.
+    if let Some(on_behalf_of) = input.on_behalf_of.as_deref() {
+        members.push((&crate::state::M_ON_BEHALF_OF, Text(on_behalf_of)));
     }
     if let Some(code) = code.as_ref() {
         members.push((&crate::state::M_CODE, Nested(code)));

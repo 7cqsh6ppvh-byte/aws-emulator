@@ -62,6 +62,7 @@ use crate::ops::types::{
     Code, ConflictException, DefinitionS3Location, EncryptionConfiguration, Environment,
     LoggingConfiguration, NetworkConfiguration, ResourceNotFoundException, ScheduleConfiguration,
     ValidationException, ValidationExceptionField, ENCRYPTION_TYPE_VALUES,
+    ON_BEHALF_OF_IDENTITY_VALUES,
 };
 
 /// Reading the workflow definition file a version snapshots out of Amazon S3, and the
@@ -86,6 +87,10 @@ pub mod run_logs;
 /// The Apache Airflow UI sessions a launch URL opens, and how long each of them and the
 /// URL that starts it stay valid.
 pub mod airflow_ui_session;
+
+/// The identity context a version and a run carry beside the execution role, which is what
+/// `OnBehalfOf` asks for.
+pub mod origin_identity;
 
 /// The region used in minted ARNs when the request carries no usable SigV4
 /// credential scope. Every generated emulator defaults to `us-east-1`.
@@ -314,6 +319,15 @@ pub struct WorkflowSnapshot {
     /// has been updated since.
     pub environment: Option<Environment>,
     pub trigger_mode: Option<String>,
+    /// The identity context this version's scheduled runs carry beside its execution
+    /// role, frozen — like every member beside it — from the request that created the
+    /// version: `Some` exactly when that request asked for
+    /// [`origin_identity::ON_BEHALF_OF_ORIGIN_IDENTITY`] and carried a context of its own
+    /// ([`origin_identity::version_identity_context`]), so a version left on the modelled
+    /// default carries none. What a reader reports for the version, and what a firing of
+    /// its trigger hands the run it produces, both come from here (see
+    /// [`origin_identity`]).
+    pub identity_context: Option<origin_identity::IdentityContext>,
 }
 
 /// One immutable version of a workflow.
@@ -529,6 +543,15 @@ pub struct WorkflowRun {
     /// clock cannot separate, so [`WorkflowRun::listing_key`] is a TOTAL order
     /// that still only ever grows as runs are created.
     pub sequence: u64,
+    /// The identity context this run EXECUTES with, beside the execution role of the
+    /// version it runs, and `None` for a run that executes with that role alone.
+    ///
+    /// Frozen when the run was recorded, because that is what the context belongs to: a
+    /// run a caller started carries the context that caller's own request carried,
+    /// whatever `OnBehalfOf` its workflow was created with, and a run the workflow's
+    /// trigger fired carries the one its version froze while that context is still usable
+    /// (see [`origin_identity`]).
+    pub identity_context: Option<origin_identity::IdentityContext>,
 }
 
 /// What advancing a run's execution by one dependency level left it in
@@ -1742,10 +1765,17 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
             // frozen definition, so the definition content is neither cloned nor read
             // again per firing. The log group that version configures is resolved with
             // them, because it is where the runs these firings produce export their
-            // output.
-            let Some((version, execution, log_group_name)) = self.active_execution(&arn) else {
+            // output, and so is the identity context that version froze, because that is
+            // what its scheduled runs carry.
+            let Some(active) = self.active_execution(&arn) else {
                 continue;
             };
+            let ActiveVersion {
+                version,
+                execution,
+                log_group_name,
+                identity_context,
+            } = active;
             let mut caught_up = 0;
             // Every firing the clock owes, oldest first, so a trigger left behind
             // reports one run per firing rather than one run for the whole gap.
@@ -1766,6 +1796,20 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
                 let nonce = self.next_nonce(due_at);
                 let sequence = self.mint_seq;
                 let run_id = mint_run_id(&arn, &nonce);
+                // The context this firing's run carries, and whether the version requires
+                // one it can no longer carry. A version whose frozen context is still
+                // usable at the DUE instant hands it to the run; one whose context has
+                // reached the end of its own lifetime hands it nothing, and such a run
+                // "can't carry the identity context" and therefore fails, with the reason
+                // every run reports its failure through
+                // (`origin_identity::EXPIRED_SCHEDULED_RUN_MESSAGE`). A version that froze
+                // no context at all requires none, so its runs execute as the execution
+                // role alone exactly as they always did.
+                let carried = identity_context
+                    .as_ref()
+                    .filter(|context| context.is_active_at(due_at))
+                    .cloned();
+                let expired_identity = identity_context.is_some() && carried.is_none();
                 let mut run = WorkflowRun {
                     run_id: run_id.clone(),
                     workflow_arn: arn.clone(),
@@ -1788,11 +1832,18 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
                     // The instances of the tasks this run's definition declares are
                     // recorded when it starts executing them ([`WorkflowRun::settle`]).
                     task_instances: BTreeMap::new(),
-                    execution: execution.clone(),
+                    execution: if expired_identity {
+                        workflow_execution::ExecutionPlan::unexecutable(
+                            origin_identity::EXPIRED_SCHEDULED_RUN_MESSAGE.to_string(),
+                        )
+                    } else {
+                        execution.clone()
+                    },
                     next_status_at: due_at + RUN_ADMITTED_AFTER,
                     log_group_name: log_group_name.clone(),
                     pending_log_lines: Vec::new(),
                     sequence,
+                    identity_context: carried,
                 };
                 // The first line this run's output owes: it was admitted, by the
                 // workflow's own trigger, at the instant the firing fell due.
@@ -1810,27 +1861,19 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
         fired
     }
 
-    /// The version in force for `arn`, the execution plan a run of that version
-    /// follows, built once from the definition content the version froze, and the
-    /// CloudWatch Logs log group that version's `LoggingConfiguration` names — where a
-    /// run of it exports its output ([`run_logs`]).
-    fn active_execution(
-        &self,
-        arn: &str,
-    ) -> Option<(
-        String,
-        workflow_execution::ExecutionPlan,
-        Option<String>,
-    )> {
+    /// The version in force for `arn` and everything a firing of its trigger needs from
+    /// it ([`ActiveVersion`]).
+    fn active_execution(&self, arn: &str) -> Option<ActiveVersion> {
         let workflow = self.workflows.get(arn)?;
         let version = workflow.version(None)?;
-        Some((
-            version.version.clone(),
-            workflow_execution::ExecutionPlan::of(
+        Some(ActiveVersion {
+            version: version.version.clone(),
+            execution: workflow_execution::ExecutionPlan::of(
                 version.snapshot.workflow_definition.as_deref(),
             ),
-            configured_log_group(&version.snapshot),
-        ))
+            log_group_name: configured_log_group(&version.snapshot),
+            identity_context: version.snapshot.identity_context.clone(),
+        })
     }
 
     /// The next firing of `arn`'s trigger that `now` has already made due: the instant
@@ -1924,6 +1967,24 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
         self.workflow_names
             .insert((region.to_string(), name.to_string()), arn.to_string());
     }
+}
+
+/// What a firing of a workflow's trigger takes from the version in force: everything the
+/// run it produces freezes from that version, resolved once for a whole catch-up
+/// ([`ComAmazonawsMwaaserverlessAmazonmwaaserverlessState::fire_due_scheduled_runs`]).
+#[derive(Debug, Clone)]
+struct ActiveVersion {
+    /// The `WorkflowVersion` the run executes.
+    version: String,
+    /// The task graph a run of that version follows, built once from the definition
+    /// content the version froze ([`workflow_execution::ExecutionPlan`]).
+    execution: workflow_execution::ExecutionPlan,
+    /// The CloudWatch Logs log group that version's `LoggingConfiguration` names — where
+    /// a run of it exports its output ([`run_logs`]).
+    log_group_name: Option<String>,
+    /// The identity context that version froze, which is what its SCHEDULED runs carry
+    /// beside its execution role ([`origin_identity`]).
+    identity_context: Option<origin_identity::IdentityContext>,
 }
 
 /// The first firing of a trigger of period `every` that falls strictly after `now`,
@@ -3036,6 +3097,14 @@ static ENCRYPTION_TYPE_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
     traits
 });
 
+/// `OnBehalfOf`: the `OnBehalfOfIdentity` value set, which is the only constraint the
+/// member declares (`smithy_query(query="operation", operation="CreateWorkflow")`).
+static ON_BEHALF_OF_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
+    let mut traits = TraitMap::new();
+    traits.insert(Box::new(EnumTrait::new(ON_BEHALF_OF_IDENTITY_VALUES)));
+    traits
+});
+
 /// `Tags`: `@length(0..50)` ENTRIES, with `TagValue`'s own constraints carried
 /// for each value exactly as codegen carries them
 /// (`smithy_query(query="shape", shape="Tags")`).
@@ -3207,6 +3276,20 @@ pub static M_TRIGGER_MODE: Schema = Schema::new_member(
     6,
 )
 .with_traits(&GENERIC_STRING_TRAITS);
+
+/// `OnBehalfOf`, which targets the `OnBehalfOfIdentity` enum — a member `CreateWorkflow`
+/// and `UpdateWorkflow` both declare, so one schema serves both.
+pub static M_ON_BEHALF_OF: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.mwaaserverless#ConstrainedInput$OnBehalfOf",
+        NAMESPACE,
+        "OnBehalfOf",
+    ),
+    ShapeType::String,
+    "OnBehalfOf",
+    18,
+)
+.with_traits(&ON_BEHALF_OF_TRAITS);
 
 /// `RunId`, which targets `IdString`.
 pub static M_RUN_ID: Schema = Schema::new_member(

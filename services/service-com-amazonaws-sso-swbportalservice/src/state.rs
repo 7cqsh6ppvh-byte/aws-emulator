@@ -558,11 +558,22 @@ impl ComAmazonawsSsoSwbportalserviceState {
     /// the rest of their own duration (see [`Self::invalidate_session`]), so the
     /// identity they carry cannot stop existing earlier than they do.
     pub fn signed_in_subject(&self, access_key_id: &str, now: SystemTime) -> Option<&str> {
+        self.signed_in_session(access_key_id, now)
+            .map(|session| session.subject.as_str())
+    }
+
+    /// The whole sign-in session [`Self::signed_in_subject`] reads the subject off: the
+    /// record `access_key_id` speaks for, while that credential is still usable at `now`.
+    ///
+    /// One resolution for both, so a caller that needs more of the session than its
+    /// subject — how long the sign-in itself lasts, which is the span IAM Identity Center
+    /// configures for it ([`Session::expires_at`]) — reads the SAME record a caller asking
+    /// only for the subject does. Every non-answer is [`Self::signed_in_subject`]'s.
+    pub fn signed_in_session(&self, access_key_id: &str, now: SystemTime) -> Option<&Session> {
         self.issued_credentials
             .iter()
             .find(|(_, record)| record.access_key_id == access_key_id && record.is_valid_at(now))
             .and_then(|((access_token, _, _), _)| self.sessions.get(access_token))
-            .map(|session| session.subject.as_str())
     }
 }
 

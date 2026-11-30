@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already made due, and fire every automated run it already owed, so a
         // workflow still in its `DELETING` span is reported and one past it is gone —
         // exactly what the store would hold unpolled.
-        store.advance_clock();
+        let now = store.advance_clock();
 
         // A reference that resolves to nothing is a lookup miss, and the entity THIS
         // operation resolves is the workflow itself. A workflow of ANOTHER region is
@@ -301,6 +301,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment: snapshot.environment.clone(),
             trigger_mode: snapshot.trigger_mode.clone(),
             workflow_definition: snapshot.workflow_definition.clone(),
+            // The identity context this version's scheduled runs carry beside its
+            // execution role, and whether they still can
+            // (`crate::state::origin_identity`). Both are reported only for a version that
+            // carries one — a version created with `OnBehalfOf` set to `ORIGIN_IDENTITY` by
+            // a request that carried an identity context — because that is the only case
+            // the service has a context to describe or a lifetime to report. The status is
+            // DERIVED from the frozen lifetime against the instant the store was taken at,
+            // so reporting it writes nothing.
+            on_behalf_of: snapshot
+                .identity_context
+                .as_ref()
+                .map(crate::state::origin_identity::IdentityContext::details),
+            identity_context_status: snapshot
+                .identity_context
+                .as_ref()
+                .map(|context| context.status_at(now)),
         })
     }
 }

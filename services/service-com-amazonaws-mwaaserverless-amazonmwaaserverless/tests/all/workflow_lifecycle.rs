@@ -4,7 +4,8 @@
 //! `CreateWorkflow`, `GetWorkflow`, `ListWorkflows`, `StartWorkflowRun`,
 //! `GetWorkflowRun` and `DeleteWorkflow` — and, at the end of the file,
 //! `CreateAirflowUiUrl`, the launch URL a caller opens the Airflow UI of this account's
-//! workflows with.
+//! workflows with, and the identity context `OnBehalfOf` asks those operations to carry
+//! beside a workflow's execution role.
 //!
 //! Every test drives the real wire path — `MultiServiceRouter::dispatch` over an
 //! `awsJson1_0` request — against ONE shared engine, so what a test asserts is what a
@@ -22,6 +23,8 @@ use service_com_amazonaws_mwaaserverless_amazonmwaaserverless::{
     ComAmazonawsMwaaserverlessAmazonmwaaserverlessState, EmulatedService,
 };
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::workflow_definition_snapshot::call_as;
 
 /// The status the model gives `ConflictException`
 /// (`smithy_query(query="shape", shape="ConflictException")`: `@httpError(409)`).
@@ -1450,6 +1453,10 @@ async fn deleting_one_named_version_keeps_the_workflow_until_no_version_is_left(
                     network_configuration: None,
                     environment: None,
                     trigger_mode: None,
+                    // Nothing asked this seeded version's scheduled runs to carry an
+                    // identity context, so it carries none — the default every version
+                    // created without `OnBehalfOf` freezes.
+                    identity_context: None,
                 },
             });
             workflow.current_version = second.clone();
@@ -2053,3 +2060,546 @@ async fn two_calls_open_two_sessions_and_an_ended_one_is_dropped() {
         opened[1]
     );
 }
+
+// ---------------------------------------------------------------------------
+// `OnBehalfOf`: the identity context a version and a run carry
+// ---------------------------------------------------------------------------
+
+/// How long a seeded Identity Center sign-in lasts where no case may see it lapse. The
+/// sign-in session length is a directory setting in IAM Identity Center, so a fixture
+/// picks one.
+const SIGNED_IN_FOR: Duration = Duration::from_secs(8 * 60 * 60);
+
+/// A definition that DECLARES a schedule, which is what `ORIGIN_IDENTITY` requires of the
+/// definition a version snapshots ("to use this value, the workflow definition must
+/// include a schedule").
+const DECLARES_A_SCHEDULE: &str =
+    "name: nightly\nschedule: \"0 3 * * *\"\ntasks:\n  - id: extract\n";
+
+/// The object key that definition is staged at.
+const SCHEDULED_KEY: &str = "dags/identity-scheduled.yaml";
+
+/// A definition declaring NO schedule, so the version that snapshots it is left to be
+/// started by a caller — the case `ORIGIN_IDENTITY` may not be asked for.
+const DECLARES_NO_SCHEDULE: &str = "name: nightly\ntasks:\n  - id: extract\n";
+
+/// The object key that definition is staged at.
+const UNSCHEDULED_KEY: &str = "dags/identity-unscheduled.yaml";
+
+/// This service and the emulated Amazon S3 holding the definitions, with both definitions
+/// above staged — a version's schedule comes from the definition object it snapshots, so
+/// every case here needs that object to really be in the store.
+async fn identity_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    use crate::workflow_definition_snapshot::{create_bucket, definition_router_on, stage};
+
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = definition_router_on(Arc::clone(&engine));
+    create_bucket(&router).await;
+    stage(&router, SCHEDULED_KEY, DECLARES_A_SCHEDULE.as_bytes()).await;
+    stage(&router, UNSCHEDULED_KEY, DECLARES_NO_SCHEDULE.as_bytes()).await;
+    (router, engine)
+}
+
+/// Record the IAM Identity Center sign-in of `subject` that the credential
+/// `access_key_id` was issued to, lasting `session`, and answer the instant that sign-in
+/// ends.
+///
+/// An identity context is an Identity Center identity, and in this emulator such an
+/// identity exists only as a sign-in the Identity Center portal issued a role credential
+/// to — so this seeds exactly what the portal's own `GetRoleCredentials` leaves behind,
+/// through that service's public seeding accessors, on the engine this harness reads.
+/// The portal service itself is not mounted here: the record lives in the shared engine,
+/// which is where the handler under test resolves it from.
+fn sign_in(
+    engine: &Arc<engine::InMemoryEngine>,
+    access_key_id: &str,
+    subject: &str,
+    session: Duration,
+) -> std::time::SystemTime {
+    use service_com_amazonaws_sso_swbportalservice::state::{self as portal, RoleCredentialRecord};
+
+    let account = "000000000000";
+    let role = "MWAAServerlessUser";
+    let access_token = format!("sso-access-token-{access_key_id}");
+    let state = portal::service_state(&**engine).expect("the portal store is reachable");
+    let mut store = state.lock();
+    store.put_account(account, "Emulator", "mwaa-serverless@example.com");
+    store.put_session(&access_token, subject.to_string(), [(account, [role])], session);
+    // The credential outlasts the sign-in it was issued to, because a credential already
+    // minted goes on working for the rest of its own duration: the limit a context
+    // reports is the SIGN-IN's, so nothing here can end earlier than it.
+    store.issued_credentials.insert(
+        (access_token.clone(), account.to_string(), role.to_string()),
+        RoleCredentialRecord {
+            access_key_id: access_key_id.to_string(),
+            // The portal mints both secrets from the emulator's credential store; a
+            // fixture that seeds the record names them, and nothing here signs with them
+            // (this harness's signature check is off).
+            secret_access_key: format!("secret-for-{access_key_id}"),
+            session_token: format!("session-token-for-{access_key_id}"),
+            expiration_millis: portal::epoch_millis(
+                std::time::SystemTime::now() + SIGNED_IN_FOR,
+            ),
+        },
+    );
+    store
+        .sessions
+        .get(&access_token)
+        .expect("the seeded sign-in")
+        .expires_at
+}
+
+/// The `CreateWorkflow` body this section's rows share: the definition staged at `key`,
+/// carrying `OnBehalfOf` only when the row names one.
+fn identity_create_body(name: &str, key: &str, on_behalf_of: Option<&str>) -> serde_json::Value {
+    use crate::workflow_definition_snapshot::BUCKET;
+
+    let mut body = serde_json::json!({
+        "Name": name,
+        "DefinitionS3Location": {"Bucket": BUCKET, "ObjectKey": key},
+        "RoleArn": role_arn(),
+    });
+    if let Some(value) = on_behalf_of {
+        body["OnBehalfOf"] = serde_json::json!(value);
+    }
+    body
+}
+
+/// RULE: a workflow version carries the identity context of the request that created it
+/// exactly when that request asked for `ORIGIN_IDENTITY` and carried one, and `GetWorkflow`
+/// reports that context — and whether its scheduled runs can still carry it — only for such
+/// a version. A RUN reports the context it executes with instead, which for a run a caller
+/// starts is the context that caller's own request carried, whatever `OnBehalfOf` the
+/// workflow was created with.
+///
+/// The rows span both halves of the condition: which `OnBehalfOf` value the request named
+/// (absent, and each value of the modelled set) and whether the credential it was signed
+/// with carries an identity context at all.
+#[tokio::test]
+async fn the_identity_context_a_version_carries_follows_on_behalf_of_and_the_caller() {
+    use service_com_amazonaws_mwaaserverless_amazonmwaaserverless::state::origin_identity::{
+        IDENTITY_CONTEXT_ACTIVE, ON_BEHALF_OF_EXECUTION_ROLE, ON_BEHALF_OF_ORIGIN_IDENTITY,
+    };
+
+    // One row: what the request asked for, who signed it, and what each reader must then
+    // report.
+    struct Row {
+        case: &'static str,
+        /// The `OnBehalfOf` the create names, and `None` for a create that names none.
+        on_behalf_of: Option<&'static str>,
+        /// The access key id the calls sign with.
+        access_key_id: &'static str,
+        /// The subject that credential speaks for, and `None` for one the Identity
+        /// Center portal never issued.
+        caller: Option<&'static str>,
+        /// The subject the VERSION the create made must report.
+        expected: Option<&'static str>,
+    }
+
+    let rows = [
+        Row {
+            case: "ORIGIN_IDENTITY, signed by a federated caller",
+            on_behalf_of: Some(ON_BEHALF_OF_ORIGIN_IDENTITY),
+            access_key_id: "AKIDFEDERATEDONE",
+            caller: Some("analyst@example.com"),
+            expected: Some("analyst@example.com"),
+        },
+        Row {
+            case: "ORIGIN_IDENTITY, signed by another federated caller, so the context is \
+                   that caller's own",
+            on_behalf_of: Some(ON_BEHALF_OF_ORIGIN_IDENTITY),
+            access_key_id: "AKIDFEDERATEDTWO",
+            caller: Some("operator@example.com"),
+            expected: Some("operator@example.com"),
+        },
+        Row {
+            case: "the modelled default named explicitly, by a federated caller",
+            on_behalf_of: Some(ON_BEHALF_OF_EXECUTION_ROLE),
+            access_key_id: "AKIDFEDERATEDTHREE",
+            caller: Some("scheduler@example.com"),
+            expected: None,
+        },
+        Row {
+            case: "no OnBehalfOf member at all, by a federated caller",
+            on_behalf_of: None,
+            access_key_id: "AKIDFEDERATEDFOUR",
+            caller: Some("nobody@example.com"),
+            expected: None,
+        },
+    ];
+
+    for row in rows {
+        let Row {
+            case,
+            on_behalf_of,
+            access_key_id,
+            caller,
+            expected,
+        } = row;
+        let (router, engine) = identity_emulator().await;
+        let signed_in =
+            caller.map(|subject| sign_in(&engine, access_key_id, subject, SIGNED_IN_FOR));
+
+        let (status, created) = call_as(
+            &router,
+            access_key_id,
+            "CreateWorkflow",
+            identity_create_body("identityContext", SCHEDULED_KEY, on_behalf_of),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateWorkflow to succeed, got {status} {created:?}"
+        );
+        let arn = created["WorkflowArn"]
+            .as_str()
+            .expect("a created workflow has an ARN")
+            .to_string();
+        let version = created["WorkflowVersion"]
+            .as_str()
+            .expect("a created workflow has a version")
+            .to_string();
+
+        // Both ways a caller addresses a version: the workflow's latest, and the version
+        // named outright. A version is immutable, so the two answer alike.
+        for (how, body) in [
+            ("the latest version", serde_json::json!({"WorkflowArn": arn})),
+            (
+                "the version named",
+                serde_json::json!({"WorkflowArn": arn, "WorkflowVersion": version}),
+            ),
+        ] {
+            let (status, fetched) = call_as(&router, access_key_id, "GetWorkflow", body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} / {how}: expected GetWorkflow to succeed, got {status} \
+                 {fetched:?}"
+            );
+            assert_eq!(
+                fetched["OnBehalfOf"]["Subject"].as_str(),
+                expected,
+                "case {case:?} / {how}: expected OnBehalfOf.Subject {expected:?}, got {:?}",
+                fetched["OnBehalfOf"]
+            );
+            match expected {
+                Some(_) => {
+                    let reported = &fetched["IdentityContextStatus"];
+                    assert_eq!(
+                        reported["Status"].as_str(),
+                        Some(IDENTITY_CONTEXT_ACTIVE),
+                        "case {case:?} / {how}: a context inside its lifetime is ACTIVE, \
+                         got {reported:?}"
+                    );
+                    assert!(
+                        reported["Reason"].is_null(),
+                        "case {case:?} / {how}: a reason is reported only once the context \
+                         has expired, got {reported:?}"
+                    );
+                    assert!(
+                        is_date_time(&reported["ExpiresAt"]),
+                        "case {case:?} / {how}: expected the lifetime as a date-time, got \
+                         {reported:?}"
+                    );
+                    let want = signed_in
+                        .expect("a reported context was signed in for")
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("an instant after the epoch")
+                        .as_secs_f64();
+                    let got = reported_instant(&reported["ExpiresAt"]);
+                    assert!(
+                        got.is_some_and(|at| (at - want).abs() < 0.002),
+                        "case {case:?} / {how}: expected the sign-in's own end at {want} \
+                         epoch seconds, got {:?}",
+                        reported["ExpiresAt"]
+                    );
+                }
+                None => assert!(
+                    fetched["IdentityContextStatus"].is_null(),
+                    "case {case:?} / {how}: a version carrying no context reports no \
+                     status, got {:?}",
+                    fetched["IdentityContextStatus"]
+                ),
+            }
+        }
+
+        // The run rule, over the same rows: a run the caller starts carries that
+        // caller's own context, whatever the version's `OnBehalfOf` says about the runs
+        // the workflow's trigger fires.
+        let (status, started) = call_as(
+            &router,
+            access_key_id,
+            "StartWorkflowRun",
+            serde_json::json!({"WorkflowArn": arn}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected StartWorkflowRun to succeed, got {status} {started:?}"
+        );
+        let run_id = started["RunId"]
+            .as_str()
+            .expect("a started run has an id")
+            .to_string();
+        let (status, run) = call_as(
+            &router,
+            access_key_id,
+            "GetWorkflowRun",
+            serde_json::json!({"WorkflowArn": arn, "RunId": run_id}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected GetWorkflowRun to succeed, got {status} {run:?}"
+        );
+        assert_eq!(
+            run["OnBehalfOf"]["Subject"].as_str(),
+            caller,
+            "case {case:?}: expected the run to carry its caller's context {caller:?}, got \
+             {:?}",
+            run["OnBehalfOf"]
+        );
+    }
+}
+
+/// RULE: once the sign-in a version's identity context came from has reached the end of
+/// its own duration, the context is `EXPIRED` — reported with the reason the member
+/// documents and with the instant it cannot be renewed past — while the context itself is
+/// still the one that version froze.
+#[tokio::test]
+async fn an_identity_context_past_its_lifetime_reports_expired_with_its_reason() {
+    use service_com_amazonaws_mwaaserverless_amazonmwaaserverless::state::origin_identity::{
+        EXPIRED_REASON, IDENTITY_CONTEXT_EXPIRED, ON_BEHALF_OF_ORIGIN_IDENTITY,
+    };
+
+    let (router, engine) = identity_emulator().await;
+    let access_key_id = "AKIDFEDERATEDLAPSED";
+    sign_in(&engine, access_key_id, "lapsing@example.com", SIGNED_IN_FOR);
+    // The record the clock leaves behind once a sign-in's own duration is past, while the
+    // credential issued to it goes on working — the state a context reaches when it has
+    // reached its maximum lifetime. Written rather than waited for, the way this suite
+    // brings an Airflow UI session's end forward.
+    {
+        use service_com_amazonaws_sso_swbportalservice::state as portal;
+
+        let state = portal::service_state(&*engine).expect("the portal store");
+        let mut store = state.lock();
+        store
+            .sessions
+            .get_mut(&format!("sso-access-token-{access_key_id}"))
+            .expect("the seeded sign-in")
+            .expires_at = std::time::SystemTime::now() - Duration::from_secs(1);
+    }
+
+    let (status, created) = call_as(
+        &router,
+        access_key_id,
+        "CreateWorkflow",
+        identity_create_body("lapsing", SCHEDULED_KEY, Some(ON_BEHALF_OF_ORIGIN_IDENTITY)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the lapsed sign-in: expected CreateWorkflow to succeed, got {status} {created:?}"
+    );
+    let arn = created["WorkflowArn"]
+        .as_str()
+        .expect("a created workflow has an ARN")
+        .to_string();
+
+    let (status, fetched) = call_as(
+        &router,
+        access_key_id,
+        "GetWorkflow",
+        serde_json::json!({"WorkflowArn": arn}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the lapsed sign-in: expected GetWorkflow to succeed, got {status} {fetched:?}"
+    );
+    let reported = &fetched["IdentityContextStatus"];
+    assert_eq!(
+        reported["Status"].as_str(),
+        Some(IDENTITY_CONTEXT_EXPIRED),
+        "case the lapsed sign-in: expected EXPIRED, got {reported:?}"
+    );
+    assert_eq!(
+        reported["Reason"].as_str(),
+        Some(EXPIRED_REASON),
+        "case the lapsed sign-in: expected the reason the member documents, got {reported:?}"
+    );
+    assert!(
+        is_date_time(&reported["ExpiresAt"]),
+        "case the lapsed sign-in: an expired context still reports the limit it reached, \
+         got {reported:?}"
+    );
+    assert_eq!(
+        fetched["OnBehalfOf"]["Subject"].as_str(),
+        Some("lapsing@example.com"),
+        "case the lapsed sign-in: the frozen context is still the one reported, got {:?}",
+        fetched["OnBehalfOf"]
+    );
+}
+
+/// RULE: `ORIGIN_IDENTITY` may be asked for only by a request that can satisfy it — "to
+/// use this value, the workflow definition must include a schedule. The credentials that
+/// you sign the request with must also include identity context"
+/// (`smithy_query(query="doc", shape="CreateWorkflowRequest", member="OnBehalfOf")`) — so a
+/// request that cannot is refused with this service's modelled `ValidationException`
+/// naming the member, and writes nothing; the requirements are that value's alone, so a
+/// request leaving the modelled default in force is served whatever they are.
+///
+/// The rows span the two requirements independently and together, and the default against
+/// the same inputs.
+#[tokio::test]
+async fn origin_identity_is_refused_by_a_request_that_cannot_satisfy_it() {
+    use service_com_amazonaws_mwaaserverless_amazonmwaaserverless::state::origin_identity::{
+        ON_BEHALF_OF_EXECUTION_ROLE, ON_BEHALF_OF_MEMBER, ON_BEHALF_OF_ORIGIN_IDENTITY,
+    };
+
+    use crate::workflow_definition_snapshot::DEFAULT_ACCESS_KEY_ID;
+
+    // One row: what the request asks for, the definition its version would snapshot, who
+    // signs it, and the status the create must answer.
+    struct Asked {
+        case: &'static str,
+        on_behalf_of: Option<&'static str>,
+        key: &'static str,
+        access_key_id: &'static str,
+        federated: bool,
+        expected: u16,
+    }
+
+    let rows = [
+        Asked {
+            case: "ORIGIN_IDENTITY against a definition that declares no schedule",
+            on_behalf_of: Some(ON_BEHALF_OF_ORIGIN_IDENTITY),
+            key: UNSCHEDULED_KEY,
+            access_key_id: "AKIDFEDERATEDFIVE",
+            federated: true,
+            expected: 400,
+        },
+        Asked {
+            case: "ORIGIN_IDENTITY signed by a caller carrying no identity context",
+            on_behalf_of: Some(ON_BEHALF_OF_ORIGIN_IDENTITY),
+            key: SCHEDULED_KEY,
+            access_key_id: DEFAULT_ACCESS_KEY_ID,
+            federated: false,
+            expected: 400,
+        },
+        Asked {
+            case: "ORIGIN_IDENTITY with neither requirement met",
+            on_behalf_of: Some(ON_BEHALF_OF_ORIGIN_IDENTITY),
+            key: UNSCHEDULED_KEY,
+            access_key_id: DEFAULT_ACCESS_KEY_ID,
+            federated: false,
+            expected: 400,
+        },
+        Asked {
+            case: "ORIGIN_IDENTITY with both requirements met",
+            on_behalf_of: Some(ON_BEHALF_OF_ORIGIN_IDENTITY),
+            key: SCHEDULED_KEY,
+            access_key_id: "AKIDFEDERATEDSIX",
+            federated: true,
+            expected: 200,
+        },
+        Asked {
+            case: "the modelled default against the same definition and credential",
+            on_behalf_of: Some(ON_BEHALF_OF_EXECUTION_ROLE),
+            key: UNSCHEDULED_KEY,
+            access_key_id: DEFAULT_ACCESS_KEY_ID,
+            federated: false,
+            expected: 200,
+        },
+        Asked {
+            case: "no OnBehalfOf member at all against the same definition and credential",
+            on_behalf_of: None,
+            key: UNSCHEDULED_KEY,
+            access_key_id: DEFAULT_ACCESS_KEY_ID,
+            federated: false,
+            expected: 200,
+        },
+    ];
+
+    for row in rows {
+        let Asked {
+            case,
+            on_behalf_of,
+            key,
+            access_key_id,
+            federated,
+            expected,
+        } = row;
+        let (router, engine) = identity_emulator().await;
+        if federated {
+            sign_in(&engine, access_key_id, "asking@example.com", SIGNED_IN_FOR);
+        }
+
+        let (status, answered) = call_as(
+            &router,
+            access_key_id,
+            "CreateWorkflow",
+            identity_create_body("asked", key, on_behalf_of),
+        )
+        .await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} {answered:?}"
+        );
+        if expected == 200 {
+            continue;
+        }
+
+        assert!(
+            answered["__type"]
+                .as_str()
+                .is_some_and(|shape| shape.ends_with("ValidationException")),
+            "case {case:?}: expected the modelled ValidationException, got {answered:?}"
+        );
+        assert_eq!(
+            answered["Reason"].as_str(),
+            Some(VALIDATION_EXCEPTION_REASON_FIELD_FAILED),
+            "case {case:?}: expected the field-validation reason, got {answered:?}"
+        );
+        let named: Vec<&str> = answered["FieldList"]
+            .as_array()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(|field| field["Name"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            named,
+            vec![ON_BEHALF_OF_MEMBER],
+            "case {case:?}: expected the FieldList to name the offending member, got \
+             {answered:?}"
+        );
+        assert!(
+            answered["Message"]
+                .as_str()
+                .is_some_and(|message| message.contains(ON_BEHALF_OF_MEMBER)),
+            "case {case:?}: expected the message to state what was refused, got {answered:?}"
+        );
+
+        // A refused request wrote nothing: the name it asked for is still free, which only
+        // holds if no workflow was created under it.
+        let (status, created) = call_as(
+            &router,
+            access_key_id,
+            "CreateWorkflow",
+            identity_create_body("asked", key, None),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a refused create must leave the name free, got {status} \
+             {created:?}"
+        );
+    }
+}
+
+/// `ValidationExceptionReason`'s value for a member value the service refused, as the
+/// model spells it (`smithy_query(query="shape", shape="ValidationExceptionReason")`).
+const VALIDATION_EXCEPTION_REASON_FIELD_FAILED: &str = "fieldValidationFailed";

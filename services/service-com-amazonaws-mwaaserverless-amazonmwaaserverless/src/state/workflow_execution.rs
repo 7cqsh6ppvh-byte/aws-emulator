@@ -109,8 +109,9 @@ pub struct PlannedTask {
 pub struct ExecutionPlan {
     /// One entry per task the definition declares, in declaration order.
     pub tasks: Vec<PlannedTask>,
-    /// Why this definition's graph could not be built, when it could not be: the
-    /// `ErrorMessage` the run reports when it fails. `None` for a graph that runs.
+    /// Why no execution of this plan can succeed, when none can — the definition's graph
+    /// could not be built, or the run cannot carry the identity its version requires: the
+    /// `ErrorMessage` the run reports when it fails. `None` for a plan that runs.
     pub build_error: Option<String>,
 }
 
@@ -126,7 +127,7 @@ impl ExecutionPlan {
         };
         let declared = workflow_definition::declared_tasks(definition);
         if declared.past_ceiling {
-            return Self::unbuildable(format!(
+            return Self::unexecutable(format!(
                 "This workflow definition declares more than the {MAX_DECLARED_TASKS} tasks \
                  this emulator runs in one workflow run."
             ));
@@ -136,7 +137,7 @@ impl ExecutionPlan {
                 tasks,
                 build_error: None,
             },
-            Err(reason) => Self::unbuildable(reason),
+            Err(reason) => Self::unexecutable(reason),
         }
     }
 
@@ -167,9 +168,11 @@ impl ExecutionPlan {
             .unwrap_or(super::TASK_LEVEL_RUNS_FOR)
     }
 
-    /// A plan for a definition whose graph could not be built: nothing runs, and `reason`
-    /// is what the run reports as the reason it failed.
-    fn unbuildable(reason: String) -> Self {
+    /// A plan NOTHING runs, and `reason` is what the run reports as the reason it failed:
+    /// what [`Self::of`] answers for a definition whose graph could not be built, and what
+    /// a firing whose version requires an identity context its run cannot carry produces
+    /// (`super::origin_identity`).
+    pub(super) fn unexecutable(reason: String) -> Self {
         Self {
             tasks: Vec::new(),
             build_error: Some(clipped(reason)),

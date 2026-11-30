@@ -289,6 +289,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         .snapshot();
 
+        // The identity context THIS request carries, and the two requirements the model
+        // states for asking that a version's scheduled runs carry one: the definition it
+        // snapshots has to declare a schedule, and the credentials have to carry an
+        // identity context (`crate::state::origin_identity`). Both are resolved and judged
+        // HERE, with no store of this service held, because the identity a credential
+        // speaks for is another service's record; a request that cannot satisfy what it
+        // asked for is refused before anything is minted, rather than served a version
+        // whose scheduled runs carry nothing.
+        let carried = crate::state::origin_identity::request_identity_context(&*self.engine, ctx);
+        crate::state::origin_identity::check_origin_identity(
+            input.on_behalf_of.as_deref(),
+            definition
+                .as_ref()
+                .and_then(|snapshot| snapshot.schedule_configuration.as_ref()),
+            carried.as_ref(),
+        )
+        .map_err(|refusal| {
+            CreateWorkflowError::from(CreateWorkflowErrorModeled::ValidationException(refusal))
+        })?;
+        // What the version this call creates FREEZES out of that context: the request that
+        // creates a version is the request the context comes from, so it is read on this
+        // call and frozen with the rest of the version's configuration.
+        let identity_context = crate::state::origin_identity::frozen_identity_context(
+            input.on_behalf_of.as_deref(),
+            carried,
+        );
+
         let mut store = state.lock();
 
         // Finish every workflow teardown the clock already made due, so a name held
@@ -418,6 +445,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.trigger_mode.as_deref(),
                 schedule_configuration.as_ref(),
             )),
+            identity_context,
         };
 
         let mut workflow = crate::state::Workflow {
@@ -530,6 +558,12 @@ fn validate_input(input: &CreateWorkflowInput) -> Result<(), ValidationException
     if let Some(trigger_mode) = input.trigger_mode.as_deref() {
         members.push((&crate::state::M_TRIGGER_MODE, Text(trigger_mode)));
     }
+    // `OnBehalfOf` targets an enum, whose value set is the only constraint the member
+    // declares, so a value outside it is refused here exactly as every other member
+    // value outside its own constraint is.
+    if let Some(on_behalf_of) = input.on_behalf_of.as_deref() {
+        members.push((&crate::state::M_ON_BEHALF_OF, Text(on_behalf_of)));
+    }
     // `Tags` is handed over through `constrained_tags`, so every tag KEY is
     // checked against the key shape's own constraints beside the map's entry
     // count and each value's — a workflow is never created holding one outside
@@ -632,6 +666,15 @@ fn request_fingerprint(input: &CreateWorkflowInput) -> String {
         environment: input.environment.as_ref(),
     }
     .digest_group(&mut fields);
+    // `OnBehalfOf` is `@notProperty` (`smithy_query(query="operation",
+    // operation="CreateWorkflow")`), so it is no part of the configuration a version
+    // freezes and is digested beside that group — as the value in force, so a request
+    // naming the modelled default and one naming nothing are the same request. Two
+    // requests that differ only in it are still two different requests, which is what a
+    // repeated `ClientToken` is told apart by.
+    fields.field(crate::state::origin_identity::applied_on_behalf_of(
+        input.on_behalf_of.as_deref(),
+    ));
     fields.group(|entries| {
         for (key, value) in &tags {
             entries.field(key.as_str()).field(value.as_str());

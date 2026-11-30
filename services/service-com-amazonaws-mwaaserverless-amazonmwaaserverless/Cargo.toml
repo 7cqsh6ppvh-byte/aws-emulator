@@ -46,6 +46,12 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # definition's task declares and states how long that program took and whether it
 # succeeded (`state::declared_runtime`).
 service-common = { path = "../common" }
+# The IAM Identity Center portal holds this emulator's sign-in sessions and the role
+# credentials it issued to them, which is the one place an identity context exists here:
+# `OnBehalfOf` attaches the identity context of the request that created a workflow version
+# (`state::origin_identity`), so the subject that request speaks for and how long that
+# sign-in lasts are read out of the portal's own store.
+service-com-amazonaws-sso-swbportalservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
