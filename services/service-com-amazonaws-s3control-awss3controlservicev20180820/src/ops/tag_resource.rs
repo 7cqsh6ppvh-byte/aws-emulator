@@ -4,7 +4,10 @@
 //!
 //! Adds the submitted tags to the ONE tag set of the S3 resource `ResourceArn` names —
 //! re-valuing a key the resource already carries, rather than replacing the set — and
-//! answers the modelled 204. Which store holds that tag set is decided by the ARN alone
+//! answers the modelled 204. A submitted tag whose key or value is outside the published
+//! character class or length limits is refused as an invalid tag before anything is
+//! written ([`crate::state::resource_tag_text`]). Which store holds that tag set is
+//! decided by the ARN alone
 //! ([`crate::state::tagged_resource`]): a BUCKET's tags are the ones Amazon S3's own
 //! `GetBucketTagging` / `PutBucketTagging` read and write, so they are written in that
 //! service's bucket store, and every other S3 Control resource's on its own record here.

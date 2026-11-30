@@ -62,6 +62,10 @@ pub mod bucket_regions;
 /// registered location's IAM role, capped by a session policy derived from the
 /// matched grant — held where every service resolves a temporary credential.
 pub mod data_access_session;
+/// The TEXT a user-defined resource tag may carry — the character class and the
+/// two length limits every operation that takes a `Tag` holds one to — and the
+/// refusal of a tag outside it.
+pub mod resource_tag_text;
 
 /// One stored access point: everything `GetAccessPoint`, `ListAccessPoints` and
 /// `GetAccessPointPolicy` report, recorded by `CreateAccessPoint`.
@@ -2693,8 +2697,10 @@ impl TagSetChange<'_> {
 /// tag set lives, and answer the set afterwards.
 ///
 /// The whole of what the three generic tagging operations do, so none of them
-/// resolves an ARN or merges a tag set its own way: a bucket's tags are reached
-/// in the bucket store Amazon S3 serves ([`change_bucket_tags`]) and every other
+/// resolves an ARN, holds a tag's text to the published rules or merges a tag
+/// set its own way: the TEXT of every tag a call sets is judged first
+/// ([`resource_tag_text`]), a bucket's tags are reached in the bucket store
+/// Amazon S3 serves ([`change_bucket_tags`]) and every other
 /// resource's in this service's own ([`
 /// ComAmazonawsS3controlAwss3controlservicev20180820State::resource_tags_mut`]),
 /// and an ARN naming a resource no store holds is refused as that resource being
@@ -2709,6 +2715,15 @@ pub fn change_resource_tags<Eng: Send + Sync + 'static, E>(
     resource_arn: &str,
     change: TagSetChange<'_>,
 ) -> Result<Vec<Tag>, crate::scaffolded::Scaffolded<E>> {
+    // The TEXT of every tag the call SETS, held to the published key and value
+    // rules ([`resource_tag_text`]) before any resource is resolved or any tag
+    // set is read or written: the text is a property of the request rather than
+    // of the resource it addresses, so a request carrying one tag this surface
+    // will not take changes nothing — not the tags beside it, and not the set
+    // the resource already carries.
+    if let TagSetChange::Merge(submitted) = change {
+        resource_tag_text::check(submitted)?;
+    }
     let Some(resource) = tagged_resource(resource_arn) else {
         return Err(unparsable_tagged_resource_uri(resource_arn));
     };

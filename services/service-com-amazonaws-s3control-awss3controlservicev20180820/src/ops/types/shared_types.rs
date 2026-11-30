@@ -24,7 +24,20 @@ pub struct Grantee {
     pub grantee_identifier: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.s3control#Tag")]
+// `skip_validation = ["Key", "Value"]`: the text of a user-defined tag is held to the
+// published tag rules by the surface that stores it
+// (`crate::state::resource_tag_text`), which answers the `InvalidTag` code and the fixed
+// sentence S3 publishes for a tag that does not pass input validation. The modelled
+// constraints on these two members (`@length` 1..128 / 0..256 and the shared
+// `@pattern`) ARE those rules, so leaving them on the schema would have the boundary
+// answer the same requests first — in the framework's validation vocabulary, restating
+// the pattern back to the caller under a code no S3 client branches on. The rules
+// themselves are not relaxed: every operation that takes a `Tag` reads its tags through
+// that one check before it writes anything.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.s3control#Tag",
+    skip_validation = ["Key", "Value"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
     pub key: String,

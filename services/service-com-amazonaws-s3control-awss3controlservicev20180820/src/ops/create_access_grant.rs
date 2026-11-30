@@ -200,6 +200,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The TEXT of every tag this create would record, held to the published
+        // tag rules before anything is resolved or recorded
+        // ([`crate::state::resource_tag_text`]): a tag outside the character
+        // class or the length limits is refused as an invalid tag, and no grant
+        // is created.
+        crate::state::resource_tag_text::check(input.tags.as_deref().unwrap_or_default())?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());
         };

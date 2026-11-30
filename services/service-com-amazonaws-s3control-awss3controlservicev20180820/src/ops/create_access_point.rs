@@ -176,6 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The TEXT of every tag this create would record, held to the published
+        // tag rules before anything is resolved or recorded
+        // ([`crate::state::resource_tag_text`]): a tag outside the character
+        // class or the length limits is refused as an invalid tag, and no access
+        // point is created.
+        crate::state::resource_tag_text::check(input.tags.as_deref().unwrap_or_default())?;
+
         // `Scope` filters an access point to prefixes or API operations, and the
         // model documents it as supported only for access points attached to a
         // directory bucket. This emulator has no directory buckets, so a request
