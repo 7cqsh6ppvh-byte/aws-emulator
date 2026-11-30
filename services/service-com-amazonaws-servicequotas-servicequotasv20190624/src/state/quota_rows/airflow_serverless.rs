@@ -9,11 +9,9 @@ use super::*;
 /// SOURCE: the recorded default-quota listing of the `airflow-serverless` service code,
 /// which states which quota each `QuotaCode` names and the facts published under it.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order. The one
-/// other quota that listing carries — the account's workflow count (`L-D905802C`, whose
-/// quota name it states while its default value stays withheld) — is left to the
-/// default-quota-set gap rather than published under a guessed value, the way
-/// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
+/// Every row is published under the `L-` code AWS mints for it, in code order, and the
+/// listing's whole published set is served: its last code, the account's workflow count
+/// (`L-D905802C`), is published below beside the rest.
 ///
 /// Where the listing states a row's name and value but withholds whether an increase may
 /// be asked for, the row carries the adjustability of its class — this service's sourced
@@ -49,6 +47,14 @@ pub(in crate::state) fn airflow_serverless_quotas() -> Vec<QuotaRow> {
             .code("L-B3B5D226")
             .unit("Kilobytes")
             .describe("Maximum workflow definition size in kilobytes"),
+        // The WORKFLOW plane of the account, beside the RUN plane above it: how many
+        // workflows one account may hold in the Region, counted rather than measured —
+        // so its `Unit` stays the unitless `None` — and published as adjustable like the
+        // rest of this service's rows. Its sentence is this service's own counted-plane
+        // voice, the one its run and version planes above are published with.
+        quota("Maximum workflows per account", 100.0)
+            .code("L-D905802C")
+            .describe("Maximum number of workflows that can be created per account"),
         // The account's workflow-code storage, measured in megabytes, with the sentence
         // this service publishes for it — which states the measure in mebibytes, the way
         // the service words it.

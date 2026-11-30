@@ -9,11 +9,17 @@ use super::*;
 /// SOURCE: the recorded default-quota listing of the `codecatalyst` service code, which
 /// states which quota each `QuotaCode` names and the facts published under it.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order. The rest
-/// of that listing's codes — the SSO-group plane of a team (`L-1EE0DDBE`, whose quota name
-/// it states while its value stays withheld) among them — are left to the
-/// default-quota-set gap rather than published under a guessed value, the way
-/// [`super::access_analyzer_quotas`] leaves the rest of that service's catalog.
+/// Every row is published under the `L-` code AWS mints for it, in code order: the
+/// SSO-group plane of a team (`L-1EE0DDBE`), the team plane (`L-5047C089`) and the
+/// package-repository plane (`L-FBB0CB2B`) are published beside the package and
+/// membership planes this catalog already carried, each with the limit that listing
+/// states for its own code.
+///
+/// The rest of that listing's codes — the asset FILE-SIZE plane (`L-6FC3E6A1`, whose
+/// quota the listing names in gibibytes while its published limit stays withheld) among
+/// them — are left to the default-quota-set gap rather than published under a guessed
+/// value, the way [`super::access_analyzer_quotas`] leaves the rest of that service's
+/// catalog.
 ///
 /// The sentences this service publishes for its rows are not among the data available
 /// here, so the rows publish none rather than wording of this catalog's own.
@@ -23,6 +29,13 @@ use super::*;
 /// adjustable shape most published quotas have.
 pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
     vec![
+        // The identity planes of a team: the SSO groups it may draw members from, beside
+        // the members themselves further down.
+        quota("Number of SSO groups in a team", 5.0)
+            .code("L-1EE0DDBE")
+            .fixed(),
+        // The TEAM plane of the product itself.
+        quota("Number of teams", 100.0).code("L-5047C089").fixed(),
         // The asset plane of ONE package version.
         quota("Number of assets in a version", 150.0)
             .code("L-861435F6")
@@ -39,6 +52,10 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
         // How many repositories one package repository may draw directly from.
         quota("Number of direct upstream repositories", 10.0)
             .code("L-C5F8A35A")
+            .fixed(),
+        // The package-repository plane of the product.
+        quota("Number of package repositories", 1000.0)
+            .code("L-FBB0CB2B")
             .fixed(),
     ]
 }

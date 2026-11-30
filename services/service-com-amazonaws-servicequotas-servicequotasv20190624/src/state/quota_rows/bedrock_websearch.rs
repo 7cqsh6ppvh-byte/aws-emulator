@@ -4,26 +4,38 @@
 
 use super::*;
 
+/// One TOOL-QUERY rate of this service: how many queries of one of its tools may be made
+/// per second.
+///
+/// Every member of such a row but the tool's own name is the same across the class — the
+/// quota is named `Rate of <tool> queries`, measured in queries per second rather than
+/// counted, and published as adjustable — so one constructor fills it and two rows of the
+/// class cannot drift apart.
+///
+/// The window and the usage series AWS meters a query rate of this service over are not
+/// among the data available here, so no row of the class publishes a `Period` or a
+/// `UsageMetric`, and the sentences this service words its rows with are not either, so
+/// no row publishes one.
+fn tool_query_rate(code: &str, tool: &str, queries_per_second: f64) -> QuotaRow {
+    quota(format!("Rate of {tool} queries"), queries_per_second)
+        .code(code)
+        .unit("Count/Second")
+}
+
 /// Amazon Bedrock Web Search's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `bedrock-websearch` service code,
 /// which states which quota each `QuotaCode` names and the facts published under it.
 ///
-/// The row is published under the `L-` code AWS mints for it. The other quota that
-/// listing carries — the fetch tool's own query rate (`L-C4E07D49`, whose quota name it
-/// states while its default value stays withheld) — is left to the default-quota-set gap
-/// rather than published under a guessed value, the way [`super::aws_mcp_quotas`] leaves
-/// the rate rows of that service whose values no source states.
-///
-/// The window and the usage series AWS meters a query rate of this service over are not
-/// among the data available here, so the row publishes neither a `Period` nor a
-/// `UsageMetric`, and its sentence is withheld too, so it publishes none.
+/// Both rows that listing carries are published, each under the `L-` code AWS mints for
+/// it, in code order: the SEARCH tool's query rate and the FETCH tool's own
+/// (`L-C4E07D49`), which is a quota of its own tool rather than a second reading of the
+/// search rate.
 pub(in crate::state) fn bedrock_websearch_quotas() -> Vec<QuotaRow> {
     vec![
-        // The QUERY rate of the web search tool: measured in queries per second rather
-        // than counted, and published as adjustable.
-        quota("Rate of Bedrock Web Search Tool queries", 10.0)
-            .code("L-39158EC4")
-            .unit("Count/Second"),
+        // The QUERY rate of the web search tool, beside the web fetch tool's own: both
+        // measured in queries per second and published as adjustable.
+        tool_query_rate("L-39158EC4", "Bedrock Web Search Tool", 10.0),
+        tool_query_rate("L-C4E07D49", "Bedrock Web Fetch Tool", 10.0),
     ]
 }

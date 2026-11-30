@@ -174,13 +174,23 @@ const ROWS: &[Row] = &[
         false,
         Some("The maximum number of Omni agent credits per account per region per month."),
     ),
-    // The web search tool's query RATE, measured in queries per second: the first row the
-    // `bedrock-websearch` code publishes at all. No source states its sentence, so it
-    // publishes none — the flag and the sentence are separate facts of a row.
+    // The web search tool's query RATE, measured in queries per second, beside the web
+    // FETCH tool's own rate: two tools of one service, each publishing its own row. No
+    // source available here states either sentence, so both publish none — the flag and
+    // the sentence are separate facts of a row.
     row(
         "bedrock-websearch",
         "L-39158EC4",
         "Rate of Bedrock Web Search Tool queries",
+        10.0,
+        "Count/Second",
+        true,
+        None,
+    ),
+    row(
+        "bedrock-websearch",
+        "L-C4E07D49",
+        "Rate of Bedrock Web Fetch Tool queries",
         10.0,
         "Count/Second",
         true,

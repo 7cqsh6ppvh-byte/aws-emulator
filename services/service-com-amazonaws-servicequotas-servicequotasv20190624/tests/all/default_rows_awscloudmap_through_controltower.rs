@@ -105,6 +105,36 @@ const ROWS: &[Row] = &[
         true,
         None,
     ),
+    // The instance planes of the same service: counted per SERVICE and per NAMESPACE,
+    // each with its own published limit, beside the attribute plane of ONE instance. AWS
+    // publishes the per-service and per-instance planes as FIXED.
+    row(
+        "AWSCloudMap",
+        "L-2DA90E5C",
+        "Instances per service",
+        1_000.0,
+        "None",
+        false,
+        None,
+    ),
+    row(
+        "AWSCloudMap",
+        "L-D589BB26",
+        "Custom attributes per instance",
+        30.0,
+        "None",
+        false,
+        None,
+    ),
+    row(
+        "AWSCloudMap",
+        "L-D95E8A57",
+        "Instances per namespace",
+        2_000.0,
+        "None",
+        true,
+        None,
+    ),
     row(
         "AWSCloudMap",
         "L-514A639A",
@@ -319,7 +349,26 @@ const ROWS: &[Row] = &[
             "Resource",
         )),
     },
-    // CodeCatalyst's package and team planes, every one of them published as FIXED.
+    // CodeCatalyst's package and team planes, every one of them published as FIXED,
+    // beside the SSO-group, team and package-repository planes of the same service.
+    row(
+        "codecatalyst",
+        "L-1EE0DDBE",
+        "Number of SSO groups in a team",
+        5.0,
+        "None",
+        false,
+        None,
+    ),
+    row(
+        "codecatalyst",
+        "L-5047C089",
+        "Number of teams",
+        100.0,
+        "None",
+        false,
+        None,
+    ),
     row(
         "codecatalyst",
         "L-861435F6",
@@ -356,6 +405,15 @@ const ROWS: &[Row] = &[
         false,
         None,
     ),
+    row(
+        "codecatalyst",
+        "L-FBB0CB2B",
+        "Number of package repositories",
+        1_000.0,
+        "None",
+        false,
+        None,
+    ),
     // Cognito Sync: a dataset NAME bounded in bytes and a dataset bounded in megabytes,
     // beside the counts and the wait this service publishes.
     row(
@@ -374,7 +432,7 @@ const ROWS: &[Row] = &[
         20.0,
         "None",
         true,
-        None,
+        Some("The maximum number of datasets per identity."),
     ),
     row(
         "cognito-sync",
@@ -383,7 +441,7 @@ const ROWS: &[Row] = &[
         128.0,
         "Bytes",
         false,
-        None,
+        Some("The maximum size of a dataset name in bytes."),
     ),
     row(
         "cognito-sync",
@@ -392,7 +450,7 @@ const ROWS: &[Row] = &[
         1_024.0,
         "None",
         true,
-        None,
+        Some("The maximum number of records per dataset."),
     ),
     row(
         "cognito-sync",
@@ -401,7 +459,7 @@ const ROWS: &[Row] = &[
         1.0,
         "Megabytes",
         true,
-        None,
+        Some("The maximum size of a dataset in megabytes."),
     ),
     // Comprehend Medical publishes per-operation throughput: transactions per second for
     // its job operations and CHARACTERS per second for a synchronous inference one, with
@@ -494,25 +552,14 @@ const SERVICE_NAMES: &[(&str, &str)] = &[
 /// so nothing may be served under them.
 const GAP_QUOTA_CODES: &[(&str, &str, &str)] = &[
     (
-        "airflow-serverless",
-        "L-D905802C",
-        "an AWS code whose published quota name and value this catalog carries none of",
-    ),
-    (
         "aoss",
         "L-5F1BC8BE",
         "a well-formed code no row of this service's catalog is published under",
     ),
     (
-        "AWSCloudMap",
-        "L-2DA90E5C",
-        "an AWS code whose published per-service instance count this catalog carries no \
-         value for",
-    ),
-    (
         "codecatalyst",
-        "L-1EE0DDBE",
-        "an AWS code whose published SSO-group count this catalog carries no value for",
+        "L-6FC3E6A1",
+        "an AWS code whose published asset file size this catalog carries no value for",
     ),
 ];
 

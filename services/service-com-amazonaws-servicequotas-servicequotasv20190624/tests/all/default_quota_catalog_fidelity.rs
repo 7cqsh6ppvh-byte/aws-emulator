@@ -314,6 +314,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // The CloudWatch Omni plane publishes its credit usage under the plane's own
     // display name, which is NOT the one the `monitoring` code's metrics carry.
     ("cloudwatch", "CloudWatch Omni"),
+    // The anomaly-detection plane is listed under its own `ServiceCode`, while the
+    // models it counts are a CloudWatch resource: `AWS/Usage` publishes their count
+    // under the CloudWatch display name rather than under the plane's code.
+    ("cloudwatchpredictions", "CloudWatch"),
     ("ebs", "EBS"),
     ("ec2", "EC2"),
     ("ecr", "ECR"),

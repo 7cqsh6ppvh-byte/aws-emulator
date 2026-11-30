@@ -3421,6 +3421,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon CloudWatch Omni",
             cloudwatch_quotas(),
         ),
+        service(
+            // The anomaly-detection plane of CloudWatch, which is a service code of its
+            // own beside `cloudwatch` and `monitoring` and publishes its own quota.
+            "cloudwatchpredictions",
+            "Amazon CloudWatch Anomaly Detection",
+            cloudwatchpredictions_quotas(),
+        ),
         service("codeartifact", "AWS CodeArtifact", codeartifact_quotas()),
         service(
             "codebuild",
@@ -3487,7 +3494,15 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon Connect",
             vec![quota("Amazon Connect instances per account", 5.0)],
         ),
+        service(
+            // The outbound-campaigns plane of Amazon Connect, a service code of its own
+            // beside `connect` with a catalog of its own.
+            "connect-campaigns",
+            "Amazon Connect outbound campaigns",
+            connect_campaigns_quotas(),
+        ),
         service("controltower", "AWS Control Tower", controltower_quotas()),
+        service("databrew", "AWS Glue DataBrew", databrew_quotas()),
         service("dax", "Amazon DynamoDB Accelerator (DAX)", dax_quotas()),
         service(
             "directconnect",
