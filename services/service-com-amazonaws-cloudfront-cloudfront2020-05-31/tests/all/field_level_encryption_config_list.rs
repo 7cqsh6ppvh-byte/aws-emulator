@@ -299,11 +299,12 @@ impl Row {
 
     /// The `QueryArgProfileConfig` the stored configuration carries: the section this row
     /// submits, verbatim — its required forwarding flag included — or, for a row that states
-    /// no section, the mapping that maps nothing and so forwards nothing.
+    /// no section, the mapping that maps nothing and so forwards every request whose named
+    /// profile it cannot resolve.
     fn effective_query_arg(&self) -> Section {
         self.query_arg
             .clone()
-            .unwrap_or_else(|| Section::new(false, &[], false))
+            .unwrap_or_else(|| Section::new(true, &[], false))
     }
 
     /// The `ContentTypeProfileConfig` the stored configuration carries: the section this row

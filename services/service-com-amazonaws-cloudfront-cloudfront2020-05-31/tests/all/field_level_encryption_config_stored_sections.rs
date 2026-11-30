@@ -104,7 +104,8 @@ fn supplied() -> ExpectedContentType {
 struct Row {
     config: Config,
     /// What `ForwardWhenQueryArgProfileIsUnknown` has to read back as: the flag the request
-    /// stated, or the supplied mapping's own for a request that states no section.
+    /// stated, or the supplied mapping's own — which maps nothing, so it forwards every
+    /// request whose named profile it cannot resolve — for a request that states no section.
     forwards_unknown_profile: bool,
     content_type: ExpectedContentType,
 }
@@ -157,7 +158,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     Some(vec![ContentTypeMapping::new("text/html", Some(profile))]),
                 )),
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![ExpectedMapping::new("text/html", Some(profile))]),

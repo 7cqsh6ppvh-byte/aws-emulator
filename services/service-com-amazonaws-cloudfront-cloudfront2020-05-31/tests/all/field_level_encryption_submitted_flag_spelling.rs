@@ -10,9 +10,10 @@
 //! model gives no default and no server-side override: the submitted boolean is persisted and
 //! answered verbatim by every call that reports the configuration. A configuration that
 //! states the whole section is read as stated; one that states none carries the mapping the
-//! service supplies, which maps nothing and so forwards nothing — the same reading its
-//! sibling mapping is supplied with (`ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown`
-//! is `false` on the supplied mapping).
+//! service supplies, which maps nothing and so forwards every request whose named profile it
+//! cannot resolve — the sibling mapping the service supplies is not empty (it covers the one
+//! content type field-level encryption reads fields out of), so
+//! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is `false` on it.
 //!
 //! WHAT the rows span is the SPELLING of the request document, which is no part of the value:
 //! the payload element with and without this API's XML namespace, with and without an XML
@@ -179,14 +180,15 @@ const ROWS: &[Row] = &[
         expected: true,
     },
     Row {
-        case: "no query argument section at all: the supplied mapping, which forwards nothing",
+        case: "no query argument section at all: the supplied mapping, which forwards what it \
+               cannot resolve",
         spelling: Spelling {
             prolog: true,
             comment: true,
             ..PLAIN
         },
         submitted: None,
-        expected: false,
+        expected: true,
     },
 ];
 

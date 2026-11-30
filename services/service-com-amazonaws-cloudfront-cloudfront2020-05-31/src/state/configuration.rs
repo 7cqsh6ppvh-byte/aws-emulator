@@ -4796,8 +4796,8 @@ pub const DEFAULT_ENABLE_ACCEPT_ENCODING_BROTLI: bool = false;
 ///   the member's presence into its absence;
 /// * `QueryArgProfileConfig` is the mapping every stored configuration carries — an update
 ///   of one cannot leave it out ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]) — so a
-///   configuration created without one carries the mapping that maps nothing
-///   ([`default_query_arg_profile_config`]);
+///   configuration created without one carries the mapping that maps nothing and forwards
+///   what it cannot resolve ([`default_query_arg_profile_config`]);
 /// * `QueryArgProfileConfig$QueryArgProfiles$Items` is the list that wrapper's `Quantity`
 ///   counts, carried by every mapping this service stores — empty where the wrapper maps
 ///   nothing ([`resolve_query_arg_profiles`]), so a read reports the empty list beside the
@@ -4900,24 +4900,35 @@ fn empty_query_arg_profiles() -> QueryArgProfiles {
 }
 
 /// The query argument-profile mapping a field-level encryption configuration that states
-/// none carries: a mapping of no query argument to any profile, which forwards no request
+/// none carries: a mapping of no query argument to any profile, which forwards every request
 /// whose query-argument profile it cannot resolve.
 ///
-/// A mapping the SERVICE supplies designates nothing, so it has designated no request as one
-/// to forward past field-level encryption: both forwarding flags of a supplied mapping are
-/// therefore `false`, as the sibling mapping's is
-/// ([`default_content_type_profile_config`]), and a configuration that wants a request
-/// naming a profile CloudFront cannot resolve forwarded states the block itself with the
-/// flag set.
+/// A mapping the SERVICE supplies maps NOTHING, so every profile a viewer could name in the
+/// `fle-profile` query argument is unknown to it. The flag that decides what happens to such
+/// a request — "Flag to set if you want a request to be forwarded to the origin even if the
+/// profile specified by the field-level encryption query argument, fle-profile, is unknown"
+/// — is therefore the only setting of the supplied mapping that leaves the configuration
+/// usable: set, every request the mapping cannot resolve reaches the origin and the content
+/// type-profile mapping beside it decides whether its fields are encrypted
+/// ([`default_content_type_profile_config`]); unset, a mapping that resolves nothing would
+/// have CloudFront hold back every request naming a profile, which is not a posture a
+/// configuration that stated no mapping at all asked for.
 ///
-/// `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is REQUIRED by the model, so
-/// the mapping cannot be half-present: a configuration that leaves the whole block out still
-/// carries the flag, and an update of one cannot leave the block out either
-/// ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]), so every reader reports this mapping and
-/// a read-modify-write round trip of the configuration stores it again unchanged.
+/// The sibling mapping this service supplies differs because it is not empty: it COVERS the
+/// one content type field-level encryption reads fields from, so a content type it cannot
+/// resolve is a genuine exception rather than every request, and its own flag stays unset
+/// ([`default_content_type_profile_config`]).
+///
+/// `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is REQUIRED by the model and
+/// carries no `@default`, so the mapping cannot be half-present: a configuration that leaves
+/// the whole block out still carries the flag, and an update of one cannot leave the block
+/// out either ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]), so every reader reports this
+/// mapping and a read-modify-write round trip of the configuration stores it again
+/// unchanged. A section the request DID state keeps the flag it submitted, whichever way it
+/// is set ([`resolve_query_arg_profile_config`]).
 pub fn default_query_arg_profile_config() -> QueryArgProfileConfig {
     QueryArgProfileConfig {
-        forward_when_query_arg_profile_is_unknown: false,
+        forward_when_query_arg_profile_is_unknown: true,
         query_arg_profiles: Some(empty_query_arg_profiles()),
     }
 }

@@ -432,11 +432,12 @@ impl Config {
 
     /// The `QueryArgProfileConfig` the stored configuration carries: the section this request
     /// submits, verbatim — its required forwarding flag included — or, for a request that
-    /// states no section at all, the mapping that maps nothing and so forwards nothing.
+    /// states no section at all, the mapping that maps nothing and so forwards every request
+    /// whose named profile it cannot resolve.
     pub(crate) fn effective_query_arg(&self) -> Section<QueryArgMapping> {
         match &self.query_arg {
             Some(section) => section.clone(),
-            None => Section::new(false, Some(Vec::new())),
+            None => Section::new(true, Some(Vec::new())),
         }
     }
 
