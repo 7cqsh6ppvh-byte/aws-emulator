@@ -265,7 +265,8 @@ fn cases() -> Vec<Case> {
             message: at("logGroupName", LOG_GROUP_NAME_PATTERN),
         },
         // An enum value set. Source: the model's `LogGroupClass` enum — declared STANDARD,
-        // INFREQUENT_ACCESS, DELIVERY, ESSENTIALS — listed in ascending order of its values.
+        // INFREQUENT_ACCESS, DELIVERY, ESSENTIALS — stated as the set AWS publishes for it,
+        // in AWS's own order ([`crate::enum_value_set_order`] is that rule's suite).
         Case {
             name: "CreateLogGroup logGroupClass outside the enum",
             operation: "CreateLogGroup",
@@ -273,7 +274,7 @@ fn cases() -> Vec<Case> {
             code: INVALID_PARAMETER,
             message: at(
                 "logGroupClass",
-                "Member must satisfy enum value set: [DELIVERY, ESSENTIALS, INFREQUENT_ACCESS, STANDARD]",
+                "Member must satisfy enum value set: [ESSENTIALS, INFREQUENT_ACCESS, DELIVERY, STANDARD]",
             ),
         },
     ]

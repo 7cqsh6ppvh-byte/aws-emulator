@@ -7,19 +7,21 @@
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a
 //! response that is not computed from the shared store cannot pass.
 //!
-//! RULE: a refusal that states an enum's admissible set lists the values in the order AWS
-//! publishes for that enum — the order the enum's own documentation and its model
-//! declaration state them in — and, for an enum with no order of its own published, in the
-//! ascending order of the values. The order belongs to the ENUM, so one enum reads the same
+//! RULE: a refusal that states an enum's admissible set states the set AWS publishes for
+//! that enum, in the order AWS states it — the values its own validator lists, which for
+//! most of this service's enums is neither the model's declaration order nor the ascending
+//! order of the values — and, for an enum with nothing of its own published, in the
+//! ascending order of the values. The set belongs to the ENUM, so one enum reads the same
 //! way under every member and operation carrying it, and in both sentences this service
 //! states a set in: the constraint clause of a modelled-constraint refusal, and the
 //! `Valid values are: [...]` catalogue a policy-document attribute is held to.
 //!
-//! The tables below span what the rule generalises over: which enum, whether an order is
-//! published for it, how many values it declares, how those values are spelled
-//! (SCREAMING_SNAKE or mixed case), which operation and member carries it, which
-//! out-of-set value the request sends, and which of the two refusal sentences states the
-//! set.
+//! The tables below span what the rule generalises over: which enum, whether a set of its
+//! own is published for it, how many values it declares, how those values are spelled
+//! (SCREAMING_SNAKE, mixed case, lower case, dotted), which operation and member carries
+//! it, whether that member is a scalar, a list element or a member of a nested structure,
+//! which refusal error the operation answers with, which out-of-set value the request
+//! sends, and which of the two refusal sentences states the set.
 
 use serde_json::{json, Value};
 
@@ -38,10 +40,59 @@ const DISTRIBUTION_SET: &str = "Random, ByLogStream";
 /// `INTELLIGENT_TIERING`.
 const STORAGE_TIER_SET: &str = "INTELLIGENT_TIERING, STANDARD";
 
-/// `cloudwatchlogs#LogGroupClass`, four values and no published order of its own. Source:
+/// `cloudwatchlogs#LogGroupClass` as this service states it: the published set, four values
+/// in neither the declared nor the sorted order. Source:
 /// `smithy_query(query="shape", shape="LogGroupClass")` — declared `STANDARD`,
 /// `INFREQUENT_ACCESS`, `DELIVERY`, `ESSENTIALS`.
-const LOG_GROUP_CLASS_SET: &str = "DELIVERY, ESSENTIALS, INFREQUENT_ACCESS, STANDARD";
+const LOG_GROUP_CLASS_SET: &str = "ESSENTIALS, INFREQUENT_ACCESS, DELIVERY, STANDARD";
+
+/// `cloudwatchlogs#ExportTaskStatusCode` as this service states it: six values, published
+/// in an order that is neither the declared nor the sorted one. Source:
+/// `smithy_query(query="shape", shape="ExportTaskStatusCode")` — declared `CANCELLED`,
+/// `COMPLETED`, `FAILED`, `PENDING`, `PENDING_CANCEL`, `RUNNING`.
+const EXPORT_TASK_STATUS_SET: &str = "PENDING_CANCEL, COMPLETED, CANCELLED, PENDING, FAILED, RUNNING";
+
+/// `cloudwatchlogs#ScheduledQueryState` as this service states it: the published set, which
+/// here IS the model's declaration order and is not the sorted one. Source:
+/// `smithy_query(query="shape", shape="ScheduledQueryState")` — declared `ENABLED`,
+/// `DISABLED`.
+const SCHEDULED_QUERY_STATE_SET: &str = "ENABLED, DISABLED";
+
+/// `cloudwatchlogs#OutputFormat` as this service states it: five lower-case values in the
+/// published order. Source: `smithy_query(query="shape", shape="OutputFormat")` — declared
+/// `json`, `plain`, `w3c`, `raw`, `parquet`.
+const OUTPUT_FORMAT_SET: &str = "w3c, raw, json, plain, parquet";
+
+/// `cloudwatchlogs#SuppressionState` as this service states it. Source:
+/// `smithy_query(query="shape", shape="SuppressionState")` — declared `SUPPRESSED`,
+/// `UNSUPPRESSED`.
+const SUPPRESSION_STATE_SET: &str = "UNSUPPRESSED, SUPPRESSED";
+
+/// `cloudwatchlogs#OCSFVersion` as this service states it: dotted values, the later schema
+/// version first. Source: `smithy_query(query="shape", shape="OCSFVersion")` — declared
+/// `V1.1`, `V1.5`.
+const OCSF_VERSION_SET: &str = "V1.5, V1.1";
+
+/// `cloudwatchlogs#IndexCategory` as this service states it. Source:
+/// `smithy_query(query="shape", shape="IndexCategory")` — declared `DEFAULT`, `CUSTOM`,
+/// `AUTO`, `INACTIVE`.
+const INDEX_CATEGORY_SET: &str = "DEFAULT, INACTIVE, AUTO, CUSTOM";
+
+/// `cloudwatchlogs#ExecutionStatus` as this service states it: five mixed-case values.
+/// Source: `smithy_query(query="shape", shape="ExecutionStatus")` — declared `Running`,
+/// `InvalidQuery`, `Complete`, `Failed`, `Timeout`.
+const EXECUTION_STATUS_SET: &str = "Timeout, InvalidQuery, Complete, Failed, Running";
+
+/// `cloudwatchlogs#ImportStatus` as this service states it. Source:
+/// `smithy_query(query="shape", shape="ImportStatus")` — declared `IN_PROGRESS`,
+/// `CANCELLED`, `COMPLETED`, `FAILED`.
+const IMPORT_STATUS_SET: &str = "IN_PROGRESS, COMPLETED, CANCELLED, FAILED";
+
+/// `cloudwatchlogs#EvaluationFrequency` as this service states it: the ONE published set
+/// that is NARROWER than the model's declaration — AWS states five frequencies and not the
+/// one-minute value. Source: `smithy_query(query="shape", shape="EvaluationFrequency")` —
+/// declared `ONE_MIN`, `FIVE_MIN`, `TEN_MIN`, `FIFTEEN_MIN`, `THIRTY_MIN`, `ONE_HOUR`.
+const EVALUATION_FREQUENCY_SET: &str = "FIVE_MIN, FIFTEEN_MIN, TEN_MIN, THIRTY_MIN, ONE_HOUR";
 
 /// `cloudwatchlogs#ListAggregateLogGroupSummariesGroupBy`, no published order of its own.
 /// Source: `smithy_query(query="shape", shape="ListAggregateLogGroupSummariesGroupBy")` —
@@ -77,20 +128,55 @@ fn put_filter_body(distribution: &str) -> Value {
     })
 }
 
-/// One refusal row: the request, the member whose value was outside its enum, and the
-/// admissible set the clause must state.
+/// One refusal row: the request, the member whose value was outside its enum, the refusal
+/// error the operation answers with, and the admissible set the clause must state.
 struct Case {
     name: &'static str,
     operation: &'static str,
     body: Value,
     member: &'static str,
+    code: &'static str,
     value_set: &'static str,
 }
 
-/// The rows: both enums an order is published for and enums where none is, two and three
-/// value sets, SCREAMING_SNAKE and mixed-case values, five operations, and out-of-set
-/// values of different forms (an unknown word, a declared value in the wrong case, the
-/// empty string).
+/// The refusal error of an operation that declares `InvalidParameterException`, which is
+/// all but the newer families. Source: the crate root's `OPERATIONS.md`, each operation's
+/// error set.
+const INVALID_PARAMETER: &str = "InvalidParameterException";
+
+/// The refusal error of the delivery and scheduled-query families, which declare
+/// `ValidationException` and no `InvalidParameterException`.
+const VALIDATION: &str = "ValidationException";
+
+/// An execution role a scheduled query's create names, inside the modelled bound on the
+/// member, so the `state` it names is the only thing that can be refused.
+fn execution_role_arn() -> String {
+    "arn:aws:iam::123456789012:role/scheduled-query".to_string()
+}
+
+/// A `CreateScheduledQuery` body whose every other member is within its modelled
+/// constraints.
+fn create_scheduled_query_body(state: &str) -> Value {
+    json!({
+        "name": "ordered-set-query",
+        "queryLanguage": "CWLI",
+        "queryString": "fields @message",
+        "scheduleExpression": "rate(1 hour)",
+        "executionRoleArn": execution_role_arn(),
+        "state": state,
+    })
+}
+
+/// The log group ARN an anomaly detector's create watches, inside the modelled pattern on
+/// the member.
+fn group_arn() -> String {
+    format!("arn:aws:logs:{REGION}:123456789012:log-group:{GROUP}")
+}
+
+/// The rows: enums a set of their own is published for and enums where none is, two to six
+/// values, SCREAMING_SNAKE, mixed-case, lower-case and dotted values, both refusal errors,
+/// eleven operations, and out-of-set values of different forms (an unknown word, a declared
+/// value in the wrong case, the empty string).
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -98,6 +184,7 @@ fn cases() -> Vec<Case> {
             operation: "PutSubscriptionFilter",
             body: put_filter_body("ByShard"),
             member: "distribution",
+            code: INVALID_PARAMETER,
             value_set: DISTRIBUTION_SET,
         },
         Case {
@@ -105,6 +192,7 @@ fn cases() -> Vec<Case> {
             operation: "PutSubscriptionFilter",
             body: put_filter_body("random"),
             member: "distribution",
+            code: INVALID_PARAMETER,
             value_set: DISTRIBUTION_SET,
         },
         Case {
@@ -112,6 +200,7 @@ fn cases() -> Vec<Case> {
             operation: "PutSubscriptionFilter",
             body: put_filter_body(""),
             member: "distribution",
+            code: INVALID_PARAMETER,
             value_set: DISTRIBUTION_SET,
         },
         Case {
@@ -119,6 +208,7 @@ fn cases() -> Vec<Case> {
             operation: "PutStorageTierPolicy",
             body: json!({"storageTier": "GLACIER"}),
             member: "storageTier",
+            code: INVALID_PARAMETER,
             value_set: STORAGE_TIER_SET,
         },
         Case {
@@ -126,6 +216,7 @@ fn cases() -> Vec<Case> {
             operation: "CreateLogGroup",
             body: json!({"logGroupName": "a-class-of-its-own", "logGroupClass": "NOT_A_CLASS"}),
             member: "logGroupClass",
+            code: INVALID_PARAMETER,
             value_set: LOG_GROUP_CLASS_SET,
         },
         Case {
@@ -133,6 +224,7 @@ fn cases() -> Vec<Case> {
             operation: "ListAggregateLogGroupSummaries",
             body: json!({"groupBy": "DATA_SOURCE"}),
             member: "groupBy",
+            code: INVALID_PARAMETER,
             value_set: GROUP_BY_SET,
         },
         Case {
@@ -140,13 +232,81 @@ fn cases() -> Vec<Case> {
             operation: "DescribeLogStreams",
             body: json!({"logGroupName": GROUP, "orderBy": "CreationTime"}),
             member: "orderBy",
+            code: INVALID_PARAMETER,
             value_set: ORDER_BY_SET,
+        },
+        Case {
+            name: "DescribeExportTasks statusCode outside its enum",
+            operation: "DescribeExportTasks",
+            body: json!({"statusCode": "NOT_A_STATUS"}),
+            member: "statusCode",
+            code: INVALID_PARAMETER,
+            value_set: EXPORT_TASK_STATUS_SET,
+        },
+        Case {
+            name: "DescribeExportTasks statusCode naming a declared value in lower case",
+            operation: "DescribeExportTasks",
+            body: json!({"statusCode": "running"}),
+            member: "statusCode",
+            code: INVALID_PARAMETER,
+            value_set: EXPORT_TASK_STATUS_SET,
+        },
+        Case {
+            name: "CreateScheduledQuery state outside its enum",
+            operation: "CreateScheduledQuery",
+            body: create_scheduled_query_body("PAUSED"),
+            member: "state",
+            code: VALIDATION,
+            value_set: SCHEDULED_QUERY_STATE_SET,
+        },
+        Case {
+            name: "CreateScheduledQuery state naming the empty string",
+            operation: "CreateScheduledQuery",
+            body: create_scheduled_query_body(""),
+            member: "state",
+            code: VALIDATION,
+            value_set: SCHEDULED_QUERY_STATE_SET,
+        },
+        Case {
+            name: "PutDeliveryDestination outputFormat outside its enum",
+            operation: "PutDeliveryDestination",
+            body: json!({"name": "ordered-set-dest", "outputFormat": "csv"}),
+            member: "outputFormat",
+            code: VALIDATION,
+            value_set: OUTPUT_FORMAT_SET,
+        },
+        Case {
+            name: "PutDeliveryDestination outputFormat naming a declared value in upper case",
+            operation: "PutDeliveryDestination",
+            body: json!({"name": "ordered-set-dest", "outputFormat": "JSON"}),
+            member: "outputFormat",
+            code: VALIDATION,
+            value_set: OUTPUT_FORMAT_SET,
+        },
+        Case {
+            name: "ListAnomalies suppressionState outside its enum",
+            operation: "ListAnomalies",
+            body: json!({"suppressionState": "UNSUPPRESSED_FOREVER"}),
+            member: "suppressionState",
+            code: INVALID_PARAMETER,
+            value_set: SUPPRESSION_STATE_SET,
+        },
+        Case {
+            name: "CreateLogAnomalyDetector evaluationFrequency outside its enum",
+            operation: "CreateLogAnomalyDetector",
+            body: json!({
+                "logGroupArnList": [group_arn()],
+                "evaluationFrequency": "TWO_MIN",
+            }),
+            member: "evaluationFrequency",
+            code: INVALID_PARAMETER,
+            value_set: EVALUATION_FREQUENCY_SET,
         },
     ]
 }
 
-/// The clause a value outside an enum is refused with states the admissible set in the one
-/// order this service lists that enum's values in, for every enum and every member
+/// The clause a value outside an enum is refused with states the admissible set as the one
+/// set and order this service lists that enum's values in, for every enum and every member
 /// carrying one.
 #[tokio::test]
 async fn an_enum_clause_states_the_set_in_the_order_the_service_publishes() {
@@ -159,6 +319,7 @@ async fn an_enum_clause_states_the_set_in_the_order_the_service_publishes() {
             operation,
             body,
             member,
+            code: expected_code,
             value_set,
         } = case;
         let expected = format!(
@@ -167,12 +328,108 @@ async fn an_enum_clause_states_the_set_in_the_order_the_service_publishes() {
         );
         let (code, message) = logs.refusal(operation, &body).await;
         assert_eq!(
-            code, "InvalidParameterException",
-            "case {name:?}: expected InvalidParameterException, got {code:?}"
+            code, expected_code,
+            "case {name:?}: expected {expected_code:?}, got {code:?}"
         );
         assert_eq!(
             message, expected,
             "case {name:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// One refusal row about an enum reached through a COLLECTION or a nested structure rather
+/// than through a scalar member of the request.
+struct NestedCase {
+    name: &'static str,
+    operation: &'static str,
+    body: Value,
+    code: &'static str,
+    value_set: &'static str,
+}
+
+/// The enum set is stated the same published way wherever the enum sits: on an element of a
+/// list member, and on a member of a structure nested inside a list member. What the clause
+/// names as its SUBJECT there is the collection-rendering rule's own subject
+/// ([`crate::validation_message_rendering`]), so these rows assert the requirement half.
+#[tokio::test]
+async fn a_nested_enum_clause_states_the_same_published_set() {
+    let logs = Logs::new();
+    logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
+        .await;
+    let rows = vec![
+        NestedCase {
+            name: "DescribeFieldIndexes indexCategories carrying an unknown category",
+            operation: "DescribeFieldIndexes",
+            body: json!({
+                "logGroupIdentifiers": [GROUP],
+                "indexCategories": ["NOT_A_CATEGORY"],
+            }),
+            code: INVALID_PARAMETER,
+            value_set: INDEX_CATEGORY_SET,
+        },
+        NestedCase {
+            name: "DescribeFieldIndexes indexCategories carrying a declared value in lower case",
+            operation: "DescribeFieldIndexes",
+            body: json!({
+                "logGroupIdentifiers": [GROUP],
+                "indexCategories": ["default"],
+            }),
+            code: INVALID_PARAMETER,
+            value_set: INDEX_CATEGORY_SET,
+        },
+        NestedCase {
+            name: "GetScheduledQueryHistory executionStatuses carrying an unknown status",
+            operation: "GetScheduledQueryHistory",
+            body: json!({
+                "identifier": "ordered-set-query",
+                "startTime": 0,
+                "endTime": 1,
+                "executionStatuses": ["NOT_A_STATUS"],
+            }),
+            code: VALIDATION,
+            value_set: EXECUTION_STATUS_SET,
+        },
+        NestedCase {
+            name: "DescribeImportTaskBatches batchImportStatus carrying an unknown status",
+            operation: "DescribeImportTaskBatches",
+            body: json!({
+                "importId": "ordered-set-import",
+                "batchImportStatus": ["NOT_A_STATUS"],
+            }),
+            code: INVALID_PARAMETER,
+            value_set: IMPORT_STATUS_SET,
+        },
+        NestedCase {
+            name: "PutTransformer parseToOCSF ocsfVersion naming an unknown schema version",
+            operation: "PutTransformer",
+            body: json!({
+                "logGroupIdentifier": GROUP,
+                "transformerConfig": [{
+                    "parseToOCSF": {"eventSource": "CloudTrail", "ocsfVersion": "V9.9"},
+                }],
+            }),
+            code: INVALID_PARAMETER,
+            value_set: OCSF_VERSION_SET,
+        },
+    ];
+    for row in rows {
+        let NestedCase {
+            name,
+            operation,
+            body,
+            code: expected_code,
+            value_set,
+        } = row;
+        let (code, message) = logs.refusal(operation, &body).await;
+        assert_eq!(
+            code, expected_code,
+            "case {name:?}: expected {expected_code:?}, got {code:?}"
+        );
+        let clause = format!("Member must satisfy enum value set: [{value_set}]");
+        assert!(
+            message.starts_with("1 validation error detected: ") && message.ends_with(&clause),
+            "case {name:?}: expected one clause stating {clause:?}, got {message:?}"
         );
     }
 }

@@ -96,12 +96,14 @@
 //!   collection has no scalar rendering and the elements it held are the only report a
 //!   caller gets of what it sent there. A collection whose elements are not in hand when
 //!   the clause is worded, and one that carries no element at all, keep the subject above;
-//! * an enum's admissible set is listed in the order AWS PUBLISHES for that enum
-//!   ([`PUBLISHED_ENUM_ORDERS`]) — the order its own documentation and its model
-//!   declaration state the values in — and, for an enum this service publishes no order
-//!   for, in ASCENDING ORDER of its values: the recorded refusals list `StorageTier` as
-//!   `[INTELLIGENT_TIERING, STANDARD]` where the model declares
-//!   `[STANDARD, INTELLIGENT_TIERING]`, and `ListAggregateLogGroupSummariesGroupBy` as
+//! * an enum's admissible set is listed as the SET AND ORDER AWS PUBLISHES for that enum
+//!   ([`PUBLISHED_ENUM_SETS`]) — the values its own validator states, in the order it
+//!   states them, which for most of this service's enums is neither the model's
+//!   declaration order nor the ascending order of the values — and, for an enum this
+//!   service publishes nothing of its own for, in ASCENDING ORDER of its values: the
+//!   recorded refusals list `StorageTier` as `[INTELLIGENT_TIERING, STANDARD]` where the
+//!   model declares `[STANDARD, INTELLIGENT_TIERING]`, and
+//!   `ListAggregateLogGroupSummariesGroupBy` as
 //!   `[DATA_SOURCE_NAME_AND_TYPE, DATA_SOURCE_NAME_TYPE_AND_FORMAT]` where the model
 //!   declares the format value first — two enums whose declaration order differs from the
 //!   recorded one, and in both the recorded order is the sorted set.
@@ -581,13 +583,14 @@ const SUBJECT: &str = "Value at";
 /// differs from the model's are named in that table and every other shape's expression is
 /// rendered as the model spells it.
 ///
-/// THE ENUM ORDERING RULE: an enum's admissible set is listed in the order AWS publishes
-/// for that enum where there is one ([`PUBLISHED_ENUM_ORDERS`]), and otherwise in ascending
-/// order of its VALUES rather than in the model's declaration order, which is what the
-/// recordings show for the two enums whose orders differ (see "How this service words a
-/// refusal"). Both halves are keyed on the enum's own values rather than on the member or
-/// the operation carrying it, so they hold for every enum this service declares rather
-/// than for the ones the recordings happen to cover ([`enum_value_set`]).
+/// THE ENUM VALUE SET RULE: an enum's admissible set is listed as the set and order AWS
+/// publishes for that enum where it publishes one ([`PUBLISHED_ENUM_SETS`]), and otherwise
+/// in ascending order of its VALUES rather than in the model's declaration order, which is
+/// what the recordings show for the enums this service publishes nothing of its own for
+/// (see "How this service words a refusal"). Both halves are keyed on the enum's own
+/// values rather than on the member or the operation carrying it, so they hold for every
+/// enum this service declares rather than for the ones the recordings happen to cover
+/// ([`enum_value_set`]).
 ///
 /// Returns `None` for a violation class this service has no wording for, which lets
 /// [`constraint_envelope`] decline the whole refusal and keep the framework's wording
@@ -614,9 +617,9 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
                 published_pattern(pattern)
             )
         }
-        // A "value set" is just that: the requirement is WHICH values the model allows,
-        // listed in the one order this service states that enum's values in (the enum
-        // ordering rule above).
+        // A "value set" is just that: the requirement is WHICH values are admissible,
+        // stated as the one set and order this service states that enum's values in (the
+        // enum value set rule above).
         ViolationKind::EnumValue(allowed) => {
             let values = enum_value_set(allowed.iter().map(String::as_str));
             format!("Member must satisfy enum value set: [{}]", values.join(", "))
@@ -672,42 +675,133 @@ fn published_pattern(pattern: &str) -> &str {
         .map_or(pattern, |(_declared, published)| *published)
 }
 
-/// The order this service STATES an enum's admissible set in, for an enum AWS publishes an
-/// order for that is not the ascending order of its values ([`enum_value_set`]'s default).
+/// The admissible set this service STATES for an enum, for every enum AWS publishes a set
+/// of its own for — one that is not the ascending order of the model's values, which is
+/// [`enum_value_set`]'s default.
 ///
-/// One entry per enum, each a permutation of that enum's declared values — pinned against
-/// the generated value-set constants by `a_published_order_is_the_models_set_reordered`.
-const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
+/// One entry per enum, as `(the values the model declares for it, the set AWS publishes, in
+/// AWS's own order)`. The KEY is the model's value set, taken from the generated
+/// `crate::ops::types::<ENUM>_VALUES` constant rather than written out, so an entry holds
+/// for every member of every operation that targets the enum and nothing here can drift
+/// from the model. The published list is that set reordered, except for the one enum AWS
+/// publishes a NARROWER set than the model declares (`EvaluationFrequency`, below) —
+/// `a_published_set_is_the_models_set_restated` pins both halves.
+///
+/// The published order is not derivable from the model: it is the order each enum's own
+/// validator states its values in, which for most of these is neither the declaration
+/// order nor the sorted one, so it is a per-enum fact this table carries.
+const PUBLISHED_ENUM_SETS: &[(&[&str], &[&str])] = &[
     // The grouping a subscription filter delivers log data under
-    // (`cloudwatchlogs#Distribution`), published with the random grouping first: the
-    // model's declaration and the documentation of the enum itself — "which can be either
-    // random or grouped by log stream" — state the values in that order.
-    &["Random", "ByLogStream"],
-    // How a log-stream listing is ordered (`cloudwatchlogs#OrderBy`), published with the
-    // stream-name value first: the model's declaration and the documentation of
-    // `DescribeLogStreams$orderBy` — "If the value is LogStreamName, the results are
-    // ordered by log stream name. If the value is LastEventTime, …" — state the values in
-    // that order.
-    &["LogStreamName", "LastEventTime"],
+    // (`smithy_query(query="shape", shape="Distribution")`), published with the random
+    // grouping first: the model's declaration and the documentation of the enum itself —
+    // "which can be either random or grouped by log stream" — state the values in that
+    // order.
+    (crate::ops::types::DISTRIBUTION_VALUES, &["Random", "ByLogStream"]),
+    // How a log-stream listing is ordered (`smithy_query(query="shape", shape="OrderBy")`),
+    // published with the stream-name value first: the model's declaration and the
+    // documentation of `DescribeLogStreams$orderBy` — "If the value is LogStreamName, the
+    // results are ordered by log stream name. If the value is LastEventTime, …" — state the
+    // values in that order.
+    (crate::ops::types::ORDER_BY_VALUES, &["LogStreamName", "LastEventTime"]),
+    // The status of an export task (`smithy_query(query="shape",
+    // shape="ExportTaskStatusCode")`), reached by `DescribeExportTasks$statusCode`.
+    (
+        crate::ops::types::EXPORT_TASK_STATUS_CODE_VALUES,
+        &[
+            "PENDING_CANCEL",
+            "COMPLETED",
+            "CANCELLED",
+            "PENDING",
+            "FAILED",
+            "RUNNING",
+        ],
+    ),
+    // The class a log group belongs to (`smithy_query(query="shape",
+    // shape="LogGroupClass")`), reached by `logGroupClass` of the create and of the
+    // log-group listings.
+    (
+        crate::ops::types::LOG_GROUP_CLASS_VALUES,
+        &["ESSENTIALS", "INFREQUENT_ACCESS", "DELIVERY", "STANDARD"],
+    ),
+    // Whether a scheduled query runs (`smithy_query(query="shape",
+    // shape="ScheduledQueryState")`), reached by `state` of the scheduled-query create and
+    // update.
+    (
+        crate::ops::types::SCHEDULED_QUERY_STATE_VALUES,
+        &["ENABLED", "DISABLED"],
+    ),
+    // The format delivered logs are written in (`smithy_query(query="shape",
+    // shape="OutputFormat")`), reached by `outputFormat` of the delivery-destination put and
+    // of the delivery configuration update.
+    (
+        crate::ops::types::OUTPUT_FORMAT_VALUES,
+        &["w3c", "raw", "json", "plain", "parquet"],
+    ),
+    // Whether an anomaly is suppressed (`smithy_query(query="shape",
+    // shape="SuppressionState")`), reached by `ListAnomalies$suppressionState`.
+    (
+        crate::ops::types::SUPPRESSION_STATE_VALUES,
+        &["UNSUPPRESSED", "SUPPRESSED"],
+    ),
+    // The OCSF schema version a parsing processor targets (`smithy_query(query="shape",
+    // shape="OCSFVersion")`), reached by the `parseToOCSF` processor of the transformer put
+    // and test.
+    (crate::ops::types::O_C_S_F_VERSION_VALUES, &["V1.5", "V1.1"]),
+    // How a field index came about (`smithy_query(query="shape", shape="IndexCategory")`),
+    // reached by `DescribeFieldIndexes$indexCategories`.
+    (
+        crate::ops::types::INDEX_CATEGORY_VALUES,
+        &["DEFAULT", "INACTIVE", "AUTO", "CUSTOM"],
+    ),
+    // How one run of a scheduled query ended (`smithy_query(query="shape",
+    // shape="ExecutionStatus")`), reached by `GetScheduledQueryHistory$executionStatuses`.
+    (
+        crate::ops::types::EXECUTION_STATUS_VALUES,
+        &["Timeout", "InvalidQuery", "Complete", "Failed", "Running"],
+    ),
+    // How an import or one of its batches ended (`smithy_query(query="shape",
+    // shape="ImportStatus")`), reached by `DescribeImportTaskBatches$batchImportStatus`.
+    (
+        crate::ops::types::IMPORT_STATUS_VALUES,
+        &["IN_PROGRESS", "COMPLETED", "CANCELLED", "FAILED"],
+    ),
+    // How often an anomaly detector runs (`smithy_query(query="shape",
+    // shape="EvaluationFrequency")`), reached by `evaluationFrequency` of the
+    // anomaly-detector create and update. The ONE enum whose published set is NARROWER than
+    // the model's declaration: AWS states five frequencies and not the one-minute value the
+    // model still declares. WHICH values this service ADMITS is not decided here — this
+    // table words the set, the modelled walk admits the model's — so an entry that drops a
+    // value changes the sentence alone.
+    (
+        crate::ops::types::EVALUATION_FREQUENCY_VALUES,
+        &["FIVE_MIN", "FIFTEEN_MIN", "TEN_MIN", "THIRTY_MIN", "ONE_HOUR"],
+    ),
 ];
 
-/// The order this service states the admissible set `allowed` in, or `None` when AWS
-/// publishes no order for that enum and the ascending order of the values stands.
+/// The set this service states for the admissible values `allowed`, or `None` when AWS
+/// publishes nothing of its own for that enum and the ascending order of the values stands.
 ///
 /// The match is on membership and size, never on position, so a model that reordered its
-/// own declaration of the same enum would still be stated in the published order.
+/// own declaration of the same enum would still be stated in the published order. An entry
+/// is found by EITHER side of it — the model's set or the published one — so an enum whose
+/// published set drops a declared value is still stated the same way once the values that
+/// reach the renderer are the published ones.
 fn published_enum_order<'a>(
     allowed: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'static [&'static str]> {
     let allowed: Vec<&str> = allowed.into_iter().collect();
-    PUBLISHED_ENUM_ORDERS.iter().copied().find(|published| {
-        published.len() == allowed.len() && published.iter().all(|value| allowed.contains(value))
-    })
+    let same_set = |values: &[&str]| {
+        values.len() == allowed.len() && values.iter().all(|value| allowed.contains(value))
+    };
+    PUBLISHED_ENUM_SETS
+        .iter()
+        .find(|(declared, published)| same_set(declared) || same_set(published))
+        .map(|(_declared, published)| *published)
 }
 
-/// An enum's admissible values in the one order this service lists them in: the order AWS
-/// publishes for that enum ([`published_enum_order`]), and otherwise the ascending order
-/// of the values.
+/// An enum's admissible values as this service states them: the set and order AWS publishes
+/// for that enum ([`published_enum_order`]), and otherwise the ascending order of the
+/// values.
 ///
 /// Shared with the handler-side refusals in `crate::state`, which list a policy-document
 /// attribute's admissible values in a sentence of their own, so one enum reads the same
@@ -1268,7 +1362,7 @@ mod tests {
         published_pattern, refusal_code, refusal_wording, served_refusal_message,
         served_refusal_wording, SubmittedCollections, ADDRESSED_DELIVERY_RESOURCES,
         BLANK_RESOURCE_ID_MESSAGE, INVALID_PARAMETER_EXCEPTION, NO_REFUSAL_ERROR_OPERATIONS,
-        PUBLISHED_ENUM_ORDERS, PUBLISHED_PATTERNS, QUERY_ID_SENTENCE_OPERATIONS,
+        PUBLISHED_ENUM_SETS, PUBLISHED_PATTERNS, QUERY_ID_SENTENCE_OPERATIONS,
         SERVED_REFUSAL_WORDING, STATED_MEMBER_NAMES, VALIDATION_EXCEPTION,
         VALIDATION_EXCEPTION_OPERATIONS,
     };
@@ -1586,48 +1680,73 @@ mod tests {
         );
     }
 
-    /// Every published order is the SAME SET the model declares, only reordered — a value
-    /// the model does not declare would otherwise be stated as admissible — and it is the
-    /// order the set is stated in whatever order the values reach the renderer in, while an
-    /// enum with no published order is stated in the ascending order of its values.
+    /// Every published set is the set the model declares, restated — reordered, and for the
+    /// one enum AWS publishes a narrower set for, with a declared value dropped and nothing
+    /// added — and it is the set the values are stated as whatever order they reach the
+    /// renderer in, while an enum with nothing published for it is stated in the ascending
+    /// order of its values.
     #[test]
-    fn a_published_order_is_the_models_set_reordered() {
-        // The value sets the model declares, as the generated constants hold them (each
-        // sorted by the generator): `crate::ops::types::<ENUM>_VALUES`.
-        let declared: &[&[&str]] = &[
-            crate::ops::types::DISTRIBUTION_VALUES,
-            crate::ops::types::LOG_GROUP_CLASS_VALUES,
-            crate::ops::types::ORDER_BY_VALUES,
-            crate::ops::types::STORAGE_TIER_VALUES,
-        ];
+    fn a_published_set_is_the_models_set_restated() {
         let as_set = |values: &[&'static str]| {
             let mut sorted = values.to_vec();
             sorted.sort_unstable();
             sorted
         };
-        for published in PUBLISHED_ENUM_ORDERS {
-            let set = as_set(published);
+        for (declared, published) in PUBLISHED_ENUM_SETS {
             assert!(
-                declared.iter().any(|values| as_set(values) == set),
-                "case {published:?}: a published order names a value set the model declares"
+                !published.is_empty()
+                    && published.iter().all(|value| declared.contains(value))
+                    && as_set(published).windows(2).all(|pair| pair[0] < pair[1]),
+                "case {published:?}: a published set names declared values, each once"
             );
+            // Whichever order the values arrive in — the published one, its reverse, or the
+            // model's whole declaration — the set is stated the published way.
             let reversed: Vec<&str> = published.iter().rev().copied().collect();
-            for arrival in [published.to_vec(), reversed] {
+            for arrival in [published.to_vec(), reversed, declared.to_vec()] {
                 let stated = enum_value_set(arrival.iter().copied());
                 assert_eq!(
                     stated,
                     published.to_vec(),
-                    "case {arrival:?}: expected the published order {published:?}, got {stated:?}"
+                    "case {arrival:?}: expected the published set {published:?}, got {stated:?}"
                 );
             }
         }
-        for values in declared {
-            let stated = enum_value_set(values.iter().copied());
-            let expected = published_enum_order(values.iter().copied())
-                .map_or_else(|| as_set(values), <[&str]>::to_vec);
+        // No two entries answer for the same arriving set, so the lookup cannot depend on
+        // which entry is consulted first.
+        for (index, (declared, published)) in PUBLISHED_ENUM_SETS.iter().enumerate() {
+            for arrival in [declared, published] {
+                let matching = PUBLISHED_ENUM_SETS
+                    .iter()
+                    .position(|(other_declared, other_published)| {
+                        as_set(other_declared) == as_set(arrival)
+                            || as_set(other_published) == as_set(arrival)
+                    });
+                assert_eq!(
+                    matching,
+                    Some(index),
+                    "case {arrival:?}: exactly one entry answers for a set, got {matching:?}"
+                );
+            }
+        }
+        // The value sets the model declares and this service publishes nothing for, as the
+        // generated constants hold them (each sorted by the generator):
+        // `crate::ops::types::<ENUM>_VALUES`.
+        let unpublished: &[&[&str]] = &[
+            crate::ops::types::STORAGE_TIER_VALUES,
+            crate::ops::types::LIST_AGGREGATE_LOG_GROUP_SUMMARIES_GROUP_BY_VALUES,
+            crate::ops::types::POLICY_TYPE_VALUES,
+        ];
+        for values in unpublished {
             assert_eq!(
-                stated, expected,
-                "case {values:?}: expected {expected:?}, got {stated:?}"
+                published_enum_order(values.iter().copied()),
+                None,
+                "case {values:?}: this service publishes no set of its own for the enum"
+            );
+            let stated = enum_value_set(values.iter().copied());
+            assert_eq!(
+                stated,
+                as_set(values),
+                "case {values:?}: expected the ascending order, got {stated:?}"
             );
         }
     }
