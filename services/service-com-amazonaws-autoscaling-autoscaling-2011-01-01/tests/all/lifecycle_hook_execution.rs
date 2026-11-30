@@ -65,12 +65,15 @@ const PENDING: &str = "Pending";
 pub(crate) const PENDING_WAIT: &str = "Pending:Wait";
 pub(crate) const IN_SERVICE: &str = "InService";
 pub(crate) const TERMINATING_WAIT: &str = "Terminating:Wait";
-const TERMINATING_RETAINED: &str = "Terminating:Retained";
+pub(crate) const TERMINATING_RETAINED: &str = "Terminating:Retained";
 
 /// What Amazon EC2 reports for an instance it has finished starting, and for one it is
 /// shutting down, as EC2 names them on the wire.
-const EC2_RUNNING: &str = "running";
+pub(crate) const EC2_RUNNING: &str = "running";
 const EC2_SHUTTING_DOWN: &str = "shutting-down";
+
+/// What Amazon EC2 reports for an instance it has finished shutting down.
+pub(crate) const EC2_TERMINATED: &str = "terminated";
 
 /// How long a `LifecycleActionToken` is: `@length(min: 36, max: 36)` on the model's own
 /// `LifecycleActionToken` shape.
@@ -193,7 +196,11 @@ pub(crate) async fn reported_states(
 }
 
 /// The instance ids the group reports, in the order it reports them.
-async fn reported_instances(router: &MultiServiceRouter, case: &str, group: &str) -> Vec<String> {
+pub(crate) async fn reported_instances(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+) -> Vec<String> {
     let (status, body) = query(
         router,
         "DescribeAutoScalingGroups",
@@ -233,7 +240,11 @@ pub(crate) async fn poll_states(
 
 /// What Amazon EC2 reports one instance's state as — the service that OWNS the instance is
 /// what says whether it is running.
-async fn ec2_state(router: &MultiServiceRouter, case: &str, instance_id: &str) -> String {
+pub(crate) async fn ec2_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+) -> String {
     let (status, body) =
         ec2_query(router, "DescribeInstances", &[p("InstanceId.1", instance_id)]).await;
     assert_eq!(
@@ -244,7 +255,12 @@ async fn ec2_state(router: &MultiServiceRouter, case: &str, instance_id: &str) -
 }
 
 /// Look at Amazon EC2 until it reports `expected` for `instance_id`, or [`DEADLINE`] passes.
-async fn poll_ec2_state(router: &MultiServiceRouter, case: &str, instance_id: &str, expected: &str) {
+pub(crate) async fn poll_ec2_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+    expected: &str,
+) {
     let deadline = std::time::Instant::now() + DEADLINE;
     loop {
         let state = ec2_state(router, case, instance_id).await;
@@ -1005,13 +1021,16 @@ async fn an_abandoned_termination_is_retained_only_under_the_retention_trigger()
                  got {state:?}"
             );
 
-            // And it leaves only on the call the trigger's documentation names.
+            // And it leaves only on the call the trigger's documentation names — a
+            // termination of the group like any other, which the group's termination hook
+            // holds again before it carries through. The capacity is left alone, so the
+            // replacement already in service is the whole of what the group then holds.
             let (status, body) = query(
                 &router,
                 "TerminateInstanceInAutoScalingGroup",
                 &[
                     ("InstanceId", subject.as_str()),
-                    ("ShouldDecrementDesiredCapacity", "true"),
+                    ("ShouldDecrementDesiredCapacity", "false"),
                 ],
             )
             .await;
@@ -1020,6 +1039,34 @@ async fn an_abandoned_termination_is_retained_only_under_the_retention_trigger()
                 "case {case:?}: the retained instance must be terminable, got {status} with \
                  {body:?}"
             );
+            let held_again = held_actions(&engine, &group);
+            assert_eq!(
+                held_again.len(),
+                1,
+                "case {case:?}: the termination hook must hold the retained instance it was \
+                 asked to take, got {held_again:?}"
+            );
+            assert_eq!(
+                held_again[0].0, subject,
+                "case {case:?}: the second hold must be taken against {subject}, got \
+                 {held_again:?}"
+            );
+            let instances = reported_instances(&router, case, &group).await;
+            let states = reported_states(&router, case, &group).await;
+            assert!(
+                instances
+                    .iter()
+                    .zip(states.iter())
+                    .any(|(id, state)| id == &subject && state == TERMINATING_WAIT),
+                "case {case:?}: the group must report {subject} {TERMINATING_WAIT:?} again, got \
+                 {instances:?} {states:?}"
+            );
+            // Completing THAT action carries the termination through.
+            complete(&router, case, &group, hook, &[
+                ("LifecycleActionToken", held_again[0].2.as_str()),
+                ("LifecycleActionResult", CONTINUE),
+            ])
+            .await;
             let deadline = std::time::Instant::now() + DEADLINE;
             loop {
                 let instances = reported_instances(&router, case, &group).await;

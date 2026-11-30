@@ -71,7 +71,6 @@ use std::time::{Duration, SystemTime};
 use super::{
     AutoScalingState, InstanceLifecycle, InstanceLifecycleChange, StoredInstance,
     StoredLifecycleHook, LIFECYCLE_ACTION_CONTINUE, LIFECYCLE_PENDING, LIFECYCLE_TERMINATING,
-    LIFECYCLE_TRANSITION,
 };
 use super::lifecycle_events::{publish_events, InstanceMove, OutboundEvent};
 use super::sns_notifications::insert_text;
@@ -239,13 +238,19 @@ impl HeldTransition {
     /// A launch is held while the instance is still coming into service, and a termination
     /// while the instance has not started leaving — an instance already held, or already on
     /// its way out, is not held a second time.
+    ///
+    /// A RETAINED instance is the exception on the terminating side: the termination its hook
+    /// abandoned did not happen, so it is a member standing still rather than one leaving —
+    /// "retained instances … remain until you call `TerminateInstanceInAutoScalingGroup`"
+    /// (`RetentionTriggers$TerminateHookAbandon`) — and the termination that call starts is a
+    /// termination of the group like any other, which its termination hooks hold.
     fn holdable(self, instance: &StoredInstance) -> bool {
         if instance.is_held_by_lifecycle_hook() {
             return false;
         }
         match self {
             Self::Launching => instance.lifecycle_state == LIFECYCLE_PENDING,
-            Self::Terminating => !instance.is_leaving_group(),
+            Self::Terminating => !instance.is_leaving_group() || instance.is_retained(),
         }
     }
 }
@@ -1000,16 +1005,15 @@ impl AutoScalingState {
     /// Carry the instance past the wait `action` held it in.
     ///
     /// What that means is read off the transition. A LAUNCH that carried on is ADMITTED: the
-    /// instance proceeds and the group reports it in service, with nothing further owed —
-    /// the transient span this service owes an instance coming into service
-    /// ([`LIFECYCLE_TRANSITION`]) was spent in the wait, so the release is what completes the
-    /// launch rather than starting a second span after it. One that was abandoned never comes
+    /// instance proceeds and the group reports it in service, the release being what
+    /// completes the launch. One that was abandoned never comes
     /// into service at all, so the group hands the instance back to Amazon EC2 and records the
     /// step it took with it, through the one path every lifecycle step of a group's instance
     /// is recorded by. A TERMINATION carries on either way — a hook can delay a termination,
     /// not cancel it — and the Amazon EC2 instance is shut down where it lives as the
-    /// termination resumes. Both of those START a step of their own, so each takes the span
-    /// this service owes that step.
+    /// termination resumes. Each of those steps is DECIDED by this call, so each is owed from
+    /// the instant it answers ([`super::LIFECYCLE_TRANSITION`]): this call reports the step it
+    /// started and the request that follows it reads the step made.
     ///
     /// One exception, and it is the group's own standing instruction: a TERMINATION that was
     /// ABANDONED under a group whose `TerminateHookAbandon` retention trigger is set to
@@ -1028,7 +1032,6 @@ impl AutoScalingState {
     ) {
         let (group_name, instance_id) = (resolution.group_name, resolution.instance_id);
         let abandoned = resolution.result != LIFECYCLE_ACTION_CONTINUE;
-        let admitted = action.transition == HeldTransition::Launching && !abandoned;
         // Whether this group's own retention trigger keeps the instance a termination hook
         // abandoned, which is read off the group as it stands at this instant.
         let retained = abandoned
@@ -1038,11 +1041,11 @@ impl AutoScalingState {
                     group.instance_lifecycle_policy.as_ref(),
                 )
             });
-        let due = if admitted {
-            now
-        } else {
-            now + LIFECYCLE_TRANSITION
-        };
+        // The step the resolution starts is decided HERE, by this call, so it is owed from
+        // this instant like every other move this service decides
+        // ([`super::LIFECYCLE_TRANSITION`]): the call that ends the wait reports the step it
+        // started, and the request that follows it reads that step made.
+        let due = now;
         let group_arn = self
             .groups
             .get(group_name)

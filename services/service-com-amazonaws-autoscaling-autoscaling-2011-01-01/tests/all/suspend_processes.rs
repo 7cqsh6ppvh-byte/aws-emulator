@@ -441,10 +441,11 @@ struct EffectCase {
     /// The capacity the group is created holding, and the one it is then set to.
     initial: usize,
     target: usize,
-    /// The instances the group then holds that are not on their way out, and the ones that
-    /// are.
+    /// The instances the group then holds, and the ones the change took out of it: a move
+    /// the call decided is settled for the read that follows it, so an instance the
+    /// scale-in chose has LEFT the group by the time it is read.
     expected_active: usize,
-    expected_terminating: usize,
+    expected_taken_out: usize,
 }
 
 /// A group that has suspended `Launch` adds no instance on a scale-out, one that has
@@ -464,7 +465,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 0,
             target: 2,
             expected_active: 0,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "Terminate suspended: a scale-in removes nothing",
@@ -472,7 +473,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 2,
             target: 0,
             expected_active: 2,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "both suspended: a scale-out moves nothing",
@@ -480,7 +481,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 1,
             target: 3,
             expected_active: 1,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "both suspended: a scale-in moves nothing either",
@@ -488,7 +489,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 1,
             target: 0,
             expected_active: 1,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "every process suspended: nothing moves",
@@ -496,7 +497,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 0,
             target: 2,
             expected_active: 0,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "another process suspended: the scale-out still launches",
@@ -504,7 +505,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 0,
             target: 2,
             expected_active: 2,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "another process suspended: the scale-in still terminates",
@@ -512,7 +513,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 2,
             target: 1,
             expected_active: 1,
-            expected_terminating: 1,
+            expected_taken_out: 1,
         },
         EffectCase {
             case: "nothing suspended: the scale-out launches",
@@ -520,7 +521,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 0,
             target: 2,
             expected_active: 2,
-            expected_terminating: 0,
+            expected_taken_out: 0,
         },
         EffectCase {
             case: "nothing suspended: the scale-in terminates",
@@ -528,7 +529,7 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             initial: 2,
             target: 1,
             expected_active: 1,
-            expected_terminating: 1,
+            expected_taken_out: 1,
         },
     ];
 
@@ -577,17 +578,26 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             case.case
         );
         let states = tag_values(&body, "LifecycleState");
-        let terminating = states.iter().filter(|state| *state == "Terminating").count();
-        let active = states.len() - terminating;
-        assert_eq!(
-            active, case.expected_active,
-            "case {:?}: expected {} instances in the group, got {states:?} from {body}",
-            case.case, case.expected_active
+        assert!(
+            states.iter().all(|state| state != "Terminating"),
+            "case {:?}: the change was decided by the call that asked for it, so nothing is \
+             reported still on its way out, got {states:?} from {body}",
+            case.case
         );
         assert_eq!(
-            terminating, case.expected_terminating,
-            "case {:?}: expected {} instances on their way out, got {states:?} from {body}",
-            case.case, case.expected_terminating
+            states.len(),
+            case.expected_active,
+            "case {:?}: expected {} instances in the group, got {states:?} from {body}",
+            case.case,
+            case.expected_active
+        );
+        assert_eq!(
+            case.initial.saturating_sub(states.len()),
+            case.expected_taken_out,
+            "case {:?}: expected {} instances taken out of the group, got {states:?} from \
+             {body}",
+            case.case,
+            case.expected_taken_out
         );
     }
 }

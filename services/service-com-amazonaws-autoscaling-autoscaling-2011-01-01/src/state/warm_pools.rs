@@ -33,11 +33,12 @@
 //! documented rule — so the difference between the pool's size and that target is owed
 //! by the clock rather than by any one request:
 //! [`super::AutoScalingState::reconcile_warm_pools`] materialises it, and a freshly
-//! launched warm-pool instance is reported [`WARMED_PENDING`] until
-//! [`super::LIFECYCLE_TRANSITION`] takes it to the pool's own state.
+//! launched warm-pool instance is reported [`WARMED_PENDING`] until the move to the pool's
+//! own state is settled ([`super::LIFECYCLE_TRANSITION`]).
 //!
 //! That shortfall is owed to the clock from the instant the change that created it was
-//! made: preparing an instance is work this service does AFTER the call that left the pool
+//! made, one [`WARM_POOL_PREPARATION`] on: preparing an instance is work this service does
+//! AFTER the call that left the pool
 //! short, so each such write records the preparation it owes
 //! ([`StoredGroup::owe_warm_pool_preparation`], read back as
 //! [`StoredWarmPool::prepare_due`]), the reconcile launches it once that instant has passed,
@@ -63,7 +64,7 @@
 //! up to what the pool maintains — the rest are terminated, as they are for a pool that
 //! carries no such policy.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{InstanceReusePolicy, WarmPoolConfiguration};
 
@@ -71,6 +72,20 @@ use super::{
     AutoScalingState, GroupLaunch, HeldTransition, LaunchDestination, LifecycleEndpoint,
     StoredGroup, StoredInstance, LIFECYCLE_IN_SERVICE, LIFECYCLE_PENDING, LIFECYCLE_TRANSITION,
 };
+
+/// How long after the change that left a pool short the instances it is short of are
+/// LAUNCHED.
+///
+/// A span of this emulator's own, chosen rather than documented, and never slept for. It is
+/// NOT the span of a move already decided ([`super::LIFECYCLE_TRANSITION`], which is none at
+/// all): nothing has been launched yet when a change leaves the pool short, and Amazon EC2
+/// Auto Scaling "launches and maintains" that difference
+/// (`PutWarmPoolType$MaxGroupPreparedCapacity`) — work it does after the call rather than
+/// within it, and after any one read of the pool. So a caller that configures a pool and
+/// reads it back straight away finds a pool that has prepared nothing yet, exactly as it
+/// would on the real service, and a pool nobody calls about again is still brought to its
+/// size by the clock pump ([`super::lifecycle_events`]).
+pub const WARM_POOL_PREPARATION: Duration = Duration::from_millis(500);
 
 /// `MinSize` when a request that CREATES a warm pool omits it.
 ///
@@ -261,9 +276,8 @@ pub struct StoredWarmPool {
     /// on who read the pool in between, and the clock pump waits on it
     /// ([`super::lifecycle_events`]) so a pool nobody calls about again is prepared anyway.
     ///
-    /// The span is the one this service owes its other lifecycle transitions
-    /// ([`LIFECYCLE_TRANSITION`], chosen rather than documented), so the preparation of an
-    /// instance and the transition it then makes cannot drift apart.
+    /// The span is [`WARM_POOL_PREPARATION`]: the launch itself has not been made yet, so
+    /// this is work the pool owes rather than a move it has already decided.
     pub prepare_due: Option<SystemTime>,
 }
 
@@ -351,7 +365,7 @@ impl StoredWarmPool {
     /// by a later change, so a pool left short and then changed again is still prepared one
     /// span after the first change that left it short.
     fn owe_preparation(&mut self, at: SystemTime) {
-        let due = at + LIFECYCLE_TRANSITION;
+        let due = at + WARM_POOL_PREPARATION;
         self.prepare_due = Some(self.prepare_due.map_or(due, |owed| owed.min(due)));
     }
 }
@@ -480,7 +494,7 @@ impl StoredGroup {
 
     /// Record that a change made at `at` may have left this group's warm pool short of the
     /// instances it maintains, so the preparation of that shortfall falls due one
-    /// [`LIFECYCLE_TRANSITION`] after the CHANGE ([`StoredWarmPool::prepare_due`]).
+    /// [`WARM_POOL_PREPARATION`] after the CHANGE ([`StoredWarmPool::prepare_due`]).
     ///
     /// Every write that can move the pool's size or its target calls this — the put that
     /// configures the pool, the capacity changes of the group it sits beside, and the
@@ -849,6 +863,9 @@ impl AutoScalingState {
         let warmed = warmed_lifecycle_state(&pool.pool_state);
         let running = pool.pool_state == WARM_POOL_STATE_RUNNING;
         for instance in &mut pool.instances {
+            // Settled the way the group's own instances are: a move owed at an instant this
+            // pass has reached is made here, and one the call now running owes is left to
+            // the request that follows it ([`super::LIFECYCLE_TRANSITION`]).
             if instance.transition_due.is_some_and(|due| due <= now) {
                 instance.transition_due = None;
                 if instance.lifecycle_state == WARMED_PENDING {
@@ -929,7 +946,7 @@ impl AutoScalingState {
             // It launches only what there was room for, so the REST is owed again — by this
             // attempt, from this instant, which is also what keeps the clock pump waiting on
             // an instant still ahead of it rather than one already past.
-            Some(now + LIFECYCLE_TRANSITION)
+            Some(now + WARM_POOL_PREPARATION)
         } else {
             // Still waiting for the instant the change owed the preparation from.
             pool.prepare_due

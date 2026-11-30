@@ -363,6 +363,33 @@ async fn instances_after_replacement(
     }
 }
 
+/// Look again until Amazon EC2 reports `instance_id` in `state`, which is owed on THAT
+/// service's own clock: the member left this group when the call that took it out answered,
+/// and Amazon EC2 finishes shutting the instance down on a span of its own.
+async fn ec2_state_settles(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+    state: &str,
+) {
+    let deadline = Instant::now() + settle_deadline();
+    loop {
+        let described = described_instance(router, instance_id).await;
+        if described
+            .as_ref()
+            .is_some_and(|instance| instance.state == state)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: Amazon EC2 never reported {instance_id} {state}; last read \
+             {described:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
 /// Every `Cause` the group's scaling activities record comes from the harness's own reader
 /// ([`activity_causes`]), so this suite keeps no second copy of that read.
 ///
@@ -548,15 +575,9 @@ async fn an_instance_recorded_unhealthy_is_taken_out_of_service_and_replaced() {
         );
 
         // The two views are one account: the member that went out of service is terminated
-        // where Amazon EC2 holds it, and the replacement runs there.
-        let terminated = described_instance(&router, &target)
-            .await
-            .unwrap_or_else(|| panic!("case {:?}: Amazon EC2 resolves {target}", row.case));
-        assert_eq!(
-            terminated.state, "terminated",
-            "case {:?}: the unhealthy instance is terminated in Amazon EC2, got {terminated:?}",
-            row.case
-        );
+        // where Amazon EC2 holds it — on that service's own clock — and the replacement runs
+        // there.
+        ec2_state_settles(&router, row.case, &target, "terminated").await;
         let running = described_instance(&router, replacement)
             .await
             .unwrap_or_else(|| panic!("case {:?}: Amazon EC2 resolves {replacement}", row.case));

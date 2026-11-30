@@ -25,8 +25,6 @@
 //! Each row is driven over the awsQuery wire through one router over one shared engine, the
 //! way the emulator serves it.
 
-use std::time::Duration;
-
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
 use service_com_amazonaws_ec2_amazonec2::state as ec2;
@@ -42,12 +40,6 @@ const LAUNCH_SOURCE: (&str, &str) = ("LaunchTemplate.LaunchTemplateName", "lt-1"
 /// The `MaxSize` every group here is created with: above every capacity the table asks
 /// for, so no row is refused for a reason other than the one it is testing.
 const MAX_SIZE: &str = "6";
-
-/// Wait past the lifecycle transition the service owes, so what the clock made due is the
-/// state the next read reports.
-fn wait_for_the_lifecycle_transition() {
-    std::thread::sleep(autoscaling::state::LIFECYCLE_TRANSITION + Duration::from_millis(150));
-}
 
 /// One row of the capacity table: the subnets the group names (by index into the seeded
 /// subnets, with the spacing the caller wrote), the zones those subnets resolve to, and
@@ -270,12 +262,12 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
         }
         assert_eq!(
             lifecycle_states(&body),
-            vec!["Pending".to_string(); case.up],
-            "case {:?}: a freshly launched instance is reported Pending, got {body}",
+            vec!["InService".to_string(); case.up],
+            "case {:?}: the launch was made by the call that asked for it, so every instance \
+             is in service on the first read after it, got {body}",
             case.case
         );
 
-        wait_for_the_lifecycle_transition();
         let (_, body) = query(
             &router,
             "DescribeAutoScalingGroups",
@@ -285,7 +277,7 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
         assert_eq!(
             lifecycle_states(&body),
             vec!["InService".to_string(); case.up],
-            "case {:?}: once the transition is due every instance is InService, got {body}",
+            "case {:?}: a read that follows reports the same instances in service, got {body}",
             case.case
         );
         assert_eq!(
@@ -295,8 +287,8 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
             case.case
         );
 
-        // Scale (back) in. The surplus is reported Terminating while it leaves, and is
-        // gone once that transition is due.
+        // Scale (back) in. The surplus has left the group by the time the next read
+        // answers: the scale-in was decided by the call that asked for it.
         let down = case.down.to_string();
         let (status, body) = query(
             &router,
@@ -323,24 +315,15 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
         );
         let states = lifecycle_states(&body);
         assert_eq!(
-            states.iter().filter(|state| *state == "Terminating").count(),
+            states,
+            vec!["InService".to_string(); case.down],
+            "case {:?}: expected the {} surplus instances out of the group and the {} that \
+             stay in service, got {body}",
+            case.case,
             case.up - case.down,
-            "case {:?}: expected the {} surplus instances Terminating, got {body}",
-            case.case,
-            case.up - case.down
-        );
-        assert_eq!(
-            states
-                .iter()
-                .filter(|state| *state != "Terminating")
-                .count(),
-            case.down,
-            "case {:?}: expected {} instances left in the group, got {body}",
-            case.case,
             case.down
         );
 
-        wait_for_the_lifecycle_transition();
         let (_, body) = query(
             &router,
             "DescribeAutoScalingGroups",
@@ -350,8 +333,7 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
         assert_eq!(
             tag_values(&body, "InstanceId").len(),
             case.down,
-            "case {:?}: once the termination is due only the {} remaining instances are \
-             reported, got {body}",
+            "case {:?}: only the {} remaining instances stay reported, got {body}",
             case.case,
             case.down
         );

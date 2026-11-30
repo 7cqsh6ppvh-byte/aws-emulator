@@ -34,12 +34,17 @@ const ZONE: &str = "us-west-2a";
 /// The largest capacity any group in this suite is created with room for.
 const MAX_SIZE: &str = "5";
 
-/// Wait until the clock has certainly brought the lifecycle transitions one capacity
-/// change started due. Derived from the service's own span, so this and the
-/// implementation cannot drift apart.
-async fn past_lifecycle() {
-    tokio::time::sleep(autoscaling::state::LIFECYCLE_TRANSITION * 2 + Duration::from_millis(250))
-        .await;
+/// Settle what the calls before it decided: a step this service makes is owed from the
+/// instant the call that made it answers, so the FIRST read after that call reports it
+/// finished ([`autoscaling::state::LIFECYCLE_TRANSITION`]). This reads the activities of
+/// every group the account holds and discards the answer, so what follows it reads a
+/// settled log however many steps were owed.
+async fn settled(router: &MultiServiceRouter) {
+    let (status, body) = activities(router, &[]).await;
+    assert_eq!(
+        status, 200,
+        "settling the activity log expected 200, got {status}: {body}"
+    );
 }
 
 /// Create one group holding `capacity` instances.
@@ -163,7 +168,8 @@ async fn every_capacity_change_records_an_activity_per_instance() {
         create_group(&router, &name, row.created).await;
 
         let created = usize::try_from(row.created).expect("a capacity is a count");
-        // Read while the clock still owes the completion of what the creation started.
+        // The first read after the create: every step the create made is a fact by the time
+        // the call answers, so each activity it recorded is reported finished.
         let body = reported(&router, row.case, &[("AutoScalingGroupName", name.as_str())]).await;
         let starting = tag_values(&body, "ActivityId");
         assert_eq!(
@@ -183,14 +189,16 @@ async fn every_capacity_change_records_an_activity_per_instance() {
         );
         for status_code in tag_values(&body, "StatusCode") {
             assert_eq!(
-                status_code, "InProgress",
-                "case {:?}: an activity the clock still owes is in progress, got {body}",
+                status_code, "Successful",
+                "case {:?}: the step an activity records is a fact once the call that made it \
+                 answered, got {body}",
                 row.case
             );
         }
-        assert!(
-            tag_values(&body, "EndTime").is_empty(),
-            "case {:?}: an unfinished activity reports no end time, got {body}",
+        assert_eq!(
+            tag_values(&body, "EndTime").len(),
+            created,
+            "case {:?}: every finished activity reports when it ended, got {body}",
             row.case
         );
         for group in tag_values(&body, "AutoScalingGroupName") {
@@ -222,8 +230,7 @@ async fn every_capacity_change_records_an_activity_per_instance() {
             );
         }
 
-        // Once the clock has brought them due every one of them has finished.
-        past_lifecycle().await;
+        // Read again: a finished activity stays finished, complete and dated.
         let body = reported(&router, row.case, &[("AutoScalingGroupName", name.as_str())]).await;
         for status_code in tag_values(&body, "StatusCode") {
             assert_eq!(
@@ -253,8 +260,8 @@ async fn every_capacity_change_records_an_activity_per_instance() {
         );
 
         // The later change records one activity per instance it moves, in either
-        // direction, and those are the ones still in progress — so they are reported
-        // first.
+        // direction, and those are the ones reported FIRST — the newest first — each of them
+        // a fact as soon as the call that asked for the change answered.
         set_capacity(&router, &name, row.then_set).await;
         let moved = usize::try_from((row.then_set - row.created).abs()).expect("a count");
         let body = reported(&router, row.case, &[("AutoScalingGroupName", name.as_str())]).await;
@@ -268,14 +275,15 @@ async fn every_capacity_change_records_an_activity_per_instance() {
         );
         let codes = tag_values(&body, "StatusCode");
         assert_eq!(
-            codes.iter().filter(|code| *code == "InProgress").count(),
-            moved,
-            "case {:?}: expected {moved} activities still in progress, got {codes:?}",
+            codes.iter().filter(|code| *code == "Successful").count(),
+            created + moved,
+            "case {:?}: expected every activity finished, got {codes:?}",
             row.case
         );
         assert!(
-            codes[..moved].iter().all(|code| code == "InProgress"),
-            "case {:?}: the activities still in progress are described first, got {codes:?}",
+            after[..moved].iter().all(|id| !starting.contains(id)),
+            "case {:?}: the activities the later change recorded are described first, got \
+             {after:?} against {starting:?}",
             row.case
         );
         // Every activity the creation recorded is still in the log, under the id it was
@@ -288,12 +296,11 @@ async fn every_capacity_change_records_an_activity_per_instance() {
             );
         }
 
-        past_lifecycle().await;
         let body = reported(&router, row.case, &[("AutoScalingGroupName", name.as_str())]).await;
         for status_code in tag_values(&body, "StatusCode") {
             assert_eq!(
                 status_code, "Successful",
-                "case {:?}: every activity has finished by now, got {body}",
+                "case {:?}: every activity stays finished, got {body}",
                 row.case
             );
         }
@@ -307,7 +314,7 @@ async fn the_criteria_a_read_states_select_the_activities_reported() {
     // One group the account keeps, holding two instances, and one it deletes.
     create_group(&router, "asg-kept", 2).await;
     create_group(&router, "asg-deleted", 1).await;
-    past_lifecycle().await;
+    settled(&router).await;
 
     let kept = tag_values(
         &reported(&router, "the kept group", &[("AutoScalingGroupName", "asg-kept")]).await,
@@ -332,7 +339,7 @@ async fn the_criteria_a_read_states_select_the_activities_reported() {
         status, 200,
         "DeleteAutoScalingGroup expected 200, got {status}: {body}"
     );
-    past_lifecycle().await;
+    settled(&router).await;
 
     let now = SystemTime::now();
     let hour = Duration::from_secs(3_600);
@@ -562,7 +569,7 @@ async fn the_criteria_a_read_states_select_the_activities_reported() {
 async fn the_activities_are_paged_and_an_unissued_cursor_is_refused() {
     let router = router_with(new_engine());
     create_group(&router, "asg-paged", 3).await;
-    past_lifecycle().await;
+    settled(&router).await;
 
     let body = reported(&router, "every activity", &[]).await;
     let all = tag_values(&body, "ActivityId");

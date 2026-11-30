@@ -16,9 +16,10 @@
 //! materialise what the clock already made due):
 //!
 //! * an instance Amazon EC2 Auto Scaling just launched is reported `Pending` and
-//!   becomes `InService` ([`LAUNCH_TRANSITION`], the span of a launch the group has
-//!   already made); one it is scaling in is reported `Terminating` and then leaves the
-//!   group ([`LIFECYCLE_TRANSITION`], the span every move OUT of service takes);
+//!   becomes `InService`, and one it is scaling in is reported `Terminating` and then
+//!   leaves the group — each owed from the instant the call that decided it answers
+//!   ([`LIFECYCLE_TRANSITION`], [`LAUNCH_TRANSITION`]), so the transient state is that
+//!   call's own and the request that follows it reads the move already made;
 //! * a capacity change that asked to honour the group's cooldown waits for that
 //!   cooldown to elapse before it is applied (`HonorCooldown`);
 //! * a running instance refresh replaces the instances of its group ONE at a time, each
@@ -416,42 +417,46 @@ pub use activity_records::{
     user_requested_instance_move_cause, ActivityMilestone, ActivityRecord, TAKEN_OUT_OF_SERVICE,
 };
 
-/// How long a lifecycle transition this service owes takes to come due.
+/// How long a lifecycle transition this service owes takes to come due: NO span at all,
+/// the move being owed from the instant the call that decided it answers.
 ///
 /// Amazon EC2 Auto Scaling reports a freshly launched instance as `Pending` and an
-/// instance being scaled in as `Terminating` before either settles, so a caller
-/// that reads the group straight after a capacity change must still see the
-/// transient state. The real wait depends on the instance; this emulator picks a
-/// short, fixed span (chosen, not documented) and never sleeps for it.
-pub const LIFECYCLE_TRANSITION: Duration = Duration::from_millis(500);
+/// instance being scaled in as `Terminating`, and on the real service that transient
+/// state is the provisioning work itself: a client sizes its polling interval against
+/// that work and looks again at AWS scale — tens of seconds. This emulator does the work
+/// INSIDE the call: the instances are minted in Amazon EC2, the group holds them and the
+/// activities are recorded before the call answers, so the outcome is already decided when
+/// it returns. A span of the emulator's own interposed after that decision would be
+/// invisible work the next reader has to wait out, and a client polling at AWS scale would
+/// pay one whole interval per transition — so a workflow chaining several lifecycle steps
+/// (a hook held instance, its completion, a retention decision, a replacement launch, a
+/// teardown) could not converge inside its own deadlines.
+///
+/// So the transient state belongs to the call that starts it and to that call alone: the
+/// due instant is the instant the call decided the move, and
+/// [`AutoScalingState::materialize_due`] settles it for every request that comes AFTER
+/// that one ([`StoredInstance::transition_due`]). The group a caller reads back on its
+/// first probe reports the settled state, while the request that owes the move — which
+/// takes the store's own pass before it owes anything — still reports, records and
+/// announces the transient one.
+pub const LIFECYCLE_TRANSITION: Duration = Duration::ZERO;
 
-/// How long an instance a group LAUNCHED spends `Pending` before it is in service.
+/// How long an instance a group LAUNCHED spends `Pending` before it is in service: the
+/// same span every other move this service decides takes ([`LIFECYCLE_TRANSITION`]), which
+/// is none at all.
 ///
 /// The launch itself is finished when the call that asked for it answers: the instances are
-/// minted in Amazon EC2 and the group holds them already, so the span adds nothing but the
-/// transient state Amazon EC2 Auto Scaling reports before an instance is in service. A caller
-/// reading the group in the same instant as that call still sees it — which is the whole of
-/// what a transient span is for — and nothing else waits on it.
+/// minted in Amazon EC2 and the group holds them already, so `Pending` is what that call
+/// reports, records and announces, and the request that follows it reads the instance in
+/// service. Amazon EC2 settles its own record of the same launch on this span too
+/// ([`ec2_instances`]), so a member the group reports in service is an instance Amazon EC2
+/// reports running: the two services never disagree about an instance one of them has
+/// already moved.
 ///
-/// That is also the FLOOR on the value: the span has to outlast the rest of the call that
-/// owes it, because the launch is made part way through a capacity change and the group is
-/// read by the NEXT call. A span of a few milliseconds is spent before the answer is even
-/// written — the launch, the activities it records, the load balancers it settles — so the
-/// state it exists to publish is already gone by the time anybody can ask for it, which is
-/// the same as having no transient state at all. This is a span a read of the group lands
-/// inside with room to spare, on a host doing other work as well.
-///
-/// It is shorter than the span the moves OUT of service take ([`LIFECYCLE_TRANSITION`]),
-/// because a launch is what a CLIENT waits on: a client written against Amazon EC2 Auto
-/// Scaling looks again at the interval the real service's provisioning work calls for — tens
-/// of seconds — and probes before it sleeps, so a launch this service has already made and
-/// then withholds from the read that follows the call costs that client one whole interval,
-/// and a sequence that chains several launches (a scale-out, a scale-out the group's load
-/// balancing blocks, and the launch that repairing the attachment owes) is not observable
-/// inside the client's budget at all: several of them together still have to fit inside one
-/// such interval, which is what caps this span from above. Chosen, not documented, and never
-/// slept for.
-pub const LAUNCH_TRANSITION: Duration = Duration::from_millis(150);
+/// It is a SEPARATE constant from the one above because the two name different moves — a
+/// launch coming INTO service and every move out of it — and a reader of either should find
+/// the span of that move at its own name.
+pub const LAUNCH_TRANSITION: Duration = LIFECYCLE_TRANSITION;
 
 /// How long a group waits before ATTEMPTING an owed launch again, once the attempt it made
 /// was one Amazon EC2 took back ([`StoredGroup::launch_retry_due`]).
@@ -540,9 +545,12 @@ pub const INSTANCE_REFRESH_REPLACEMENT: Duration = Duration::from_secs(3);
 ///
 /// A cancelled refresh is reported `Cancelling` before it is reported `Cancelled`, so
 /// a caller that reads it straight after cancelling it still sees the transient
-/// status. The span is this service's own transient span ([`LIFECYCLE_TRANSITION`]):
-/// chosen, not documented, and never slept for.
-pub const INSTANCE_REFRESH_CANCELLATION: Duration = LIFECYCLE_TRANSITION;
+/// status. Unlike the moves of an INSTANCE ([`LIFECYCLE_TRANSITION`]), which are decided
+/// inside the call that asks for them, a refresh is work still running when the
+/// cancellation arrives: it stops at the replacement it is part way through, which is a
+/// step of the refresh itself, so the cancellation takes a span of the refresh's own clock —
+/// the same one its replacements are paced by. Chosen, not documented, and never slept for.
+pub const INSTANCE_REFRESH_CANCELLATION: Duration = Duration::from_millis(500);
 
 // The `InstanceRefreshStatus` values this slice moves an instance refresh through,
 // spelled exactly as the model's `com.amazonaws.autoscaling#InstanceRefreshStatus`
@@ -1068,7 +1076,10 @@ pub struct StoredInstance {
     /// Amazon EC2 launches them one after another — so the oldest of them is a single
     /// instance. Not part of what the API reports for an instance.
     pub launch_sequence: u64,
-    /// When this instance's transient lifecycle state comes due, if it is in one.
+    /// When this instance's transient lifecycle state comes due, if it is in one: the instant
+    /// the call that decided the move answered ([`LIFECYCLE_TRANSITION`]), so the move is
+    /// settled by the first pass a LATER request takes over the store
+    /// ([`AutoScalingState::materialize_due`]) and by none of the request that owes it.
     ///
     /// Unfilled while a lifecycle hook is holding the instance
     /// ([`Self::pending_lifecycle_actions`]): nothing the clock owes moves a held instance
@@ -2356,6 +2367,12 @@ impl AutoScalingState {
 
         for group in self.groups.values_mut() {
             for instance in &mut group.instances {
+                // A move is owed from the instant the call that decided it answers
+                // ([`LIFECYCLE_TRANSITION`]), and this pass is every handler's FIRST act on
+                // the store — taken before the handler owes anything of its own — so the
+                // request that decides a move still reports, records and announces the
+                // transient state, while the request that follows it, and anything the
+                // passes above made due at an instant of their own, is settled here.
                 if instance.transition_due.is_some_and(|due| due <= now) {
                     instance.transition_due = None;
                     if instance.lifecycle_state == LIFECYCLE_PENDING

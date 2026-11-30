@@ -1615,9 +1615,9 @@ async fn a_scale_out_resumes_once_no_attachment_is_missing() {
     );
     // Nothing launches for that change afterwards either: the refusal was the whole of what
     // it did, so the group stays exactly as it left it and reports the refusal once. Watched
-    // over a budget several times the span this service owes a transition, so a launch the
-    // clock could still have made falls inside it.
-    let quiet = Instant::now() + autoscaling::state::LIFECYCLE_TRANSITION * 8;
+    // over a RUN of reads rather than over a span, because a launch this service owes is made
+    // by the pass one request takes over the store.
+    let quiet = Instant::now() + POLL_INTERVAL * 20;
     while Instant::now() < quiet {
         tokio::time::sleep(POLL_INTERVAL).await;
         let held = instance_states(&router, "asg-resumes").await;
@@ -2866,13 +2866,22 @@ async fn drive_health_row(row: &HealthRow, index: usize) {
         "case {case:?}: expected the replacement to be an instance of its own"
     );
     // The replacement is a target of the same target group, which is what keeps the group
-    // serving traffic through the replacement it just made.
-    let registered = registered_ids(&router, &arn).await;
-    assert!(
-        registered.contains(&replacement),
-        "case {case:?}: expected the replacement {replacement} to be registered with {arn:?}, \
-         got {registered:?}"
-    );
+    // serving traffic through the replacement it just made. The registration follows the
+    // instance coming into service with no further call from anybody, so this looks again
+    // until it is there rather than reading once.
+    let deadline = Instant::now() + HEALTH_POLL_BUDGET;
+    loop {
+        let registered = registered_ids(&router, &arn).await;
+        if registered.contains(&replacement) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the replacement {replacement} to be registered with \
+             {arn:?}, got {registered:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The rows of the health-check table, each driven by its own test so each gets its own

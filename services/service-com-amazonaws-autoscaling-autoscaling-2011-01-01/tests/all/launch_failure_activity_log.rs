@@ -765,7 +765,8 @@ async fn the_activity_log_of_a_group_the_account_does_not_hold_is_refused() {
 }
 
 /// RULE 3: every termination this operation is asked for is answered with its activity, the
-/// one already under way included, at the milestone a step that has only started is at.
+/// one already under way included — the step a hook is holding the instance at — at the
+/// milestone a step the group has begun is at.
 #[tokio::test]
 async fn a_termination_is_answered_with_its_activity_even_when_already_under_way() {
     // The two members a request names its instances in: one instance, or a list of them.
@@ -832,12 +833,63 @@ async fn a_termination_is_answered_with_its_activity_even_when_already_under_way
             answered.cause
         );
 
-        // The same instance again, while it is still on its way out: served, with the
-        // activity of the termination already under way and no further change of capacity.
+        // The same instance again, while it is still on its way out. A termination this
+        // service carried through is a fact as soon as the call that asked for it answered,
+        // so the state a LATER call can still find one leaving in is the one a termination
+        // hook holds it in: the group below carries such a hook, so its member waits at
+        // `Terminating:Wait` until that action is resolved.
+        let held_group = format!("asg-restated-held-{index}");
+        create_group(&router, case, &held_group, &template, &subnets[0], 1).await;
+        let held_in_service = instances_in_state(&router, case, &held_group, "InService", 1).await;
+        let held_instance = held_in_service[0].clone();
+        let (status, body) = query(
+            &router,
+            "PutLifecycleHook",
+            &[
+                ("AutoScalingGroupName", held_group.as_str()),
+                ("LifecycleHookName", "hold-the-termination"),
+                (
+                    "LifecycleTransition",
+                    "autoscaling:EC2_INSTANCE_TERMINATING",
+                ),
+                ("HeartbeatTimeout", "3600"),
+                ("DefaultResult", "CONTINUE"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: PutLifecycleHook expected 200, got {status}: {body}"
+        );
+        let terminate_held = |decrement: bool| {
+            let mut params = vec![
+                p("AutoScalingGroupName", held_group.clone()),
+                p(
+                    "ShouldDecrementDesiredCapacity",
+                    if decrement { "true" } else { "false" },
+                ),
+            ];
+            if named_as_list {
+                params.push(p("InstanceIds.member.1", held_instance.clone()));
+            } else {
+                params.push(p("InstanceId", held_instance.clone()));
+            }
+            params
+        };
         let (status, body) = query(
             &router,
             "TerminateInstanceInAutoScalingGroup",
-            &borrowed(&terminate(false)),
+            &borrowed(&terminate_held(true)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: terminating the held instance expected 200, got {status}: {body}"
+        );
+        let (status, body) = query(
+            &router,
+            "TerminateInstanceInAutoScalingGroup",
+            &borrowed(&terminate_held(false)),
         )
         .await;
         assert_eq!(
@@ -853,13 +905,13 @@ async fn a_termination_is_answered_with_its_activity_even_when_already_under_way
                 restated.cause.as_str(),
             ),
             (
-                format!("Terminating EC2 instance: {instance_id}").as_str(),
+                format!("Terminating EC2 instance: {held_instance}").as_str(),
                 "InProgress",
                 "0",
                 "",
             ),
-            "case {case:?}: expected the activity of the termination under way, got \
-             {restated:?}"
+            "case {case:?}: expected the activity of the termination under way, at the \
+             milestone a step the group has begun is at, got {restated:?}"
         );
         assert_eq!(
             restated.details,
@@ -867,7 +919,7 @@ async fn a_termination_is_answered_with_its_activity_even_when_already_under_way
             "case {case:?}: the restated termination states the instance's placement, got \
              {restated:?}"
         );
-        let described = described(&router, &group).await;
+        let described = described(&router, &held_group).await;
         assert_eq!(
             tag_value(&described, "DesiredCapacity"),
             "0",

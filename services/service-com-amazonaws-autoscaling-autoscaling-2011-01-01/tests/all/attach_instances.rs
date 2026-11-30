@@ -52,10 +52,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(25);
 /// has to name, and this is one of the issued form.
 const IMAGE_ID: &str = "ami-0123456789abcdef0";
 
-/// The `LifecycleState` an instance of a group reaches once it is in service, and the
-/// transient one it is reported in on the way there.
+/// The `LifecycleState` an instance of a group reaches once it is in service.
 const IN_SERVICE: &str = "InService";
-const PENDING: &str = "Pending";
 
 /// The whole message an attach naming a group this service does not hold answers with: the
 /// fixed prefix, then the detail clause THIS operation reports, which labels the resource
@@ -410,10 +408,11 @@ async fn attaching_instances_gives_the_group_the_instances_and_raises_its_capaci
     }
 }
 
-/// An attached instance is reported in the transient state every instance coming into
-/// service is reported in before it settles.
+/// An attached instance is in service on the FIRST read that follows the attach: the call
+/// that attaches it is what brings it into the group, so nothing of the move is withheld
+/// from the request that comes next.
 #[tokio::test]
-async fn an_attached_instance_is_reported_pending_before_it_is_in_service() {
+async fn an_attached_instance_is_in_service_on_the_first_read_after_the_call() {
     let (router, engine) = emulator();
     let subnets = seed_subnets(&engine, 1);
     let subnet = subnets.first().expect("one seeded subnet").clone();
@@ -436,14 +435,15 @@ async fn an_attached_instance_is_reported_pending_before_it_is_in_service() {
         status, 200,
         "AttachInstances expected HTTP 200, got {status} with {body:?}"
     );
-    // Read straight after the call: the instance is still on its way into service, which is
-    // the state a caller acting immediately has to be able to see.
+    // Read straight after the call: the attach was decided by the call itself, so the first
+    // read that follows it reports the instance in service rather than still on its way.
     let reported = tag_value(&describe(&router, name).await, "LifecycleState");
     assert_eq!(
-        reported, PENDING,
-        "an instance just attached must be reported {PENDING}, got {reported:?}"
+        reported, IN_SERVICE,
+        "an instance attached by the previous call must be reported {IN_SERVICE} on the first \
+         read after it, got {reported:?}"
     );
-    // And it reaches service on the clock, with no further call from anybody.
+    // And it is the instance that was attached, reported as the group's one member.
     let (settled, _) = settled_instances(&router, "the attached instance settles", name, 1).await;
     assert_eq!(
         settled,

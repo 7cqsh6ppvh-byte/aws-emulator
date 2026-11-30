@@ -569,16 +569,18 @@ async fn a_protected_instance_is_not_chosen_by_a_scale_in() {
         .iter()
         .find(|instance| instance.instance_id == protected)
         .unwrap_or_else(|| panic!("the group must still report {protected}, got {actual:?}"));
-    assert_ne!(
-        protected_state.lifecycle_state, "Terminating",
+    assert_eq!(
+        protected_state.lifecycle_state, "InService",
         "a protected instance is not chosen by a scale-in, got {protected_state:?}"
     );
-    let unprotected_state = actual
-        .iter()
-        .find(|instance| instance.instance_id == unprotected)
-        .unwrap_or_else(|| panic!("the group must still report {unprotected}, got {actual:?}"));
-    assert_eq!(
-        unprotected_state.lifecycle_state, "Terminating",
-        "the unprotected instance is the one the scale-in takes, got {unprotected_state:?}"
+    // The scale-in was decided by the call that asked for it, so the instance it chose has
+    // already left the group by the time this read answers: the group reports the protected
+    // instance and nothing else.
+    assert!(
+        actual
+            .iter()
+            .all(|instance| instance.instance_id != unprotected),
+        "the unprotected instance is the one the scale-in takes, so the group no longer \
+         reports {unprotected}, got {actual:?}"
     );
 }

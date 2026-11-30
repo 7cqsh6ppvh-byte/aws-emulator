@@ -81,18 +81,28 @@ struct ReportedGroup {
 
 impl ReportedGroup {
     /// The instances that count towards the group's capacity: everything not on its way
-    /// out.
+    /// out, which covers an instance a termination hook is holding mid-transition
+    /// (`Terminating:Wait`) as well as one terminating outright.
     fn active(&self) -> Vec<&ReportedInstance> {
         self.instances
             .iter()
-            .filter(|instance| instance.lifecycle_state != TERMINATING)
+            .filter(|instance| !instance.lifecycle_state.starts_with(TERMINATING))
             .collect()
     }
 
-    /// Whether the group reports `instance_id` as `Terminating`.
+    /// Whether the group still reports `instance_id` at all.
+    fn holds(&self, instance_id: &str) -> bool {
+        self.instances
+            .iter()
+            .any(|instance| instance.instance_id == instance_id)
+    }
+
+    /// Whether the group reports `instance_id` on its way out of the group — terminating
+    /// outright, or waiting at a termination hook.
     fn is_terminating(&self, instance_id: &str) -> bool {
         self.instances.iter().any(|instance| {
-            instance.instance_id == instance_id && instance.lifecycle_state == TERMINATING
+            instance.instance_id == instance_id
+                && instance.lifecycle_state.starts_with(TERMINATING)
         })
     }
 }
@@ -487,8 +497,9 @@ async fn a_termination_takes_the_named_instance_out_of_service() {
 
         let reported = reported_group(&router, &name).await;
         assert!(
-            reported.is_terminating(&named),
-            "case {:?}: expected {named} reported Terminating, got {reported:?}",
+            !reported.holds(&named),
+            "case {:?}: expected {named} out of the group on the first read after the \
+             termination, got {reported:?}",
             row.case
         );
         assert_eq!(
@@ -651,8 +662,9 @@ async fn a_list_request_answers_with_the_activities_of_the_instances_it_names() 
         );
         for instance_id in requested.iter() {
             assert!(
-                reported.is_terminating(instance_id),
-                "case {:?}: expected {instance_id} reported Terminating, got {reported:?}",
+                !reported.holds(instance_id),
+                "case {:?}: expected {instance_id} out of the group on the first read after \
+                 the termination, got {reported:?}",
                 row.case
             );
         }
@@ -1030,8 +1042,9 @@ async fn a_decrement_below_the_groups_minimum_size_is_refused() {
         );
         for instance_id in requested.iter() {
             assert!(
-                reported.is_terminating(instance_id),
-                "case {:?}: expected {instance_id} reported Terminating, got {reported:?}",
+                !reported.holds(instance_id),
+                "case {:?}: expected {instance_id} out of the group on the first read after \
+                 the termination, got {reported:?}",
                 row.case
             );
         }
@@ -1130,10 +1143,33 @@ async fn a_list_at_the_modelled_maximum_is_served_and_one_past_it_is_refused() {
 /// and the group still reports the instance leaving — and the answer carries the activity
 /// of the termination already under way, which is the only output this operation has and
 /// the handle a caller follows the step through.
+///
+/// A termination this service carries through is a fact as soon as the call that asked for
+/// it answers, so the state a LATER call can still find one leaving in is the one a
+/// termination hook holds it in: the group here carries such a hook.
 #[tokio::test]
 async fn an_instance_named_again_while_already_leaving_owes_nothing_further() {
     let router = router_with(new_engine());
     let held = create_group(&router, "asg-again", 0, 3, 3).await;
+    let (status, body) = query(
+        &router,
+        "PutLifecycleHook",
+        &[
+            ("AutoScalingGroupName", "asg-again"),
+            ("LifecycleHookName", "hold-the-termination"),
+            (
+                "LifecycleTransition",
+                "autoscaling:EC2_INSTANCE_TERMINATING",
+            ),
+            ("HeartbeatTimeout", "3600"),
+            ("DefaultResult", "CONTINUE"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "PutLifecycleHook must succeed, got {status} with {body:?}"
+    );
 
     let answer = terminate(&router, Some("asg-again"), Some(&held[0]), &[], true).await;
     assert_eq!(
@@ -1189,7 +1225,7 @@ async fn an_instance_named_again_while_already_leaving_owes_nothing_further() {
             answer.body
         );
         // It reports the step the group is making with that instance, at the milestone a
-        // transition under way is at, and states no reason of its own: nothing newly asked
+        // step it has begun is at, and states no reason of its own: nothing newly asked
         // for a change of the group.
         for (member, expected) in [
             ("Description", format!("Terminating EC2 instance: {}", held[0])),

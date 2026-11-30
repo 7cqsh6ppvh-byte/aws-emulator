@@ -39,8 +39,6 @@ use std::time::{Duration, Instant};
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
-
 use crate::support::{
     borrowed, create_target_group, ec2_query, elbv2_query, emulator_with_iam, iam_query, p, query,
     seed_subnets, tag_values, vpc_of, xml_unescape,
@@ -64,11 +62,13 @@ const INSTANCE_TYPE: &str = "t3.micro";
 const DEADLINE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(25);
 
-/// How long a row watches a group that must launch NOTHING: several times over the span a
-/// launch this service makes takes to settle, so a launch it could still have made falls
-/// inside the window.
+/// How long a row watches a group that must launch NOTHING: a run of READS rather than a
+/// span, because a launch this service owes is made by the pass one request takes over the
+/// store and no span of the emulator's own stands in front of it — so a window of several
+/// poll intervals is a window of several chances for the group to launch something it should
+/// not.
 fn held_window() -> Duration {
-    autoscaling::state::LIFECYCLE_TRANSITION * 4
+    POLL * 20
 }
 
 /// What stopped the row's launch, and what the client does to lift it.

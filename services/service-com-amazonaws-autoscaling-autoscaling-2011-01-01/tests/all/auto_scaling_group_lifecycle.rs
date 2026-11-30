@@ -16,12 +16,6 @@ use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
 use crate::support::{new_engine, query, router_with, tag_value, tag_values, REGION};
 
-/// Wait past the lifecycle transition the service owes, so what the clock made
-/// due is the state the next read reports.
-fn wait_for_the_lifecycle_transition() {
-    std::thread::sleep(autoscaling::state::LIFECYCLE_TRANSITION + Duration::from_millis(150));
-}
-
 /// The launch source every group in this suite is created from.
 ///
 /// A launch TEMPLATE, not a launch configuration: no account can create a launch
@@ -53,8 +47,9 @@ async fn the_group_lifecycle_round_trips_over_the_wire() {
     .await;
     assert_eq!(status, 200, "CreateAutoScalingGroup: got {status}: {body}");
 
-    // An instance Amazon EC2 Auto Scaling has just launched is reported `Pending`
-    // and reaches `InService` only once the transition comes due.
+    // An instance Amazon EC2 Auto Scaling launched inside the create is in service for the
+    // request that follows it: the launch was made by that call, so nothing of it is
+    // withheld from the next read.
     let (status, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -64,11 +59,11 @@ async fn the_group_lifecycle_round_trips_over_the_wire() {
     assert_eq!(status, 200, "DescribeAutoScalingGroups: got {status}: {body}");
     assert_eq!(
         tag_values(&body, "LifecycleState"),
-        vec!["Pending".to_string(), "Pending".to_string()],
-        "a freshly launched instance must be reported Pending, got {body}"
+        vec!["InService".to_string(), "InService".to_string()],
+        "the instances the create launched must be in service on the first read after it, got \
+         {body}"
     );
 
-    wait_for_the_lifecycle_transition();
     let (status, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -157,7 +152,6 @@ async fn the_group_lifecycle_round_trips_over_the_wire() {
     )
     .await;
     assert_eq!(status, 200, "SetDesiredCapacity: got {status}: {body}");
-    wait_for_the_lifecycle_transition();
     let (_, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -681,7 +675,6 @@ async fn an_update_clamps_the_capacity_into_the_new_bounds() {
         let (status, body) = query(&router, "UpdateAutoScalingGroup", &params).await;
         assert_eq!(status, 200, "case {case:?}: update got {status}: {body}");
 
-        wait_for_the_lifecycle_transition();
         let (_, body) = query(
             &router,
             "DescribeAutoScalingGroups",
@@ -729,8 +722,6 @@ async fn scaling_in_terminates_the_surplus_instances() {
     )
     .await;
     assert_eq!(status, 200, "CreateAutoScalingGroup: got {status}: {body}");
-    wait_for_the_lifecycle_transition();
-
     // Instances are spread over the group's zones in launch order.
     let (_, body) = query(
         &router,
@@ -769,12 +760,18 @@ async fn scaling_in_terminates_the_surplus_instances() {
     );
     let states = tag_values(&body, "LifecycleState");
     assert_eq!(
-        states.iter().filter(|state| *state == "Terminating").count(),
-        2,
-        "the surplus instances must be reported Terminating, got {body}"
+        states,
+        vec!["InService".to_string()],
+        "the scale-in was decided by the call, so the first read after it reports only the \
+         instance that stayed, got {body}"
+    );
+    assert_eq!(
+        tag_values(&body, "InstanceId").len(),
+        1,
+        "the surplus instances have left the group, got {body}"
     );
 
-    wait_for_the_lifecycle_transition();
+    // Read once more: the group stays as the scale-in left it, nothing drifting back in.
     let (_, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -784,7 +781,7 @@ async fn scaling_in_terminates_the_surplus_instances() {
     assert_eq!(
         tag_values(&body, "InstanceId").len(),
         1,
-        "a terminated instance leaves the group once the transition is due, got {body}"
+        "a terminated instance stays out of the group, got {body}"
     );
     assert_eq!(
         tag_values(&body, "LifecycleState"),
@@ -1559,7 +1556,6 @@ async fn scale_in_leaves_protected_instances_running() {
         )
         .await;
         assert_eq!(status, 200, "case {case:?}: create got {status}: {body}");
-        wait_for_the_lifecycle_transition();
 
         let (status, body) = query(
             &router,
@@ -1571,7 +1567,6 @@ async fn scale_in_leaves_protected_instances_running() {
         )
         .await;
         assert_eq!(status, 200, "case {case:?}: scale in got {status}: {body}");
-        wait_for_the_lifecycle_transition();
 
         let (_, body) = query(
             &router,
