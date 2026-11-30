@@ -13,13 +13,18 @@
 //! the document this one replaces, so each is superseded and reports `OUT_OF_DATE`. An
 //! unknown core network, and a policy version the core network does not hold, are both
 //! 404s, each naming the lookup that failed in the refusal's `ResourceId` rather than
-//! echoing an id from the request; a change set that is not `READY_TO_EXECUTE` — one still
-//! being generated, one being
-//! executed or already executed, one superseded — is a request invalid against the state of
-//! the policy it addresses that no retry can make valid, so it is the modelled
-//! `ValidationException` (HTTP 400) with the catch-all `Reason` and no `Fields` entry,
-//! never the retryable concurrent-state `ConflictException` (409), and nothing is put in
-//! force. This is the ONLY file to touch for this operation.
+//! echoing an id from the request. A deployment is carried out over the WHOLE core network,
+//! so the state the CORE NETWORK is in is judged first: one that has left `AVAILABLE` —
+//! a previous execution still deploying, or a change to its own members still outstanding —
+//! refuses the call with the modelled `ValidationException` (HTTP 400) carrying the fixed
+//! core-network-state prose and the one `Fields` entry naming the member it was addressed
+//! through, a refusal the clock clears by itself. Only then is the addressed change set
+//! judged: one that is not `READY_TO_EXECUTE` — still being generated, already executed,
+//! superseded — is a request invalid against the state of the policy it addresses that no
+//! retry can make valid, so it is that same `ValidationException` with the catch-all
+//! `Reason` and no `Fields` entry, never the retryable concurrent-state `ConflictException`
+//! (409). Nothing a refusal answers is put in force. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -94,6 +99,21 @@ const CORE_NETWORK_NOT_FOUND_DETAIL: &str = "Core Network not found.";
 /// network report, which is what makes the fixed-prose `ResourceId` the rule of this
 /// operation rather than of one of its branches.
 const POLICY_VERSION_NOT_FOUND_DETAIL: &str = "Policy version not found";
+
+/// The prose this operation refuses a request with while the CORE NETWORK it addresses is
+/// not settled — a reconfiguration of it (a policy being deployed, a change to its own
+/// members) still outstanding, so it has left [`crate::state::STATE_AVAILABLE`].
+///
+/// A change set is deployed to the WHOLE core network, so what a second deployment would
+/// leave inconsistent is the core network and not one of its policy versions: a recorded
+/// `ExecuteCoreNetworkChangeSet` issued while a previous execution was still deploying
+/// (trace `networkmanager.execute-change-set-while-core-network-updating-rejected`) is
+/// refused with this prose and ONE `Fields` entry naming the input member that carried the
+/// core network ([`crate::state::FIELD_CORE_NETWORK_ID`]) — not with the state of the change
+/// set addressed, whatever state the execution left that one in. The whole value is fixed:
+/// it holds no id, version number or state name from the request or from the store, so every
+/// unsettled core network asked to execute a change set is answered identically.
+const CORE_NETWORK_STATE_INVALID: &str = "Core network state is invalid.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -218,6 +238,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?
             .change_set_state_at(now);
+
+        // A change set is deployed to the whole CORE NETWORK, so the state the core network
+        // itself is in is judged before the state of the change set addressed: while a
+        // reconfiguration of it is still outstanding — the deployment a previous execution
+        // started, or a change to its own members — it has left `AVAILABLE` and a second
+        // deployment over it is a request invalid against the state the CORE NETWORK is in.
+        // That refusal is the modelled `ValidationException` (HTTP 400) carrying the fixed
+        // prose [`CORE_NETWORK_STATE_INVALID`] and the single `Fields` entry naming the
+        // input member the core network was carried in, and it takes precedence over the
+        // change-set-state refusal below however that outstanding work left the addressed
+        // change set — being executed, superseded or still ready. Unlike that one it clears
+        // by itself when the transition the clock owes falls due, so the caller retries the
+        // same call. Nothing is put in force.
+        let core_network_state = core_network.state_at(now);
+        if core_network_state != crate::state::STATE_AVAILABLE {
+            return Err(
+                ExecuteCoreNetworkChangeSetErrorModeled::ValidationException(
+                    ValidationException {
+                        message: CORE_NETWORK_STATE_INVALID.to_string(),
+                        // The recorded refusal of this class carries the member at fault and
+                        // no `Reason`, so none is invented for it.
+                        reason: None,
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::FIELD_CORE_NETWORK_ID.to_string(),
+                            message: CORE_NETWORK_STATE_INVALID.to_string(),
+                        }]),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // Only a change set that is READY TO EXECUTE can be executed: one still being
         // generated has no settled set of differences to apply yet, one already being

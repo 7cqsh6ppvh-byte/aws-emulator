@@ -9,7 +9,10 @@
 //! before, the change set moves `EXECUTING` -> `EXECUTION_SUCCEEDED` over the span the clock
 //! owes it (its changes `IN_PROGRESS` -> `COMPLETE`, the core network `UPDATING` ->
 //! `AVAILABLE`), and every OTHER change set still waiting is superseded — it described
-//! differences from a document no longer in force — so it reports `OUT_OF_DATE`. Only a
+//! differences from a document no longer in force — so it reports `OUT_OF_DATE`. A core
+//! network that has itself left `AVAILABLE` — a deployment still in flight, or a change to
+//! its own members still outstanding — refuses the call for ITS state, before the state of
+//! the change set addressed is judged at all. Only a
 //! change set that is `READY_TO_EXECUTE` can be executed: any other state is a terminal
 //! validation failure that leaves the policy in force where it was, and an unknown core
 //! network or a version the core network does not hold is a not-found whose `ResourceId`
@@ -45,6 +48,24 @@ const OUT_OF_DATE: &str = "OUT_OF_DATE";
 /// The `ResourceType` a refusal about one policy of a core network reports, which is also
 /// this service's ARN resource type for it.
 const CORE_NETWORK_POLICY: &str = "core-network-policy";
+
+/// The `CoreNetworkState` members a stored core network reports (`smithy_query
+/// shape=CoreNetworkState`): the settled one, and the one it reports while a
+/// reconfiguration of it is still outstanding.
+const AVAILABLE: &str = "AVAILABLE";
+/// See [`AVAILABLE`].
+const UPDATING: &str = "UPDATING";
+
+/// The prose a refused `ExecuteCoreNetworkChangeSet` carries while the CORE NETWORK it
+/// addresses has left [`AVAILABLE`]: fixed text naming neither the state it is in nor any
+/// id from the request, from the recorded refusal of an execution issued while a previous
+/// one was still deploying (trace
+/// `networkmanager.execute-change-set-while-core-network-updating-rejected`).
+const CORE_NETWORK_STATE_INVALID: &str = "Core network state is invalid.";
+
+/// The name that refusal's single `Fields` entry carries: the input member the core network
+/// was addressed through, in this service's lowerCamelCase field naming.
+const FIELD_CORE_NETWORK_ID: &str = "coreNetworkId";
 
 /// The prose a refused `ExecuteCoreNetworkChangeSet` carries whatever state the addressed
 /// change set is in: fixed text naming neither that state nor any id from the request.
@@ -385,6 +406,61 @@ async fn change_set(
         .clone()
 }
 
+/// How long a poll for a transition the clock owes may keep looking before the test gives
+/// up, and how long it waits between two looks.
+///
+/// The deadline is generous beside the span itself: these tests wait for the CONDITION the
+/// clock owes (a change set generated, a deployment settled) and never for a duration, so a
+/// loaded host makes them slower and never red.
+const POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+/// See [`POLL_DEADLINE`].
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Read version `version_id` back through `GetCoreNetworkPolicy` until its `ChangeSetState`
+/// is `state`, answering the policy it reports then.
+async fn poll_change_set_state(
+    emulator: &Emulator,
+    case: &str,
+    core_network_id: &str,
+    version_id: i64,
+    state: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let reported = policy_version(emulator, case, core_network_id, version_id).await;
+        if reported["ChangeSetState"] == json!(state) {
+            return reported;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: version {version_id} never reached {state}, last read {reported}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Read the core network back through `GetCoreNetwork` until it reports `state`, answering
+/// the core network it reports then.
+async fn poll_core_network_state(
+    emulator: &Emulator,
+    case: &str,
+    core_network_id: &str,
+    state: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let reported = core_network(emulator, case, core_network_id).await;
+        if reported["State"] == json!(state) {
+            return reported;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: the core network never reached {state}, last read {reported}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Assert that executing `version_id`'s change set is refused as the terminal validation
 /// failure a change set in `state` is, and that the refusal leaves the policy in force where
 /// it was.
@@ -696,15 +772,15 @@ async fn executing_a_change_set_supersedes_every_other_one_still_waiting() {
     )
     .await;
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
     for version_id in [chosen, other] {
-        let ready = policy_version(&emulator, case, &core_network_id, version_id).await;
-        assert_eq!(
-            ready["ChangeSetState"],
-            json!(READY_TO_EXECUTE),
-            "case {case:?}: version {version_id} is ready before anything is executed, got {ready}"
-        );
+        poll_change_set_state(
+            &emulator,
+            case,
+            &core_network_id,
+            version_id,
+            READY_TO_EXECUTE,
+        )
+        .await;
     }
 
     let (status, body) = execute(&emulator, &core_network_id, chosen).await;
@@ -721,9 +797,12 @@ async fn executing_a_change_set_supersedes_every_other_one_still_waiting() {
         json!(OUT_OF_DATE),
         "case {case:?}: a change set another execution superseded is {OUT_OF_DATE}, got {stale}"
     );
+    // Executing it is refused for being superseded once the deployment this execution
+    // started has settled: while that deployment is in flight the core network itself has
+    // left `AVAILABLE`, and ITS state is what a refusal is then about
+    // ([`a_core_network_carrying_a_deployment_refuses_every_execution`]).
+    poll_core_network_state(&emulator, case, &core_network_id, AVAILABLE).await;
     assert_not_executable(&emulator, case, &core_network_id, other, OUT_OF_DATE).await;
-
-    tokio::time::sleep(PAST_SETTLE).await;
 
     // A version submitted AFTER that execution describes its differences from what is in
     // force now, so it is executable in its turn — and executing it leaves the superseded
@@ -740,7 +819,7 @@ async fn executing_a_change_set_supersedes_every_other_one_still_waiting() {
         ),
     )
     .await;
-    tokio::time::sleep(PAST_SETTLE).await;
+    poll_change_set_state(&emulator, case, &core_network_id, next, READY_TO_EXECUTE).await;
     let (status, body) = execute(&emulator, &core_network_id, next).await;
     assert_eq!(
         status, 200,
@@ -799,7 +878,14 @@ async fn only_a_change_set_that_is_ready_to_execute_can_be_executed() {
     )
     .await;
 
-    tokio::time::sleep(PAST_SETTLE).await;
+    poll_change_set_state(
+        &emulator,
+        case,
+        &core_network_id,
+        pending,
+        READY_TO_EXECUTE,
+    )
+    .await;
 
     // ALREADY EXECUTED: the version the create executed itself. Making its document the
     // one in force again is what `RestoreCoreNetworkPolicyVersion` is for, not a second
@@ -807,15 +893,272 @@ async fn only_a_change_set_that_is_ready_to_execute_can_be_executed() {
     let case = "a change set already executed";
     assert_not_executable(&emulator, case, &core_network_id, 1, EXECUTION_SUCCEEDED).await;
 
-    // BEING EXECUTED: the change set whose execution has just started, before the span
-    // the clock owes that execution has fallen due.
-    let case = "a change set being executed";
-    let (status, body) = execute(&emulator, &core_network_id, pending).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: ExecuteCoreNetworkChangeSet expected 200, got {status} with {body}"
-    );
-    assert_not_executable(&emulator, case, &core_network_id, pending, EXECUTING).await;
+    // A change set that is BEING EXECUTED cannot be addressed with its core network
+    // settled: the span the clock owes that execution is the same one it owes the core
+    // network being deployed to, so such a call is answered by the rule about the CORE
+    // NETWORK's state instead
+    // ([`a_core_network_carrying_a_deployment_refuses_every_execution`]).
+}
+
+/// What a row of the table below leaves the core network unsettled with, and which change
+/// set the refused call then addresses.
+#[derive(Clone, Copy, Debug)]
+enum Unsettled {
+    /// A deployment in flight, addressing the very version whose change set it is applying.
+    DeployedVersion,
+    /// A deployment in flight, addressing the sibling version that deployment superseded.
+    SupersededSibling,
+    /// A deployment in flight, addressing a version put while it was in flight — one whose
+    /// own change set has not been generated yet.
+    FreshVersion,
+    /// A change to the core network's OWN members still outstanding, with no change set
+    /// being executed at all, addressing a version that is ready to execute: a call nothing
+    /// but the core network's state refuses.
+    MemberUpdate,
+}
+
+/// What the SAME call answers once the span the clock owes the core network has fallen due,
+/// which is what tells a refusal about the core network apart from one about the change set.
+#[derive(Clone, Copy, Debug)]
+enum WhenSettled {
+    /// Refused again, now for the state the addressed change set is in.
+    NotExecutable(&'static str),
+    /// Accepted, putting the addressed version's document in force.
+    Executable,
+}
+
+/// One row of the busy-core-network table.
+#[derive(Clone, Copy, Debug)]
+struct BusyCase {
+    name: &'static str,
+    unsettled: Unsettled,
+    /// The `ChangeSetState` the addressed version is in while the core network is unsettled.
+    during: &'static str,
+    settled: WhenSettled,
+}
+
+/// The rows: every `ChangeSetState` an addressed change set can be in while its core network
+/// is unsettled, reached two ways — a deployment a previous execution started, and a change
+/// to the core network's own members — so no row's refusal can be the addressed change
+/// set's.
+fn busy_cases() -> Vec<BusyCase> {
+    vec![
+        BusyCase {
+            name: "the change set whose own deployment is in flight",
+            unsettled: Unsettled::DeployedVersion,
+            during: EXECUTING,
+            settled: WhenSettled::NotExecutable(EXECUTION_SUCCEEDED),
+        },
+        BusyCase {
+            name: "the sibling change set that deployment superseded",
+            unsettled: Unsettled::SupersededSibling,
+            during: OUT_OF_DATE,
+            settled: WhenSettled::NotExecutable(OUT_OF_DATE),
+        },
+        BusyCase {
+            name: "a change set still being generated during the deployment",
+            unsettled: Unsettled::FreshVersion,
+            during: PENDING_GENERATION,
+            settled: WhenSettled::Executable,
+        },
+        BusyCase {
+            name: "a ready change set while a member change is outstanding",
+            unsettled: Unsettled::MemberUpdate,
+            during: READY_TO_EXECUTE,
+            settled: WhenSettled::Executable,
+        },
+    ]
+}
+
+/// Build one row's core network, leave it unsettled the way the row asks, and answer it with
+/// the version the row's refused call addresses.
+async fn unsettled_core_network(emulator: &Emulator, case: &BusyCase) -> (String, i64) {
+    let name = case.name;
+    let core_network_id = core_network_with_policy(
+        emulator,
+        name,
+        &document(&[("us-west-2", 64512, None)], &[("shared", None)], &[]).to_string(),
+    )
+    .await;
+    // The version every row prepares beside the one the create executed.
+    let second = put_policy_version(
+        emulator,
+        name,
+        &core_network_id,
+        &document(
+            &[("us-west-2", 64512, None)],
+            &[("shared", None), ("prod", None)],
+            &[],
+        ),
+    )
+    .await;
+
+    if let Unsettled::SupersededSibling = case.unsettled {
+        // A third version prepared beside the second: executing it is what supersedes the
+        // second one AND starts the deployment.
+        let third = put_policy_version(
+            emulator,
+            name,
+            &core_network_id,
+            &document(
+                &[("us-west-2", 64512, None), ("eu-west-1", 64513, None)],
+                &[("shared", None)],
+                &[],
+            ),
+        )
+        .await;
+        for version_id in [second, third] {
+            poll_change_set_state(emulator, name, &core_network_id, version_id, READY_TO_EXECUTE)
+                .await;
+        }
+        let (status, body) = execute(emulator, &core_network_id, third).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: ExecuteCoreNetworkChangeSet expected 200, got {status} with {body}"
+        );
+        return (core_network_id, second);
+    }
+
+    poll_change_set_state(emulator, name, &core_network_id, second, READY_TO_EXECUTE).await;
+
+    match case.unsettled {
+        Unsettled::MemberUpdate => {
+            // A change to the core network's own members: no change set is executed, so the
+            // addressed one stays ready to execute and only the core network is unsettled.
+            let (status, body) = emulator
+                .patch(
+                    &format!("/core-networks/{core_network_id}"),
+                    json!({ "Description": format!("{name}: reconfigured") }),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {name:?}: UpdateCoreNetwork expected 200, got {status} with {body}"
+            );
+            (core_network_id, second)
+        }
+        _ => {
+            let (status, body) = execute(emulator, &core_network_id, second).await;
+            assert_eq!(
+                status, 200,
+                "case {name:?}: ExecuteCoreNetworkChangeSet expected 200, got {status} with {body}"
+            );
+            if let Unsettled::FreshVersion = case.unsettled {
+                // Put DURING the deployment: its change set was generated against the
+                // document that execution put in force, so nothing has superseded it.
+                let third = put_policy_version(
+                    emulator,
+                    name,
+                    &core_network_id,
+                    &document(
+                        &[("us-west-2", 64512, None), ("eu-west-1", 64513, None)],
+                        &[("shared", None), ("prod", None)],
+                        &[],
+                    ),
+                )
+                .await;
+                return (core_network_id, third);
+            }
+            (core_network_id, second)
+        }
+    }
+}
+
+/// The rule under test: `ExecuteCoreNetworkChangeSet` judges the state the CORE NETWORK is
+/// in BEFORE the state of the change set addressed — a core network that has left
+/// `AVAILABLE`, with a reconfiguration of it still outstanding, refuses the call with the
+/// modelled `ValidationException` (HTTP 400) carrying the fixed core-network-state prose and
+/// the single `Fields` entry naming the input member it was addressed through, and puts
+/// nothing in force.
+///
+/// The rows span the class: every `ChangeSetState` the addressed version can be in while its
+/// core network is unsettled (being executed, superseded, still being generated, ready), and
+/// two ways of leaving `AVAILABLE` (a deployment a previous execution started, a change to
+/// the core network's own members) — including one row the addressed change set's own state
+/// would otherwise let through, which is what shows the order of the two checks. Nothing
+/// sleeps for a span: each row waits for the condition it needs by reading it back.
+#[tokio::test]
+async fn a_core_network_carrying_a_deployment_refuses_every_execution() {
+    let emulator = Emulator::new();
+
+    for case in busy_cases() {
+        let name = case.name;
+        let (core_network_id, version_id) = unsettled_core_network(&emulator, &case).await;
+
+        // The row is in the class it claims: the core network has left AVAILABLE, and the
+        // addressed change set is in the state the row names.
+        let busy = core_network(&emulator, name, &core_network_id).await;
+        assert_eq!(
+            busy["State"],
+            json!(UPDATING),
+            "case {name:?}: expected the core network {UPDATING}, got {busy}"
+        );
+        let addressed = policy_version(&emulator, name, &core_network_id, version_id).await;
+        assert_eq!(
+            addressed["ChangeSetState"],
+            json!(case.during),
+            "case {name:?}: expected the addressed change set in {}, got {addressed}",
+            case.during
+        );
+        let in_force = live_policy(&emulator, name, &core_network_id).await;
+
+        let (status, body) = execute(&emulator, &core_network_id, version_id).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {name:?}: expected ValidationException, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(CORE_NETWORK_STATE_INVALID),
+            "case {name:?}: expected the message {CORE_NETWORK_STATE_INVALID:?}, got {body}"
+        );
+        assert_eq!(
+            body["Fields"],
+            json!([{ "Name": FIELD_CORE_NETWORK_ID, "Message": CORE_NETWORK_STATE_INVALID }]),
+            "case {name:?}: the refusal blames the member the core network was addressed through, got {body}"
+        );
+        let still_in_force = live_policy(&emulator, name, &core_network_id).await;
+        assert_eq!(
+            still_in_force["PolicyVersionId"], in_force["PolicyVersionId"],
+            "case {name:?}: a refused execution must leave the policy in force where it was, got {still_in_force}"
+        );
+
+        // The refusal is the clock's: once the core network has settled the same call is
+        // answered by the state of the change set it addresses instead.
+        poll_core_network_state(&emulator, name, &core_network_id, AVAILABLE).await;
+        match case.settled {
+            WhenSettled::NotExecutable(state) => {
+                poll_change_set_state(&emulator, name, &core_network_id, version_id, state).await;
+                assert_not_executable(&emulator, name, &core_network_id, version_id, state).await;
+            }
+            WhenSettled::Executable => {
+                poll_change_set_state(
+                    &emulator,
+                    name,
+                    &core_network_id,
+                    version_id,
+                    READY_TO_EXECUTE,
+                )
+                .await;
+                let (status, body) = execute(&emulator, &core_network_id, version_id).await;
+                assert_eq!(
+                    status, 200,
+                    "case {name:?}: the settled core network accepts the same call, got {status} with {body}"
+                );
+                let applied = live_policy(&emulator, name, &core_network_id).await;
+                assert_eq!(
+                    applied["PolicyVersionId"],
+                    json!(version_id),
+                    "case {name:?}: the accepted execution puts version {version_id} in force, got {applied}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
