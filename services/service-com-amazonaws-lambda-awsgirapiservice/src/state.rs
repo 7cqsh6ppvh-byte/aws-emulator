@@ -597,6 +597,12 @@ pub use function_url::{AddressedFunctionUrl, FunctionUrlTarget};
 pub mod function_url_endpoint;
 pub use function_url_endpoint::{open_function_url_endpoint, FunctionUrlEndpoint};
 
+/// The HTTP an address of this service serves on one connection, and what one request on it
+/// may take: the ONE statement of that scaffolding, which every address of this service
+/// answers through ([`function_url_endpoint`], and the API endpoint the execution environment
+/// serves).
+pub mod in_process_http_plane;
+
 /// The workspace's one reading of an authenticated pagination token, which this store's
 /// paginated reads mint their `NextMarker` with ([`page_marker`]): the secret lives on the
 /// store ([`ComAmazonawsLambdaAwsgirapiserviceState::page_token_key`]), so a token one

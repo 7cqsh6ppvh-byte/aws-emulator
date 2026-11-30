@@ -62,6 +62,7 @@
 
 pub mod management_events;
 pub mod message_text;
+pub mod negotiated_json;
 pub mod sensitive_members;
 pub mod unresolved_action;
 
@@ -415,8 +416,18 @@ where
             // error renderers do not write (see
             // [`::service_common::query_error_envelope`]). A successful response carries
             // its own id in `ResponseMetadata` already and is returned untouched.
-            ::service_common::query_error_envelope::with_request_id(
-                message_text::with_literal_message_text(self.operation.run(svc, req, ctx).await),
+            // ... and is answered in the serialization the request asked for: this
+            // protocol's own XML unless the caller asked for JSON, in which case the same
+            // document is serialized as JSON (see [`negotiated_json`]). Last, so what is
+            // re-serialized is the finished document — the envelope's `<RequestId>` and the
+            // restated message included.
+            negotiated_json::as_negotiated(
+                req,
+                ::service_common::query_error_envelope::with_request_id(
+                    message_text::with_literal_message_text(
+                        self.operation.run(svc, req, ctx).await,
+                    ),
+                ),
             )
         })
     }
@@ -441,11 +452,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// [`::service_common::query_error_envelope`]), and so that a failure the emulator's
     /// AUTHENTICATION layer itself named is stated in this service's own vocabulary
     /// ([`AUTHENTICATION_REFUSAL`]) rather than re-derived from the credential a refused
-    /// request presented. Identity, the protocol and the routing table are the generated
+    /// request presented, and — outermost, so the whole finished document is what it reads —
+    /// so that each of them is answered in the serialization the request asked for (see
+    /// [`negotiated_json`]). Identity, the protocol and the routing table are the generated
     /// entry's untouched.
-    entry: ::service_common::query_error_envelope::RequestIdEnvelopeDefinition<
-        ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
-            message_text::StatedMessageDefinition<Eng>,
+    entry: negotiated_json::NegotiatedJsonDefinition<
+        ::service_common::query_error_envelope::RequestIdEnvelopeDefinition<
+            ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
+                message_text::StatedMessageDefinition<Eng>,
+            >,
         >,
     >,
     /// The SAME shared engine the generated entry threaded into every operation, kept
@@ -476,10 +491,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         let stated = management_events::audited_table(&engine);
         Self {
-            entry: ::service_common::query_error_envelope::RequestIdEnvelopeDefinition::new(
-                ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
-                    message_text::StatedMessageDefinition::new(Arc::clone(&engine)),
-                    AUTHENTICATION_REFUSAL,
+            entry: negotiated_json::NegotiatedJsonDefinition::new(
+                ::service_common::query_error_envelope::RequestIdEnvelopeDefinition::new(
+                    ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
+                        message_text::StatedMessageDefinition::new(Arc::clone(&engine)),
+                        AUTHENTICATION_REFUSAL,
+                    ),
                 ),
             ),
             engine,
@@ -678,7 +695,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // carrying its call in the query string is answered that it is missing the
         // `Action` field it plainly sent. A request that names no action anywhere keeps
         // the framework's own diagnostic (see [`unresolved_action`]).
+        // ... and answered in the serialization the request asked for ([`negotiated_json`]), as
+        // every other response of this service is: this seam answers the request ITSELF, so the
+        // definition wrapper that negotiates the rest never sees it.
         unresolved_action::unresolved_action_response(req)
+            .map(|answered| negotiated_json::as_negotiated(req, answered))
     }
 
     fn override_framework_error(

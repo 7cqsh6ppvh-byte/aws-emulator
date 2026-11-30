@@ -19,11 +19,14 @@
 //!   opened, which the service that opened it recorded under the address it published
 //!   ([`::service_common::dialable_data_planes`]), the DNS of the VPC the function is
 //!   ATTACHED to, which answers at its port over a connection as well as over a datagram
-//!   ([`VpcAttachment::carry_dns_connection`]), or a NAME SERVER a public hosted zone of this
+//!   ([`VpcAttachment::carry_dns_connection`]), a NAME SERVER a public hosted zone of this
 //!   account is delegated to, which the service that published that delegation answers for in
-//!   process ([`::service_common::authoritative_dns`]) — and a connection to any of them is a
-//!   PIPE whose other end that plane's own protocol handler, or that server, is serving in this
-//!   process,
+//!   process ([`::service_common::authoritative_dns`]), or the API ENDPOINT of this emulator
+//!   itself ([`super::guest_service_endpoint`]), which is what a client library the deployment
+//!   package SHIPS dials once it has resolved a service's endpoint host — and a connection to
+//!   any of them is a
+//!   PIPE whose other end that plane's own protocol handler, that server, or this emulator's
+//!   own router is serving in this process,
 //!   exactly as a request a handler sends over HTTP is carried by the in-process callback. So
 //!   the whole of what a run can reach is what a service put in that register and the resolver
 //!   of its own VPC, nothing it opens leaves this process, no host port is dialled and no name
@@ -555,6 +558,11 @@ pub struct Reachable<'a> {
     /// The VPC this invocation's function is ATTACHED to ([`super::vpc_network`]); `None` for a
     /// function attached to none, which then has no route to a VPC address at all.
     pub inside: Option<&'a VpcAttachment>,
+    /// The API ENDPOINT of this emulator, as this execution environment serves it
+    /// ([`super::guest_service_endpoint`]): what answers a connection a function's own client
+    /// library opens to a service's endpoint host. `None` for a run with no seam into this
+    /// emulator, which reaches no service at all.
+    pub api: Option<&'a super::guest_service_endpoint::ApiEndpoint>,
 }
 
 /// Written by hand rather than derived: the registers inside carry no useful `Debug`, and what is
@@ -566,6 +574,7 @@ impl ::std::fmt::Debug for Reachable<'_> {
             .field("dialing", &self.dialing.is_some())
             .field("served", &self.served.is_some())
             .field("inside", &self.inside.is_some())
+            .field("api", &self.api.is_some())
             .finish()
     }
 }
@@ -730,7 +739,31 @@ impl Sockets {
                     let (authority, wire, answering) = answered?;
                     (authority, wire, Some(answering))
                 }
-                None => return Err(nothing_answers(reach, &host)),
+                // The API ENDPOINT of this emulator is the last address a connection can be
+                // opened to: a service's own endpoint host, or the address one resolves to, on
+                // a port a service endpoint answers on
+                // ([`super::guest_service_endpoint::addresses_the_api`]) — which is what a
+                // client library the deployment package SHIPS dials, having resolved the
+                // endpoint itself. The connection is a pipe whose other end that module serves
+                // into this emulator's router, opened by the same register that opens one to
+                // any plane this emulator holds.
+                None => match reach
+                    .api
+                    .filter(|_| super::guest_service_endpoint::addresses_the_api(&host, port))
+                {
+                    Some(api) => {
+                        let plane = api.as_plane();
+                        let wire = runtime.block_on(async {
+                            match ::tokio::time::timeout(waiting, plane.dial(from)).await {
+                                Ok(Ok(wire)) => Ok(wire),
+                                Ok(Err(error)) => Err(Failure::of_io(&error)),
+                                Err(_elapsed) => Err(Failure::timed_out()),
+                            }
+                        })?;
+                        (format!("{host}:{port}"), wire, None)
+                    }
+                    None => return Err(nothing_answers(reach, &host)),
+                },
             },
         };
         let mut held = self.locked();

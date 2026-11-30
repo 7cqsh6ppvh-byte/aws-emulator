@@ -1,9 +1,7 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: lambda__sts.lambda-layer-boto3-shadows-the-runtime-sdk-and-reaches-sts-by-default lambda__sts.lambda-vendored-boto3-in-the-zip-reaches-sts-by-default-endpoint-resolution lambda__sts.lambda-node-sigv4-signed-post-to-the-sts-regional-host-returns-the-role-session lambda__sts.lambda-node-sigv4-post-signed-with-a-wrong-secret-is-rejected-by-sts
-Issue-Key: lambda__sts.lambda-layer-boto3-shadows-the-runtime-sdk-and-reaches-sts-by-default|_invoke#8|AssertionError|assert "FunctionError" not in response, (
-Issue-Key: lambda__sts.lambda-vendored-boto3-in-the-zip-reaches-sts-by-default-endpoint-resolution|_invoke#6|AssertionError|assert "FunctionError" not in response, (
+Issue-Trace-Ids: lambda__sts.lambda-node-sigv4-signed-post-to-the-sts-regional-host-returns-the-role-session lambda__sts.lambda-node-sigv4-post-signed-with-a-wrong-secret-is-rejected-by-sts
 Issue-Key: lambda__sts.lambda-node-sigv4-signed-post-to-the-sts-regional-host-returns-the-role-session|_invoke#5|AssertionError|assert "FunctionError" not in response, (
 Issue-Key: lambda__sts.lambda-node-sigv4-post-signed-with-a-wrong-secret-is-rejected-by-sts|_invoke#5|AssertionError|assert "FunctionError" not in response, (
 Issue-Commit: 7c686d71091806786cdd6101a8e36a3d7eadfcb8
@@ -11,6 +9,10 @@ Issue-Commit: 7c686d71091806786cdd6101a8e36a3d7eadfcb8
 # lambda__sts: a function-supplied boto3 cannot import because the python runtime's http.client is incomplete, and STS ignores Accept: application/json and answers XML (2 causes)
 
 > _Note: this issue was identified against the code base at commit `7c686d71091806786cdd6101a8e36a3d7eadfcb8`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _RESOLVED HERE, and SCOPED to cause 2 — the two Issue-Keys above, which both pass now: STS answers the serialization the request asked for, and a request a handler signed itself is authorized by the credential it presents, so the mis-signed leg is refused 403 `SignatureDoesNotMatch` with a JSON error body._
+>
+> _Cause 1's named defect — the runtime's incomplete standard library — is fixed too: a function-supplied boto3 now imports, runs, resolves the endpoint and opens its connection. Its two traces (`lambda-layer-boto3-shadows-the-runtime-sdk-and-reaches-sts-by-default`, `lambda-vendored-boto3-in-the-zip-reaches-sts-by-default-endpoint-resolution`) still fail on the step AFTER that one, which this issue does not name and which needs a change to the read-only core, so they are RE-FILED with that change and are NOT recorded here as working: see `issues/things-that-do-not-work/20261129T090000Z-lambda-a-function-supplied-sdk-cannot-verify-the-endpoint-certificate.md`, which carries those two keys. Cause 1's text below is the report as it was filed._
 
 ## Operation
 Invoke

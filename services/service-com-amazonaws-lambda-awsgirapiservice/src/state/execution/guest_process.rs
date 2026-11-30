@@ -236,6 +236,89 @@ def list2cmdline(sequence):
 # ----------------------------------------------------------------- reading what was passed
 
 
+def _optim_args_from_interpreter_flags():
+    """The command-line arguments that reproduce THIS interpreter's optimization settings.
+
+    One of the two helpers the standard library's own `subprocess` publishes for the modules
+    that start another interpreter with the settings of the one running
+    (`multiprocessing`, which reads both off this module by name), so a module importing one
+    of them imports. Pure computation over `sys.flags`: it starts nothing.
+    """
+    import sys
+
+    level = getattr(sys.flags, "optimize", 0) or 0
+    return ["-" + "O" * level] if level > 0 else []
+
+
+def _args_from_interpreter_flags():
+    """The command-line arguments that reproduce this interpreter's own settings: the flags of
+    `sys.flags`, the warning filters of `sys.warnoptions` and the implementation options of
+    `sys._xoptions`, as the standard library's own `subprocess` states them.
+
+    A flag this interpreter does not carry contributes nothing, exactly as one left at its
+    default does.
+    """
+    import sys
+
+    # Each flag of `sys.flags` and the single-letter option that sets it, as the standard
+    # library's own mapping pairs them; `-O` is the helper above, and the flags that make the
+    # interpreter interactive are not reproduced for a child.
+    flag_options = (
+        ("debug", "d"),
+        ("dont_write_bytecode", "B"),
+        ("no_site", "S"),
+        ("verbose", "v"),
+        ("bytes_warning", "b"),
+        ("quiet", "q"),
+    )
+    arguments = _optim_args_from_interpreter_flags()
+    for flag, option in flag_options:
+        held = getattr(sys.flags, flag, 0) or 0
+        if held > 0:
+            arguments.append("-" + option * held)
+    if getattr(sys.flags, "isolated", 0):
+        arguments.append("-I")
+    else:
+        if getattr(sys.flags, "ignore_environment", 0):
+            arguments.append("-E")
+        if getattr(sys.flags, "no_user_site", 0):
+            arguments.append("-s")
+    if getattr(sys.flags, "safe_path", 0):
+        arguments.append("-P")
+    bytes_warning = getattr(sys.flags, "bytes_warning", 0) or 0
+    dev_mode = bool(getattr(sys.flags, "dev_mode", 0))
+    # The filters the two flags above already account for are not stated twice, which is what
+    # the standard library's own helper drops from the list it copies.
+    accounted = []
+    if bytes_warning > 1:
+        accounted.append("error::BytesWarning")
+    elif bytes_warning:
+        accounted.append("default::BytesWarning")
+    if dev_mode:
+        accounted.append("default")
+    filters = list(getattr(sys, "warnoptions", ()) or ())
+    for stated in accounted:
+        if stated in filters:
+            filters.remove(stated)
+    for filter_option in filters:
+        arguments.append("-W" + filter_option)
+    if dev_mode:
+        arguments.extend(("-X", "dev"))
+    options = getattr(sys, "_xoptions", {}) or {}
+    for option in (
+        "faulthandler",
+        "tracemalloc",
+        "importtime",
+        "frozen_modules",
+        "showrefcount",
+        "utf8",
+    ):
+        if option in options:
+            value = options[option]
+            arguments.extend(("-X", option if value is True else "%s=%s" % (option, value)))
+    return arguments
+
+
 def _as_text(value):
     """`value` as the text a program is given: a path-like object as the path it names, bytes
     as the characters they spell, and anything else as what it says it is."""

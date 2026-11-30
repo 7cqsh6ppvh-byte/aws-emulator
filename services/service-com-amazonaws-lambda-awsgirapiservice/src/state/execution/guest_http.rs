@@ -31,16 +31,20 @@
 //!   none of them is REFUSED and nothing is sent. No host name is resolved and no socket is
 //!   opened on any path: the request is handed to the callback transport, so it cannot leave
 //!   this process.
-//! * The guest never sees a credential. The signature is put on by host code with the
-//!   credential the framework hands this emulator's handlers, exactly as the SDK seam signs
-//!   its calls ([`super::aws_api`]), and the authorization headers the guest supplied are
-//!   DROPPED rather than forwarded, so a handler cannot have a request signed as anything
-//!   else. The one address no signature of this host's goes on is a PRESIGNED URL's
-//!   ([`Addressed::sent_as_stated`]): such a URL is authorized by the credential it was
-//!   signed with rather than by whoever fetches it, so it is sent as it states itself and is
-//!   verified and authorized by exactly what the front door applies to the same URL fetched
-//!   from outside this process. Every other address, whatever its query carries, is made as
-//!   the invocation's own identity.
+//! * A request the guest presents NO credential on is signed by host code with the credential
+//!   the framework hands this emulator's handlers, exactly as the SDK seam signs its calls
+//!   ([`super::aws_api`]), and any other authentication scheme the guest supplied is DROPPED
+//!   rather than forwarded, so such a request cannot be signed as anything else. The
+//!   addresses no signature of this host's goes on are the two a request carries its OWN
+//!   credential to: a PRESIGNED URL's ([`Addressed::sent_as_stated`]), which is authorized by
+//!   the credential it was signed with rather than by whoever fetches it, and a request the
+//!   HANDLER signed itself under SigV4 ([`presented_by_the_handler`]), which is code holding
+//!   the invocation's own credential computing the signature for a request it builds. Each is
+//!   sent as it states itself and is verified and authorized by exactly what the front door
+//!   applies to the identical request made from outside this process — so a signature the
+//!   handler could not compute is refused there, and no credential a handler does not hold
+//!   can be presented. Every other address, whatever its query carries, is made as the
+//!   invocation's own identity.
 //! * Every bound is the host's: which methods may be sent, how large the request and the
 //!   answer may be, how many requests one run may make and how long one may take — the last
 //!   two shared with the SDK seam, because they bound the RUN rather than one call
@@ -70,9 +74,10 @@ const METHODS: &[&str] = &[
     "GET", "PUT", "POST", "DELETE", "HEAD", "PATCH", "OPTIONS",
 ];
 
-/// The headers the HOST decides, which a guest-supplied set never carries into the request:
-/// the ones that say who the request is from (replaced by the host's own signature), the
-/// ones that describe the connection, and the ones the framing is computed from.
+/// The headers the HOST decides for a request it SIGNS ITSELF, which a guest-supplied set
+/// never carries into such a request: the ones that say who the request is from (replaced by
+/// the host's own signature), the ones that describe the connection, and the ones the framing
+/// is computed from.
 const HOST_OWNED_HEADERS: &[&str] = &[
     "authorization",
     "x-amz-date",
@@ -86,6 +91,54 @@ const HOST_OWNED_HEADERS: &[&str] = &[
     "upgrade",
     "proxy-authorization",
 ];
+
+/// The headers the host decides for a request the HANDLER signed itself
+/// ([`presented_by_the_handler`]): the ones that describe the CONNECTION this seam does not
+/// speak, and the address, which the URL the handler named already states.
+///
+/// Everything else such a request carries travels on under the name the handler sent it under
+/// — the signing fields among them — because a client signs the headers it chooses to sign
+/// and a header named in its own `SignedHeaders` that this leg did not carry cannot verify to
+/// the signature it sent.
+const CONNECTION_HEADERS: &[&str] = &[
+    "host",
+    "connection",
+    "transfer-encoding",
+    "expect",
+    "upgrade",
+    "proxy-authorization",
+];
+
+/// The authentication scheme SigV4 presents a credential under in a request's own
+/// `Authorization` header, which is what a client that signs a request itself writes there.
+const SIGV4_SCHEME: &str = "AWS4-HMAC-SHA256";
+
+/// Whether the handler presented a SigV4 credential of its OWN on this request.
+///
+/// A handler that signs a request itself is code that holds a credential — the execution
+/// role's session, which the invocation is given under the reserved environment variables a
+/// managed runtime sets ([`super::execution_role_session`]) — and computes the signature over
+/// the request it is about to send, which is what code reaching a data plane without an SDK
+/// does. WHO such a request is from is the credential IT presents, so this seam puts no
+/// signature of its own on it ([`dispatch`]) and the front door decides, over the same stores
+/// and with the same wording it applies to the identical request arriving from outside this
+/// process, whether that credential verifies and what the principal it names may do: a
+/// signature the handler could not compute — one made with a secret that is not the
+/// presented key's — is refused there, exactly as AWS refuses it, and a handler can present
+/// no credential it does not already hold.
+///
+/// Any OTHER presentation is not a credential this emulator reads (a bearer token, a basic
+/// credential), so a request carrying one is signed as the invocation's own identity as
+/// before, and the presentation itself is dropped rather than forwarded.
+fn presented_by_the_handler(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("authorization")
+            && value
+                .trim_start()
+                .get(..SIGV4_SCHEME.len())
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case(SIGV4_SCHEME))
+    })
+}
 
 /// The port a URL that writes none dialled over `http`, which RFC 9110 fixes at 80 — the
 /// counterpart of [`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`] for the
@@ -572,7 +625,11 @@ fn region_of(host: &str) -> Option<String> {
 
 /// Whether `label` is shaped like a Region name: lower-case letters, then one or more
 /// hyphen-separated words, then a number — `us-west-2`, `ap-southeast-4`, `eu-central-1`.
-fn region_shaped(label: &str) -> bool {
+///
+/// Read by the module that decides which hosts name a service's own ENDPOINT
+/// ([`super::guest_service_endpoint`]) as well, so the two cannot disagree about which label
+/// of a host is its Region.
+pub(super) fn region_shaped(label: &str) -> bool {
     let mut parts = label.split('-');
     let Some(partition) = parts.next() else {
         return false;
@@ -600,13 +657,23 @@ async fn dispatch(
     body: &[u8],
     identity: Option<&super::aws_api::CallerIdentity>,
 ) -> Result<Answered, Refusal> {
+    // WHO the request is from: the credential the HANDLER presented, where it signed the
+    // request itself ([`presented_by_the_handler`]), and the invocation's own identity
+    // otherwise. A request the handler signed keeps every field that signature was computed
+    // over, and has none of this host's own put on it.
+    let handler_signed = presented_by_the_handler(headers);
+    let host_owned: &[&str] = if handler_signed {
+        CONNECTION_HEADERS
+    } else {
+        HOST_OWNED_HEADERS
+    };
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(format!("https://{}{}", addressed.host, addressed.target))
         .header("host", addressed.host.clone());
     for (name, value) in headers {
         let lower = name.to_ascii_lowercase();
-        if HOST_OWNED_HEADERS.contains(&lower.as_str()) {
+        if host_owned.contains(&lower.as_str()) {
             continue;
         }
         // A name or a value that is not one a header can carry is not sent: nothing of the
@@ -623,9 +690,11 @@ async fn dispatch(
         .body(body.to_vec())
         .map_err(|error| Refusal::NotMade(error.to_string()))?;
     // An address sent AS THE URL STATES IT carries no credential of this host
-    // ([`Addressed::sent_as_stated`]); every other address is made as the identity the
+    // ([`Addressed::sent_as_stated`]), and so does one the HANDLER signed itself
+    // ([`presented_by_the_handler`]): both are authorized by the credential THEY present,
+    // which the front door verifies. Every other address is made as the identity the
     // invocation was given, which is the only credential this seam ever puts on a request.
-    if !addressed.sent_as_stated {
+    if !addressed.sent_as_stated && !handler_signed {
         super::aws_api::signed(
             &mut request,
             &addressed.signing_name,
@@ -1192,6 +1261,32 @@ responses = dict((status.value, status.phrase) for status in http.HTTPStatus)
 globals().update((status.name, status.value) for status in http.HTTPStatus)
 
 
+# What this module exports, as the standard library's own `http.client` lists it: the names a
+# program — and a client library built on this one — reads off the module, so one that imports
+# any of them by name imports.
+__all__ = [
+    "HTTPResponse",
+    "HTTPConnection",
+    "HTTPSConnection",
+    "HTTPException",
+    "NotConnected",
+    "UnknownProtocol",
+    "UnknownTransferEncoding",
+    "UnimplementedFileMode",
+    "IncompleteRead",
+    "InvalidURL",
+    "ImproperConnectionState",
+    "CannotSendRequest",
+    "CannotSendHeader",
+    "ResponseNotReady",
+    "BadStatusLine",
+    "LineTooLong",
+    "RemoteDisconnected",
+    "error",
+    "responses",
+]
+
+
 class HTTPException(Exception):
     pass
 
@@ -1238,6 +1333,45 @@ class CannotSendHeader(HTTPException):
 
 class ImproperConnectionState(HTTPException):
     pass
+
+
+class UnimplementedFileMode(HTTPException):
+    pass
+
+
+class IncompleteRead(HTTPException):
+    """Fewer bytes than the answer declared: what was read, and how many more were expected.
+
+    The standard library's own: a client library that reads a body against its declared length
+    raises and catches THIS, so the partial read and the count still expected are the members
+    it reports, and `str` is the exception's own rather than the repr below.
+    """
+
+    def __init__(self, partial, expected=None):
+        self.args = (partial,)
+        self.partial = partial
+        self.expected = expected
+
+    def __repr__(self):
+        if self.expected is not None:
+            stated = ", %i more expected" % (self.expected,)
+        else:
+            stated = ""
+        return "%s(%i bytes read%s)" % (self.__class__.__name__, len(self.partial), stated)
+
+    __str__ = object.__str__
+
+
+# What `http.client.error` is: the module's own exception base, which is the name a caller
+# catches every failure of this client under.
+error = HTTPException
+
+# The request states of a connection, which the standard library's own client names and a
+# library built on it reads to decide whether a request may be sent.
+_UNKNOWN = "UNKNOWN"
+_CS_IDLE = "Idle"
+_CS_REQ_STARTED = "Request-started"
+_CS_REQ_SENT = "Request-sent"
 
 
 class HTTPMessage(email.message.Message):
@@ -1351,6 +1485,9 @@ class HTTPConnection:
     _http_vsn = 11
     _http_vsn_str = "HTTP/1.1"
     auto_open = 1
+    # The class one answer is read through, which the standard library's own connection names
+    # here and a client library built on it reads off the connection.
+    response_class = HTTPResponse
 
     def __init__(
         self,
@@ -1545,6 +1682,105 @@ def _as_bytes(data):
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WHICH requests carry a credential of the HANDLER's own, and so are sent as the handler
+    /// signed them rather than signed by this host ([`presented_by_the_handler`]) — and, with
+    /// it, WHICH of the fields such a request carries survive the hand-over, because a header
+    /// named in the client's own `SignedHeaders` that this leg dropped could not verify to the
+    /// signature it sent.
+    ///
+    /// The rows span what the rule generalises over: no authentication at all, SigV4's header
+    /// presentation (in the case a client writes it and in another), the other schemes a
+    /// request can carry one in, and a value that is no presentation.
+    #[test]
+    fn only_a_sigv4_presentation_of_the_handlers_own_is_sent_as_the_handler_signed_it() {
+        /// The credential scope a client writes on a request it signed itself.
+        const PRESENTED: &str = "AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE/20260101/us-east-1/\
+                                 sts/aws4_request, SignedHeaders=content-type;host;x-amz-date;\
+                                 x-amz-security-token, Signature=0123456789abcdef";
+        /// One row: how the handler presented itself, and whether that is a credential of its
+        /// own.
+        struct Presented {
+            case: &'static str,
+            headers: &'static [(&'static str, &'static str)],
+            own: bool,
+        }
+        let rows: &[Presented] = &[
+            Presented {
+                case: "no authentication at all",
+                headers: &[("content-type", "text/plain")],
+                own: false,
+            },
+            Presented {
+                case: "SigV4's header presentation",
+                headers: &[("authorization", PRESENTED)],
+                own: true,
+            },
+            Presented {
+                case: "the same presentation under a header name in another case",
+                headers: &[("Authorization", PRESENTED)],
+                own: true,
+            },
+            Presented {
+                case: "the same scheme spelled in another case, as HTTP compares a scheme",
+                headers: &[("authorization", "aws4-hmac-sha256 Credential=ASIAEXAMPLE/x")],
+                own: true,
+            },
+            Presented {
+                case: "a bearer token, which is no credential this emulator reads",
+                headers: &[("authorization", "Bearer abc.def.ghi")],
+                own: false,
+            },
+            Presented {
+                case: "a basic credential",
+                headers: &[("authorization", "Basic dXNlcjpwYXNz")],
+                own: false,
+            },
+            Presented {
+                case: "a value that is no presentation",
+                headers: &[("authorization", "")],
+                own: false,
+            },
+        ];
+        for row in rows {
+            let (case, presented) = (row.case, row.own);
+            let built: Vec<(String, String)> = row
+                .headers
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect();
+            let actual = presented_by_the_handler(&built);
+            assert_eq!(
+                actual, presented,
+                "case {case:?}: expected the handler's own presentation == {presented}, got \
+                 {actual}"
+            );
+            // WHICH headers the host decides follows from that, and only the connection's own
+            // are taken from a request the handler signed: a signing field it carries travels
+            // on, so the signature it computed is the one the front door verifies.
+            let host_owned: &[&str] = if actual {
+                CONNECTION_HEADERS
+            } else {
+                HOST_OWNED_HEADERS
+            };
+            for signing in ["authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token", "content-length"] {
+                assert_eq!(
+                    host_owned.contains(&signing),
+                    !actual,
+                    "case {case:?}: expected {signing:?} to be the host's own == {}, got the \
+                     other",
+                    !actual
+                );
+            }
+            for connection in ["host", "connection", "transfer-encoding"] {
+                assert!(
+                    host_owned.contains(&connection),
+                    "case {case:?}: {connection:?} describes the connection this seam does not \
+                     speak, so no request carries it"
+                );
+            }
+        }
+    }
 
     /// One row of the addressing table: a URL, and the service of this emulator it names.
     struct Addressing {

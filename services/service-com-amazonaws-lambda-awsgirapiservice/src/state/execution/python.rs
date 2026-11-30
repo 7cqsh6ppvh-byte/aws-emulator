@@ -1044,11 +1044,15 @@ impl Session {
         let dialing = access.dialing();
         let served = access.authoritative_dns();
         let inside = access.inside_vpc();
+        // ... and the API endpoint of this emulator, which is the destination a client library
+        // the deployment package ships dials ([`super::guest_service_endpoint`]).
+        let api = access.api_endpoint();
         Some(self.sockets.answered(
             super::guest_socket::Reachable {
                 dialing: dialing.as_ref(),
                 served: served.as_ref(),
                 inside: inside.as_ref(),
+                api: Some(&api),
             },
             &access.runtime(),
             verb,

@@ -72,45 +72,21 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::time::Duration;
 
 use ::bytes::Bytes;
 use ::emulator_server::{
-    listener_caps, BrowserVerdict, ListenerConn, RemoteOrigins, ResourceListener, TlsUpgrader,
+    BrowserVerdict, ListenerConn, RemoteOrigins, ResourceListener, TlsUpgrader,
 };
-use ::http_body_util::{BodyExt as _, Limited};
 use ::smithy_server_runtime::EmbeddedEmulator;
-use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use aws_smithy_runtime_api::client::http::HttpConnector;
 use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_types::body::SdkBody;
 
 use super::ComAmazonawsLambdaAwsgirapiserviceState as ServiceState;
 
-/// How many request BODIES this service reads at once across every function URL's listener:
-/// the core's own HTTP in-flight cap, one permit per request, taken before a byte of a body
-/// is read and released when the answer is written.
-///
-/// ONE semaphore for the whole service, because a caller chooses how many function URLs
-/// exist and each one would otherwise raise the peak again. A request that finds no permit is
-/// shed, which is what the core's own HTTP listener answers such a request.
-fn in_flight() -> Arc<Semaphore> {
-    static IN_FLIGHT: ::std::sync::OnceLock<Arc<Semaphore>> = ::std::sync::OnceLock::new();
-    Arc::clone(IN_FLIGHT.get_or_init(|| Arc::new(Semaphore::new(listener_caps::MAX_HTTP_INFLIGHT))))
-}
-
-/// How long one request on this address may take, and how much of a body it may carry: the
-/// core's own ceilings for its HTTP listeners, so this address and a core listener bound a
-/// request alike.
-fn request_deadline() -> Duration {
-    Duration::from_secs(listener_caps::HTTP_REQUEST_DEADLINE_SECS)
-}
-
-/// See [`request_deadline`].
-fn body_ceiling() -> usize {
-    usize::try_from(listener_caps::MAX_BYTES_PER_CONN).unwrap_or(usize::MAX)
-}
+/// The bounds and the connection scaffolding every address of this service answers under,
+/// stated and applied once ([`super::in_process_http_plane`]).
+use super::in_process_http_plane::serve;
 
 /// The headers the forwarded leg does not copy from the client's request.
 ///
@@ -262,10 +238,9 @@ impl ::emulator_server::NativeHandler for FunctionUrlFrontDoor {
 /// Speak HTTP/1.1 on one accepted connection until the client closes it, answering each
 /// request from this service's own function URL plane.
 ///
-/// The encryption is negotiated in band first ([`::service_common::in_band_tls`]), so one
-/// address serves the `http://` and the `https://` a client may dial. HTTP/1.1 only, as the
-/// emulator's own front door offers: every request is fully buffered, so nothing relies on
-/// HTTP/2 streaming.
+/// The connection, the in-band encryption and the panic containment are the scaffolding every
+/// address of this service serves through ([`super::in_process_http_plane::serve`]); what is
+/// this address's own is the answer below.
 async fn serve_connection(
     url_id: String,
     state: ::engine::ServiceState<ServiceState>,
@@ -273,51 +248,32 @@ async fn serve_connection(
     upgrader: Option<TlsUpgrader>,
     conn: ListenerConn,
 ) {
-    let Some(conn) = ::service_common::in_band_tls::negotiated(conn, upgrader).await else {
-        return;
-    };
-    let io = ::hyper_util::rt::TokioIo::new(conn);
-    let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
-        let url_id = url_id.clone();
-        let state = state.clone();
-        let callback = callback.clone();
-        async move {
-            // A panic anywhere behind this address — in the dispatch machinery or in the
-            // handler of the operation the forwarded leg reaches — is CONTAINED here and
-            // answered as the protocol-shaped internal failure, exactly as the endpoint a
-            // control call arrives on answers the same request: one client cannot take the
-            // connection, the listener or the process down with it.
-            let facts = ::emulator_server::RequestFacts::from_request(&request);
-            Ok::<_, ::std::convert::Infallible>(
-                ::emulator_server::contain_panics(
-                    facts,
-                    answer(url_id, state, callback, request),
-                )
-                .await,
-            )
-        }
-    });
-    if let Err(error) = ::hyper::server::conn::http1::Builder::new()
-        .timer(::hyper_util::rt::TokioTimer::new())
-        .header_read_timeout(request_deadline())
-        .serve_connection(io, service)
-        .await
-    {
-        // A connection the client dropped, or a request this emulator could not frame, ends
-        // here and takes nothing else with it: the next connection is served normally.
-        ::tracing::debug!(%error, "a connection to a function URL address ended before its response");
-    }
+    serve(
+        conn,
+        upgrader,
+        "a function URL address",
+        move |parts, body| {
+            let url_id = url_id.clone();
+            let state = state.clone();
+            let callback = callback.clone();
+            async move { answer(url_id, state, callback, parts, body).await }
+        },
+    )
+    .await;
 }
 
 /// Answer one request to the published address of the function URL this listener was opened
 /// for: the plane's own answer, reached over the in-process transport.
+///
+/// `parts` and `body` are the request as the scaffolding above read it, inside every bound it
+/// applies ([`super::in_process_http_plane::serve`]).
 async fn answer(
     url_id: String,
     state: ::engine::ServiceState<ServiceState>,
     callback: EmbeddedEmulator,
-    request: ::http::Request<::hyper::body::Incoming>,
+    parts: ::http::request::Parts,
+    body: Bytes,
 ) -> ::http::Response<AnswerBody> {
-    let (parts, body) = request.into_parts();
     if let Some(refused) = refused_before_the_plane(&parts, &state, &url_id) {
         return refused;
     }
@@ -325,48 +281,34 @@ async fn answer(
     // `InvokeMode` ([`framing_of`]): read before the invocation, off the same records the plane
     // serves the request from.
     let framing = framing_of(&state, &url_id);
-    // One permit per request IN FLIGHT, taken BEFORE a byte of the body is read.
-    let Ok(permit) = in_flight().try_acquire_owned() else {
-        return generated(SERVICE_UNAVAILABLE, SERVER_BUSY);
+    let Some(forwarded) = forwarded(parts, body) else {
+        return generated(BAD_REQUEST, UNREADABLE_REQUEST);
     };
-    let limited = Limited::new(body, body_ceiling());
-    let served = ::tokio::time::timeout(request_deadline(), async move {
-        // Held for the whole read and dispatch, and released with it.
-        let _permit: OwnedSemaphorePermit = permit;
-        let Ok(collected) = limited.collect().await else {
-            return generated(PAYLOAD_TOO_LARGE, BODY_TOO_LARGE);
-        };
-        let Some(forwarded) = forwarded(parts, collected.to_bytes()) else {
-            return generated(BAD_REQUEST, UNREADABLE_REQUEST);
-        };
-        match callback.http_connector().call(forwarded).await {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                let mut answer = ::http::Response::builder().status(status);
-                for (name, value) in response.headers().iter() {
-                    if !carried_to_the_client(name, framing) {
-                        continue;
-                    }
-                    answer = answer.header(name, value);
+    match callback.http_connector().call(forwarded).await {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let mut answer = ::http::Response::builder().status(status);
+            for (name, value) in response.headers().iter() {
+                if !carried_to_the_client(name, framing) {
+                    continue;
                 }
-                let body = Bytes::from(
-                    response
-                        .into_body()
-                        .bytes()
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default(),
-                );
-                answer
-                    .body(AnswerBody::framed(body.clone(), framing))
-                    .unwrap_or_else(|_| ::http::Response::new(AnswerBody::framed(body, framing)))
+                answer = answer.header(name, value);
             }
-            // The plane is this same process, so this is no answer about a function URL; it
-            // is reported as the request this address could not have served.
-            Err(_) => generated(BAD_GATEWAY, NO_PLANE),
+            let body = Bytes::from(
+                response
+                    .into_body()
+                    .bytes()
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default(),
+            );
+            answer
+                .body(AnswerBody::framed(body.clone(), framing))
+                .unwrap_or_else(|_| ::http::Response::new(AnswerBody::framed(body, framing)))
         }
-    })
-    .await;
-    served.unwrap_or_else(|_| generated(GATEWAY_TIMEOUT, REQUEST_TIMED_OUT))
+        // The plane is this same process, so this is no answer about a function URL; it
+        // is reported as the request this address could not have served.
+        Err(_) => generated(BAD_GATEWAY, NO_PLANE),
+    }
 }
 
 /// How the body of one answer is FRAMED on the wire, which is what a client tells a streaming
@@ -707,24 +649,11 @@ const NOT_IMPLEMENTED: u16 = 501;
 /// What it answers a request a browser made cross-site.
 const FORBIDDEN: u16 = 403;
 
-/// What it answers a request that arrived while this service was already reading as many
-/// bodies as it reads at once.
-const SERVICE_UNAVAILABLE: u16 = 503;
-
-/// What it answers a request carrying more than one connection may.
-const PAYLOAD_TOO_LARGE: u16 = 413;
-
 /// What it answers a request it could not render as one for the plane at all.
 const BAD_REQUEST: u16 = 400;
 
 /// What it answers when the plane itself could not be reached.
 const BAD_GATEWAY: u16 = 502;
-
-/// What it answers a request that did not finish within one request deadline.
-const GATEWAY_TIMEOUT: u16 = 504;
-
-/// The body of an answer for a request shed at the in-flight cap.
-const SERVER_BUSY: &str = "This address is serving as many requests as it can. Try again.\n";
 
 /// The body of an answer for a request whose `Host` is not the address it serves.
 const HOST_NOT_ALLOWED: &str = "This address does not serve that host.\n";
@@ -736,17 +665,11 @@ const HOST_REQUIRED: &str = "This address requires the host it is addressed by.\
 /// The body of an answer for a WebSocket upgrade, which no function URL serves.
 const NO_WEBSOCKETS: &str = "This address does not serve WebSocket connections.\n";
 
-/// The body of an answer for a request larger than this address accepts.
-const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\n";
-
 /// The body of an answer for a request this address could not read as one.
 const UNREADABLE_REQUEST: &str = "This request could not be read as an HTTP request.\n";
 
 /// The body of an answer for a request the plane never saw.
 const NO_PLANE: &str = "This function URL could not be reached.\n";
-
-/// The body of an answer for a request that outlasted one request deadline.
-const REQUEST_TIMED_OUT: &str = "This request took longer than this address allows.\n";
 
 /// One answer of this address's own, for a request the plane never saw. Plain text, and every
 /// message is a constant of this module rather than anything built from the request.

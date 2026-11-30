@@ -2390,6 +2390,17 @@ impl AwsAccess {
         self.dialable.clone()
     }
 
+    /// The API ENDPOINT of this emulator as this execution environment serves it, for the same
+    /// seam: what answers a connection a client library the deployment package SHIPS opens to
+    /// a service's own endpoint host ([`super::guest_service_endpoint`]).
+    ///
+    /// Built from the callback every call of this seam is dispatched through, so a request
+    /// read off such a connection reaches the same router a call made through this seam does.
+    #[must_use]
+    pub fn api_endpoint(&self) -> super::guest_service_endpoint::ApiEndpoint {
+        super::guest_service_endpoint::ApiEndpoint::new(self.callback.clone())
+    }
+
     /// The same access, reaching the name servers the public hosted zones of this account are
     /// delegated to against `served` — the records the service that published that delegation
     /// wrote ([`::service_common::authoritative_dns`]).

@@ -14,6 +14,9 @@
 //! * an ADDRESS is a conversion rather than a lookup — the address itself is the answer;
 //! * this machine's own loopback names, which is where the planes this emulator opens are
 //!   served, and every name under the `localhost` domain RFC 6761 §6.3 reserves for it;
+//! * the ENDPOINT of a service of this emulator, which is served on that same machine
+//!   ([`super::guest_service_endpoint`]) — so a client library a function ships, which
+//!   resolves a service's endpoint host and opens a socket to it, reaches this emulator;
 //! * the private zone of the VPC the function is ATTACHED to, asked of that VPC's own DNS
 //!   server as a client asks it ([`super::vpc_network::VpcAttachment::answered_name`]) — so the
 //!   Amazon-provided hostname of an address in the VPC resolves to that address;
@@ -137,6 +140,18 @@ pub fn resolution_of(
     }
     if loopback_name(&named) {
         return itself(named, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    // The ENDPOINT of a service of this emulator is served on this machine, where everything
+    // this emulator opens is, so a host naming one resolves to that address rather than to
+    // nothing ([`super::guest_service_endpoint`], which decides which hosts those are and
+    // answers a connection opened there). A RESOURCE's own host is not one of them: what a
+    // control plane publishes for a resource is the address of the listener the core opened
+    // for it, which resolves through the register of those planes instead.
+    if super::guest_service_endpoint::names_a_service_endpoint(&named) {
+        return itself(
+            named,
+            IpAddr::V4(super::guest_service_endpoint::ENDPOINT_ADDRESS),
+        );
     }
     let mut aliases: Vec<String> = Vec::new();
     let mut current = named;

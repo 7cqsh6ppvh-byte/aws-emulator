@@ -157,6 +157,11 @@ pub mod guest_tls;
 /// them: one TCP connection per socket, to a data-plane listener this emulator opened.
 pub mod guest_socket;
 
+/// The API ENDPOINT of this emulator, as the execution environment serves it: where a
+/// service's own endpoint host resolves, and what answers a connection a function's own client
+/// library opens there.
+pub mod guest_service_endpoint;
+
 /// The waiting interface of that same standard library — the `select` module a handler, or a
 /// client library it vendors, imports beside the socket interface.
 pub mod guest_select;

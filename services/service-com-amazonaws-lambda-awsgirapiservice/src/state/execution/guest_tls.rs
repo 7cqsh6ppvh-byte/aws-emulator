@@ -207,6 +207,16 @@ HAS_TLSv1_2 = True
 HAS_TLSv1_3 = True
 HAS_NEVER_CHECK_COMMON_NAME = True
 
+# The TLS library this runtime's sessions are negotiated by, as `ssl` reports the one the
+# interpreter is built on — the three names a program reads to decide what the layer under it
+# can do, and which a client library checks before it builds a context. The handshake runs in
+# THIS process (`rustls` over the AWS-LC cryptography this crate declares), and that library
+# states itself as the OpenSSL release its interface is compatible with, so that is what is
+# reported here rather than a version of a library this runtime does not have.
+OPENSSL_VERSION = "OpenSSL 1.1.1 (compatible; AWS-LC)"
+OPENSSL_VERSION_NUMBER = 0x1010100F
+OPENSSL_VERSION_INFO = (1, 1, 1, 0, 15)
+
 # No session is negotiated, so no channel of one can be bound to.
 CHANNEL_BINDING_TYPES = []
 
