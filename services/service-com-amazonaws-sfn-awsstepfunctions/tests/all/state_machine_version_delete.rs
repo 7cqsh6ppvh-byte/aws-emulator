@@ -376,12 +376,11 @@ async fn an_alias_only_blocks_the_versions_of_its_own_state_machine() {
 // What a deleted version's ARN then answers
 // ---------------------------------------------------------------------------
 
-/// A resource-absent refusal names the resource the OPERATION is about: a read of a
-/// version-qualified ARN is about that version, so an absent version is reported as the
-/// version; a start of an execution resolves such an ARN to reach the state machine
-/// behind it, so it is reported as the state machine; and an unqualified ARN that names
-/// nothing is the state machine either way. Every form states the ARN exactly as
-/// submitted.
+/// A resource-absent refusal names the resource the ARN of the request IDENTIFIES: a
+/// version-qualified ARN identifies one published version, so a read of such an ARN and a
+/// start of an execution through it are both about that version and report it as absent;
+/// an unqualified ARN that names nothing is the state machine either way. Every form
+/// states the ARN exactly as submitted.
 ///
 /// The rows vary along the operation doing the resolving and along the ARN's form,
 /// which is what the rule generalises over.
@@ -406,7 +405,7 @@ async fn an_absent_version_is_reported_as_the_version_it_names() {
             "StartExecution on the deleted version",
             "StartExecution",
             json!({ "stateMachineArn": &version_arn, "name": "after-the-delete" }),
-            format!("State Machine Does Not Exist: '{version_arn}'"),
+            format!("State Machine Version Does Not Exist: '{version_arn}'"),
         ),
         (
             "DescribeStateMachine on a number never published",

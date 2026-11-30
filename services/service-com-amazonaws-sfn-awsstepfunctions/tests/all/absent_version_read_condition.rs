@@ -5,15 +5,16 @@
 //! `X-Amz-Target: AWSStepFunctions.<Operation>`) through the production
 //! `MultiServiceRouter`.
 //!
-//! The rule under test: the refusal names the resource the OPERATION is about.
-//! `DescribeStateMachine` "returns the details for a state machine version if the
-//! `stateMachineArn` you specify is a state machine version ARN"
+//! The rule under test: the refusal names the resource the ARN of the request
+//! IDENTIFIES. `DescribeStateMachine` "returns the details for a state machine version if
+//! the `stateMachineArn` you specify is a state machine version ARN"
 //! (`smithy_query(query="operation", operation="DescribeStateMachine")`), so a
 //! version-qualified ARN it holds no published version for is the VERSION answering for
-//! nothing — `State Machine Version Does Not Exist: '<the ARN as submitted>'`. An
-//! operation that resolves such an ARN in order to reach the state machine behind it —
-//! starting an execution through a version — states the state machine's own condition,
-//! and so does every form of the ARN that names no version at all.
+//! nothing — `State Machine Version Does Not Exist: '<the ARN as submitted>'` — and the
+//! asynchronous start of an execution through such an ARN, which starts that version,
+//! names the version too. Every form of the ARN that names no version at all — an
+//! unqualified ARN, and a qualifier that is an alias NAME — carries the state machine's
+//! own condition.
 //!
 //! The rows span what the rule generalises over: which version number the ARN carries,
 //! how that version came to be absent (deleted, never published, or belonging to a state
@@ -121,7 +122,7 @@ async fn a_deleted_version_is_read_back_as_an_absent_version() {
 /// Every other way a version-qualified ARN can name no version carries the same
 /// condition, and the forms that name NO version carry the state machine's own.
 #[tokio::test]
-async fn the_condition_names_the_resource_the_operation_is_about() {
+async fn the_condition_names_the_resource_the_arn_identifies() {
     let emulator = Emulator::new();
     let machine = machine_with_versions(&emulator, "condition-forms", 1).await;
     let live_version = format!("{machine}:1");
@@ -169,12 +170,20 @@ async fn the_condition_names_the_resource_the_operation_is_about() {
             "State Machine Does Not Exist",
         ),
         (
-            // A START resolves the qualifier to reach the state machine behind it, so
-            // its refusal is the state machine's even for a version-qualified ARN.
+            // A START through a version-qualified ARN is a start of THAT version, so
+            // its refusal names the version too; a qualifier that is an alias name
+            // names no version and reaches nothing but the state machine.
             "a start through a version number nothing published",
             "StartExecution",
             json!({ "stateMachineArn": format!("{machine}:4242"), "input": "{}" }),
             format!("{machine}:4242"),
+            "State Machine Version Does Not Exist",
+        ),
+        (
+            "a start through an alias name no alias was created under",
+            "StartExecution",
+            json!({ "stateMachineArn": format!("{machine}:no-such-alias"), "input": "{}" }),
+            format!("{machine}:no-such-alias"),
             "State Machine Does Not Exist",
         ),
         (

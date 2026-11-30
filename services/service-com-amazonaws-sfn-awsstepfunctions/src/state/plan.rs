@@ -854,6 +854,12 @@ fn plan_from_run(
                 .items
                 .into_iter()
                 .map(|item| MapRunItem {
+                    // And each item is RUNNING from the instant its own iteration was
+                    // started, which is the instant the child execution that ran it
+                    // reports as its own start: an item the run has started and not
+                    // finished is one it is working on, and one it has not started is
+                    // still pending ([`MapRun::item_tally`]).
+                    started_at: after(start, item.started_at),
                     due_at: after(start, settle.saturating_add(item.finished_at))
                         .max(no_sooner_than),
                     failed: item.failed,

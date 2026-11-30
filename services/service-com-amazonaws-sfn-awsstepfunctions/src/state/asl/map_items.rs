@@ -491,6 +491,10 @@ impl Interpreter<'_> {
             // handed holds that many, and the Map Run counts the items rather than the
             // iterations ([`MapItemOutcome::count`]).
             let processed = u64::try_from(iteration.item_count).unwrap_or(1);
+            // And the offset its iteration was started at, which is what makes an item
+            // the run is WORKING on tell apart from one it has not reached
+            // ([`MapItemOutcome::started_at`]).
+            let started = iteration.started_at;
             let from = self.steps.len();
             // The event the enclosing execution records for an iteration it stepped
             // through; a DISTRIBUTED item's outcome is its CHILD execution's own, which
@@ -529,6 +533,7 @@ impl Interpreter<'_> {
                     }
                     tallied.results.push((index, value));
                     tallied.items.push(MapItemOutcome {
+                        started_at: started,
                         finished_at: branch.end,
                         failed: false,
                         count: processed,
@@ -537,6 +542,7 @@ impl Interpreter<'_> {
                 Err(failure) => {
                     tallied.failures += processed;
                     tallied.items.push(MapItemOutcome {
+                        started_at: started,
                         finished_at: branch.end,
                         failed: true,
                         count: processed,
@@ -630,6 +636,10 @@ impl Interpreter<'_> {
             tallied.results_bytes = tallied.results_bytes.saturating_add(bytes);
             tallied.results.push((index, value));
             tallied.items.push(MapItemOutcome {
+                // The item was run by the attempt being continued, so this one neither
+                // started nor finished it: both instants are the one its child
+                // execution already reports, which the record it keeps carries.
+                started_at: batch_start,
                 finished_at: batch_start,
                 failed: false,
                 // The items the child it KEPT processed, which that execution already

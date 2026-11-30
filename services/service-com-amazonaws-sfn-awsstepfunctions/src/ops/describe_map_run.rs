@@ -181,10 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The ONE instant this report is answered as of: the items the clock has made
+        // due are counted at it, and so are the ones the run is still working on, so the
+        // counts below cannot be taken from two different instants.
+        let now = crate::state::now();
         let mut store = state.lock();
         // The one write a report may make: a Map Run whose items the clock had already
         // made due reports the status they produced here.
-        store.settle(crate::state::now());
+        store.settle(now);
 
         let Some(map_run) = store.map_runs.get(&input.map_run_arn) else {
             return Err(DescribeMapRunErrorModeled::ResourceNotFound(ResourceNotFound {
@@ -196,29 +200,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A JSON object that contains information about the total number of items,
         // and the item count for each processing status": which status each item is
-        // counted under is what the record has counted so far. An item is PENDING
-        // until the instant its own iteration finished and is counted as it turned out
-        // from that instant on, so a Map Run reports the progress its items have made;
-        // the items a Map Run its execution STOPPED never finished are the ones it
-        // aborted.
-        let aborting = map_run.status == crate::state::MAP_RUN_STATUS_ABORTED;
-        let items = counts_of(
-            map_run.total_items,
-            map_run.succeeded_items,
-            map_run.failed_items,
-            aborting,
-        );
+        // counted under is what the record stands at NOW — PENDING until the run
+        // started it, RUNNING from then until its iteration finished, and succeeded or
+        // failed from that instant — so a Map Run reports the progress its items have
+        // made ([`crate::state::MapRun::item_tally`]). The items a stop caught IN
+        // FLIGHT are the ones it aborted; the ones the run had not started are still
+        // pending.
+        let items = counts_of(&map_run.item_tally(now));
         // "The count of child workflow executions for each status" is counted off the
         // EXECUTIONS the run started rather than off the ITEMS they processed: a state
         // that declares an `ItemBatcher` hands one child workflow execution a whole
         // batch, so one execution carries several items and the two counts differ. A
         // state that batches nothing runs one child per item, where they agree.
-        let executions = execution_counts(&counts_of(
-            map_run.total_executions,
-            map_run.succeeded_executions,
-            map_run.failed_executions,
-            aborting,
-        ));
+        let executions = execution_counts(&counts_of(&map_run.execution_tally(now)));
         Ok(DescribeMapRunOutput {
             map_run_arn: map_run.arn.clone(),
             execution_arn: map_run.execution_arn.clone(),
@@ -238,35 +232,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The counts one tally reports: how `total` of something split into `succeeded` and
-/// `failed` so far, with the rest still PENDING — or ABORTED, for a Map Run whose
-/// execution stopped before they finished (`aborting`).
+/// The counts one tally reports, as the modelled structure carries them.
 ///
-/// One reading for both tallies a Map Run carries, since "the item count for each
-/// processing status" and "the count of child workflow executions for each status" are
-/// the same arithmetic over different subjects.
-fn counts_of(total: i64, succeeded: i64, failed: i64, aborting: bool) -> MapRunItemCounts {
-    let unfinished = total.saturating_sub(succeeded.saturating_add(failed)).max(0);
-    let (pending, aborted) = match aborting {
-        true => (0, unfinished),
-        false => (unfinished, 0),
-    };
+/// One reading for both tallies a Map Run carries ([`crate::state::MapRunTally`]), since
+/// "the item count for each processing status" and "the count of child workflow
+/// executions for each status" are the same arithmetic over different subjects.
+fn counts_of(tally: &crate::state::MapRunTally) -> MapRunItemCounts {
     MapRunItemCounts {
-        pending,
-        // Nothing of a Map Run this emulator ran is left part-way: the walk runs each
-        // item to its own outcome inside the call that started the execution, so one is
-        // pending or finished and never running.
-        running: 0,
-        succeeded,
-        failed,
+        pending: tally.pending,
+        // An item the run has STARTED and not finished is one it is running: a Map Run
+        // whose state runs fewer iterations at a time than it has items is working on
+        // that many of them at once, and the rest are pending.
+        running: tally.running,
+        succeeded: tally.succeeded,
+        failed: tally.failed,
         // Nothing times an ITEM out: a `TimeoutSeconds` the iteration's own states
         // declare fails that item, which `failed` counts.
         timed_out: 0,
-        aborted,
-        total,
+        aborted: tally.aborted,
+        total: tally.total,
         // `resultsWritten` is what the Map state actually put in its output, which is
         // one result per iteration that succeeded.
-        results_written: succeeded,
+        results_written: tally.succeeded,
         // "items [...] that cannot be redriven because their execution status is
         // terminal" and "items [...] currently waiting to be redriven": a redrive of
         // this Map Run's execution re-runs its `Map` state in the call that asks for it,

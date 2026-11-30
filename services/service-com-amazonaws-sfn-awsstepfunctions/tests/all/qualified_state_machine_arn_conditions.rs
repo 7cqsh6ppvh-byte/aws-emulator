@@ -6,12 +6,13 @@
 //!
 //! The rules under test:
 //!
-//! 1. an operation that resolves a qualified ARN in order to reach the state machine
-//!    behind it — a start of an execution through a version or an alias — states the
-//!    state machine's own condition, `State Machine Does Not Exist: '<the ARN as
-//!    submitted>'`, with no separate wording for the qualifier; a READ of a version ARN
-//!    is about the version itself, so it states the version's own condition,
-//!    `State Machine Version Does Not Exist: '<the ARN as submitted>'`;
+//! 1. a refusal about such an ARN names the resource that ARN IDENTIFIES: a
+//!    version-qualified ARN identifies one published version, so an operation acting on
+//!    the version it names — a READ of it, and the asynchronous START of an execution
+//!    through it — states the version's own condition, `State Machine Version Does Not
+//!    Exist: '<the ARN as submitted>'`; an alias name is not a version, so an ARN naming
+//!    an alias the store holds nothing for reaches nothing but the state machine and
+//!    states `State Machine Does Not Exist: '<the ARN as submitted>'`;
 //! 2. a LISTING is the one reading of such an ARN that is not about the record it
 //!    resolves to: it reports the executions ATTRIBUTED to the reference, so a version
 //!    or alias the store holds nothing for answers an empty page rather than a refusal
@@ -63,24 +64,36 @@ async fn machine_with_dangling_references(emulator: &Emulator) -> (String, Strin
     (machine, deleted, never_published, never_created)
 }
 
-/// An ASYNCHRONOUS start through a dangling reference states the state machine's own
-/// condition, with the ARN exactly as submitted — the same sentence whichever kind of
-/// qualifier the ARN carried.
+/// An ASYNCHRONOUS start through a dangling reference states the condition of the
+/// resource its ARN identifies — the VERSION for a version-qualified ARN, and the state
+/// machine for an alias name, which names no version — with the ARN exactly as submitted.
 #[tokio::test]
-async fn a_start_through_a_dangling_reference_states_one_condition() {
+async fn a_start_through_a_dangling_reference_states_the_resource_it_names() {
     let emulator = Emulator::new();
     let (_machine, deleted, never_published, never_created) =
         machine_with_dangling_references(&emulator).await;
 
     // The rows differ along the qualifier's kind — a version that was deleted, a version
     // number nothing ever published, an alias name nothing was created under — which is
-    // what the one condition has to hold across.
+    // what decides the condition.
     let references = [
-        ("a version whose version was deleted", &deleted),
-        ("a version number never published", &never_published),
-        ("an alias name no alias was created under", &never_created),
+        (
+            "a version whose version was deleted",
+            &deleted,
+            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+        ),
+        (
+            "a version number never published",
+            &never_published,
+            STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+        ),
+        (
+            "an alias name no alias was created under",
+            &never_created,
+            STATE_MACHINE_DOES_NOT_EXIST,
+        ),
     ];
-    for (case, arn) in references {
+    for (case, arn, condition) in references {
         let operation = "StartExecution";
         let request = json!({ "stateMachineArn": arn, "input": "{}" });
         let (status, body) = emulator.call(operation, &request).await;
@@ -91,7 +104,7 @@ async fn a_start_through_a_dangling_reference_states_one_condition() {
             "case {case:?} / {operation}: expected 400 StateMachineDoesNotExist, got {status} \
              {code} with body {body:?}"
         );
-        let expected = resource_error_message(STATE_MACHINE_DOES_NOT_EXIST, arn);
+        let expected = resource_error_message(condition, arn);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
             Some(expected.as_str()),

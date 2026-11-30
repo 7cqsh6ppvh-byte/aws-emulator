@@ -18,10 +18,11 @@
 //! behind the ARN exists, and the workflow TYPE behind it — the condition is the same
 //! one every time.
 //!
-//! The ASYNCHRONOUS start states that same one condition
+//! The ASYNCHRONOUS start states the condition of the resource its ARN IDENTIFIES, so it
+//! words a dangling VERSION as the version's own condition
 //! (`tests/all/qualified_state_machine_arn_conditions.rs` owns that rule); the last
-//! assertion here drives one dangling reference through both starts so the two are
-//! pinned to the same sentence.
+//! assertion here drives one dangling version through both starts, so the sentence each
+//! of them words it with is pinned beside the other.
 //!
 //! The harness (`Emulator`, `create_machine`, `error_code`, `string`) is the one
 //! `state_machine_lifecycle` builds; `tests/all/main.rs` is this binary's crate root,
@@ -30,7 +31,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    resource_error_message, STATE_MACHINE_DOES_NOT_EXIST,
+    resource_error_message, STATE_MACHINE_DOES_NOT_EXIST, STATE_MACHINE_VERSION_DOES_NOT_EXIST,
 };
 
 use crate::state_machine_lifecycle::{
@@ -183,10 +184,12 @@ async fn the_references_a_sync_start_can_run_are_still_run() {
     }
 }
 
-/// The two starts word the SAME dangling version the same way: one condition, stated
-/// with the ARN as submitted, whichever start read it.
+/// The two starts word the SAME dangling version as the resource each of them is about:
+/// the synchronous start resolves the qualifier only to reach the definition it runs in
+/// its own call, so its refusal is the state machine's, while the asynchronous start is
+/// about the version the ARN names. Both state the ARN exactly as submitted.
 #[tokio::test]
-async fn the_two_starts_word_the_same_dangling_version_the_same_way() {
+async fn the_two_starts_word_the_same_dangling_version_as_what_each_is_about() {
     let emulator = Emulator::new();
     let express = express_machine(&emulator, "sync-versus-async").await;
     let dangling = format!("{express}:9");
@@ -205,6 +208,7 @@ async fn the_two_starts_word_the_same_dangling_version_the_same_way() {
             &json!({ "stateMachineArn": &dangling, "input": "{}" }),
         )
         .await;
+    let expected = resource_error_message(STATE_MACHINE_VERSION_DOES_NOT_EXIST, &dangling);
     assert_eq!(
         (status, body.get("message").and_then(Value::as_str)),
         (400, Some(expected.as_str())),

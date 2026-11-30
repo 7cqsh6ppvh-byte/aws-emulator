@@ -1377,6 +1377,13 @@ pub struct Step {
 /// offset on and not before.
 #[derive(Debug, Clone, Copy)]
 pub struct MapItemOutcome {
+    /// How far into the run this item's iteration was STARTED.
+    ///
+    /// An item is RUNNING from this offset until [`MapItemOutcome::finished_at`] and
+    /// PENDING before it: a `Map` state that runs fewer iterations at a time than it has
+    /// items starts the rest later, so what tells an item the run is working on from one
+    /// it has not reached is this offset ([`super::MapRunItem::started_at`]).
+    pub started_at: Duration,
     /// How far into the run this item's iteration finished.
     pub finished_at: Duration,
     /// Whether the iteration FAILED, which is what a Map Run's failure budget counts.
@@ -3349,6 +3356,7 @@ fn interpret(
             map_run.started_at = map_run.started_at.saturating_sub(resumed.at);
             map_run.stopped_at = map_run.stopped_at.saturating_sub(resumed.at);
             for item in &mut map_run.items {
+                item.started_at = item.started_at.saturating_sub(resumed.at);
                 item.finished_at = item.finished_at.saturating_sub(resumed.at);
             }
             for child in &mut map_run.children {

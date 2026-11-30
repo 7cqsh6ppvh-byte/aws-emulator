@@ -49,6 +49,14 @@ pub struct MapRun {
     /// per item.
     pub succeeded_executions: i64,
     pub failed_executions: i64,
+    /// How many of the items the run had STARTED but not finished when its execution
+    /// stopped it, and the same per iteration: those are the ones the stop ABORTED, and
+    /// they are counted at the instant of the stop because nothing goes on to finish
+    /// them. An item the run had not started by then is still PENDING — it was never
+    /// begun, so there was nothing of it to abort
+    /// ([`ComAmazonawsSfnAwsstepfunctionsState::abort_map_runs_of`]).
+    pub aborted_items: i64,
+    pub aborted_executions: i64,
     /// The items the clock has NOT finished yet, in the order they finish. Drained by
     /// [`ComAmazonawsSfnAwsstepfunctionsState::settle`] into the counts above, which
     /// is also where the failure budget is weighed.
@@ -63,12 +71,52 @@ pub struct MapRun {
     pub retained_bytes: usize,
 }
 
+/// What a Map Run's items — or the child workflow executions that ran them — stand at
+/// at one instant: the counts `DescribeMapRun` reports per processing status.
+///
+/// One structure for both tallies a Map Run carries ([`MapRun::item_tally`],
+/// [`MapRun::execution_tally`]), since "the item count for each processing status" and
+/// "the count of child workflow executions for each status" are the same arithmetic over
+/// different subjects.
+#[derive(Debug, Clone, Copy)]
+pub struct MapRunTally {
+    pub total: i64,
+    /// The items the run has not started yet.
+    pub pending: i64,
+    /// The ones it has started and not finished.
+    pub running: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    /// The ones a stop caught in flight.
+    pub aborted: i64,
+}
+
 /// The terminal status [`asl::run`] computed for a Map Run, owed to the clock: it
 /// becomes the Map Run's reported status at `due_at` and not before.
 #[derive(Debug, Clone)]
 pub struct PendingMapRunOutcome {
     pub due_at: SystemTime,
     pub status: String,
+}
+
+/// One CHILD workflow execution a Map Run has not started yet: the record it will be
+/// stored as, and the instant its own item's iteration begins.
+///
+/// A Map Run "starts a child workflow execution for each item", one per item it has
+/// reached: the record enters the store at `start_date` and not before
+/// ([`ComAmazonawsSfnAwsstepfunctionsState::pending_child_starts`]), so an item the run
+/// has not got to has no execution for a caller to read and a run that STOPPED leaves
+/// behind only the children it really started.
+#[derive(Debug)]
+pub struct PendingChildStart {
+    /// The Map Run whose item this execution runs.
+    pub map_run_arn: String,
+    /// The instant that item's iteration begins, which is the execution's own
+    /// `startDate`.
+    pub start_date: SystemTime,
+    /// The record itself, built when the walk reported the fan-out, with the bytes it
+    /// retains already counted.
+    pub record: Execution,
 }
 
 /// One item of a Map Run, as the clock owes it: the instant its iteration finished
@@ -80,6 +128,11 @@ pub struct PendingMapRunOutcome {
 /// reported before the clock reaches the instant it produced it at.
 #[derive(Debug, Clone, Copy)]
 pub struct MapRunItem {
+    /// The instant the run STARTED this item's iteration: it is RUNNING from here
+    /// until `due_at` and PENDING before it ([`asl::MapItemOutcome::started_at`]), so a
+    /// Map Run that runs fewer iterations at a time than it has items reports the ones
+    /// it is working on apart from the ones it has not reached.
+    pub started_at: SystemTime,
     pub due_at: SystemTime,
     pub failed: bool,
     /// How many of the run's ITEMS this one outcome covers: one, or every item of the
@@ -150,6 +203,79 @@ impl MapRun {
     /// Whether this Map Run has reached a terminal status.
     pub fn is_terminal(&self) -> bool {
         self.status != MAP_RUN_STATUS_RUNNING
+    }
+
+    /// What this Map Run's ITEMS stand at, as of `now`.
+    ///
+    /// "A JSON object that contains information about the total number of items, and the
+    /// item count for each processing status": an item is counted under the status its
+    /// own iteration has reached — PENDING until the run starts it, RUNNING from then
+    /// until it finishes, and succeeded or failed from the instant it finished
+    /// ([`MapRunItem`]) — so what a caller reads is the progress the run has made rather
+    /// than the progress it will have made. The items a stop ABORTED are the ones it
+    /// caught in flight, counted when the stop happened.
+    pub fn item_tally(&self, now: SystemTime) -> MapRunTally {
+        self.tally(
+            now,
+            self.total_items,
+            self.succeeded_items,
+            self.failed_items,
+            self.aborted_items,
+            |item| item.count,
+        )
+    }
+
+    /// The same for its CHILD WORKFLOW EXECUTIONS: "the count of child workflow
+    /// executions for each status", which is this arithmetic over the ITERATIONS rather
+    /// than over the items they processed — one iteration is one child execution however
+    /// many items an `ItemBatcher` handed it.
+    pub fn execution_tally(&self, now: SystemTime) -> MapRunTally {
+        self.tally(
+            now,
+            self.total_executions,
+            self.succeeded_executions,
+            self.failed_executions,
+            self.aborted_executions,
+            |_| 1,
+        )
+    }
+
+    /// One tally over the unfinished items this record still holds: `weigh` is what one
+    /// of them counts for in the subject being counted.
+    fn tally(
+        &self,
+        now: SystemTime,
+        total: i64,
+        succeeded: i64,
+        failed: i64,
+        aborted: i64,
+        weigh: impl Fn(&MapRunItem) -> i64,
+    ) -> MapRunTally {
+        let running: i64 = match self.is_terminal() {
+            // A Map Run that has STOPPED is working on nothing: an item it had started
+            // and not finished was caught by whatever ended the run — counted as aborted
+            // where a stop of its execution ended it, and otherwise left as the item the
+            // run never finished.
+            true => 0,
+            false => self
+                .items
+                .iter()
+                .filter(|item| item.started_at <= now)
+                .map(weigh)
+                .sum(),
+        };
+        let counted = succeeded
+            .saturating_add(failed)
+            .saturating_add(aborted)
+            .saturating_add(running);
+        MapRunTally {
+            total,
+            succeeded,
+            failed,
+            aborted,
+            running,
+            pending: total.saturating_sub(counted).max(0),
+        }
     }
 
     /// The bytes this record would retain.

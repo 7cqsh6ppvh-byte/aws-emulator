@@ -6,9 +6,10 @@
 //!
 //! The rules under test:
 //!
-//! 1. a Map Run reports what its items have done SO FAR: an item is counted as
-//!    pending until the instant its own iteration finished and under the status that
-//!    iteration reached from then on, so the counts grow as the clock reaches them;
+//! 1. a Map Run reports what its items have done SO FAR: an item is PENDING until the
+//!    run starts it, RUNNING from then until the instant its own iteration finished, and
+//!    counted under the status that iteration reached from then on, so the counts grow as
+//!    the clock reaches them;
 //! 2. the thresholds a Map Run carries are a failure BUDGET weighed against the
 //!    failures counted so far — the thresholds it carries at that instant, which
 //!    `UpdateMapRun` writes — so a Map Run whose counted failures are inside the
@@ -134,12 +135,13 @@ fn count(described: &Value, name: &str) -> i64 {
 }
 
 /// What a Map Run reports at one instant: its status and the counts of its items.
-fn observed(described: &Value) -> (String, i64, i64, i64) {
+fn observed(described: &Value) -> (String, i64, i64, i64, i64) {
     (
         string(described, "status"),
         count(described, "succeeded"),
         count(described, "failed"),
         count(described, "pending"),
+        count(described, "running"),
     )
 }
 
@@ -166,10 +168,11 @@ struct BudgetCase {
     /// The members an `UpdateMapRun` carries while the Map Run is still running;
     /// `None` leaves it running under what its state declared.
     update: Option<Value>,
-    /// `(status, succeeded, failed, pending)` once the FIRST item has been counted.
-    after_first: (&'static str, i64, i64, i64),
+    /// `(status, succeeded, failed, pending, running)` once the FIRST item has been
+    /// counted.
+    after_first: (&'static str, i64, i64, i64, i64),
     /// The same once the second has been.
-    after_second: (&'static str, i64, i64, i64),
+    after_second: (&'static str, i64, i64, i64, i64),
     /// What the execution around the Map Run reports at the end.
     execution_status: &'static str,
 }
@@ -189,8 +192,8 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             items: two_items(false, false),
             declared: json!({}),
             update: Some(json!({ "toleratedFailureCount": 1, "maxConcurrency": 1 })),
-            after_first: ("RUNNING", 0, 1, 1),
-            after_second: ("FAILED", 0, 2, 0),
+            after_first: ("RUNNING", 0, 1, 0, 1),
+            after_second: ("FAILED", 0, 2, 0, 0),
             execution_status: "FAILED",
         },
         BudgetCase {
@@ -198,8 +201,8 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             items: two_items(false, false),
             declared: json!({}),
             update: None,
-            after_first: ("FAILED", 0, 1, 1),
-            after_second: ("FAILED", 0, 2, 0),
+            after_first: ("FAILED", 0, 1, 1, 0),
+            after_second: ("FAILED", 0, 2, 0, 0),
             execution_status: "FAILED",
         },
         BudgetCase {
@@ -207,8 +210,8 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             items: two_items(false, false),
             declared: json!({ "ToleratedFailureCount": 2 }),
             update: None,
-            after_first: ("RUNNING", 0, 1, 1),
-            after_second: ("SUCCEEDED", 0, 2, 0),
+            after_first: ("RUNNING", 0, 1, 0, 1),
+            after_second: ("SUCCEEDED", 0, 2, 0, 0),
             execution_status: "SUCCEEDED",
         },
         BudgetCase {
@@ -216,8 +219,8 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             items: two_items(false, false),
             declared: json!({ "ToleratedFailurePercentage": 50 }),
             update: None,
-            after_first: ("RUNNING", 0, 1, 1),
-            after_second: ("FAILED", 0, 2, 0),
+            after_first: ("RUNNING", 0, 1, 0, 1),
+            after_second: ("FAILED", 0, 2, 0, 0),
             execution_status: "FAILED",
         },
         BudgetCase {
@@ -225,8 +228,8 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             items: two_items(false, true),
             declared: json!({ "ToleratedFailureCount": 1 }),
             update: None,
-            after_first: ("RUNNING", 0, 1, 1),
-            after_second: ("SUCCEEDED", 1, 1, 0),
+            after_first: ("RUNNING", 0, 1, 0, 1),
+            after_second: ("SUCCEEDED", 1, 1, 0, 0),
             execution_status: "SUCCEEDED",
         },
         BudgetCase {
@@ -234,8 +237,8 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             items: two_items(true, true),
             declared: json!({}),
             update: Some(json!({ "toleratedFailureCount": 0 })),
-            after_first: ("RUNNING", 1, 0, 1),
-            after_second: ("SUCCEEDED", 2, 0, 0),
+            after_first: ("RUNNING", 1, 0, 0, 1),
+            after_second: ("SUCCEEDED", 2, 0, 0, 0),
             execution_status: "SUCCEEDED",
         },
     ];
@@ -251,15 +254,17 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
         let (execution, arn) =
             running_map_run(&emulator, &format!("budget-{index}"), state).await;
         let case = row.case;
-        // Nothing is counted by the call that started the execution: the items ran in
-        // the walk, but each is counted from the instant its own iteration finished.
+        // Nothing its items PRODUCED is counted by the call that started the execution:
+        // each is counted from the instant its own iteration finished. The one the state's
+        // concurrency admitted is RUNNING from the instant it was started, and the item
+        // behind it is pending until its own turn.
         let described = describe(&emulator, &arn).await;
         let actual = observed(&described);
         assert_eq!(
             actual,
-            ("RUNNING".to_string(), 0, 0, 2),
-            "case {case:?}: expected a Map Run with both items still pending, got {actual:?} \
-             in {described:?}"
+            ("RUNNING".to_string(), 0, 0, 1, 1),
+            "case {case:?}: expected a Map Run running the first of its two items, got \
+             {actual:?} in {described:?}"
         );
         if let Some(update) = row.update.clone() {
             let mut body = update;
@@ -280,11 +285,12 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             row.after_first.1,
             row.after_first.2,
             row.after_first.3,
+            row.after_first.4,
         );
         assert_eq!(
             actual, expected,
-            "case {case:?}: expected (status, succeeded, failed, pending) {expected:?} once the \
-             first item was counted, got {actual:?} in {described:?}"
+            "case {case:?}: expected (status, succeeded, failed, pending, running) {expected:?} \
+             once the first item was counted, got {actual:?} in {described:?}"
         );
         first_stop_dates.push(described.get("stopDate").cloned().unwrap_or(Value::Null));
     }
@@ -301,11 +307,12 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             row.after_second.1,
             row.after_second.2,
             row.after_second.3,
+            row.after_second.4,
         );
         assert_eq!(
             actual, expected,
-            "case {case:?}: expected (status, succeeded, failed, pending) {expected:?} once the \
-             second item was counted, got {actual:?} in {described:?}"
+            "case {case:?}: expected (status, succeeded, failed, pending, running) {expected:?} \
+             once the second item was counted, got {actual:?} in {described:?}"
         );
         let stop_date = described.get("stopDate").cloned().unwrap_or(Value::Null);
         assert!(

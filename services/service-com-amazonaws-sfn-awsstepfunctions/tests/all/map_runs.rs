@@ -912,8 +912,11 @@ async fn describe_map_run_reports_the_record_the_distributed_map_left() {
         started.push(start_execution(&emulator, &machine, "only", TWO_ITEMS).await);
     }
 
-    // Before the clock makes the items due, every Map Run is RUNNING with every item
-    // still pending and no stopDate.
+    // Before the clock makes the items due, every Map Run is RUNNING with the items its
+    // state started still running and no stopDate. Each state below admits every item it
+    // has at the instant the state was entered — its iterations are instant and its
+    // concurrency limit therefore never holds one back — so what it has started is all of
+    // them, and none of them is pending.
     for (row, execution) in rows.iter().zip(&started) {
         let case = row.case;
         let listed = list_map_runs(&emulator, execution).await;
@@ -927,9 +930,13 @@ async fn describe_map_run_reports_the_record_the_distributed_map_left() {
             "case {case:?}: a Map Run whose items are still owed is RUNNING, got {described:?}"
         );
         assert_eq!(
-            integer(&described, "itemCounts", "pending"),
-            row.total,
-            "case {case:?}: every item of a RUNNING Map Run is pending, got {described:?}"
+            (
+                integer(&described, "itemCounts", "pending"),
+                integer(&described, "itemCounts", "running"),
+            ),
+            (0, row.total),
+            "case {case:?}: the items a RUNNING Map Run has started are running and none is \
+             pending, got {described:?}"
         );
         assert!(
             described.get("stopDate").is_none_or(Value::is_null),
@@ -937,11 +944,11 @@ async fn describe_map_run_reports_the_record_the_distributed_map_left() {
         );
     }
 
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
-
     for (row, execution) in rows.iter().zip(&started) {
         let case = row.case;
-        let listed = list_map_runs(&emulator, execution).await;
+        // Waited for the CONDITION — the run settled and its one Map Run stopped — and
+        // not for a span of the host's clock.
+        let listed = map_runs_once_settled(&emulator, case, execution, 1).await;
         assert_eq!(
             listed.len(),
             1,

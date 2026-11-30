@@ -145,6 +145,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         // something, which the bounds above cannot reach: they close one TASK's window,
         // this closes the EXECUTION's ([`Self::settle_execution_allowances`]).
         self.settle_execution_allowances(now);
+        // The child workflow executions whose items the Map Run around them has now
+        // reached: each is started at the instant its own iteration begins, so it has to
+        // be in the store before the loop below settles the outcome its iteration
+        // reached.
+        self.start_due_child_executions(now);
         let mut still_pending = Vec::with_capacity(self.pending_executions.len());
         for arn in std::mem::take(&mut self.pending_executions) {
             let Some(execution) = self.executions.get_mut(&arn) else {
@@ -2792,6 +2797,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             failed_items: 0,
             succeeded_executions: 0,
             failed_executions: 0,
+            // And nothing of it has been aborted: a stop is what aborts the items a run
+            // was working on, and nothing has stopped this one.
+            aborted_items: 0,
+            aborted_executions: 0,
             items: plan.items,
             redrive_count,
             // "If you have not yet redriven [...] the redriveDate is null": the
@@ -2930,6 +2939,16 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 // And nothing of it has been delivered to a log group yet.
                 delivered_events: 0,
             };
+            // "Step Functions starts a child workflow execution for each item": the one
+            // that runs an item the Map Run has not reached yet is not started — and so
+            // not stored — before the instant that item's own iteration begins
+            // ([`PendingChildStart`]). A caller reading the Map Run then sees the
+            // children it really started and no record of an item still waiting its
+            // turn, exactly as the Map Run's own item counts report that item pending.
+            if child.start_date > super::now() {
+                self.queue_child_start(map_run_arn, child.start_date, record);
+                continue;
+            }
             recorded.push(record.arn.clone());
             self.insert_child_execution(record);
         }
@@ -2937,6 +2956,59 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             .insert(map_run_arn.to_string(), recorded);
     }
 
+    /// Hold `record` until the Map Run `map_run_arn` reaches the item it runs.
+    ///
+    /// The bytes it retains are counted from here, so what a fan-out holds against this
+    /// store's ceiling does not depend on how far through it the clock has got; the
+    /// insert that starts it does not count them again.
+    fn queue_child_start(
+        &mut self,
+        map_run_arn: &str,
+        start_date: SystemTime,
+        mut record: Execution,
+    ) {
+        record.retained_bytes = record.measure();
+        self.retained_bytes = self.retained_bytes.saturating_add(record.retained_bytes);
+        self.pending_child_starts.push(PendingChildStart {
+            map_run_arn: map_run_arn.to_string(),
+            start_date,
+            record,
+        });
+    }
+
+    /// Start every child workflow execution whose own item's iteration has begun by
+    /// `now`, and drop the ones whose Map Run stopped before their turn came.
+    ///
+    /// Owed whether or not anybody called, exactly as every other transition a settle
+    /// materialises: the Map Run started that item at this instant whoever was looking.
+    fn start_due_child_executions(&mut self, now: SystemTime) {
+        let mut still_waiting = Vec::with_capacity(self.pending_child_starts.len());
+        for pending in std::mem::take(&mut self.pending_child_starts) {
+            if pending.start_date > now {
+                still_waiting.push(pending);
+                continue;
+            }
+            // The Map Run that would have started it has stopped, or is gone with the
+            // execution it belonged to: its unstarted items were never begun, so there
+            // is no execution to store for them.
+            let runs = self
+                .map_runs
+                .get(&pending.map_run_arn)
+                .is_some_and(|map_run| !map_run.is_terminal());
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_sub(pending.record.retained_bytes);
+            if !runs {
+                continue;
+            }
+            self.executions_by_map_run
+                .entry(pending.map_run_arn.clone())
+                .or_default()
+                .push(pending.record.arn.clone());
+            self.insert_child_execution(pending.record);
+        }
+        self.pending_child_starts = still_waiting;
+    }
     /// Store one child workflow execution and count what it retains.
     ///
     /// It is indexed under its Map Run by its caller, NOT under its state machine:
@@ -2975,6 +3047,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         map_run_arn: &str,
         kept: &[String],
     ) {
+        // The children of this Map Run whose turn had not come are discarded with the
+        // ones it had started: an attempt that is being replaced will not start them,
+        // and the attempt replacing it queues its own.
+        self.drop_queued_child_starts_of(map_run_arn);
         for arn in self
             .executions_by_map_run
             .remove(map_run_arn)
@@ -2989,6 +3065,22 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             self.pending_executions.retain(|pending| pending != &arn);
             self.discard_tasks_of_executions(std::slice::from_ref(&arn));
         }
+    }
+
+    /// Drop every child workflow execution of `map_run_arn` that has not been started
+    /// yet, giving back the bytes each was holding.
+    fn drop_queued_child_starts_of(&mut self, map_run_arn: &str) {
+        let mut still_waiting = Vec::with_capacity(self.pending_child_starts.len());
+        for pending in std::mem::take(&mut self.pending_child_starts) {
+            if pending.map_run_arn != map_run_arn {
+                still_waiting.push(pending);
+                continue;
+            }
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_sub(pending.record.retained_bytes);
+        }
+        self.pending_child_starts = still_waiting;
     }
 
     /// One Map Run's child workflow executions, most recent first.
@@ -3091,6 +3183,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// its Map Run's items were due stopped them too: the terminal status the walk
     /// had computed is discarded along with its place in the settle queue, exactly as
     /// the execution's own is.
+    ///
+    /// What the stop ABORTED is what the run was working on at that instant: the items
+    /// whose iterations it had started and not finished. An item it had not started is
+    /// left PENDING — the stop found nothing of it begun, so there was nothing of it to
+    /// abort ([`MapRun::item_tally`]).
     pub(super) fn abort_map_runs_of(&mut self, execution_arn: &str, now: SystemTime) {
         let arns = self
             .map_runs_by_execution
@@ -3106,6 +3203,12 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             }
             let before = map_run.retained_bytes;
             map_run.pending = None;
+            let items_in_flight = map_run.item_tally(now).running;
+            let iterations_in_flight = map_run.execution_tally(now).running;
+            map_run.aborted_items = map_run.aborted_items.saturating_add(items_in_flight);
+            map_run.aborted_executions = map_run
+                .aborted_executions
+                .saturating_add(iterations_in_flight);
             // The items the clock had not reached are never going to finish: the
             // execution that was iterating them was stopped.
             map_run.items.clear();
@@ -3118,6 +3221,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 .saturating_add(after)
                 .saturating_sub(before);
             self.pending_map_runs.retain(|pending| pending != &arn);
+            // The children of the items it never started are never started either: the
+            // run that would have started them has stopped, so there is no execution of
+            // them to report ([`PendingChildStart`]) — which is what leaves those items
+            // pending rather than aborted.
+            self.drop_queued_child_starts_of(&arn);
             self.abort_child_executions_of(&arn, now);
         }
     }

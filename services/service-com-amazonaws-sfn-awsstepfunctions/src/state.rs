@@ -2739,6 +2739,22 @@ pub struct ComAmazonawsSfnAwsstepfunctionsState {
     /// The Map Run ARNs that still carry a [`PendingMapRunOutcome`], for the same
     /// reason.
     pending_map_runs: Vec<String>,
+    /// The CHILD workflow executions a Map Run has not STARTED yet, in the order it
+    /// starts them.
+    ///
+    /// "Step Functions starts a child workflow execution for each item", and a Map Run
+    /// that runs fewer of them at a time than it has items starts the rest as the ones
+    /// before them finish — so an item's child execution does not exist before the
+    /// instant that item's own iteration began, and nothing reports one that was never
+    /// started. [`ComAmazonawsSfnAwsstepfunctionsState::settle`] puts each of them in
+    /// [`Self::executions`] at that instant, exactly as it materialises every other
+    /// transition the clock owes; the ones belonging to a Map Run that STOPPED before
+    /// their turn are dropped, because the run that would have started them is gone.
+    ///
+    /// Their bytes are counted against [`MAX_STORE_BYTES`] from the moment they are
+    /// queued, so what a fan-out retains does not depend on how far through it the clock
+    /// has got.
+    pending_child_starts: Vec<PendingChildStart>,
     /// The state machine ARNs that are `DELETING`, for the same reason.
     deleting_state_machines: Vec<String>,
     /// The bytes every stored record holds together, so the bound on the store is a
@@ -3016,13 +3032,15 @@ pub fn stale_revision_message(requested: &str, current: Option<&str>) -> String 
 ///
 /// What an operation states when the resource it could not reach is the STATE MACHINE:
 /// the refusal states this condition and then the ARN AS SUBMITTED
-/// ([`resource_error_message`]). An operation that resolves a qualified ARN in order to
-/// reach the state machine behind it — starting an execution through a version or an
-/// alias, listing the executions attributed to one — reaches it THROUGH the state
-/// machine's own ARN, so a reference the store answers for with nothing is the state
-/// machine answering for nothing and the refusal carries no separate wording for the
-/// qualifier (`sfn-start-sync-execution-nonexistent-version-and-alias` records
-/// `State Machine Does Not Exist: '<arn>:999'` for a version never published).
+/// ([`resource_error_message`]). It is the condition of an unqualified ARN, and of one
+/// whose qualifier is an ALIAS NAME — an alias is not a version, so an ARN naming one
+/// the store holds nothing for reaches nothing but the state machine
+/// ([`absent_reference_condition`]).
+///
+/// The SYNCHRONOUS start states this condition for every form of the ARN, version
+/// qualifier included (`sfn-start-sync-execution-nonexistent-version-and-alias` records
+/// `State Machine Does Not Exist: '<arn>:999'` for a version never published): that call
+/// resolves the qualifier only to reach the definition it runs in its own call.
 ///
 /// An operation whose SUBJECT is the version itself states the version's own condition
 /// instead ([`STATE_MACHINE_VERSION_DOES_NOT_EXIST`]).
@@ -3035,8 +3053,13 @@ pub const STATE_MACHINE_DOES_NOT_EXIST: &str = "State Machine Does Not Exist";
 /// `stateMachineArn` you specify is a state machine version ARN" — the version IS the
 /// resource it reports on, not a route to the state machine behind it — so a version
 /// number the store holds no published version for is reported as the version answering
-/// for nothing, with the ARN as submitted ([`resource_error_message`]). The error SHAPE
-/// is the same `StateMachineDoesNotExist`; only the condition the message names differs.
+/// for nothing, with the ARN as submitted ([`resource_error_message`]). The ASYNCHRONOUS
+/// start states it too: `StartExecution` "starts a state machine execution" of the
+/// version the ARN names, so the version it could not reach is what its refusal is about
+/// (`stepfunctions.sm-version-publish-list-delete` records
+/// `State Machine Version Does Not Exist: '<arn>:1'` for a version that was published and
+/// then deleted). The error SHAPE is the same `StateMachineDoesNotExist`; only the
+/// condition the message names differs ([`absent_reference_condition`]).
 pub const STATE_MACHINE_VERSION_DOES_NOT_EXIST: &str = "State Machine Version Does Not Exist";
 
 /// `StateMachineDeleting`'s, for [`resource_error_message`]. RECORDED text: the
@@ -3753,6 +3776,30 @@ pub fn qualifier_version(qualifier: &str) -> Option<u32> {
         return None;
     }
     qualifier.parse().ok()
+}
+
+/// Which absence an operation reports for a state machine ARN this store resolves
+/// nothing for: the condition of the resource that ARN IDENTIFIES.
+///
+/// A version-qualified ARN identifies ONE published version of a state machine, so an
+/// ARN whose version this store holds no record for is the version answering for
+/// nothing ([`STATE_MACHINE_VERSION_DOES_NOT_EXIST`]); every other form — an
+/// unqualified ARN, and a qualifier that is an alias NAME rather than a version
+/// number ([`qualifier_version`]) — is the state machine's own condition
+/// ([`STATE_MACHINE_DOES_NOT_EXIST`]). Both are the modelled
+/// `StateMachineDoesNotExist`, so the message is the only place a caller reads which
+/// of the two it got, and it is worded here once for every operation that resolves
+/// such an ARN in order to act on the version it names.
+pub fn absent_reference_condition(parsed: &StateMachineArn) -> &'static str {
+    match parsed
+        .qualifier
+        .as_deref()
+        .and_then(qualifier_version)
+        .is_some()
+    {
+        true => STATE_MACHINE_VERSION_DOES_NOT_EXIST,
+        false => STATE_MACHINE_DOES_NOT_EXIST,
+    }
 }
 
 /// Whether the revision `requested` names is the one a state machine currently

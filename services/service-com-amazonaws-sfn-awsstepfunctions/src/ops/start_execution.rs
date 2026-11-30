@@ -360,10 +360,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(StartExecutionErrorModeled::StateMachineDoesNotExist(
                     StateMachineDoesNotExist {
                         message: Some(crate::state::resource_error_message(
-                            // One condition for every form of the ARN, stated with the
-                            // ARN as submitted
-                            // ([`crate::state::STATE_MACHINE_DOES_NOT_EXIST`]).
-                            crate::state::STATE_MACHINE_DOES_NOT_EXIST,
+                            // The condition names the resource the ARN the request
+                            // submitted IDENTIFIES: a VERSION-qualified ARN identifies
+                            // one published version, so an ARN this store holds no
+                            // version under is that version answering for nothing
+                            // ([`crate::state::STATE_MACHINE_VERSION_DOES_NOT_EXIST`]),
+                            // exactly as a read of the same ARN states it. Every other
+                            // form — an unqualified ARN, and an alias name, which names
+                            // no version — is the state machine's own condition.
+                            crate::state::absent_reference_condition(&parsed),
                             &input.state_machine_arn,
                         )),
                     },
