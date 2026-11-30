@@ -11,6 +11,10 @@
 //! * a style descriptor is the stored style record projected through the
 //!   request's knobs, and the templates it hands back are routes this service
 //!   serves (the MapLibre bootstrap: descriptor -> tiles, sprites, glyphs);
+//! * every reference in that document is rooted at an ADDRESS OF THIS SERVICE —
+//!   the emulator's own endpoint the caller dialled, else this service's
+//!   published endpoint for the region the request was signed for — and never
+//!   at an authority the caller sent;
 //! * every asset's `ETag` is a hash of the bytes returned, so a repeat request
 //!   is byte-identical and carries the same `ETag`;
 //! * every asset's `Content-Type`, `Cache-Control` and `PricingBucket` come
@@ -43,6 +47,26 @@ use smithy_server_runtime::MultiServiceRouter;
 /// signing name the router routes on.
 pub(crate) const HOST: &str = "geo-maps.us-east-1.amazonaws.com";
 
+/// The address this emulator is SERVED at in these suites: the base the router
+/// reports to a handler, which is the address it announces to a caller that
+/// addressed anything other than an endpoint of its own.
+pub(crate) const SERVED_AT: &str = "https://127.0.0.1:9297";
+
+/// A SigV4 `Authorization` header signed for this service in `region`, so a
+/// request routes to it by its credential scope whatever host it addressed.
+pub(crate) fn authorization_for(region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261125/{region}/geo-maps/aws4_request, \
+         SignedHeaders=host;x-amz-date, Signature=deadbeef"
+    )
+}
+
+/// The region the rows that need a signed request use. Which region a request
+/// is signed for changes nothing in the addresses this emulator announces —
+/// pinned by the table in
+/// [`style_references_are_rooted_at_an_address_of_this_emulator`].
+pub(crate) const SIGNING_REGION: &str = "us-east-1";
+
 /// One emulator: the single shared engine plus the router that serves it.
 pub(crate) struct Emulator {
     engine: Arc<engine::InMemoryEngine>,
@@ -56,6 +80,13 @@ impl Emulator {
         // These tests exercise the maps routes, not SigV4; the signature path
         // has its own tests in the framework.
         router.set_request_authentication(false);
+        // The address this emulator is served at, which is what a handler reads
+        // from its own context: an unserved router reports a base no client can
+        // reach, so a suite about announced addresses has to state one.
+        router.set_url_base(
+            smithy_server_runtime::EndpointUrl::parse(SERVED_AT)
+                .expect("the suite's served base URL must parse"),
+        );
         router.register_service(EmulatedService::new(Arc::clone(&engine)));
         Self { engine, router }
     }
@@ -261,8 +292,8 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
                     .as_str()
                     .unwrap_or_else(|| panic!("case {case:?}: source {name} needs a tile URL"));
                 assert!(
-                    template.starts_with(&format!("https://{HOST}/v2/tiles/")),
-                    "case {case:?}: source {name} must point at this endpoint's GetTile, got {template}"
+                    template.starts_with(&format!("{SERVED_AT}/v2/tiles/")),
+                    "case {case:?}: source {name} must point at the GetTile this emulator serves, got {template}"
                 );
                 let tile = emulator
                     .get(&path_of(&expand_tile_template(template, 3, 4, 5)))
@@ -311,63 +342,147 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
     }
 }
 
-/// Every template a style document hands back is ABSOLUTE, rooted at the
-/// endpoint the request addressed: a client that does not resolve a relative
-/// URL against the endpoint it called must still be able to follow them. The
-/// scheme is the one the request stated — on the URI or in
-/// `x-forwarded-proto` — and `https` when it stated neither, which is how this
-/// emulator's own listener is reached.
+/// One row of [`style_references_are_rooted_at_an_address_of_this_service`]:
+/// the request's URI, its `Host`, the `x-forwarded-*` fields a front end put on
+/// it, the credential-scope region it was signed for, and the root its answer's
+/// references must carry.
+type AddressingCase = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    Option<&'static str>,
+    String,
+);
+
+/// Every reference a style document hands back is an absolute URL rooted at an
+/// address THIS EMULATOR announces to the caller that asked for it — never at
+/// whatever authority that caller happened to send.
+///
+/// A reference in a published document is an address the client DIALS, so it
+/// has to lead back here: a client that caches the document, forwards it
+/// through a proxy or hands it to another renderer must still reach the
+/// emulator, and a reference in a zone AWS serves would send it out of the
+/// emulated environment with the credentials it holds. So a caller that reached
+/// an endpoint of the emulator's own is handed that very address back (it
+/// resolves nothing else), and every other caller — one that addressed a
+/// service's published hostname, so it resolves those — is handed the address
+/// this process is served at. The rows vary every authority signal a request
+/// can carry (an absolute URI with either scheme, origin-form, this service's
+/// AWS endpoint host, a host naming another service, a loopback address with a
+/// port, a forwarded host and protocol) and the signed region, which changes
+/// nothing in an address of this emulator.
 #[tokio::test]
-async fn style_templates_are_absolute_urls_rooted_at_the_request_endpoint() {
+async fn style_references_are_rooted_at_an_address_of_this_emulator() {
     let emulator = Emulator::new();
-    // Row = (how the request addressed the emulator, x-forwarded-proto), and
-    // the prefix every template in the answer must start with.
-    let cases: [(&str, Option<&str>, String); 6] = [
-        // An absolute URI states its own scheme, either way.
+    // Row = (how the request addressed the emulator, its `Host`, its
+    // `x-forwarded-*` fields, the credential-scope region it was signed for),
+    // and the root every reference in the answer must carry.
+    let cases: [AddressingCase; 10] = [
+        // A caller that addressed an AWS endpoint host resolves those, so it is
+        // handed the address this process is served at — not the host it
+        // addressed, and not a name in a zone AWS serves.
         (
             "https://geo-maps.us-east-1.amazonaws.com/v2/styles/Standard/descriptor",
+            HOST,
+            &[],
             None,
-            format!("https://{HOST}/v2/"),
+            SERVED_AT.to_string(),
         ),
         (
             "http://geo-maps.us-east-1.amazonaws.com/v2/styles/Standard/descriptor",
+            HOST,
+            &[],
             None,
-            format!("http://{HOST}/v2/"),
+            SERVED_AT.to_string(),
         ),
-        // Origin-form, the shape a server really receives: no scheme on the
-        // URI, so the templates carry the one this emulator is served over...
+        // Origin-form, the shape a server really receives.
         (
             "/v2/styles/Standard/descriptor",
+            HOST,
+            &[],
             None,
-            format!("https://{HOST}/v2/"),
+            SERVED_AT.to_string(),
         ),
-        // ...unless a proxy states another.
+        // A host that names some OTHER service is an address of that service,
+        // not of this emulator, so nothing of it reaches the document. (The
+        // request is this service's by its credential scope, which is what
+        // routed it.)
         (
             "/v2/styles/Standard/descriptor",
-            Some("http"),
-            format!("http://{HOST}/v2/"),
+            "places.geo.us-east-1.amazonaws.com",
+            &[],
+            Some(SIGNING_REGION),
+            SERVED_AT.to_string(),
+        ),
+        // Which region the caller signed for moves no address of this
+        // emulator, in any partition.
+        (
+            "/v2/styles/Standard/descriptor",
+            HOST,
+            &[],
+            Some("eu-west-1"),
+            SERVED_AT.to_string(),
         ),
         (
             "/v2/styles/Standard/descriptor",
-            Some("HTTPS"),
-            format!("https://{HOST}/v2/"),
+            HOST,
+            &[],
+            Some("cn-north-1"),
+            SERVED_AT.to_string(),
         ),
-        // A value that is no scheme is not pasted into the document.
+        // A caller that dialled an endpoint of the emulator's own — a loopback
+        // address and port, which resolves nothing else — is handed that
+        // address back, whatever region it signed for.
         (
             "/v2/styles/Standard/descriptor",
-            Some("javascript"),
-            format!("https://{HOST}/v2/"),
+            "127.0.0.1:35699",
+            &[],
+            Some("us-west-2"),
+            "https://127.0.0.1:35699".to_string(),
+        ),
+        (
+            "https://127.0.0.1:35699/v2/styles/Standard/descriptor",
+            "127.0.0.1:35699",
+            &[],
+            Some(SIGNING_REGION),
+            "https://127.0.0.1:35699".to_string(),
+        ),
+        // The scheme a front end states the client dialled is the scheme the
+        // address it is handed is dialled over.
+        (
+            "/v2/styles/Standard/descriptor",
+            HOST,
+            &[("x-forwarded-proto", "http")],
+            None,
+            SERVED_AT.replace("https://", "http://"),
+        ),
+        // ...and the address it states the client dialled is that address,
+        // which is the only one such a client can reach.
+        (
+            "/v2/styles/Standard/descriptor",
+            "127.0.0.1:35699",
+            &[
+                ("x-forwarded-host", "192.168.1.9"),
+                ("x-forwarded-port", "8443"),
+                ("x-forwarded-proto", "http"),
+            ],
+            Some(SIGNING_REGION),
+            "http://192.168.1.9:8443".to_string(),
         ),
     ];
 
-    for (uri, forwarded, prefix) in cases {
-        let case = format!("{uri} forwarded={forwarded:?}");
+    let mut served_bodies: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for (uri, host, forwarded, signed_region, root) in cases {
+        let case = format!("{uri} host={host} forwarded={forwarded:?} signed={signed_region:?}");
         let mut builder = http::Request::builder()
             .method(http::Method::GET)
             .uri(uri)
-            .header(http::header::HOST, HOST);
-        if let Some(proto) = forwarded {
-            builder = builder.header("x-forwarded-proto", proto);
+            .header(http::header::HOST, host);
+        for (field, value) in forwarded {
+            builder = builder.header(*field, *value);
+        }
+        if let Some(region) = signed_region {
+            builder = builder.header(http::header::AUTHORIZATION, authorization_for(region));
         }
         let request = builder
             .body(Bytes::new())
@@ -377,28 +492,111 @@ async fn style_templates_are_absolute_urls_rooted_at_the_request_endpoint() {
         let document: serde_json::Value = serde_json::from_slice(response.body().as_ref())
             .unwrap_or_else(|error| panic!("case {case:?}: must be JSON, got {error}"));
 
-        let mut templates: Vec<String> = Vec::new();
-        for source in document["sources"].as_object().into_iter().flatten() {
-            if let Some(tiles) = source.1["tiles"][0].as_str() {
-                templates.push(tiles.to_string());
-            }
-        }
-        for key in ["sprite", "glyphs"] {
-            if let Some(value) = document[key].as_str() {
-                templates.push(value.to_string());
-            }
-        }
+        let references = style_references(&document);
         assert!(
-            templates.len() >= 3,
-            "case {case:?}: expected tile, sprite and glyph templates, got {templates:?}"
+            references.len() >= 3,
+            "case {case:?}: expected tile, sprite and glyph references, got {references:?}"
         );
-        for template in &templates {
+        for reference in &references {
             assert!(
-                template.starts_with(&prefix),
-                "case {case:?}: expected a template starting {prefix}, got {template}"
+                reference.starts_with(&format!("{root}/v2/")),
+                "case {case:?}: expected a reference under {root}/v2/, got {reference}"
+            );
+            assert!(
+                !reference.contains(".amazonaws.com"),
+                "case {case:?}: no reference may name a zone AWS serves, got {reference}"
+            );
+        }
+        if root == SERVED_AT {
+            served_bodies.insert(response.body().to_vec());
+        }
+    }
+    // Every row answered at the served address is the SAME document, so the
+    // authority the caller sent, the scheme it stated and the region it signed
+    // for change nothing in it.
+    assert_eq!(
+        served_bodies.len(),
+        1,
+        "the document must not vary with the request's authority or signed region, got {} distinct bodies",
+        served_bodies.len()
+    );
+}
+
+/// A client follows the references the document handed it, at the authority
+/// each one names: the address announced is one this emulator really serves,
+/// not one it only states.
+#[tokio::test]
+async fn an_announced_reference_is_served_at_the_authority_it_names() {
+    let emulator = Emulator::new();
+    let document = {
+        let response = emulator.get("/v2/styles/Standard/descriptor").await;
+        assert_ok("Standard", &response);
+        serde_json::from_slice::<serde_json::Value>(response.body())
+            .unwrap_or_else(|error| panic!("the descriptor must be JSON, got {error}"))
+    };
+
+    for reference in style_references(&document) {
+        // The caller addressed an AWS endpoint host, so the references it was
+        // handed name the address this emulator is served at — which is the
+        // address this case then dials.
+        assert!(
+            reference.starts_with(SERVED_AT),
+            "a reference handed to a caller resolving AWS hostnames must name {SERVED_AT}, got {reference}"
+        );
+        // Every reference is followed at the authority it names: a renderer
+        // loading sprites, glyphs and tiles out of a style document it holds.
+        let url = expand_tile_template(&reference, 3, 4, 5)
+            .replace("{fontstack}", "Amazon%20Ember%20Regular")
+            .replace("{range}", "0-255");
+        let uri: http::Uri = url.parse().expect("a reference must be a URL");
+        let authority = uri
+            .authority()
+            .map(http::uri::Authority::as_str)
+            .unwrap_or_default()
+            .to_string();
+        // The sprite reference is the MapLibre stem a client appends the file
+        // suffix to; the others are complete routes.
+        let paths = if reference.ends_with("/sprites/sprites") {
+            vec![format!("{}.png", path_of(&url)), format!("{}.json", path_of(&url))]
+        } else {
+            vec![path_of(&url)]
+        };
+        for path in paths {
+            let request = http::Request::builder()
+                .method(http::Method::GET)
+                .uri(&path)
+                .header(http::header::HOST, &authority)
+                .header(
+                    http::header::AUTHORIZATION,
+                    authorization_for(SIGNING_REGION),
+                )
+                .body(Bytes::new())
+                .expect("a well-formed test request");
+            let response = emulator.router.dispatch(request).await;
+            assert_ok(&format!("{authority}{path}"), &response);
+            assert!(
+                !response.body().is_empty(),
+                "case {authority}{path:?}: an announced reference must serve an asset"
             );
         }
     }
+}
+
+/// Every reference a style document hands a client: its sources' tile
+/// templates, its sprite stem and its glyph template.
+fn style_references(document: &serde_json::Value) -> Vec<String> {
+    let mut references: Vec<String> = Vec::new();
+    for source in document["sources"].as_object().into_iter().flatten() {
+        if let Some(tiles) = source.1["tiles"][0].as_str() {
+            references.push(tiles.to_string());
+        }
+    }
+    for key in ["sprite", "glyphs"] {
+        if let Some(value) = document[key].as_str() {
+            references.push(value.to_string());
+        }
+    }
+    references
 }
 
 /// Every font stack the document's symbol layers reference.

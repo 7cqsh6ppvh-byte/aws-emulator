@@ -12,6 +12,7 @@
 //! `raster.satellite` tile and a static map all agree about where the land is.
 
 use prost::Message as _;
+use service_common::data_plane_addressing as addressing;
 use sha2::{Digest as _, Sha256};
 
 use super::canvas::Canvas;
@@ -70,6 +71,34 @@ pub fn sprite_url_template(
         variant.as_wire()
     )
 }
+
+/// The root every reference a style document hands back is written under, for
+/// the request `parts` that asked for the document, on a process served at
+/// `served_base` (the base `OperationContext::endpoint` reports).
+///
+/// A reference in a published document is an address the CLIENT dials, so it
+/// has to lead back to this emulator — never to an authority the caller chose
+/// that is not this emulator's own, and never into a zone AWS serves, which
+/// would send a client out of the emulated environment with the credentials it
+/// is holding. The whole reading is
+/// [`addressing::announced_emulator_authority`], the one place this tree
+/// decides which address this emulator announces, so this service cannot drift
+/// from the others on it: the emulator's own endpoint this request reached (what
+/// a front end states the client dialled, else the `Host`/absolute-form URI
+/// where it names no service), else the address this process is served at, else
+/// the base an emulator served on no port reports.
+///
+/// The scheme is the one a front end states the client dialled over, and
+/// otherwise `https`, which is what this emulator's own listener serves.
+pub fn reference_root(parts: &http::request::Parts, served_base: &str) -> String {
+    let authority = addressing::announced_emulator_authority(parts, served_base);
+    let scheme = addressing::forwarded_scheme(&parts.headers).unwrap_or(HTTPS_SCHEME);
+    format!("{scheme}://{authority}")
+}
+
+/// The scheme this emulator's own listener is reached over, which is what an
+/// address published for a caller that stated no other scheme is dialled over.
+const HTTPS_SCHEME: &str = "https";
 
 /// The `ETag` for a response body: a quoted 128-bit prefix of its SHA-256
 /// digest.
@@ -471,18 +500,19 @@ fn requested_features(options: &StyleOptions) -> Vec<&'static str> {
 /// The style descriptor document for a stored style record, projected through
 /// the request's feature knobs.
 ///
-/// `base` is the absolute endpoint prefix to put in front of each template
-/// (`https://<host>`); with `None` the templates stay root-relative paths.
+/// `endpoint` is the root every reference in the document is written under: the
+/// address this emulator announces to the caller that asked for it, read off
+/// the request by [`reference_root`]. It is never an authority the caller chose
+/// for its own sake — a reference in a published document is an address the
+/// client dials, so a client that caches the document, forwards it or hands it
+/// to another renderer keeps references that still lead back to this emulator.
 pub fn style_descriptor(
     state: &ComAmazonawsGeomapsMapsserviceState,
     record: &StyleRecord,
     options: &StyleOptions,
-    base: Option<&str>,
+    endpoint: &str,
 ) -> Vec<u8> {
-    let absolute = |template: &str| match base {
-        Some(prefix) => format!("{prefix}{template}"),
-        None => template.to_string(),
-    };
+    let absolute = |template: &str| format!("{endpoint}{template}");
     let features = requested_features(options);
 
     let mut sources = serde_json::Map::new();

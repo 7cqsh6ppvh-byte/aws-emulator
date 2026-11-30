@@ -6,7 +6,11 @@
 //! font stack, and the request's feature knobs (political view, terrain,
 //! contour density, traffic, travel modes, buildings, POI density and
 //! categories) are projected onto it. The templates the document hands back are
-//! the routes this service's own `GetTile`, `GetSprites` and `GetGlyphs` serve.
+//! the routes this service's own `GetTile`, `GetSprites` and `GetGlyphs` serve,
+//! each rooted at the address this emulator ANNOUNCES to that caller
+//! ([`crate::state::assets::reference_root`]) — the endpoint of its own the
+//! request reached, else the address this process is served at — and never at an
+//! authority the caller chose, which need not lead back here at all.
 //!
 //! ## Shape of an operation
 //!
@@ -282,12 +286,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             poi_density: input.poi_density.clone(),
             poi_categories,
         };
-        let body = assets::style_descriptor(
-            &catalog,
-            record,
-            &options,
-            request_endpoint(ctx).as_deref(),
-        );
+        // The document's references are addresses a CLIENT dials, so their root
+        // is the address this emulator announces to that caller, read off the
+        // request the way every other announced address in this tree is.
+        let endpoint = assets::reference_root(ctx.parts(), ctx.endpoint().as_str());
+        let body = assets::style_descriptor(&catalog, record, &options, &endpoint);
 
         Ok(GetStyleDescriptorOutput {
             e_tag: Some(assets::etag(&body)),
@@ -296,61 +299,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             blob: Some(body),
         })
     }
-}
-
-/// The endpoint prefix to put in front of the document's templates, so a client
-/// that does not resolve a relative URL against the endpoint it called can
-/// still follow them.
-///
-/// The HOST is the one the caller addressed this emulator with, taken from the
-/// request's URI or its `Host` header. The SCHEME is the one the request itself
-/// states — on the URI or in `x-forwarded-proto` — and `https` when it states
-/// neither, because this emulator's API listener terminates TLS, so a request
-/// that reached a handler without saying how it arrived arrived over TLS. With
-/// no usable host there is nothing to root a URL at, so the templates stay
-/// root-relative paths, which a client resolves against the endpoint it called.
-///
-/// Both values are client-controlled, so each is accepted only in the shape it
-/// must have: the characters a host and port are written with, no longer than
-/// the DNS limit plus a port, and a scheme of `http` or `https`. A scheme in
-/// any other shape is not pasted into the document; the default stands in.
-fn request_endpoint(ctx: &smithy_server_runtime::OperationContext<'_>) -> Option<String> {
-    /// The longest a fully qualified domain name can be, plus room for `:port`.
-    const MAX_HOST_LEN: usize = 253 + 6;
-    /// The scheme a request that states none arrived over.
-    const DEFAULT_SCHEME: &str = "https";
-
-    let parts = ctx.parts();
-    let host = parts
-        .uri
-        .host()
-        .map(ToString::to_string)
-        .or_else(|| {
-            parts
-                .headers
-                .get(http::header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .map(ToString::to_string)
-        })
-        .filter(|host| {
-            !host.is_empty()
-                && host.len() <= MAX_HOST_LEN
-                && host.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
-                })
-        })?;
-    let scheme = parts
-        .uri
-        .scheme_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            parts
-                .headers
-                .get("x-forwarded-proto")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_ascii_lowercase)
-        })
-        .filter(|scheme| matches!(scheme.as_str(), "http" | "https"))
-        .unwrap_or_else(|| DEFAULT_SCHEME.to_string());
-    Some(format!("{scheme}://{host}"))
 }

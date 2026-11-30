@@ -32,7 +32,8 @@ use service_com_amazonaws_geomaps_mapsservice::state::{
 };
 
 use crate::map_assets::{
-    assert_ok, body_text, expand_tile_template, expected_etag, header, path_of, Emulator, HOST,
+    assert_ok, body_text, expand_tile_template, expected_etag, header, path_of, Emulator,
+    SERVED_AT,
 };
 
 /// Every (style, colour scheme) the catalog publishes, with the descriptor path
@@ -274,7 +275,10 @@ async fn every_source_reports_its_tileset_and_an_absolute_template() {
         // and terrain sources too and not only on the always-on ones.
         let path = format!("{path}&traffic=All&terrain=Terrain3D");
         let document = style_document(&emulator, &case, &path).await;
-        let prefix = format!("https://{HOST}/v2/");
+        // Every reference is rooted at the address this emulator announces to
+        // the caller: here the address this process is served at, since the
+        // request addressed an AWS endpoint host.
+        let prefix = format!("{SERVED_AT}/v2/");
 
         let sources = document["sources"].as_object().unwrap_or_else(|| {
             panic!("case {case:?}: a style must declare its sources, got {}", document["sources"])
