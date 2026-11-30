@@ -1051,6 +1051,11 @@ impl Provisioner {
                 Box::pin(describe_appflow_connector_profile(ctx, region, physical_resource_id))
                     .await
             }
+            // Amazon AppIntegrations' own read of the data integration, by the ARN it built
+            // around the id it minted — this resource's physical id.
+            Self::AppIntegrationsDataIntegration => {
+                describe_appintegrations_data_integration(ctx, region, physical_resource_id).await
+            }
             // Recycle Bin's own read of the rule, by the identifier it minted for it.
             Self::RbinRule => describe_rbin_rule(ctx, region, physical_resource_id).await,
             // Amazon Kinesis Video Streams' own read of the stream or the channel, by the name

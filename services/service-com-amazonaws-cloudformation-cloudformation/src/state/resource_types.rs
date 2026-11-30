@@ -79,6 +79,7 @@
 //! template is admitted, and its resources are recorded as declared.
 
 use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
+use super::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION;
 use super::provisioner::access_analyzer::{
     ACCESSANALYZER_ANALYZER, ACCESSANALYZER_ARCHIVE_RULE,
 };
@@ -307,6 +308,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // type has no entry yet — a catalogued type with no provisioner deploys as declared-only,
     // which would report a stack resource nothing created.
     APPFLOW_CONNECTOR_PROFILE, // CreateConnectorProfile
+    // Amazon AppIntegrations. The DATA INTEGRATION is the record of a source an application
+    // pulls data from, and it is created in the owning service (`super::provisioner`):
+    // `CreateDataIntegration` POST /dataIntegrations. The namespace's other published types
+    // have no entry yet — a catalogued type with no provisioner deploys as declared-only,
+    // which would report a stack resource nothing created.
+    APPINTEGRATIONS_DATA_INTEGRATION, // CreateDataIntegration
     // AWS App Mesh
     "AWS::AppMesh::GatewayRoute",
     "AWS::AppMesh::Mesh",

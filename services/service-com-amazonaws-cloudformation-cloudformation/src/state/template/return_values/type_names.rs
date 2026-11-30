@@ -1484,6 +1484,12 @@ pub(super) const DETECTIVE_GRAPH_PATH: &str = "graph";
 /// the width that pattern's `[abcdef\d]{32}` fixes, so a stand-in is exactly that many.
 pub(super) const DETECTIVE_GRAPH_ID_DIGITS: usize = 32;
 
+/// Amazon AppIntegrations' ARN namespace, which is the namespace a data integration's ARN
+/// carries (that model's own `awsService.arnNamespace`, which is also its `sigv4Name`), and the
+/// resource path such an ARN carries before the id that service minted.
+pub(super) const APPINTEGRATIONS_ARN_NAMESPACE: &str = "app-integrations";
+pub(super) const APPINTEGRATIONS_DATA_INTEGRATION_PATH: &str = "data-integration";
+
 /// The prefix a Systems Manager patch-baseline id carries and how many characters follow it:
 /// the ids that service mints read `pb-` and 17 hexadecimal characters, which is the shortest
 /// value its `BaselineId` pattern admits (`^[a-zA-Z0-9_\-:/]{20,128}$`,

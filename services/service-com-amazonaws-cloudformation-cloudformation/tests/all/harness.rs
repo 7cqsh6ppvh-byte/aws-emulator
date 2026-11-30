@@ -370,6 +370,21 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
             Arc::clone(&engine),
         ),
     );
+    // Amazon AppIntegrations, for the `AWS::AppIntegrations::DataIntegration` a stack really
+    // creates there, so a suite that deploys one reads the integration back through that
+    // service's own wire by the identity the stack publishes.
+    router.register_service(
+        service_com_amazonaws_appintegrations_amazonappintegrationservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    // AWS KMS, for the `AWS::KMS::Key` a stack really creates there — and because the service
+    // that owns an ENCRYPTED resource resolves the key its declaration names against KMS before
+    // it creates anything, so a suite that deploys such a resource needs the key to be a key
+    // this account really holds.
+    router.register_service(
+        service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+    );
     // CloudWatch Application Signals, for the
     // `AWS::ApplicationSignals::ServiceLevelObjective`, the
     // `AWS::ApplicationSignals::GroupingConfiguration` and the

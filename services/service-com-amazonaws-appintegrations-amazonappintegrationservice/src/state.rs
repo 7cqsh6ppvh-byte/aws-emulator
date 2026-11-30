@@ -749,6 +749,46 @@ pub fn execution_configuration_problem(config: &ExecutionConfiguration) -> Optio
 /// the message of the refused create.
 const ASSOCIATION_VALIDATION_FAILURE_CLASS: &str = "DATA_INTEGRATION_ASSOCIATION_VALIDATION_EXCEPTION";
 
+/// Whether `source_uri` names something BENEATH an Amazon S3 bucket rather than the bucket
+/// itself.
+///
+/// An S3 data source IS the bucket: the parts of it an integration pulls from are the
+/// `FileConfiguration`'s own `Folders`, documented as "identifiers for the source folders
+/// to pull all files from recursively" (`smithy_query(query="shape",
+/// shape="FileConfiguration")`), so a prefix beneath the bucket is configured there rather
+/// than spelled into the URI.
+///
+/// What the URI NAMES is the tree's one reading of an `s3://` location
+/// ([`service_common::s3_uri::bucket_and_prefix`]), so the bucket and the path under it are
+/// resolved here exactly as every other service resolves them: the scheme's case, an
+/// authority that is no bucket name and a key's own characters are that reading's business
+/// rather than this rule's. A URI naming the bucket root — with or without the bare
+/// separator — is the bucket itself, and one under any other scheme is no S3 source at all.
+fn s3_source_uri_names_a_prefix(source_uri: &str) -> bool {
+    ::service_common::s3_uri::bucket_and_prefix(source_uri)
+        .is_some_and(|(_bucket, prefix)| !prefix.is_empty())
+}
+
+/// How AppIntegrations refuses a `CreateDataIntegration` whose data source it will not
+/// create an integration for, or `None` for a source it accepts.
+///
+/// The one source rule this service applies ([`s3_source_uri_names_a_prefix`]), worded as
+/// the refusal reports it: the failure is reported AS A FAILURE OF THAT CREATE, naming the
+/// integration the request asked for, the rule the source broke and the source itself. The
+/// variable parts are the request's own `Name` and `SourceURI`; everything else is fixed.
+///
+/// The operation reports it as the `InvalidRequestException` ("the request is not valid")
+/// it models, and nothing is written: an unusable source means no DataIntegration, so the
+/// name the call asked for is still free.
+pub fn data_integration_source_problem(name: &str, source_uri: &str) -> Option<String> {
+    s3_source_uri_names_a_prefix(source_uri).then(|| {
+        format!(
+            "Failed to create DataIntegration with name: {name}. Source S3 only supports \
+             bucket name. SourceURI: {source_uri} includes a bucket prefix."
+        )
+    })
+}
+
 /// The reason that wrapped validation failure carries. Fixed text: the service reports
 /// the validation that declined the association, which is about reaching the data source
 /// of its integration and so names no member of the request, and it reports the same

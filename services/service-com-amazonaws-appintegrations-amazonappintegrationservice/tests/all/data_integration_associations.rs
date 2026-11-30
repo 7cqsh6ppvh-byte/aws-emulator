@@ -40,7 +40,7 @@ async fn create_integration(emulator: &Emulator, kms_key: &str, name: &str) -> (
             Some(json!({
                 "Name": name,
                 "KmsKey": kms_key,
-                "SourceURI": "s3://feed-bucket/accounts",
+                "SourceURI": "s3://feed-bucket",
             })),
         )
         .await;

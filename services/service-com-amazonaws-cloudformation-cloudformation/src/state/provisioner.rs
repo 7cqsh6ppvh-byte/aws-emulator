@@ -1817,6 +1817,14 @@ pub(super) enum Provisioner {
     /// served here, so a declaration restating the retention replaces the snapshot
     /// ([`super::template::replacement_properties`]).
     RedshiftServerlessSnapshot,
+    /// `AWS::AppIntegrations::DataIntegration`: the data integration Amazon AppIntegrations'
+    /// own `CreateDataIntegration` makes out of the name, the KMS key and the source URI the
+    /// declaration states, `UpdateDataIntegration` renames and re-describes and
+    /// `DeleteDataIntegration` removes. That service MINTS the `Id` — the create takes no
+    /// identifier at all — and the `Arn` built around it is the type's primary identifier and
+    /// one of the two forms every later call's `Identifier` takes, so that ARN is the
+    /// resource's physical id ([`appintegrations_data_integrations`]).
+    AppIntegrationsDataIntegration,
     /// `AWS::AppFlow::ConnectorProfile`: the instance of a connector Amazon AppFlow's own
     /// `CreateConnectorProfile` makes under the name the template states,
     /// `UpdateConnectorProfile` re-configures and `DeleteConnectorProfile` removes. That name IS
@@ -2247,6 +2255,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         REDSHIFT_SERVERLESS_WORKGROUP => Some(Provisioner::RedshiftServerlessWorkgroup),
         REDSHIFT_SERVERLESS_SNAPSHOT => Some(Provisioner::RedshiftServerlessSnapshot),
         APPFLOW_CONNECTOR_PROFILE => Some(Provisioner::AppFlowConnectorProfile),
+        APPINTEGRATIONS_DATA_INTEGRATION => Some(Provisioner::AppIntegrationsDataIntegration),
         RBIN_RULE => Some(Provisioner::RbinRule),
         // Each Kinesis Video Streams resource names which of the two it is, so the one set of
         // arms serves both types; the catalogue still lists every provisioned type here.
@@ -3374,6 +3383,11 @@ impl Provisioner {
             Self::CustomerProfilesDomain => {
                 delete_customer_profiles_domain(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the data integration by the ARN Amazon AppIntegrations
+            // built around the id it minted, which is this resource's physical id.
+            Self::AppIntegrationsDataIntegration => {
+                delete_appintegrations_data_integration(ctx, region, physical_resource_id).await
+            }
             // The delete addresses the rule by the identifier inside the ARN Recycle Bin
             // minted for it, which is this resource's physical id.
             Self::RbinRule => delete_rbin_rule(ctx, region, physical_resource_id).await,
@@ -3643,6 +3657,14 @@ pub(in crate::state) mod redshift_serverless;
 /// the attributes it publishes live here, beside the arms that provision it.
 pub(in crate::state) mod appflow_connector_profiles;
 use appflow_connector_profiles::*;
+/// The Amazon AppIntegrations DATA INTEGRATION arms: the integration an
+/// `AWS::AppIntegrations::DataIntegration` declares, created in the service that owns it so a
+/// client's own `GetDataIntegration` and `ListDataIntegrations` resolve the identity the stack
+/// publishes and an application can be associated with it. Visible to the rest of this
+/// service's state because the type's own NAME and the attributes it publishes live here,
+/// beside the arms that provision it.
+pub(in crate::state) mod appintegrations_data_integrations;
+use appintegrations_data_integrations::*;
 /// The AWS Glue TABLE OPTIMIZER arms: the optimizer an `AWS::Glue::TableOptimizer` declares
 /// on one of the Data Catalog tables [`platform_services`] creates, which that service keys
 /// by the catalog, the database, the table and the optimizer's own type together.

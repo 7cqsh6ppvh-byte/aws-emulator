@@ -6,6 +6,11 @@
 //! resolves the required `KmsKey` against KMS, and stores everything the request
 //! carried so `GetDataIntegration` reports the identical values this call returned.
 //!
+//! The DATA SOURCE the request names is accepted before anything is written: a
+//! `SourceURI` under the Amazon S3 scheme names the BUCKET and nothing beneath it
+//! ([`crate::state::data_integration_source_problem`]), so a source this service declines
+//! leaves no integration behind.
+//!
 //! It also persists the one value the SERVICE decides rather than the caller: the kind
 //! of integration this is ([`crate::state::INTEGRATION_TYPE_IMPORT`]), which the read
 //! path reports. `CreateDataIntegration` models no member for it, and this response does
@@ -323,6 +328,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             refusal_from_state(&state, &input)
         } {
             return answer;
+        }
+
+        // The DATA SOURCE this integration is to pull from is the service's to accept
+        // before anything is written: a source it declines means no DataIntegration, so
+        // the name this call asked for is still free and `ListDataIntegrations` never
+        // reports it. It depends on neither the store nor KMS, so it is answered here.
+        if let Some(problem) = input.source_uri.as_deref().and_then(|source_uri| {
+            crate::state::data_integration_source_problem(&input.name, source_uri)
+        }) {
+            return Err(CreateDataIntegrationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(problem),
+                },
+            )
+            .into());
         }
 
         let region = crate::state::request_region(ctx.parts());

@@ -262,6 +262,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // takes. The type declares no name at all: an account administers one graph per
         // Region, and the ARN is the only handle to it.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ARN_ATTRIBUTE,
+        // An Amazon AppIntegrations data integration, identified by the ARN that service built
+        // around the id it minted ("Ref returns the DataIntegration ARN") — one of the two
+        // forms the `Identifier` of every later call on the integration takes. Its own `Name`
+        // is only what the integration is called, and that call can rename it.
+        crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
+            crate::state::provisioner::appintegrations_data_integrations::DATA_INTEGRATION_ARN_ATTRIBUTE
+        }
         // A Direct Connect gateway and a resiliency group are each identified by the
         // identifier AWS Direct Connect minted for them — the `directConnectGatewayId` and the
         // `resiliencyGroupId` every call of that service on the resource takes — which is the

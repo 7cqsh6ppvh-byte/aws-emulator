@@ -91,6 +91,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // GeneralServiceException)`). The one resource type this emulator provisions over this
     // signing name is that service's ([`provisioner::appflow_connector_profiles`]).
     ("appflow", "Appflow", SdkDiagnostic::Attempts),
+    // Amazon AppIntegrations' SDK names it `AppIntegrations` — that model's own `sdkId`, which
+    // is also the `cloudFormationName` the type names of its resources carry
+    // (`smithy_query(query="service_info")` on that service's model: `sdkId: "AppIntegrations"`,
+    // `cloudFormationName: AppIntegrations`), so the name is neither the signing name
+    // (`app-integrations`) nor that name initial-capped. The shape is the ATTEMPT-counting one,
+    // as the recorded `ResourceStatusReason` of an `AWS::AppIntegrations::DataIntegration`
+    // whose declared `SourceURI` names something beneath the bucket carries it (in the
+    // behavioral corpus `simparity-behavioral-aws-v1`, check `appintegrations__cloudformation__\
+    // kms__s3.deploy-appintegrations-data-integration-source-uri-bucket-prefix-rejected`, whose
+    // reason reads `<the service's sentence> (Service: AppIntegrations, Status Code: 400,
+    // Request ID: …) (SDK Attempt Count: …)`). The one resource type this emulator provisions
+    // over this signing name is that service's
+    // ([`provisioner::appintegrations_data_integrations`]).
+    ("app-integrations", "AppIntegrations", SdkDiagnostic::Attempts),
     // Application Auto Scaling's SDK names it by its `sdkId` without the spaces, which is
     // also the `cloudFormationName` the type names of its resources carry
     // (`smithy_query(query="service_info")`).

@@ -1310,6 +1310,13 @@ impl Provisioner {
             Self::CustomerProfilesDomain => {
                 create_customer_profiles_domain(ctx, region, resource, propagated).await
             }
+            // `AWS::AppIntegrations::DataIntegration` publishes `Tags`, and
+            // `CreateDataIntegration` takes a `TagMap` of its own, so a data integration a
+            // stack creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for.
+            Self::AppIntegrationsDataIntegration => {
+                create_appintegrations_data_integration(ctx, region, resource, propagated).await
+            }
             // `AWS::Rbin::Rule` publishes `Tags`, and `CreateRule` takes a `TagList` of its
             // own, so a retention rule a stack creates carries the tags CloudFormation gives
             // it beside the ones the declaration asks for.

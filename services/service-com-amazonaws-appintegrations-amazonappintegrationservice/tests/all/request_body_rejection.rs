@@ -237,7 +237,7 @@ async fn a_request_within_every_modelled_constraint_is_not_refused() {
             body: Some(json!({
                 "Name": "front-door-ok",
                 "KmsKey": kms_key,
-                "SourceURI": "s3://feed-bucket/accounts",
+                "SourceURI": "s3://feed-bucket",
             })),
         },
         Case {

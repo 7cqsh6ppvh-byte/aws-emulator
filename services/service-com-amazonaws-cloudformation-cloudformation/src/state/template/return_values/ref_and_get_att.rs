@@ -3814,6 +3814,31 @@ pub(crate) fn return_values(
             }
             (name.to_string(), attributes)
         }
+        // Amazon AppIntegrations' own control plane: the data integration an
+        // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration
+        // ARN" — the type's primary identifier — and `Fn::GetAtt` reads that same ARN under
+        // `DataIntegrationArn` beside the `Id` inside it.
+        //
+        // That service MINTS both: `CreateDataIntegration` takes the integration's name, its
+        // key and its source and no identifier at all, and answers the `Id` it assigned (a
+        // `UUID`) with the `Arn` built around it — `data-integration/<id>` under that service's
+        // own ARN namespace. So the values here are STAND-INS of those forms, which
+        // `super::provisioning` re-points at what the create really answered
+        // ([`super::provisioner::Provisioner::AppIntegrationsDataIntegration`]).
+        appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
+            let id = generated_uuid(resource_type, name);
+            let arn = ::emulator_server::emulator_arn(
+                APPINTEGRATIONS_ARN_NAMESPACE,
+                region,
+                &format!("{APPINTEGRATIONS_DATA_INTEGRATION_PATH}/{id}"),
+            );
+            attributes.insert(
+                appintegrations_data_integrations::DATA_INTEGRATION_ARN_ATTRIBUTE.to_string(),
+                arn.clone(),
+            );
+            attributes.insert("Id".to_string(), id);
+            (arn, attributes)
+        }
         // AWS Amplify's own control plane: the app an `AWS::Amplify::App` declares. "Ref
         // returns the ARN of the app"; `Fn::GetAtt` reads [`AMPLIFY_APP_ATTRIBUTES`]. Every
         // one of those is a value only that service can produce — the `appId` it mints, the

@@ -653,6 +653,13 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE => {
             rules(256, Characters::AsGenerated)
         }
+        // Amazon AppIntegrations `CreateDataIntegration.Name`: `Name`,
+        // `@length(min: 1, max: 255)` with pattern `^[a-zA-Z0-9\/\._\-]+$` (that service's own
+        // Smithy model), which a generated name is already inside — letters, digits and the
+        // hyphen are all admitted — but may be longer than.
+        crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
+            rules(255, Characters::AsGenerated)
+        }
         _ => None,
     }
 }

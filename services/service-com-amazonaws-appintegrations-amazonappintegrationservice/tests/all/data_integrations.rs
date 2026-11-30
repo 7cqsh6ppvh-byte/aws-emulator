@@ -89,7 +89,7 @@ fn round_trip_cases(kms_key: &str) -> Vec<Case> {
             "s3-source_integration",
             json!({
                 "Description": "pulls the account feed",
-                "SourceURI": "s3://feed-bucket/accounts",
+                "SourceURI": "s3://feed-bucket",
                 "Tags": { "team": "crm", "tier": "gold" },
             }),
         ),
@@ -333,7 +333,7 @@ async fn a_kms_key_kms_cannot_resolve_is_refused_and_nothing_is_persisted() {
         let name = format!("kms-case-{index}");
         let reply = create(
             &emulator,
-            json!({ "Name": name, "KmsKey": kms_key, "SourceURI": "s3://feed-bucket/accounts" }),
+            json!({ "Name": name, "KmsKey": kms_key, "SourceURI": "s3://feed-bucket" }),
         )
         .await;
 
@@ -404,7 +404,7 @@ async fn a_lookup_that_says_nothing_about_the_key_does_not_refuse_the_create() {
         let name = format!("indeterminate-{index}");
         let created = create(
             &emulator,
-            json!({ "Name": name, "KmsKey": kms_key, "SourceURI": "s3://feed-bucket/accounts" }),
+            json!({ "Name": name, "KmsKey": kms_key, "SourceURI": "s3://feed-bucket" }),
         )
         .await;
         assert_eq!(
@@ -885,7 +885,7 @@ async fn update_applies_the_members_it_carries_and_leaves_the_others_alone() {
                     "Name": original_name,
                     "KmsKey": kms_key,
                     "Description": "the original description",
-                    "SourceURI": "s3://feed-bucket/accounts",
+                    "SourceURI": "s3://feed-bucket",
                 }),
             )
             .await;
@@ -916,7 +916,7 @@ async fn update_applies_the_members_it_carries_and_leaves_the_others_alone() {
             // The members the PATCH does not model are untouched, and so is identity.
             assert_eq!(
                 fetched.string("SourceURI").as_deref(),
-                Some("s3://feed-bucket/accounts"),
+                Some("s3://feed-bucket"),
                 "case {label:?} {form}: an update must not change SourceURI, got {:?}",
                 fetched.field("SourceURI")
             );
@@ -1045,5 +1045,119 @@ async fn update_refuses_a_rename_onto_a_name_another_integration_holds() {
 
         delete(&emulator, &holder_id).await;
         delete(&emulator, &mover_id).await;
+    }
+}
+
+/// The sentence `CreateDataIntegration` answers with for a data source this service will not
+/// create an integration for: the CREATE reported as failed, naming the integration the
+/// request asked for, the rule the source broke and the source itself. The integration's name
+/// and the source URI are the only parts that vary.
+fn expected_source_refusal(name: &str, source_uri: &str) -> String {
+    format!(
+        "Failed to create DataIntegration with name: {name}. Source S3 only supports bucket \
+         name. SourceURI: {source_uri} includes a bucket prefix."
+    )
+}
+
+#[tokio::test]
+async fn an_s3_source_uri_names_the_bucket_and_nothing_beneath_it() {
+    // An S3 data source IS the bucket: what an integration pulls out of it is the
+    // `FileConfiguration`'s own `Folders` ("identifiers for the source folders to pull all
+    // files from recursively"), so a key prefix spelled into the `SourceURI` is refused and
+    // nothing is persisted. Every other scheme carries its path as part of the address and is
+    // not held to the rule.
+    let emulator = Emulator::new();
+    let kms_key = emulator.create_kms_key(REGION).await;
+
+    // Rows differ in WHY the source is or is not the bucket alone: the scheme's case, whether
+    // a key prefix follows the bucket, how deep that prefix goes, whether it is only a
+    // trailing separator, and which other scheme carries a path of its own.
+    let rows: Vec<(&str, &str, bool)> = vec![
+        ("the bucket alone", "s3://feed-bucket", true),
+        (
+            "the bucket alone, scheme in upper case",
+            "S3://feed-bucket",
+            true,
+        ),
+        ("the bucket with a trailing separator", "s3://feed-bucket/", true),
+        ("one key prefix under the bucket", "s3://feed-bucket/accounts", false),
+        (
+            "a deeper key prefix under the bucket",
+            "s3://feed-bucket/accounts/2026/01",
+            false,
+        ),
+        (
+            "a key prefix under an upper-case scheme",
+            "S3://feed-bucket/accounts",
+            false,
+        ),
+        // Another scheme's path is part of the address it names, not a bucket prefix.
+        ("an https endpoint with a path", "https://example.com/feed", true),
+        (
+            "an application instance with a path",
+            "salesforce://my.instance/data",
+            true,
+        ),
+    ];
+
+    for (index, (label, source_uri, accepted)) in rows.iter().enumerate() {
+        let name = format!("source-case-{index}");
+        let reply = create(
+            &emulator,
+            json!({ "Name": name, "KmsKey": kms_key, "SourceURI": source_uri }),
+        )
+        .await;
+
+        if *accepted {
+            assert_eq!(
+                reply.status, 200,
+                "case {label:?}: expected HTTP 200 for {source_uri:?}, got {} / {}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.string("SourceURI").as_deref(),
+                Some(*source_uri),
+                "case {label:?}: expected the accepted SourceURI echoed back, got {:?}",
+                reply.field("SourceURI")
+            );
+        } else {
+            assert_eq!(
+                reply.status, 400,
+                "case {label:?}: expected HTTP 400 for {source_uri:?}, got {} / {}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error_type, "InvalidRequestException",
+                "case {label:?}: expected InvalidRequestException, got {:?} / {}",
+                reply.error_type, reply.body
+            );
+            assert_eq!(
+                reply.message().as_deref(),
+                Some(expected_source_refusal(&name, source_uri).as_str()),
+                "case {label:?}: expected the create's own refusal sentence, got {:?}",
+                reply.message()
+            );
+        }
+
+        // Accepted or refused, the store agrees with the answer: a refused create persists
+        // nothing, so the name it asked for is reported by no reader.
+        let listed = list(&emulator, "").await;
+        let names: Vec<String> = listed
+            .field("DataIntegrations")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.get("Name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            names.contains(&name),
+            *accepted,
+            "case {label:?}: expected ListDataIntegrations to report {name:?} == {accepted}, \
+             got {names:?}"
+        );
     }
 }

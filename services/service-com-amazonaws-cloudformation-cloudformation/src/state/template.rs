@@ -2991,6 +2991,12 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // an ingest configuration or a storage configuration, so a declaration stating
             // another name asks for a different resource.)
             | IVS_STAGE
+            // An Amazon AppIntegrations DATA INTEGRATION is in that same position:
+            // `UpdateDataIntegration` takes the `Identifier` of the integration — the id that
+            // service minted, or the ARN built around it — together with a new `Name`, the
+            // integration being identified by that ARN rather than by what it is called, so
+            // renaming one is a modification of it, not a recreation.
+            | crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION
     )
 }
 
@@ -3258,6 +3264,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon AppFlow connector profile, publishing the ARN that service mints for it and
     // the handle it holds the profile's credentials under.
     crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE,
+    // The Amazon AppIntegrations data integration, publishing the ARN that service builds
+    // around the id it mints for the integration and that id itself.
+    crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION,
     "AWS::DynamoDB::Table",
     EC2_DHCP_OPTIONS,
     EC2_INTERNET_GATEWAY,

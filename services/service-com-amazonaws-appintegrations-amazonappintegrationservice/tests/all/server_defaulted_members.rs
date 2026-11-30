@@ -397,7 +397,7 @@ fn data_integration_cases() -> Vec<(&'static str, Value)> {
             "one tag and an s3 source",
             json!({
                 "Name": "typed.one-tag",
-                "SourceURI": "s3://feed-bucket/accounts",
+                "SourceURI": "s3://feed-bucket",
                 "Tags": { "team": "crm" },
             }),
         ),

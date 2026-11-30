@@ -380,6 +380,16 @@ service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { worksp
 # mounted beside CloudFormation, or the create is refused and the stack fails — and the analyzer
 # and its archive rules are read back through that service's own wire.
 service-com-amazonaws-accessanalyzer-accessanalyzer = { workspace = true }
+# Amazon AppIntegrations, for the `AWS::AppIntegrations::DataIntegration` a stack really creates
+# there (`state::provisioner::appintegrations_data_integrations`): a suite that deploys one must
+# have its owning service mounted beside CloudFormation, or the create is refused and the stack
+# fails — and the integration the stack published is read back through that service's own wire.
+service-com-amazonaws-appintegrations-amazonappintegrationservice = { workspace = true }
+# AWS KMS, for the `AWS::KMS::Key` a stack really creates there
+# (`state::provisioner::network_and_delivery::compute_and_developer_tools`): a suite that deploys
+# a resource ENCRYPTED with a key the same template declares needs that key to resolve in the
+# service that owns it, which is where the owning service of the encrypted resource looks it up.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # Mints the real self-signed CA certificates the CA certificates bundle of an
 # `AWS::ElasticLoadBalancingV2::TrustStore` is staged from: Elastic Load Balancing counts the
 # certificates it can PARSE out of that Amazon S3 object, so the suite that deploys a trust store

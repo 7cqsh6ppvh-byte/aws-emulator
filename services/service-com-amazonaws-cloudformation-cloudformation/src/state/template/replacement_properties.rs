@@ -593,6 +593,21 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE => {
             &["ConnectorType", "ConnectorLabel", "KMSArn"]
         }
+        // An Amazon AppIntegrations DATA INTEGRATION keeps everything it was created with but
+        // its name and its description: `KmsKey`, `SourceURI`, `ScheduleConfig`,
+        // `FileConfiguration` and `ObjectConfiguration` are members of
+        // `CreateDataIntegration` and of no member of `UpdateDataIntegration` (which takes a
+        // new `Name` and `Description` and nothing else), so a declaration restating one asks
+        // for a DIFFERENT integration, which CloudFormation replaces.
+        crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
+            &[
+                "FileConfiguration",
+                "KmsKey",
+                "ObjectConfiguration",
+                "ScheduleConfig",
+                "SourceURI",
+            ]
+        }
         // A Cloud Map SERVICE lives in the namespace its `NamespaceId` names, is of the kind
         // its `Type` states and has the custom health check its create configured: each is a
         // member of `CreateService` and of no member of `ServiceChange` (`UpdateService` takes

@@ -823,6 +823,17 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateDataIntegration` renames and re-describes the data integration the stack
+            // created, by the `Identifier` Amazon AppIntegrations knows it by — so a changed
+            // name or description is applied to that integration rather than replacing it.
+            // (Every other property is a member of the create alone, which is why a
+            // declaration restating one replaces the resource; its tags travel separately
+            // ([`Self::retag`]).)
+            Self::AppIntegrationsDataIntegration => {
+                update_appintegrations_data_integration(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // `UpdateRule` reconfigures the retention rule the stack created, by the
             // identifier Recycle Bin minted for it, taking the description, the retention
             // period and either resource selection — so a changed declaration of one of those
@@ -1137,6 +1148,14 @@ impl Provisioner {
             // the set a domain is to end up carrying is reconciled.
             Self::CustomerProfilesDomain => {
                 retag_customer_profiles_domain(ctx, region, resource, declared, propagated).await
+            }
+            // A data integration's tags are Amazon AppIntegrations' own `TagResource` and
+            // `UntagResource`: `CreateDataIntegration`'s `Tags` map applies to the integration
+            // that call creates, and `UpdateDataIntegration` carries no tags at all, so this is
+            // where the set an integration is to end up carrying is reconciled.
+            Self::AppIntegrationsDataIntegration => {
+                retag_appintegrations_data_integration(ctx, region, resource, declared, propagated)
+                    .await
             }
             // A retention rule's tags are Recycle Bin's own `TagResource` and `UntagResource`:
             // `CreateRule`'s `Tags` member applies to the rule that call creates, and

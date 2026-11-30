@@ -48,6 +48,11 @@ pub(super) use crate::state::provisioner::redshift_serverless;
 // ([`crate::state::provisioner::appflow_connector_profiles`]), for the same reason.
 pub(super) use crate::state::provisioner::appflow_connector_profiles;
 
+// The Amazon AppIntegrations data integration: its own NAME and the attributes it publishes
+// live beside the arms that provision it
+// ([`crate::state::provisioner::appintegrations_data_integrations`]), for the same reason.
+pub(super) use crate::state::provisioner::appintegrations_data_integrations;
+
 // The two IAM Access Analyzer types: their own NAMES, the ARN forms they publish and the
 // attributes each of them publishes live beside the arms that provision them
 // ([`crate::state::provisioner::access_analyzer`]), so this catalogue and the provisioner
@@ -688,6 +693,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // arms that read them off that service's own answer.
         appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE => {
             appflow_connector_profiles::CONNECTOR_PROFILE_ATTRIBUTE_NAMES
+        }
+        // An Amazon AppIntegrations data integration publishes the ARN that service built
+        // around the id it minted and that id itself, the catalogue living beside the arms
+        // that read both off that service's own answer.
+        appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION => {
+            appintegrations_data_integrations::DATA_INTEGRATION_ATTRIBUTE_NAMES
         }
         AMPLIFYUIBUILDER_COMPONENT | AMPLIFYUIBUILDER_THEME => AMPLIFYUIBUILDER_TIMED_ATTRIBUTES,
         AMPLIFYUIBUILDER_FORM => AMPLIFYUIBUILDER_ATTRIBUTES,
@@ -1631,6 +1642,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
         // such an ARN, so the identity in force is the one that service answered.
         || resource_type == DETECTIVE_GRAPH
+        // An AMAZON APPINTEGRATIONS data integration is one more: `CreateDataIntegration` takes
+        // the integration's NAME and no identifier at all, and answers the `Id` that service
+        // minted (a `UUID`) with the `Arn` built around it — the type's primary identifier,
+        // which its `Ref` returns, and one of the two forms every later call's `Identifier`
+        // takes. No name CloudFormation decides is such an ARN, so the identity in force is the
+        // one that service answered.
+        || resource_type
+            == appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION
         // The three Amplify UI Builder entities are three more: each create takes the app and
         // the environment as its URI labels and the entity's NAME in its payload, takes no
         // identifier at all, and answers the `Uuid` that service assigned — the `id` of the
