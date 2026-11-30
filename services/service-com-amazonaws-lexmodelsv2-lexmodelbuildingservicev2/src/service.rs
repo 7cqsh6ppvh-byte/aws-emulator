@@ -22,16 +22,18 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. Taken here for the media type this service announces (see below):
-//!   the routing stays the model's and only the response header is re-announced.
+//!   the routing stays the model's and only the response header is announced.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
 //! - `override_routing_error` — how this service words a request that reached it
-//!   but named no modeled operation. Taken here to re-announce the media type of
+//!   but named no modeled operation. Taken here to announce the media type of
 //!   the entry's own protocol-correct rendering, which is otherwise unchanged.
 //! - `override_framework_error` — how this service words a transport-level
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
-//!   body). Taken here for the same one reason: the media type it announces.
+//!   body). Not taken: the default returns `None`, keeping the entry's own
+//!   protocol-correct rendering, which is what such a request is answered under
+//!   (see below).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -40,20 +42,27 @@
 //!
 //! ## The media type this service announces
 //!
-//! The model declares the `restJson1` protocol trait, whose generic default response
-//! media type is `application/json`, while every recorded response of this service —
-//! success and refusal alike, on every status — announces `application/x-amz-json-1.1`:
-//! its model-building front end labels its JSON bodies with that media type whatever the
-//! modelled protocol is, and the media type a client reads is what it keys its parsing
-//! and content negotiation off. The rule, the one function that applies it and the
-//! operation-seam wrapper that reaches the refusal tail with it all live in
+//! The model declares the `restJson1` protocol trait, whose response media type is
+//! `application/json`, and that is what this front end answers a call that DECLARED a media
+//! type for its own body with — a create, an update or a listing, which carry a JSON request
+//! document. A call that declares none, a read or a delete carrying no body, is answered
+//! under this front end's own label instead, `application/x-amz-json-1.1`, on every status
+//! and from every layer of the walk: its recorded wire carries the two values exactly along
+//! that split, and the media type a client reads is what it keys its parsing and content
+//! negotiation off. The rule, the question that decides it
+//! ([`service_common::response_media_type::declares_a_media_type`]) and the operation-seam
+//! wrapper that reaches the refusal tail with it all live in
 //! [`service_common::response_media_type`]; [`RESPONSE_MEDIA_TYPE`] is this service's own
 //! pair, and the seams it is applied at are `override_operation` (every routed request,
-//! including the refusal the framework renders inside the request walk),
-//! `override_routing_error` and `override_framework_error`.
+//! including the refusal the framework renders inside the request walk) and
+//! `override_routing_error`.
 //!
-//! One response is announced by the framework alone, because no author seam reaches it:
-//! the authentication refusal, which the router renders through
+//! Two responses carry the protocol-implied value whatever a request declared. The
+//! transport-level failure is one: the orchestrator detects it while reading a request's
+//! BODY, so the request it answers declared a media type for that body — and the seam that
+//! reaches it (`override_framework_error`) is handed the failure alone, with no request to
+//! ask, so the entry's own protocol-correct rendering is kept. The other is the
+//! authentication refusal, which the router renders through
 //! `definition().refusal_response(..)` before this service is asked anything.
 //!
 //! ## The export archive plane
@@ -115,13 +124,14 @@ fn declared_pattern(pattern: &str) -> String {
 }
 
 /// The media type the `restJson1` protocol trait this service's model declares implies,
-/// which the framework's renderers stamp on every response — the one value
-/// [`RESPONSE_MEDIA_TYPE`] replaces.
+/// which the framework's renderers stamp on every response: the value an answer KEEPS when
+/// the request declared a media type of its own, and the one [`RESPONSE_MEDIA_TYPE`]
+/// replaces when it declared none.
 const REST_JSON_MEDIA_TYPE: &str = "application/json";
 
-/// The pair this service's responses are re-announced across: the media type its model's
-/// protocol trait implies, and the one its recorded wire announces (see the module
-/// header). Named once, so every seam that re-announces reads the same two values.
+/// The pair this service's responses are announced across: the media type its model's
+/// protocol trait implies, and this front door's own label (see the module header). Named
+/// once, so every seam that announces reads the same two values.
 pub const RESPONSE_MEDIA_TYPE: ResponseMediaType = ResponseMediaType::new(
     REST_JSON_MEDIA_TYPE,
     service_common::response_media_type::AWS_JSON_1_1,
@@ -135,8 +145,9 @@ pub const RESPONSE_MEDIA_TYPE: ResponseMediaType = ResponseMediaType::new(
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper every routable request is served through, so a refusal raised inside
-    /// the request walk announces this service's media type too. Held in a field, built
-    /// once, because [`Service::override_operation`] hands back a borrow of it.
+    /// the request walk is announced the way this service announces it too. Held in a
+    /// field, built once, because [`Service::override_operation`] hands back a borrow of
+    /// it.
     media_type: ResponseMediaTypeOperation,
     /// Serves the download of an export's archive at the pre-signed URL `DescribeExport`
     /// announced for it; [`Service::override_operation`] hands it that request (see
@@ -151,7 +162,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            media_type: ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
+            media_type: ResponseMediaTypeOperation::announcing_to_a_request_declaring_none(
+                RESPONSE_MEDIA_TYPE,
+            ),
             export_archive: export_archive::ExportArchiveRoute::new(engine),
         }
     }
@@ -202,11 +215,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // Every request the generated routing table can serve is served through the
         // shared media-type wrapper, which delegates to that same table entry and then
-        // re-announces the media type of what it answered — reaching the refusal the
-        // framework renders inside the request walk (see the module header). The routing
-        // stays the model's: a request whose routing key names no modelled operation is
-        // declined here, so the framework answers it as the unroutable request it is —
-        // through `override_routing_error` below, which re-announces that answer too.
+        // announces what it answered the way this service announces it — reaching the
+        // refusal the framework renders inside the request walk, and reading the request
+        // the answer belongs to, which is what decides the value (see the module header).
+        // The routing stays the model's: a request whose routing key names no modelled
+        // operation is declined here, so the framework answers it as the unroutable
+        // request it is — through `override_routing_error` below, which announces that
+        // answer under the same rule.
         service_common::response_media_type::routes(&self.entry, req)
             .then_some(&self.media_type as _)
     }
@@ -243,30 +258,31 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // modeled operation — neither `override_operation` nor the generated routing
         // table resolved it. The framework's protocol-correct default for this service's
         // envelope is kept word for word, status, code and body alike; only the media
-        // type is re-announced, so an unroutable request is answered under the same
-        // media type as a routed one (see the module header).
+        // type is announced the way this service announces it, so an unroutable request
+        // is answered under the same rule as a routed one — this seam is handed the
+        // request too, so the request-side condition that decides the value is asked here
+        // as well (see the module header).
         //
         // Nothing of the archive planes is served from here: this seam is reached BEFORE
         // the router authenticates, so a write served from it would be served to a caller
         // the emulator never authenticated.
-        Some(RESPONSE_MEDIA_TYPE.announce(self.entry.routing_error_response(req)))
+        Some(
+            self.media_type
+                .announce_for(req, self.entry.routing_error_response(req)),
+        )
     }
 
     fn override_framework_error(
         &self,
-        error: &aws_smithy_schema_server::ProtocolError,
+        _error: &aws_smithy_schema_server::ProtocolError,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this on a transport-level failure it detects up front —
         // before (or instead of) naming an operation — such as a malformed
-        // `aws-chunked` body. The entry's protocol-correct rendering is kept word for
-        // word; only the media type is re-announced (see the module header). The whole
-        // body is the shared rule's: that seam is handed the error ALONE, with no
-        // request to resolve an envelope from, and the rebuild-and-render that answer
-        // takes lives once in
-        // [`service_common::response_media_type::reannounced_framework_error`].
-        service_common::response_media_type::reannounced_framework_error(
-            RESPONSE_MEDIA_TYPE,
-            error,
-        )
+        // `aws-chunked` body. Declined, so the entry's own protocol-correct rendering
+        // stands: that answer belongs to a request that declared a media type for the
+        // body being read, which is answered under the protocol-implied value, and this
+        // seam is handed the failure alone and could not ask the request anyway (see the
+        // module header).
+        None
     }
 }

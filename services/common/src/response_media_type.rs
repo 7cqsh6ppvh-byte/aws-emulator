@@ -31,9 +31,18 @@
 //! refusal states, not the error shape it is answered in: a service can answer both grounds
 //! in one modelled shape, and then the shape name tells the two announcers apart nowhere.
 //!
-//! The REQUEST side is untouched: the media type a caller sends is not re-read, routing
-//! still follows the model's protocol, and the awsJson `1.0` and `1.1` codecs are the same
-//! `JsonCodec` over the same body, so only the announced value differs.
+//! A front door can also answer under its own label on only SOME of its own responses, and
+//! then what separates them is a fact of the REQUEST: a call that carries a body declares
+//! what that body is, a read or a delete declares nothing, and a wire whose answers carry
+//! the protocol-implied value exactly where the request declared a media type and the front
+//! door's own label exactly where it declared none is announcing under that one question
+//! ([`declares_a_media_type`]). It is not one service's question either, so it is stated
+//! here once and asked at the seams that are handed the request
+//! ([`ResponseMediaTypeOperation::announce_for`]).
+//!
+//! The REQUEST side is otherwise untouched: no value a caller sent is copied into a
+//! response, routing still follows the model's protocol, and the awsJson `1.0` and `1.1`
+//! codecs are the same `JsonCodec` over the same body, so only the announced value differs.
 //!
 //! # Where a service takes it
 //!
@@ -54,8 +63,9 @@
 //! rendered INSIDE the centralized walk, so reaching it means serving that walk and
 //! re-announcing what it answered; that plumbing is stated here once, as
 //! [`ResponseMediaTypeOperation`] (the wrapper a service hands back from
-//! `Service::override_operation`, re-announcing either every response of the walk or only
-//! the ones an [`AnnouncedResponses`] predicate accepts) and [`routes`] (the condition under
+//! `Service::override_operation`, re-announcing every response of the walk, only the ones an
+//! [`AnnouncedResponses`] predicate accepts, or only the answers to a request that declared
+//! no media type of its own) and [`routes`] (the condition under
 //! which it claims a request). A transport failure arrives with no request to resolve an
 //! envelope from and cannot be re-rendered from the borrowed error, so that seam's whole
 //! body is stated here too, as [`reannounced_framework_error`]. The routing failure is
@@ -78,10 +88,9 @@
 //! front door, the same `1.1` framing over an `awsJson1_0` model; the last of them is the
 //! two-announcer case, so it states which responses that front door produced rather than
 //! re-announcing all of them — and by
-//! `service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice`,
-//! `service-com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2` and
-//! `service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2`, whose models declare
-//! `restJson1` and whose recorded wires announce the awsJson `1.1` media type on the
+//! `service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice` and
+//! `service-com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2`, whose models
+//! declare `restJson1` and whose recorded wires announce the awsJson `1.1` media type on the
 //! replies of their own front door, so each states its own pair (`application/json` → `1.1`)
 //! and takes the mechanism, including [`ResponseMediaTypeOperation`] and
 //! [`reannounced_framework_error`], from here. Each of them states
@@ -89,6 +98,15 @@
 //! second two-announcer case: both serve a TAG tier whose refusals their recorded wire
 //! announces under the protocol's own media type, told apart from their front door's
 //! answers by the error CODE those refusals carry ([`client_error_naming_one_of`]).
+//!
+//! `service-com-amazonaws-sesv2-simpleemailservice-v2` and
+//! `service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2` are the request-side case:
+//! both are `restJson1` front doors whose recorded wire carries their own `1.1` label on the
+//! answers to the calls that declared no media type and the protocol-implied
+//! `application/json` on the answers to the calls that declared one, so each states its pair
+//! and asks [`declares_a_media_type`] — Lex Models V2 through
+//! [`ResponseMediaTypeOperation::announce_for`], SES v2 at the seams of its own that are
+//! handed the request.
 //!
 //! The payload case is called the same way, by
 //! `service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice` and
@@ -172,6 +190,21 @@ impl ResponseMediaType {
     }
 }
 
+/// Whether `req` declared a media type for its own body.
+///
+/// The other condition a front door's own label can depend on, and a fact of the REQUEST
+/// rather than of the response: a call that carries a body declares what that body is, while
+/// a read or a delete carries none and sends the header empty or not at all. A front door
+/// whose wire shows the protocol-implied value exactly on the answers to the first kind and
+/// its own label on the answers to the second is announcing under this question — stated
+/// once here, because it is not one service's question (see the module header).
+#[must_use]
+pub fn declares_a_media_type(req: &RtRequest) -> bool {
+    req.headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|declared| !declared.trim().is_empty())
+}
+
 /// Whether `definition`'s generated routing table can serve this request — the condition
 /// under which a service claims it for [`ResponseMediaTypeOperation`].
 ///
@@ -206,9 +239,9 @@ pub fn routes(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> bool
 /// THE HOME for that rebuild-and-render: it is the one of the three framework-rendered seams
 /// that needs more than a call to [`ResponseMediaType::announce`], and a second spelling of
 /// it per crate is how one service comes to render a transport failure differently from
-/// another. `service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice` and
-/// `service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2` each carried the same block
-/// privately, written before this module had one, and are migrated onto this function.
+/// another. `service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice` carried the
+/// same block privately, written before this module had one, and is migrated onto this
+/// function.
 pub fn reannounced_framework_error(
     pair: ResponseMediaType,
     error: &ProtocolError,
@@ -253,7 +286,22 @@ pub fn reannounced_framework_error(
 #[derive(Debug, Clone, Copy)]
 pub struct ResponseMediaTypeOperation {
     media_type: ResponseMediaType,
-    announced: Option<AnnouncedResponses>,
+    announced: Announced,
+}
+
+/// Which of a walk's answers one wrapper's pair reaches — one value, so the three forms a
+/// service states are exhaustive and cannot be combined into a fourth nobody means.
+#[derive(Debug, Clone, Copy)]
+enum Announced {
+    /// Every response of the walk, for a service answering under a single media type.
+    EveryResponse,
+    /// Only the responses the predicate accepts, for a service whose wire shows more than
+    /// one announcer ([`AnnouncedResponses`]).
+    TheResponses(AnnouncedResponses),
+    /// Only the answers to a request that declared no media type of its own
+    /// ([`declares_a_media_type`]); the answer to a request that declared one keeps the
+    /// protocol-implied value.
+    TheAnswersToARequestDeclaringNone,
 }
 
 /// Which of a walk's responses one announcer produced, for a service whose wire shows more
@@ -391,7 +439,7 @@ impl ResponseMediaTypeOperation {
     pub const fn new(media_type: ResponseMediaType) -> Self {
         Self {
             media_type,
-            announced: None,
+            announced: Announced::EveryResponse,
         }
     }
 
@@ -404,7 +452,17 @@ impl ResponseMediaTypeOperation {
     ) -> Self {
         Self {
             media_type,
-            announced: Some(announced),
+            announced: Announced::TheResponses(announced),
+        }
+    }
+
+    /// The same wrapper for a front door whose own label is on the answers to the requests
+    /// that declared NO media type of their own, while the answer to a request that declared
+    /// one keeps the protocol-implied value ([`declares_a_media_type`]).
+    pub const fn announcing_to_a_request_declaring_none(media_type: ResponseMediaType) -> Self {
+        Self {
+            media_type,
+            announced: Announced::TheAnswersToARequestDeclaringNone,
         }
     }
 
@@ -412,11 +470,26 @@ impl ResponseMediaTypeOperation {
     /// the responses this announcer produced, and handed back exactly as its producer wrote
     /// it otherwise. A wrapper built by [`Self::new`] announces every response.
     pub fn announce(&self, resp: RtResponse) -> RtResponse {
-        if self.announced.is_none_or(|produced_here| produced_here(&resp)) {
-            self.media_type.announce(resp)
-        } else {
-            resp
+        match self.announced {
+            Announced::TheResponses(produced_here) if !produced_here(&resp) => resp,
+            _ => self.media_type.announce(resp),
         }
+    }
+
+    /// `resp` as this wrapper announces it for `req` — the whole answer of a seam that is
+    /// handed the request too, which is the only place the request-side condition can be
+    /// asked.
+    ///
+    /// Identical to [`Self::announce`] for every wrapper but one built by
+    /// [`Self::announcing_to_a_request_declaring_none`], whose pair reaches only the answers
+    /// to the requests that declared no media type of their own.
+    pub fn announce_for(&self, req: &RtRequest, resp: RtResponse) -> RtResponse {
+        if matches!(self.announced, Announced::TheAnswersToARequestDeclaringNone)
+            && declares_a_media_type(req)
+        {
+            return resp;
+        }
+        self.announce(resp)
     }
 }
 
@@ -441,7 +514,7 @@ impl ErasedOperation for ResponseMediaTypeOperation {
                 // framework answers an unroutable request rather than guessed at.
                 None => definition.routing_error_response(req),
             };
-            self.announce(resp)
+            self.announce_for(req, resp)
         })
     }
 
@@ -474,6 +547,75 @@ mod tests {
     /// The media type of a response, as a client would read it.
     fn media_type(resp: &RtResponse) -> Option<String> {
         resp.headers().get(CONTENT_TYPE).map(str::to_string)
+    }
+
+    /// A request declaring `content_type` for its own body, or declaring none at all when it
+    /// is `None`.
+    fn request(content_type: Option<&str>) -> RtRequest {
+        let mut req = RtRequest::new(SdkBody::from(&b"{}"[..]));
+        if let Some(content_type) = content_type {
+            req.headers_mut()
+                .insert(CONTENT_TYPE, content_type.to_string());
+        }
+        req
+    }
+
+    /// A wrapper built for the request-side condition re-announces the answer to a request
+    /// that declared no media type of its own and leaves the answer to one that declared a
+    /// media type exactly as the framework rendered it; every other wrapper answers the same
+    /// way whatever the request declared.
+    ///
+    /// The rows span what a request can declare — nothing at all (a read, a delete), the
+    /// media type an SDK declares for a JSON body, another JSON media type a caller may
+    /// declare instead, a non-JSON one, and a header present but empty, which declares
+    /// nothing — against both kinds of wrapper.
+    #[test]
+    fn the_request_side_condition_decides_which_answers_are_reannounced() {
+        let pair = ResponseMediaType::new("application/json", AWS_JSON_1_1);
+        let every = ResponseMediaTypeOperation::new(pair);
+        let declaring_none =
+            ResponseMediaTypeOperation::announcing_to_a_request_declaring_none(pair);
+
+        // (case, what the request declared, what a wrapper for the condition answers under)
+        let declarations: [(&str, Option<&str>, &str); 5] = [
+            ("a request declaring no media type", None, AWS_JSON_1_1),
+            (
+                "a request declaring a JSON body",
+                Some("application/json"),
+                "application/json",
+            ),
+            (
+                "a request declaring the awsJson media type",
+                Some(AWS_JSON_1_1),
+                "application/json",
+            ),
+            (
+                "a request declaring a non-JSON body",
+                Some("application/octet-stream"),
+                "application/json",
+            ),
+            ("a header present but empty", Some("  "), AWS_JSON_1_1),
+        ];
+
+        for (case, declared, expected) in declarations {
+            let req = request(declared);
+            let answered = declaring_none.announce_for(&req, response(Some(pair.implied())));
+            let actual = media_type(&answered);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected),
+                "case {case:?}: expected content-type {expected}, got {actual:?}"
+            );
+
+            let every_answer = every.announce_for(&req, response(Some(pair.implied())));
+            let unconditional = media_type(&every_answer);
+            assert_eq!(
+                unconditional.as_deref(),
+                Some(pair.announced()),
+                "case {case:?}: a wrapper that re-announces every response must not read the \
+                 request, got {unconditional:?}"
+            );
+        }
     }
 
     /// The protocol-implied media type becomes the announced one; every other value, and a

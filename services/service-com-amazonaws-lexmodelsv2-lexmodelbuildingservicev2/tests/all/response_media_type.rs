@@ -5,15 +5,21 @@
 //!
 //! # The media type
 //!
-//! Every reply of the Lex Models V2 model-building front end — whatever the status, and
-//! whichever layer of the request walk produced it — is labelled with the awsJson `1.1`
-//! media type, not the `application/json` the `restJson1` protocol trait its model
-//! declares implies. A client that keys its parsing or its content negotiation off the
-//! media type reads that label, so it is part of the wire contract.
+//! Which of two media types a reply of the Lex Models V2 model-building front end is
+//! labelled with is decided by ONE thing: whether the call declared a media type for its own
+//! body. A create, an update or a listing carries a JSON document and declares what it is,
+//! and is answered under the `application/json` the `restJson1` protocol trait the model
+//! declares implies; a read or a delete carries no body and declares nothing, and is answered
+//! under this front end's own label, the awsJson `1.1` media type. A client that keys its
+//! parsing or its content negotiation off the media type reads that label, so it is part of
+//! the wire contract.
 //!
-//! The rule is asserted over a TABLE spanning two dimensions, because the media type is
-//! the SERVICE's and so belongs to neither one layer nor one operation:
+//! The rule is asserted over a TABLE spanning three dimensions, because it is the SERVICE's
+//! and so belongs to neither one declaration, one layer nor one operation:
 //!
+//! * what the request declares — nothing at all, the media type an SDK declares for a JSON
+//!   document, that media type with a parameter, and the awsJson media type a caller may
+//!   declare instead;
 //! * the layers that can answer a request — a handler's success, a handler's modelled
 //!   error, the boundary refusal the framework renders inside the walk, an operation
 //!   nobody has written yet, and a request that names no modelled operation at all;
@@ -46,8 +52,11 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::service::RESPONSE_MEDIA_TYPE;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
+use smithy_server_runtime::MultiServiceRouter;
 
-use crate::bot_lifecycle::{call, call_announcing, call_raw, create_body, emulator, text};
+use crate::bot_lifecycle::{
+    call, call_declaring, call_raw, create_bot, create_body, emulator, text,
+};
 use crate::bot_locale::{locale_body, locale_uri, locales_uri};
 use crate::intents_and_builds::{create_intent, intent_body, intent_uri, intents_uri};
 use crate::slot_type::{
@@ -55,8 +64,8 @@ use crate::slot_type::{
 };
 use crate::slots::{slot_body, slot_uri, slots_uri};
 
-/// One row of the table: how the request is made, and the status the layer under test
-/// answers with.
+/// One row of the layer table: how the request is made, and the status the layer under
+/// test answers with.
 struct Answered {
     case: &'static str,
     method: &'static str,
@@ -65,35 +74,29 @@ struct Answered {
     status: u16,
 }
 
-#[tokio::test]
-async fn every_response_announces_the_media_type_this_service_answers_under() {
-    let router = emulator();
-
-    // A bot and one of its locales, so the rows below can hit a handler that succeeds
-    // and one that refuses from stored state.
-    let (status, _, created) = call_announcing(
-        &router,
-        "PUT",
-        "/bots",
-        Some(create_body("MediaTypeBot", 300, json!({}))),
+/// The layer table, over a bot and a slot-type host of this pass's own, so every
+/// declaration the outer table spans is answered over a store in the same state.
+///
+/// `pass` names those hosts, and satisfies the modelled `Name` pattern
+/// `^([0-9a-zA-Z][_-]?){1,100}$` for every value the caller passes.
+async fn layers(router: &MultiServiceRouter, pass: &str) -> Vec<Answered> {
+    // A bot with no locale yet, so the rows below can create one, collide with it and
+    // have a constraint refused on the same route.
+    let bot_id = create_bot(
+        router,
+        &create_body(&format!("MediaTypeBot{pass}"), 300, json!({})),
     )
     .await;
-    assert_eq!(status, 202, "the host bot must be created, got {created:?}");
-    let bot_id = created
-        .get("botId")
-        .and_then(Value::as_str)
-        .expect("CreateBot reports the id it minted")
-        .to_string();
 
     // A second bot with a locale of its own, carrying one slot type already, so the
     // slot-type rows below can read a stored record back, collide with a name the locale
     // holds, and ask for one no record carries.
-    let slot_bot = host_locale(&router, "MediaTypeSlotTypeBot", "en_US").await;
+    let slot_bot = host_locale(router, &format!("MediaTypeSlotTypeBot{pass}"), "en_US").await;
     let stored_slot_type =
-        create_slot_type(&router, &slot_bot, "en_US", &slot_type_body("City", json!({}))).await;
+        create_slot_type(router, &slot_bot, "en_US", &slot_type_body("City", json!({}))).await;
     let slot_types = slot_types_uri(&slot_bot, "DRAFT", "en_US");
 
-    let rows = vec![
+    vec![
         Answered {
             case: "a create a handler served",
             method: "PUT",
@@ -223,29 +226,62 @@ async fn every_response_announces_the_media_type_this_service_answers_under() {
             body: Some(slot_type_body("City", json!({}))),
             status: 501,
         },
+    ]
+}
+
+#[tokio::test]
+async fn the_media_type_an_answer_announces_follows_what_the_request_declared() {
+    let router = emulator();
+
+    // (the pass's own name, the case, what the request declares, the media type every
+    // answer to it is announced under). The media type a request declares does not have to
+    // be the one it is answered under, and a declaration this front end does not serve
+    // bodies in is still a declaration: what it decides is only which of the pair's two
+    // values the answer carries.
+    let declarations: [(&str, &str, Option<&str>, &str); 4] = [
+        (
+            "Unlabelled",
+            "a request declaring no media type",
+            None,
+            RESPONSE_MEDIA_TYPE.announced(),
+        ),
+        (
+            "Json",
+            "a request declaring a JSON document",
+            Some(RESPONSE_MEDIA_TYPE.implied()),
+            RESPONSE_MEDIA_TYPE.implied(),
+        ),
+        (
+            "Charset",
+            "a request declaring a JSON document with a parameter",
+            Some("application/json; charset=utf-8"),
+            RESPONSE_MEDIA_TYPE.implied(),
+        ),
+        (
+            "AwsJson",
+            "a request declaring the awsJson media type",
+            Some(RESPONSE_MEDIA_TYPE.announced()),
+            RESPONSE_MEDIA_TYPE.implied(),
+        ),
     ];
 
-    for row in rows {
-        let (status, announced, body) =
-            call_announcing(&router, row.method, &row.uri, row.body.clone()).await;
-        assert_eq!(
-            status, row.status,
-            "case {:?}: expected HTTP {}, got {status} {body:?}",
-            row.case, row.status
-        );
-        assert_eq!(
-            announced.as_deref(),
-            Some(RESPONSE_MEDIA_TYPE.announced()),
-            "case {:?} (HTTP {status}): expected content-type {}, got {announced:?}",
-            row.case,
-            RESPONSE_MEDIA_TYPE.announced()
-        );
-        assert_ne!(
-            announced.as_deref(),
-            Some(RESPONSE_MEDIA_TYPE.implied()),
-            "case {:?}: the protocol-implied media type must not reach a client",
-            row.case
-        );
+    for (pass, case, declared, expected) in declarations {
+        for row in layers(&router, pass).await {
+            let (status, announced, body) =
+                call_declaring(&router, row.method, &row.uri, row.body.clone(), declared).await;
+            assert_eq!(
+                status, row.status,
+                "case {case:?} / {:?}: expected HTTP {}, got {status} {body}",
+                row.case, row.status
+            );
+            assert_eq!(
+                announced.as_deref(),
+                Some(expected),
+                "case {case:?} / {:?} (HTTP {status}): expected content-type {expected}, got \
+                 {announced:?}",
+                row.case
+            );
+        }
     }
 }
 

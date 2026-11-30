@@ -114,17 +114,33 @@ pub(crate) async fn call_raw(
     uri: &str,
     body: Option<Value>,
 ) -> (u16, Option<String>, String) {
+    // The media type an SDK declares for a JSON request document, which is what every
+    // call of this suite sends.
+    call_declaring(router, method, uri, body, Some("application/json")).await
+}
+
+/// The same dispatch, with the media type the REQUEST declares for its own body chosen by
+/// the caller: `Some(media_type)` for a call carrying a document, and `None` for one that
+/// declares nothing at all, the way a read or a delete with no body is sent.
+pub(crate) async fn call_declaring(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    declared: Option<&str>,
+) -> (u16, Option<String>, String) {
     let payload = body.map_or_else(Bytes::new, |body| {
         Bytes::from(serde_json::to_vec(&body).expect("serialize the request body"))
     });
-    let request = http::Request::builder()
+    let mut request = http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", "models-v2-lex.us-east-1.amazonaws.com")
-        .header("authorization", AUTHORIZATION)
-        .header("content-type", "application/json")
-        .body(payload)
-        .expect("build the request");
+        .header("authorization", AUTHORIZATION);
+    if let Some(declared) = declared {
+        request = request.header("content-type", declared);
+    }
+    let request = request.body(payload).expect("build the request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let announced = response

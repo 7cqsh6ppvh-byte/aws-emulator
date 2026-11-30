@@ -57,10 +57,12 @@
 //! parsing off, so the default is announced rather than left at the protocol-implied
 //! value.
 //!
-//! The pair, and the one function that re-announces across it, are
-//! [`service_common::response_media_type`]'s; [`RESPONSE_MEDIA_TYPE`] is this service's
-//! own pair and [`announced`] applies it under the condition above. The seams it is
-//! applied at are `override_operation` (every routed request, including the responses the
+//! The pair, the question that decides which of its two values an answer carries
+//! (`service_common::response_media_type::declares_a_media_type`, stated once there because
+//! it is not this service's question alone) and the one function that re-announces across
+//! the pair are [`service_common::response_media_type`]'s; [`RESPONSE_MEDIA_TYPE`] is this
+//! service's own pair and [`announced`] applies it under the condition above. The seams it
+//! is applied at are `override_operation` (every routed request, including the responses the
 //! framework renders inside the request walk), the collection-listing wire routes this
 //! file serves itself, and `override_routing_error`.
 //!
@@ -127,7 +129,11 @@ pub const RESPONSE_MEDIA_TYPE: ResponseMediaType = ResponseMediaType::new(
     service_common::response_media_type::AWS_JSON_1_1,
 );
 
-/// The request header a caller declares its own body's media type in.
+/// The header a caller declares its own body's media type in, and a response announces
+/// its own under. Read by the unit cases alone: the question the served path asks is
+/// `service_common::response_media_type::declares_a_media_type`, which names the header
+/// once for every service that asks it.
+#[cfg(test)]
 const CONTENT_TYPE: &str = "content-type";
 
 /// `resp` as this service announces it for `req`: left exactly as the framework rendered
@@ -138,22 +144,11 @@ const CONTENT_TYPE: &str = "content-type";
 /// protocol-implied value — [`ResponseMediaType::announce`] leaves a body whose own
 /// producer chose another media type alone.
 fn announced(req: &RtRequest, resp: RtResponse) -> RtResponse {
-    if declares_a_media_type(req) {
+    if service_common::response_media_type::declares_a_media_type(req) {
         resp
     } else {
         RESPONSE_MEDIA_TYPE.announce(resp)
     }
-}
-
-/// Whether `req` declared a media type for its own body.
-///
-/// A request carrying a body declares one; a `GET` or a `DELETE` that carries none sends
-/// the header empty or not at all, and nothing it said decides the media type of the
-/// answer.
-fn declares_a_media_type(req: &RtRequest) -> bool {
-    req.headers()
-        .get(CONTENT_TYPE)
-        .is_some_and(|declared| !declared.trim().is_empty())
 }
 
 /// Serves the modelled operation this service's routing table names for the request,
