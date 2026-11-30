@@ -119,6 +119,22 @@ impl From<BatchGetDeploymentGroupsErrorModeled> for BatchGetDeploymentGroupsErro
     }
 }
 
+/// The batch-level text that reports the deployment group names the application
+/// holds no group under, as AWS words this error class: the fixed sentence, the
+/// application the batch was asked about, a newline, and the unretrievable names
+/// between square brackets.
+///
+/// The names are the request's own, in the order it named them, each reported
+/// once — the text enumerates WHICH deployment groups could not be retrieved, so
+/// a name a caller repeated is one unretrievable group, not two.
+fn unretrievable_deployment_groups_message(application_name: &str, names: &[String]) -> String {
+    format!(
+        "The following deployment groups cannot be retrieved for the application: \
+         {application_name}\n[{}]",
+        names.join(", ")
+    )
+}
+
 /// The `BatchGetDeploymentGroups` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -217,32 +233,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reader `GetDeploymentGroup` answers with
             // (`crate::state::deployment_group_info`), so the two views of one
             // group cannot disagree. A name the application holds no group under
-            // is simply absent from the answer: this operation models no
-            // "deployment group does not exist" error, so an unknown name cannot
-            // be reported as one and does not refuse the batch, exactly as the
-            // other batch readers of this service do.
+            // is absent from the answer: this operation models no "deployment
+            // group does not exist" error, so an unknown name cannot be reported
+            // as one and does not refuse the batch — it is reported in-band
+            // below, as the partial failure it is.
             let groups: Vec<&crate::state::DeploymentGroup> = names
                 .iter()
                 .filter_map(|name| application.deployment_groups.get(name))
                 .collect();
-            Ok(groups
-                .into_iter()
-                .map(|group| crate::state::deployment_group_info(state, group))
-                .collect::<Vec<_>>())
+            // The names the batch could not answer, in the order the request
+            // named them and each only once.
+            let mut unretrievable: Vec<String> = Vec::new();
+            for name in names
+                .iter()
+                .filter(|name| !application.deployment_groups.contains_key(*name))
+            {
+                if !unretrievable.iter().any(|seen| seen == name) {
+                    unretrievable.push(name.clone());
+                }
+            }
+            Ok((
+                groups
+                    .into_iter()
+                    .map(|group| crate::state::deployment_group_info(state, group))
+                    .collect::<Vec<_>>(),
+                unretrievable,
+            ))
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
+        let (deployment_groups_info, unretrievable) = outcome?;
         Ok(BatchGetDeploymentGroupsOutput {
             // `errorMessage` reports "errors that might have occurred during the
-            // API call": this batch either reports the groups the application
-            // holds or is refused outright with the modelled error for why, so
-            // there is no partial failure left to describe here. The member is
-            // still ANSWERED — as the empty string, the no-error text — exactly as
-            // the other batch readers of this service answer it.
-            error_message: Some(String::new()),
-            deployment_groups_info: Some(outcome?),
+            // API call": a batch is answered HTTP 200 even when some of the
+            // names it asked about resolved to nothing, so this member is the
+            // ONLY signal of such a partial failure and carries the text naming
+            // the application and every name that could not be retrieved. A
+            // batch every name of which resolved reports no error — the member
+            // is still ANSWERED, as the empty string, so a caller reads one
+            // member instead of distinguishing absent from no-error.
+            error_message: Some(if unretrievable.is_empty() {
+                String::new()
+            } else {
+                unretrievable_deployment_groups_message(&application_name, &unretrievable)
+            }),
+            deployment_groups_info: Some(deployment_groups_info),
         })
     }
 }
