@@ -25,12 +25,8 @@ pub struct ListWorkloadsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.launchwizard#WorkloadDataSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct WorkloadDataSummary {
-    pub workload_name: Option<String>,
-    pub display_name: Option<String>,
-    pub status: Option<String>,
-    pub account_constraints: Option<Vec<AccountConstraint>>,
-}
+// `WorkloadDataSummary` is NOT declared here: the wire carries catalogue metadata of a
+// workload that the on-disk model does not declare on this shape, so its schema and codec
+// are written out in `types/workload_data_summary_wire.rs` — see that module's own note.
+// `types/mod.rs` re-exports it, so `use super::types::*` resolves it as before.
 

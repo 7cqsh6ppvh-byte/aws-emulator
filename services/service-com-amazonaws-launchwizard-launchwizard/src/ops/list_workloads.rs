@@ -149,13 +149,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The catalogue is read-only, so a page is a pure read of state. Workloads are
-        // paged in `workloadName` order and the token resumes after the workload the
-        // previous page ended on. Only the reported summaries are materialised, not
-        // the catalogue entries behind them.
+        // paged in the order the catalogue publishes them
+        // (`state::ComAmazonawsLaunchwizardLaunchwizardState::workloads_in_publication_order`)
+        // and the token resumes after the workload the previous page ended on. Only the
+        // reported summaries are materialised, not the catalogue entries behind them.
         let catalogue: Vec<WorkloadDataSummary> = state
             .lock()
-            .workloads
-            .values()
+            .workloads_in_publication_order()
+            .into_iter()
             .map(crate::state::Workload::to_summary)
             .collect();
         let (page, next_token) = crate::state::paginate(

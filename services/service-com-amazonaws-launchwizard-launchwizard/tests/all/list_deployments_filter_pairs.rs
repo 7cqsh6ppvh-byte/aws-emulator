@@ -45,7 +45,7 @@ const STATUS: u16 = 400;
 async fn seeded(harness: &Harness) -> Vec<String> {
     let rows = [
         ("SAP", "SapHanaSingle", "filter-pair-sap"),
-        ("SQLServer", "SqlServerSingle", "filter-pair-sql"),
+        ("SQL", "SQLHAAlwaysOn", "filter-pair-sql"),
     ];
     let mut names = Vec::new();
     for (workload, pattern, name) in rows {
@@ -267,12 +267,12 @@ async fn a_complete_filter_pair_still_narrows_the_reported_deployments() {
         ),
         (
             "the other workload",
-            json!([{"name": "WORKLOAD_NAME", "values": ["SQLServer"]}]),
+            json!([{"name": "WORKLOAD_NAME", "values": ["SQL"]}]),
             [seeded[1].clone()].into_iter().collect(),
         ),
         (
             "both workloads, OR-joined",
-            json!([{"name": "WORKLOAD_NAME", "values": ["SAP", "SQLServer"]}]),
+            json!([{"name": "WORKLOAD_NAME", "values": ["SAP", "SQL"]}]),
             seeded.iter().cloned().collect(),
         ),
         (

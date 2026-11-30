@@ -34,6 +34,11 @@ pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_deployment_types;
+// The workload summary the catalogue listing answers with, whose schema and codec are
+// written out rather than derived because the wire carries catalogue metadata of a
+// workload that the on-disk model does not declare on that shape — see that module's own
+// note.
+pub mod workload_data_summary_wire;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_deployment_types::*;
@@ -69,4 +74,6 @@ pub use tag_resource_types::*;
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_deployment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use workload_data_summary_wire::*;
 

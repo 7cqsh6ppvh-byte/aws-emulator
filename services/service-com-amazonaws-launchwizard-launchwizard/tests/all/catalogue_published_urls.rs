@@ -170,12 +170,14 @@ async fn every_catalogue_entry_reports_its_own_document_and_icon_url() {
 }
 
 #[tokio::test]
-async fn the_listing_reports_no_url_member_its_summary_shape_does_not_declare() {
+async fn the_listing_reports_the_url_members_its_summary_shape_declares_and_no_other() {
     let harness = Harness::new();
-    // `WorkloadDataSummary` declares only workloadName/displayName/status/
-    // accountConstraints (`smithy_query(query="shape", shape="WorkloadDataSummary")`):
-    // the two URLs are members `WorkloadData` ADDS, so the listing must not grow them
-    // just because the detail view reports them.
+    // `WorkloadDataSummary` declares `documentationUrl` beside the entry's name, display
+    // text, description, owner and status, and declares no `iconUrl`
+    // (`smithy_query(query="shape", shape="WorkloadDataSummary,WorkloadData")`): the
+    // document is catalogue metadata BOTH workload views report, while the icon is a
+    // member `WorkloadData` adds, so the listing must not grow it just because the detail
+    // view reports it.
     let body = harness.ok("listWorkloads", "/listWorkloads", json!({})).await;
     let summaries = body["workloads"]
         .as_array()
@@ -187,13 +189,28 @@ async fn the_listing_reports_no_url_member_its_summary_shape_does_not_declare() 
     );
     for summary in &summaries {
         let name = summary["workloadName"].as_str().unwrap_or_default();
-        for member in ["documentationUrl", "iconUrl"] {
-            assert!(
-                summary.get(member).is_none_or(Value::is_null),
-                "case {name:?}: WorkloadDataSummary declares no {member}, got {}",
-                summary[member]
-            );
-        }
+        let document = url_member(summary, name, "documentationUrl");
+        assert!(
+            absolute_https_url(&document),
+            "case {name:?}: the listing's documentationUrl must be an absolute https URL, \
+             got {document:?}"
+        );
+        // One record behind both views: the document the listing reports is the one the
+        // entry's own read reports.
+        assert_eq!(
+            document,
+            url_member(
+                &get_workload(&harness, name, name).await,
+                name,
+                "documentationUrl"
+            ),
+            "case {name:?}: the listing's documentationUrl must be the entry read's"
+        );
+        assert!(
+            summary.get("iconUrl").is_none_or(Value::is_null),
+            "case {name:?}: WorkloadDataSummary declares no iconUrl, got {}",
+            summary["iconUrl"]
+        );
     }
 }
 

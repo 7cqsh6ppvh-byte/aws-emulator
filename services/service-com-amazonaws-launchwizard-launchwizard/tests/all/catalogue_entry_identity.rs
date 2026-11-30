@@ -19,11 +19,11 @@
 //! be unusable for every one of those steps.
 //!
 //! The rows span the WHOLE catalogue rather than one cited entry: the application entries
-//! and the solution entries, whose pattern sets differ in size (two, three, six and eight
-//! patterns), in the form their names take (hyphenated for a solution's own pattern names,
-//! CamelCase for an application's) and in the dimensions those names state (application
-//! crossed with deployment model, directory type crossed with network topology,
-//! architecture).
+//! and the solution entries, whose pattern sets differ in size (two, three, four, six and
+//! eight patterns), in the form their names take (hyphenated or capitalised for a
+//! solution's own pattern names, CamelCase or camelCase for an application's) and in the
+//! dimensions those names state (application crossed with deployment model, directory type
+//! crossed with network topology, architecture).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,59 +51,29 @@ const NOT_FOUND: u16 = 404;
 const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
 /// The whole pattern set each catalogue entry publishes, as the two catalogue reads report
-/// it — the ONE table this crate states the published set in, read here for the whole-set
-/// rule and by `crate::catalogue_published_entries` for the "a name AWS publishes resolves
-/// here" one.
+/// it: read here for the whole-set rule and by `crate::catalogue_published_entries` for the
+/// "a name AWS publishes resolves here" one.
 ///
-/// Source: the catalogue AWS's Launch Wizard publishes through these same reads — its SAP
-/// entry's patterns (each SAP application it deploys crossed with the deployment model it
-/// deploys it under), its Microsoft Active Directory entry's (each directory type crossed
-/// with the network topology it deploys into), its Microsoft SQL Server entry's, and one
-/// pattern per architecture of each AWS Solutions Library solution entry, under the
-/// pattern names the solution publishes (`ecs-deployment` and `lambda-deployment` for the
-/// image-transformation solution, which is why those are hyphenated where an application
-/// entry's names are not).
+/// PROJECTED from `crate::catalogue_published_metadata::PUBLISHED_CATALOGUE`, which is the
+/// ONE table this crate states the published catalogue in — entry by entry, with each
+/// pattern's name beside its display text — so the published set cannot be stated twice and
+/// the two statements cannot disagree about which patterns an entry offers.
 ///
 /// The rows are the WHOLE set per entry, not a subset, because a dimension an entry offers
 /// and the catalogue does not publish a pattern for is a topology no client can select —
-/// and they differ in size (8, 6, 2, 2, 3), so a set collapsed to one pattern per
+/// and they differ in size (8, 6, 4, 2, 3), so a set collapsed to one pattern per
 /// dimension fails here whichever dimension was dropped.
-pub(crate) const PUBLISHED_PATTERNS: [(&str, &[&str]); 5] = [
-    (
-        "SAP",
-        &[
-            "SapHanaHA",
-            "SapHanaMulti",
-            "SapHanaSingle",
-            "SapNWOnAseHA",
-            "SapNWOnAseSingle",
-            "SapNWOnHanaHA",
-            "SapNWOnHanaMulti",
-            "SapNWOnHanaSingle",
-        ],
-    ),
-    (
-        "MicrosoftActiveDirectory",
-        &[
-            "ADExtensionExistingVPC",
-            "ADExtensionNewVPC",
-            "AWSManagedADExistingVPC",
-            "AWSManagedADNewVPC",
-            "SelfManagedADExistingVPC",
-            "SelfManagedADNewVPC",
-        ],
-    ),
-    ("SQLServer", &["SqlServerHA", "SqlServerSingle"]),
-    ("SO0023", &["ecs-deployment", "lambda-deployment"]),
-    (
-        "SO0062",
-        &[
-            "existing-vpc-deployment",
-            "fargate-deployment",
-            "regional-deployment",
-        ],
-    ),
-];
+pub(crate) fn published_patterns() -> Vec<(&'static str, Vec<&'static str>)> {
+    crate::catalogue_published_metadata::PUBLISHED_CATALOGUE
+        .iter()
+        .map(|entry| {
+            (
+                entry.workload,
+                entry.patterns.iter().map(|(name, _, _)| *name).collect(),
+            )
+        })
+        .collect()
+}
 
 /// The field a pattern that launches instances into a network the CALLER already has
 /// publishes for that network, and the one a pattern that CREATES the network publishes
@@ -115,9 +85,9 @@ const NEW_NETWORK_FIELD: &str = "VpcCidr";
 
 /// The suffix a pattern name carries for each network topology of a directory type. See
 /// [`EXISTING_NETWORK_FIELD`].
-const EXISTING_NETWORK_SUFFIX: &str = "ExistingVPC";
+const EXISTING_NETWORK_SUFFIX: &str = "ExistingVpc";
 /// See [`EXISTING_NETWORK_SUFFIX`].
-const NEW_NETWORK_SUFFIX: &str = "NewVPC";
+const NEW_NETWORK_SUFFIX: &str = "NewVpc";
 
 /// The `workloadDeploymentPatterns` the per-workload listing reports for `workload`,
 /// requiring the 200 the rule gives a published name.
@@ -317,7 +287,7 @@ async fn every_published_entry_serves_its_whole_pattern_set_and_only_unpublished
 
     // Every entry of the table is published, and publishes exactly the pattern set beside
     // it — no pattern missing, none the catalogue invented over it.
-    for (workload, expected) in PUBLISHED_PATTERNS {
+    for (workload, expected) in published_patterns() {
         assert!(
             entries.iter().any(|name| name == workload),
             "case {workload:?}: the catalogue must publish this entry, got {entries:?}"

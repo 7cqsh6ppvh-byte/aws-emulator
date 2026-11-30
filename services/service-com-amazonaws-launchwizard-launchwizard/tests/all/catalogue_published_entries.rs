@@ -41,16 +41,16 @@ const STATUS: u16 = 404;
 const CODE: &str = "ResourceNotFoundException";
 
 /// `workloadName`s AWS's own Launch Wizard catalogue publishes, each with the deployment
-/// pattern names AWS publishes inside it — the ONE table this crate states that in,
-/// `crate::catalogue_entry_identity::PUBLISHED_PATTERNS`, so the two suites that read the
-/// published set cannot drift apart over which patterns an entry offers.
+/// pattern names AWS publishes inside it — projected from the ONE table this crate states
+/// the published catalogue in (`crate::catalogue_published_metadata::PUBLISHED_CATALOGUE`,
+/// through `crate::catalogue_entry_identity::published_patterns`), so the suites that read
+/// the published set cannot drift apart over which patterns an entry offers.
 ///
-/// There it is the WHOLE set per entry, which is what that suite asserts; here the rows
-/// are read for the half this suite is about — a name AWS publishes is a name this
-/// catalogue publishes, so a client that takes one from the real service addresses the
-/// same entry — while the display text beside those names is the emulator's own and is
-/// only required to be non-empty below.
-use crate::catalogue_entry_identity::PUBLISHED_PATTERNS as AWS_PUBLISHED;
+/// There it is the WHOLE set per entry, which is what that suite asserts; here the rows are
+/// read for the half this suite is about — a name AWS publishes is a name this catalogue
+/// publishes, so a client that takes one from the real service addresses the same entry —
+/// while the display text beside those names is only required to be non-empty below.
+use crate::catalogue_entry_identity::published_patterns as aws_published;
 
 /// The image-transformation solution entry of the catalogue, and how many deployment
 /// patterns it publishes: one per architecture that solution offers (an Amazon ECS one and
@@ -138,7 +138,7 @@ async fn every_name_the_catalogue_publishes_is_served_and_only_an_unpublished_on
 
     // The names AWS publishes are the names this catalogue publishes, so a client that
     // takes one from the real service addresses the same entry here.
-    for (workload, patterns) in AWS_PUBLISHED {
+    for (workload, patterns) in aws_published() {
         assert!(
             names.iter().any(|name| name == workload),
             "case {workload:?}: the catalogue must publish this AWS workload name, got {names:?}"
@@ -153,7 +153,7 @@ async fn every_name_the_catalogue_publishes_is_served_and_only_an_unpublished_on
                     .to_string()
             })
             .collect();
-        for pattern in patterns {
+        for pattern in &patterns {
             assert!(
                 published.contains(*pattern),
                 "case {workload:?}/{pattern:?}: the catalogue must publish this AWS \
@@ -240,6 +240,17 @@ async fn every_name_the_catalogue_publishes_is_served_and_only_an_unpublished_on
     }
 }
 
+/// The members `ListWorkloads` reports on a workload summary that the on-disk model does
+/// not declare on `WorkloadDataSummary`: the catalogue metadata of the entry, recorded
+/// behaviour only, declared in `src/ops/types/workload_data_summary_wire.rs` (see that
+/// module's note). The first two are members the model DOES declare on `WorkloadData`, so
+/// only the owner is a member no modelled shape of this service declares.
+const RECORDED_WORKLOAD_MEMBERS: [&str; 3] = [
+    "description",
+    "documentationUrl",
+    "workloadOwnerDisplayName",
+];
+
 #[tokio::test]
 async fn every_catalogue_summary_carries_the_members_its_projection_models() {
     let harness = Harness::new();
@@ -247,9 +258,12 @@ async fn every_catalogue_summary_carries_the_members_its_projection_models() {
 
     // `statusMessage` is the one modelled member a catalogue entry in a steady status has
     // nothing to put in, so it is reported by being left out; every other modelled member
-    // is carried. The sets themselves are read off the model, so a member added to a
-    // projection is covered here without this suite being edited.
-    let workload_members = modelled_members(&model, "WorkloadDataSummary");
+    // is carried, plus the catalogue metadata the service reports beyond the model
+    // ([`RECORDED_WORKLOAD_MEMBERS`]). The modelled sets themselves are read off the
+    // model, so a member added to a projection is covered here without this suite being
+    // edited.
+    let mut workload_members = modelled_members(&model, "WorkloadDataSummary");
+    workload_members.extend(RECORDED_WORKLOAD_MEMBERS.iter().map(ToString::to_string));
     let pattern_members = modelled_members(&model, "WorkloadDeploymentPatternDataSummary");
     let status_message: BTreeSet<String> = ["statusMessage".to_string()].into_iter().collect();
 
@@ -272,7 +286,8 @@ async fn every_catalogue_summary_carries_the_members_its_projection_models() {
                 .cloned()
                 .collect::<BTreeSet<String>>(),
             "case {case:?}: a workload summary must carry every member \
-             WorkloadDataSummary models and nothing beyond them, got {summary}"
+             WorkloadDataSummary models, and the catalogue metadata the service reports \
+             beyond it, and nothing else, got {summary}"
         );
         let status = summary["status"].as_str().unwrap_or_default();
         assert!(

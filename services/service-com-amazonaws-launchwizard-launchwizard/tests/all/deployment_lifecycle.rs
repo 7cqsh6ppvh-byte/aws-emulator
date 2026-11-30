@@ -202,7 +202,7 @@ async fn the_seeded_workload_catalogue_is_reported_and_paged() {
     let names: Vec<String> = catalogue(&harness).await;
     for expected in [
         "SAP",
-        "SQLServer",
+        "SQL",
         "MicrosoftActiveDirectory",
         "SO0023",
         "SO0062",
@@ -436,10 +436,10 @@ async fn create_resolves_the_workload_and_pattern_against_the_catalogue() {
 pub(crate) fn first_pattern(workload: &str) -> &'static str {
     match workload {
         "SAP" => "SapHanaSingle",
-        "SQLServer" => "SqlServerSingle",
-        "MicrosoftActiveDirectory" => "AWSManagedADExistingVPC",
+        "SQL" => "SQLHAAlwaysOn",
+        "MicrosoftActiveDirectory" => "adAwsManagedExistingVpc",
         "SO0023" => "ecs-deployment",
-        "SO0062" => "fargate-deployment",
+        "SO0062" => "Default",
         other => panic!("the test table does not know the patterns of workload {other:?}"),
     }
 }
@@ -452,7 +452,7 @@ async fn a_deployment_name_is_held_only_while_a_deployment_holds_it() {
 
     // The same name again is a client error, whatever workload or pattern it is
     // submitted against.
-    for (workload, pattern) in [("SAP", "SapHanaMulti"), ("SQLServer", "SqlServerHA")] {
+    for (workload, pattern) in [("SAP", "SapHanaMulti"), ("SQL", "SQLHALinux")] {
         let case = format!("duplicate {name} via {workload}/{pattern}");
         harness
             .refused(
@@ -514,8 +514,8 @@ async fn a_dry_run_validates_and_stores_nothing() {
     // `tests/all/dry_run_preflight.rs` for the rule's own table.
     for (workload, pattern, name) in [
         ("SAP", "SapHanaSingle", "dry-one"),
-        ("SQLServer", "SqlServerHA", "dry-two"),
-        ("MicrosoftActiveDirectory", "SelfManagedADExistingVPC", "dry-three"),
+        ("SQL", "SQLHAAlwaysOn", "dry-two"),
+        ("MicrosoftActiveDirectory", "adSelfManagedExistingVpc", "dry-three"),
     ] {
         let case = format!("dry run {workload}/{pattern}");
         let body = harness
@@ -561,10 +561,10 @@ async fn list_deployments_pages_and_filters_the_stored_deployments() {
     // exclude and pagination has something to split.
     let rows = [
         ("SAP", "SapHanaSingle", "page-one"),
-        ("SQLServer", "SqlServerSingle", "page-two"),
+        ("SQL", "SQLHAAlwaysOn", "page-two"),
         ("SAP", "SapHanaMulti", "page-three"),
-        ("MicrosoftActiveDirectory", "AWSManagedADExistingVPC", "page-four"),
-        ("SQLServer", "SqlServerHA", "page-five"),
+        ("MicrosoftActiveDirectory", "adAwsManagedExistingVpc", "page-four"),
+        ("SQL", "SQLHALinux", "page-five"),
     ];
     let mut ids = Vec::new();
     for (workload, pattern, name) in rows {
@@ -679,7 +679,7 @@ async fn list_deployments_pages_and_filters_the_stored_deployments() {
         (
             "both keys, AND-joined",
             json!([
-                {"name": "WORKLOAD_NAME", "values": ["SQLServer"]},
+                {"name": "WORKLOAD_NAME", "values": ["SQL"]},
                 {"name": "DEPLOYMENT_STATUS", "values": ["CREATING"]},
             ]),
             ["page-two", "page-five"].into_iter().collect(),
@@ -687,7 +687,7 @@ async fn list_deployments_pages_and_filters_the_stored_deployments() {
         (
             "both keys, excluding each other",
             json!([
-                {"name": "WORKLOAD_NAME", "values": ["SQLServer"]},
+                {"name": "WORKLOAD_NAME", "values": ["SQL"]},
                 {"name": "DEPLOYMENT_STATUS", "values": ["DELETED"]},
             ]),
             BTreeSet::new(),
@@ -733,7 +733,7 @@ async fn list_deployments_pages_and_filters_the_stored_deployments() {
 async fn delete_is_idempotent_and_observable_from_every_reader() {
     let harness = Harness::new();
     let case = "delete lifecycle";
-    let id = create(&harness, case, "SQLServer", "SqlServerHA", "to-be-deleted").await;
+    let id = create(&harness, case, "SQL", "SQLHAAlwaysOn", "to-be-deleted").await;
     let other = create(&harness, case, "SAP", "SapHanaSingle", "to-be-kept").await;
 
     // An unknown deployment is a 404 from every reader and from the delete itself.
@@ -751,11 +751,11 @@ async fn delete_is_idempotent_and_observable_from_every_reader() {
     }
 
     // The first delete starts it, and reports the status read from state. Both
-    // deployments are settled first, so the event history below depends on the calls
-    // made rather than on how long this test took to reach the delete.
-    std::thread::sleep(SETTLE);
+    // deployments are polled to their settled status first, so the event history below
+    // depends on the calls made rather than on how long this test took to reach the
+    // delete.
     for (label, settled) in [("to-be-deleted", &id), ("to-be-kept", &other)] {
-        let deployment = get(&harness, label, settled).await;
+        let deployment = poll_until_status(&harness, label, settled, "COMPLETED").await;
         assert_eq!(
             deployment["status"], json!("COMPLETED"),
             "case {label:?}: the create must have settled before the delete, got {}",
@@ -787,8 +787,7 @@ async fn delete_is_idempotent_and_observable_from_every_reader() {
     );
 
     // Once the clock owes it, the deployment is DELETED, with deletedAt, everywhere.
-    std::thread::sleep(SETTLE);
-    let deleted = get(&harness, case, &id).await;
+    let deleted = poll_until_status(&harness, case, &id, "DELETED").await;
     assert_eq!(
         deleted["status"], json!("DELETED"),
         "case {case:?}: the deployment must reach DELETED, got {}",

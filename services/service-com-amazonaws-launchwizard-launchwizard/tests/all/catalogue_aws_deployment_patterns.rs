@@ -91,7 +91,7 @@ const SAP_HANA_HA_REQUIRED: [&str; 17] = [
 /// A deployment pattern of ANOTHER workload, which the report did not cite: the rules
 /// below are about the catalogue rather than about one entry, so each one is driven
 /// through this pattern too (and through every other the catalogue holds).
-const UNCITED: (&str, &str) = ("SQLServer", "SqlServerHA");
+const UNCITED: (&str, &str) = ("SQL", "SQLHAAlwaysOn");
 
 /// The specification names `pattern_data` publishes, in the order it publishes them.
 fn published_names(case: &str, data: &Value) -> Vec<String> {
