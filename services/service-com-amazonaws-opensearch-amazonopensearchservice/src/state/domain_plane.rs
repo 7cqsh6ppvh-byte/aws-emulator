@@ -98,30 +98,14 @@ impl std::fmt::Debug for DomainPlane {
 
 /// Open the listener the domain `domain_name` is published on and record its address on the
 /// stored domain, so every reader of that domain reports the address this emulator answers it
-/// at — on a task of its OWN, so the create that asked for it does not hold its store across
-/// the bind.
-///
-/// Called by the create that stored the domain, after the store's lock is released: a domain
-/// publishes no address until its cluster is up ([`super::Domain::to_status`]), which is a
-/// span later than the create, so the first read that can report one is a later call and this
-/// has completed by then. An emulator with no runtime to spawn on opens nothing, and the
-/// domain publishes the prefixed path-style address instead.
-pub fn publish_in_background<Eng: Send + Sync + 'static>(
-    engine: ::std::sync::Arc<Eng>,
-    state: &::engine::ServiceState<ServiceState>,
-    domain_name: &str,
-    callback: ::smithy_server_runtime::EmbeddedEmulator,
-) {
-    let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
-        return;
-    };
-    let (state, domain_name) = (state.clone(), domain_name.to_string());
-    runtime.spawn(async move { publish(engine, &state, &domain_name, callback).await });
-}
-
-/// Open the listener the domain `domain_name` is published on and record its address on the
-/// stored domain, so every reader of that domain reports the address this emulator answers it
 /// at.
+///
+/// Called by the create that stored the domain, after the store's lock is released and BEFORE
+/// it answers: the clock owes that domain's provisioning from the instant the create answers
+/// ([`super::DOMAIN_PROVISIONING`]), so the next call already reports the domain provisioned
+/// and the address it reports then has to be this listener's — readiness and a dialable
+/// address become observable at the same instant. The bind therefore happens with no store
+/// held rather than on a task of its own.
 ///
 /// IDEMPOTENT, and checked BEFORE a socket is bound: a domain already published at an address
 /// keeps that address, because a client may be dialling it. Nothing is published either when
@@ -161,10 +145,10 @@ pub async fn publish<Eng: Send + Sync + 'static>(
 /// cannot be bound at all. Either leaves the domain publishing the prefixed path-style address
 /// rather than taking the request down with it.
 ///
-/// It runs on the task [`publish_in_background`] spawned, which is what keeps the bind off the
-/// call that asked for it: a host driving this emulator in process may poll a request on
-/// another executor, or on a runtime built with no IO driver, and neither can open a socket —
-/// which is why that function asks the runtime for a handle rather than assuming one.
+/// It runs with no store held, which is what keeps the bind off any lock: a host driving this
+/// emulator in process may poll a request on another executor, or on a runtime built with no
+/// IO driver, and neither can open a socket — which is why this answers `None` rather than
+/// assuming one.
 async fn open<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     domain_name: &str,

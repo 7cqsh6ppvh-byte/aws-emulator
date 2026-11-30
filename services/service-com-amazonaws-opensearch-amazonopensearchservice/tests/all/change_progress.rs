@@ -19,8 +19,9 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    baseline_create, change_rows, create_baseline, error_code, string_member, Answer, Emulator,
-    CHANGE_LOG_GROUP, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    baseline_create, change_rows, create_baseline, error_code, provisioning_in_flight,
+    string_member, Answer, Emulator, CHANGE_LOG_GROUP, PREFIX, RECORDED_NOT_FOUND_STATUS,
+    SETTLE_WAIT,
 };
 
 /// The same change record read from the OTHER side: not which properties a change names,
@@ -461,7 +462,11 @@ async fn the_change_a_create_starts_reports_every_option_the_create_set() {
             "case CreateDomain({name:?}): expected 200, got {} with {:?}",
             created.status, created.body
         );
-
+        // The change under test is the one the create is APPLYING, in flight for as long as
+        // the domain's provisioning is: the record is left resting in that state rather than
+        // racing the call that settles it, because the clock owes the provisioning a create
+        // starts from the instant that create answers.
+        provisioning_in_flight(&emulator, name);
         let status = progress_status(&emulator, name, None).await;
         let case = format!("DescribeDomainChangeProgress({name:?}, create)");
         assert_eq!(

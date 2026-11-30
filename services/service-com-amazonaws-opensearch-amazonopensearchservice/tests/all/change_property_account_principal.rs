@@ -25,7 +25,7 @@
 use serde_json::{json, Value};
 
 use super::domain_batch_describe::describe_domains;
-use super::domain_lifecycle::{settled_domain, Emulator, PREFIX};
+use super::domain_lifecycle::{provisioning_in_flight, settled_domain, Emulator, PREFIX};
 
 /// `PropertyValueType`'s `STRINGIFIED_JSON`, as `ModifyingProperties$ValueType` reports a
 /// value that is "content in JSON format"
@@ -202,7 +202,11 @@ async fn a_change_property_reports_an_account_principal_as_the_account() {
             "case {case:?}: expected 200 from CreateDomain, got {} with {:?}",
             created.status, created.body
         );
-
+        // What the rows are about is the change the create STARTED, which is in flight for as
+        // long as the domain's provisioning is: the record is left resting in that state
+        // rather than racing the call that settles it, because the clock owes the provisioning
+        // a create starts from the instant that create answers.
+        provisioning_in_flight(&emulator, &name);
         let described = emulator.describe(&name).await;
         let configured = emulator.describe_config(&name).await;
         let batch = describe_domains(&emulator, &[&name]).await;

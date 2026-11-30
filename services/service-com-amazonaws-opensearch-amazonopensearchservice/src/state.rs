@@ -815,10 +815,16 @@ pub fn tagged_resource_absent() -> ValidationException {
 /// Work on the DOMAIN itself has its own, longer span ([`DOMAIN_WORK`]).
 pub const PROVISIONING: Duration = Duration::from_millis(500);
 
-/// How long work on a DOMAIN takes before the clock owes its outcome: the
-/// provisioning a `CreateDomain` starts, a configuration change an
-/// `UpdateDomainConfig` started, an engine version upgrade, and a service software
-/// deployment.
+/// How long work on a domain that already EXISTS takes before the clock owes its outcome:
+/// a configuration change an `UpdateDomainConfig` started, an engine version upgrade, a
+/// service software deployment, and the tear-down a `DeleteDomain` started.
+///
+/// The provisioning a `CreateDomain` starts has its own span
+/// ([`DOMAIN_PROVISIONING`]), because the client it makes wait is a different one: a
+/// caller that issues a change to a domain it already holds is told the change is in
+/// flight and comes back for it, while a caller waiting for a domain to APPEAR cannot
+/// do anything with it — nor with the packages, endpoints and indexes it goes on to
+/// create on it — until that wait converges.
 ///
 /// Longer than [`PROVISIONING`] because of what this window is FOR: a domain with work in
 /// flight ([`Domain::work_in_flight`]) refuses the calls that would report its nodes or
@@ -831,6 +837,41 @@ pub const PROVISIONING: Duration = Duration::from_millis(500);
 /// window ([`CLUSTER_DEPLOYMENT`]), because such a change publishes stages a client watches
 /// advance.
 pub const DOMAIN_WORK: Duration = Duration::from_secs(3);
+
+/// How long the provisioning a `CreateDomain` starts takes before the clock owes its
+/// outcome: it is owed from the instant that call answers, so the caller's NEXT call
+/// reports the provisioned domain.
+///
+/// The transient state such a domain rests in is published by the create itself — the
+/// answer it gives carries `Created` with `Processing` and the `Creating` processing
+/// status, which is where the caller observes what the service minted — and the record
+/// holds it until something asks again, so a call that arrives while the create is still
+/// answering still reads it.
+///
+/// It is NOT given the window work on an existing domain gets ([`DOMAIN_WORK`]), because
+/// of what a client does with a create: it waits for the domain before it can use it, and
+/// then waits for every resource it creates ON it (a package, an association, an endpoint),
+/// each of those waits paced by the client's own poll interval — tens of seconds, for a
+/// service whose real provisioning takes tens of minutes. A window still open when such a
+/// client's FIRST poll arrives does not make the transient state observable to it; it
+/// costs it one whole poll interval, and a chain of three or four of those waits exceeds
+/// the deadline the client brought with it. The states a domain being provisioned refuses
+/// to serve from are reached by the record resting in them, not by this span being long:
+/// nothing about them depends on how fast the caller's next call arrives.
+///
+/// So the `Creating` status, and every refusal keyed on it — the node census and the health
+/// observations a cluster that is not up has nothing to report for, the index API's
+/// dependency failure, and the conflict a second change to a domain with work in flight is
+/// refused with — are reachable over the wire from the ANSWER this create gives and from a
+/// caller that is genuinely concurrent with it, rather than from a later sequential call.
+/// That is deliberate: every one of those refusals is a function of the state the record is
+/// in, which the state itself decides, and a span long enough to make them reachable to a
+/// sequential caller is exactly the span that makes a client's chain of waits unaffordable.
+/// The address such a domain publishes is the one case that cannot be left to a later call:
+/// `CreateDomain` therefore opens the domain's own listener before it answers
+/// ([`domain_plane::publish`]), so readiness and a dialable address become observable at the
+/// same instant.
+pub const DOMAIN_PROVISIONING: Duration = Duration::ZERO;
 
 /// How long work the service applies to a RUNNING cluster takes before the clock owes its
 /// outcome: the deployment an `UpdateDomainConfig` of a provisioned domain starts, and the
@@ -863,6 +904,22 @@ pub fn domain_work_span(deploys: bool) -> Duration {
     } else {
         DOMAIN_WORK
     }
+}
+
+/// The span the clock owes the work a call that moves a domain to `status` started: the
+/// provisioning a create starts is owed from the instant that call answers
+/// ([`DOMAIN_PROVISIONING`]), and work on a domain that already exists is owed its own
+/// window ([`domain_work_span`]).
+///
+/// Keyed on the KIND of work rather than on anything a request carries, and stated here
+/// once, so the domain's `Processing` window, the record of the change and every reader of
+/// either are owed one instant.
+#[must_use]
+pub fn domain_status_work_span(status: &str, deploys: bool) -> Duration {
+    if status == PROCESSING_STATUS_CREATING {
+        return DOMAIN_PROVISIONING;
+    }
+    domain_work_span(deploys)
 }
 
 /// How long a change to one domain's package associations takes before the clock owes

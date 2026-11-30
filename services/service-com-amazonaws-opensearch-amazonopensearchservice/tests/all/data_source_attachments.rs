@@ -45,13 +45,14 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    ATTACHMENT_PAGE, ATTACHMENT_QUOTA, ATTACHMENT_STATUS_ATTACHED, ATTACHMENT_STATUS_FAILED,
-    ATTACHMENT_STATUS_PENDING,
+    APPLICATION_STATUS_ACTIVE, ATTACHMENT_PAGE, ATTACHMENT_QUOTA, ATTACHMENT_STATUS_ATTACHED,
+    ATTACHMENT_STATUS_FAILED, ATTACHMENT_STATUS_PENDING,
 };
 
+use super::application_updates::get_application;
 use super::domain_lifecycle::{
-    error_code, poll_until, settled_domain, string_member, Answer, Emulator, PREFIX,
-    RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, poll_until, provisioning_in_flight, settled_domain, string_member, Answer,
+    Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 
 /// `AttachDataSource`: `POST /2021-01-01/opensearch/application/{id}/attachDataSource`.
@@ -119,6 +120,24 @@ pub(crate) async fn application(emulator: &Emulator, name: &str) -> String {
         answer.status, answer.body
     );
     string_member(&answer.body, "id", name)
+}
+
+/// An application of this account that has reached `ACTIVE` — the state an attachment of a
+/// data source completes against, and the one "the application must be in" for a detach to be
+/// served — answering with the id it was minted under.
+///
+/// The status is POLLED for rather than waited out, so a case that needs an active
+/// application does not depend on how fast the host runs, nor on the span some other
+/// resource's own wait happens to cover.
+pub(crate) async fn active_application(emulator: &Emulator, name: &str) -> String {
+    let id = application(emulator, name).await;
+    let case = format!("the application {name:?} reaching {APPLICATION_STATUS_ACTIVE}");
+    poll_until(&case, || async {
+        let read = get_application(emulator, &id).await;
+        read.body["status"].as_str() == Some(APPLICATION_STATUS_ACTIVE)
+    })
+    .await;
+    id
 }
 
 /// A domain of this account — the data source an attachment links an application to —
@@ -674,7 +693,7 @@ async fn an_attachment_whose_data_source_is_gone_fails_rather_than_completing() 
 #[tokio::test]
 async fn an_attach_of_a_data_source_this_account_does_not_hold_is_accepted_then_fails() {
     let emulator = Emulator::new();
-    let id = application(&emulator, "absent-src-ui").await;
+    let id = active_application(&emulator, "absent-src-ui").await;
     let held = domain(&emulator, "absent-src-held").await;
     // The held data source has to be ACTIVE for the row about it to be about its state
     // rather than about its provisioning: the condition is polled for, not waited out.
@@ -805,7 +824,7 @@ async fn an_attach_of_a_data_source_this_account_does_not_hold_is_accepted_then_
 #[tokio::test]
 async fn a_detached_data_source_leaves_the_set() {
     let emulator = Emulator::new();
-    let id = application(&emulator, "detach-ui").await;
+    let id = active_application(&emulator, "detach-ui").await;
     let first = domain(&emulator, "detach-src0").await;
     let second = domain(&emulator, "detach-src1").await;
     // The CONDITION each attach below is decided by — the domain's provisioning having
@@ -906,6 +925,10 @@ async fn a_detached_data_source_leaves_the_set() {
     // A PENDING attachment is one still being made, so a detach of it is refused rather
     // than removing a record the clock is still owed a move on.
     let provisioning = domain(&emulator, "detach-pending-src").await;
+    // The attachment is PENDING because its data source is still being provisioned, so that
+    // record is left resting in that state: the clock owes the provisioning a create starts
+    // from the instant that create answers.
+    provisioning_in_flight(&emulator, "detach-pending-src");
     let answer = attach(&emulator, &id, json!({ "dataSourceArn": provisioning })).await;
     assert_eq!(
         reported(&answer.body, "a detach of a pending attachment").status,

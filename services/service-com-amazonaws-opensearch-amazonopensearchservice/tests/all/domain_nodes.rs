@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::NODE_INFORMATION_UNAVAILABLE;
 
 use super::domain_lifecycle::{
-    error_code, settled_domain, Answer, Emulator, PREFIX, SETTLE_WAIT,
+    error_code, provisioning_in_flight, settled_domain, Answer, Emulator, PREFIX, SETTLE_WAIT,
 };
 
 /// The Region the test requests are signed for — the one the domains' Availability
@@ -119,8 +119,9 @@ struct Node {
     storage_size: Option<String>,
 }
 
-/// `GET /2021-01-01/opensearch/domain/{DomainName}/nodes`.
-async fn describe_nodes(emulator: &Emulator, name: &str) -> Answer {
+/// `GET /2021-01-01/opensearch/domain/{DomainName}/nodes`. Reached by a sibling suite that
+/// asserts the census is SERVED on the call after a create rather than what it reports.
+pub(crate) async fn describe_nodes(emulator: &Emulator, name: &str) -> Answer {
     emulator
         .call(
             "GET",
@@ -537,6 +538,11 @@ async fn every_node_the_cluster_configuration_provisions_is_reported_from_the_st
     // census to read and the report is refused rather than answered.
     for case in &cases {
         create(&emulator, case).await;
+        // The first half of the case is about a domain whose nodes do not exist yet, so the
+        // record is left resting in its provisioning: the clock owes the provisioning a create
+        // starts from the instant that create answers, and the span held here is landed by the
+        // one wait below.
+        provisioning_in_flight(&emulator, case.domain);
         let answer = describe_nodes(&emulator, case.domain).await;
         assert_eq!(
             (answer.status, error_code(&answer).as_str()),
@@ -556,9 +562,10 @@ async fn every_node_the_cluster_configuration_provisions_is_reported_from_the_st
         );
     }
 
-    // Once the provisioning has fallen due, the nodes are reported where they stand.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Once the provisioning has fallen due, the nodes are reported where they stand — the
+    // CONDITION is looked for again until it holds rather than waited out.
     for case in &cases {
+        settled_domain(&emulator, case.domain).await;
         let answer = describe_nodes(&emulator, case.domain).await;
         let list = node_list(&answer, case.case);
         assert_modelled(case.case, &list);

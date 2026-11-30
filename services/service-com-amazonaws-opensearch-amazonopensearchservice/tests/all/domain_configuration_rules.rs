@@ -42,8 +42,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    baseline_create, create_baseline, error_code, log_group_arn, Answer, Emulator, PREFIX,
-    SETTLE_WAIT,
+    baseline_create, create_baseline, error_code, log_group_arn, provisioning_in_flight, Answer,
+    Emulator, PREFIX, SETTLE_WAIT,
 };
 use super::log_publishing_destinations::{with_audit_prerequisite, AUDIT_LOG_TYPE, PUBLISHED_GROUP};
 use super::service_software_update::{
@@ -640,6 +640,10 @@ async fn a_domain_that_publishes_no_logs_omits_the_member_and_keeps_the_containe
             "case CreateDomain({case}): expected 200, got {} with {:?}",
             answer.status, answer.body
         );
+        // The option state asserted below is the one the change this create is APPLYING puts
+        // it in, so the record is left resting in that provisioning: the clock owes it from
+        // the instant the create answers, and the wait after the loop lands it.
+        provisioning_in_flight(&emulator, &name);
 
         // What the domain publishes: the entries it holds, and no member at all when
         // it holds none.
@@ -698,9 +702,10 @@ async fn a_domain_that_publishes_no_logs_omits_the_member_and_keeps_the_containe
     // And an update that configures the option on a domain created without it makes
     // the member appear, so presence tracks what the domain publishes rather than the
     // call that read it. The change its create started has to land first: a domain
-    // that is still being provisioned refuses a further change.
+    // that is still being provisioned refuses a further change — the CONDITION is looked for
+    // again until it holds rather than waited out.
     let name = "logs-presence-0";
-    tokio::time::sleep(SETTLE_WAIT).await;
+    super::domain_lifecycle::settled_domain(&emulator, name).await;
     let answer = emulator
         .update_config(name, json!({ "LogPublishingOptions": configured.clone() }))
         .await;

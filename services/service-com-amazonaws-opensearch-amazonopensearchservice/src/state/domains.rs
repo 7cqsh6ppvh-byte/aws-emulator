@@ -65,7 +65,9 @@ pub struct Domain {
     pub processing: bool,
     /// One of `DomainProcessingStatusType`'s values.
     pub processing_status: String,
-    /// When the clock owes this domain a settled configuration; see [`DOMAIN_WORK`].
+    /// When the clock owes this domain a settled configuration; see [`DOMAIN_WORK`] for
+    /// work on a domain that exists and [`DOMAIN_PROVISIONING`] for the provisioning a
+    /// create starts.
     pub processing_until: Option<SystemTime>,
     pub cluster_config: ClusterConfig,
     pub ebs_options: Option<EBSOptions>,
@@ -458,6 +460,10 @@ impl Domain {
     /// no cluster to apply anything to yet — it waits for one, and says so through
     /// every descriptor of the domain — and the one a delete records applies no
     /// configuration at all.
+    ///
+    /// Which span the work is owed is [`domain_status_work_span`]'s to state: the
+    /// provisioning a create starts is owed from the instant that call answers, and work on
+    /// a domain that already exists is owed its own window.
     pub fn begin_change(&mut self, status: &str, properties: &[&str], now: SystemTime) {
         let mut properties: Vec<String> =
             properties.iter().map(|option| option.to_string()).collect();
@@ -470,7 +476,7 @@ impl Domain {
         let deploys = self.cluster_is_up() && !properties.is_empty();
         self.processing = true;
         self.processing_status = status.to_string();
-        self.processing_until = Some(now + domain_work_span(deploys));
+        self.processing_until = Some(now + domain_status_work_span(status, deploys));
         let completes_at = self.processing_until;
         let stages = match (deploys, completes_at) {
             (true, Some(due)) => stage_plan(now, due),
@@ -1442,7 +1448,7 @@ impl Domain {
     /// elected master, a readable shard allocation and nodes to report.
     ///
     /// A domain is [`PROCESSING_STATUS_CREATING`] from the call that mints it until
-    /// the provisioning the clock owes it ([`DOMAIN_WORK`]) falls due, and no node
+    /// the provisioning the clock owes it ([`DOMAIN_PROVISIONING`]) falls due, and no node
     /// exists before then. A later configuration change leaves the running cluster
     /// in place, so a [`PROCESSING_STATUS_MODIFYING`] domain is up.
     pub fn cluster_is_up(&self) -> bool {

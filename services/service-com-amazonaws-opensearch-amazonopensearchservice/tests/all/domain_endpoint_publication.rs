@@ -25,7 +25,9 @@
 
 use serde_json::{json, Value};
 
-use super::domain_lifecycle::{Answer, Emulator, PREFIX, SETTLE_WAIT};
+use super::domain_lifecycle::{
+    provisioning_in_flight, settled_domain, Answer, Emulator, PREFIX,
+};
 
 /// One access mode to publish an address in: how the domain is created, and which members of
 /// a `DomainStatus` carry its address once it is up.
@@ -190,6 +192,11 @@ async fn an_address_is_published_only_once_the_domain_is_up() {
             "case {case:?}: CreateDomain must publish no address while the domain is \
              Creating, got {carried:?}"
         );
+        // The rows below read the domain while it is still being provisioned, so the record is
+        // left resting in that state: the clock owes the provisioning a create starts from the
+        // instant that create answers, and the span held here is landed by the one wait after
+        // the loop.
+        provisioning_in_flight(&emulator, row.domain);
 
         for (reader, answer) in [
             ("DescribeDomain", emulator.describe(row.domain).await),
@@ -208,12 +215,12 @@ async fn an_address_is_published_only_once_the_domain_is_up() {
         }
     }
 
-    tokio::time::sleep(SETTLE_WAIT).await;
-
     // Once the domain is up: every reader carries an address, in exactly the members the
-    // access mode gives it, and they all carry the SAME ones.
+    // access mode gives it, and they all carry the SAME ones. The CONDITION each row waits
+    // for is looked for again until it holds rather than waited out.
     for row in &table {
         let case = row.case;
+        settled_domain(&emulator, row.domain).await;
         let settled = emulator.describe(row.domain).await;
         assert_eq!(
             settled.status, 200,

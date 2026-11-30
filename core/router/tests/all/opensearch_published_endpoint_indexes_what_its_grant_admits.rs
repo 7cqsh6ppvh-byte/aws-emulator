@@ -354,9 +354,9 @@ async fn published_endpoint(router: &MultiServiceRouter, domain: &str) -> String
         {
             let endpoint = status["Endpoint"].as_str().unwrap_or_default().to_string();
             assert!(
-                !endpoint.is_empty(),
-                "setup DescribeDomain({domain:?}): expected the address the domain publishes \
-                 once it is up, got {}",
+                !endpoint.is_empty() && !endpoint.contains('/'),
+                "setup DescribeDomain({domain:?}): expected the address the domain's data plane \
+                 answers on once it is up, got {}",
                 read.summary()
             );
             return endpoint;

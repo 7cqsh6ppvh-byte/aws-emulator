@@ -44,7 +44,9 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     PROCESSING_STATUS_MODIFYING,
 };
 
-use super::domain_lifecycle::{error_code, string_member, Emulator, SETTLE_WAIT};
+use super::domain_lifecycle::{
+    error_code, provisioning_in_flight, string_member, Emulator, SETTLE_WAIT,
+};
 use super::domain_maintenance::{census, list, start, status};
 use super::vpc_endpoints_for_domain::list_for_domain;
 
@@ -235,6 +237,13 @@ async fn each_transition_settles_on_the_first_read_past_its_own_span() {
         // transient state, which is what keeps the in-flight state and the refusals that
         // go with it reachable. Two of them, because polling must not postpone the settle:
         // the due instant belongs to the clock, not to whoever looks.
+        if transition.update.is_none() {
+            // The provisioning a create starts is owed from the instant that create ANSWERS —
+            // that answer, asserted above, is where a client observes the status it rests in —
+            // so the record is left resting in it for the reads below. An update's own window
+            // is the service's and needs no such hold.
+            provisioning_in_flight(&emulator, domain);
+        }
         for probe in 1..=2 {
             let inside = readiness(&emulator, domain, case).await;
             assert_eq!(

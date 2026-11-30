@@ -44,7 +44,7 @@ mod endpoint_options_are_always_reported;
 use serde_json::{json, Value};
 
 use super::change_progress::LEAF_PROPERTY_BLOCKS;
-use super::domain_lifecycle::{settled_domain, Emulator, PREFIX};
+use super::domain_lifecycle::{provisioning_in_flight, settled_domain, Emulator, PREFIX};
 use super::published_domain_address::dialable_authority;
 
 /// The off-peak window start a domain that named none comes up with: the service assigns
@@ -62,6 +62,12 @@ const PLAIN_TEXT: &str = "PLAIN_TEXT";
 
 /// `CreateDomain` with `body`, asserting it was accepted, and the `DomainStatus` it
 /// answered with.
+///
+/// The record is left resting in the provisioning the create started
+/// ([`provisioning_in_flight`]), because what the cases below project is the descriptor of a
+/// domain with that work in flight: the clock owes the provisioning a create starts from the
+/// instant that create answers, and each case lands it by waiting for the condition
+/// ([`settled`]).
 async fn created(emulator: &Emulator, name: &str, body: Value) -> Value {
     let mut request = body;
     request["DomainName"] = json!(name);
@@ -71,6 +77,7 @@ async fn created(emulator: &Emulator, name: &str, body: Value) -> Value {
         "case CreateDomain({name:?}, {request}): expected 200, got {} with {:?}",
         answer.status, answer.body
     );
+    provisioning_in_flight(emulator, name);
     answer.body["DomainStatus"].clone()
 }
 

@@ -36,7 +36,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::INSIGHT_ENTITY_TYPE_VALUES;
 
 use super::constraint_refusal_messages::{clause, message, report, value_set};
-use super::domain_lifecycle::{create_baseline, settled_domain, Answer, Emulator};
+use super::domain_lifecycle::{
+    create_baseline, provisioning_in_flight, settled_domain, Answer, Emulator,
+};
 use super::insight_address_resolution::RESOURCE_NOT_FOUND;
 use super::insight_details::{
     assert_unselected_id, describe_insight, domain_entity, guid, ACCOUNT_ENTITY_TYPE,
@@ -143,6 +145,10 @@ async fn a_detail_read_against_a_store_holding_no_insight_is_answered_by_what_it
     // And one domain inside its provisioning span, so what decides the answer is whether
     // the address resolves an insight and not whether the domain has settled.
     create_baseline(&emulator, PROVISIONING_DOMAIN).await;
+    // The record is left resting in its provisioning: the clock owes the provisioning a create
+    // starts from the instant that create answers, so the read below would otherwise find the
+    // domain settled.
+    provisioning_in_flight(&emulator, PROVISIONING_DOMAIN);
     let provisioning = emulator.describe(PROVISIONING_DOMAIN).await;
     assert!(
         !is_ready(&provisioning),

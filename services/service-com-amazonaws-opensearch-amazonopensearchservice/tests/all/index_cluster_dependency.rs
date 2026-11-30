@@ -32,7 +32,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state;
 
-use super::domain_lifecycle::{error_code, settled_domain, string_member, Answer, Emulator};
+use super::domain_lifecycle::{
+    error_code, provisioning_in_flight, settled_domain, string_member, Answer, Emulator,
+};
 use super::index_deletion::delete as delete_index;
 use super::index_registry::{create as create_index, get as get_index, stored_names};
 use super::index_schema_updates::update as update_index;
@@ -196,7 +198,11 @@ async fn the_index_api_refuses_a_domain_whose_cluster_is_not_up_yet() {
                  cluster is still being provisioned, got {:?}",
                 created.body
             );
-
+            // The rows are about the state a domain being provisioned rests in, so the record
+            // is left resting in it: the clock owes the provisioning a create starts from the
+            // instant that create answers, so the calls below would otherwise find the
+            // cluster up.
+            provisioning_in_flight(&emulator, &domain);
             for (operation, answer) in index_api(&emulator, &domain, &document.schema).await {
                 assert_dependency_failure(
                     &answer,

@@ -29,7 +29,9 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     ATTACHMENT_STATUS_ATTACHED, ATTACHMENT_STATUS_FAILED, ATTACHMENT_STATUS_PENDING,
 };
 
-use super::data_source_attachments::{application, attach, describe_attachment, list_attachments};
+use super::data_source_attachments::{
+    active_application, application, attach, describe_attachment, list_attachments,
+};
 use super::domain_lifecycle::{
     poll_until, settled_domain, string_member, Emulator, PREFIX, REGION, SETTLE_WAIT,
 };
@@ -155,14 +157,15 @@ async fn listed_status(emulator: &Emulator, id: &str, data_source_arn: &str, cas
 #[tokio::test]
 async fn an_attachment_completes_for_every_data_source_kind_this_account_holds() {
     let emulator = Emulator::new();
-    let id = application(&emulator, "dskinds").await;
+    let id = active_application(&emulator, "dskinds").await;
     let held_domain = domain(&emulator, "ds-kinds-held").await;
     let held_direct_query = direct_query_data_source(&emulator, "ds_kinds_held").await;
     let account = ::engine::emulator_account_id();
 
     // The application and the domain have finished provisioning, so each row below is
-    // decided by its own data source rather than by something else still coming up: the
-    // CONDITION is polled for rather than waited out.
+    // decided by its own data source rather than by something else still coming up: each
+    // CONDITION is polled for rather than waited out ([`active_application`] above for the
+    // application, [`settled_domain`] here for the domain).
     settled_domain(&emulator, "ds-kinds-held").await;
 
     // Each row: the case, the data source ARN, the status the attach answers with, and the

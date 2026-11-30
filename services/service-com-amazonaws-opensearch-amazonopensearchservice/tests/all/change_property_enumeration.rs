@@ -31,7 +31,7 @@
 
 use serde_json::{json, Value};
 
-use super::domain_lifecycle::{Emulator, PREFIX};
+use super::domain_lifecycle::{provisioning_in_flight, Emulator, PREFIX};
 
 /// `PropertyValueType`'s two values, as `ModifyingProperties$ValueType` reports them
 /// (`smithy_query(query="shape",shape="com.amazonaws.opensearch#PropertyValueType")`).
@@ -296,6 +296,11 @@ async fn created(emulator: &Emulator, name: &str, body: &Value) -> Value {
         "case CreateDomain({name:?}, {request}): expected 200, got {} with {:?}",
         answer.status, answer.body
     );
+    // The properties this suite enumerates are the ones the change a create starts is
+    // APPLYING, so the record is left resting in that state rather than racing the call that
+    // settles it: the clock owes the provisioning a create starts from the instant that
+    // create answers.
+    provisioning_in_flight(emulator, name);
     answer.body["DomainStatus"].clone()
 }
 

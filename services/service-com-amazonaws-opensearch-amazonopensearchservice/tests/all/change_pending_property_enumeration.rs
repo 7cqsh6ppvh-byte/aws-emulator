@@ -30,7 +30,7 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    log_group_arn, settled_domain, Emulator, CHANGE_LOG_GROUP, PREFIX,
+    log_group_arn, provisioning_in_flight, settled_domain, Emulator, CHANGE_LOG_GROUP, PREFIX,
 };
 
 /// The properties a DESCRIPTOR of the domain reports as being modified but a CHANGE
@@ -123,6 +123,11 @@ async fn created(emulator: &Emulator, name: &str, body: &Value) -> Value {
         "case CreateDomain({name:?}, {request}): expected 200, got {} with {:?}",
         answer.status, answer.body
     );
+    // What this suite enumerates is the change the create is APPLYING, which is in flight for
+    // as long as the domain's provisioning is: the record is left resting in that state rather
+    // than racing the call that settles it, because the clock owes the provisioning a create
+    // starts from the instant that create answers.
+    provisioning_in_flight(emulator, name);
     answer.body["DomainStatus"].clone()
 }
 

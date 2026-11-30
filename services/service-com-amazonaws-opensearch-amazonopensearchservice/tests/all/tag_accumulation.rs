@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::domain_lifecycle::{change_rows, Emulator, SETTLE_WAIT};
+use super::domain_lifecycle::{change_rows, provisioning_in_flight, settled_domain, Emulator};
 use super::resource_tags::{add_tags, as_set, domain_arn, stored_tags, tag, wire_tags};
 
 /// One tag as the tests carry it: its key and the value under that key.
@@ -173,8 +173,10 @@ async fn tags_written_while_a_change_applies_survive_the_settle_the_clock_owes()
     let arn = domain_arn(&emulator, name).await;
 
     // The tag below is written while the configuration the create started is still
-    // provisioning, so the case really spans the settle rather than degrading to a
-    // plain write-then-read.
+    // provisioning, so the record is left resting in that state — the clock owes the
+    // provisioning a create starts from the instant that create answers — and the span held
+    // here is landed by the wait below, which is what the case spans.
+    provisioning_in_flight(&emulator, name);
     assert_processing(&emulator, name, "while provisioning", true).await;
 
     let provisioning = vec![tag("written", "while-provisioning")];
@@ -191,7 +193,8 @@ async fn tags_written_while_a_change_applies_survive_the_settle_the_clock_owes()
         "case AddTags(while provisioning): expected the attached set back, got {read:?}"
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The CONDITION the clock owes, looked for again until it holds rather than waited out.
+    settled_domain(&emulator, name).await;
 
     assert_processing(&emulator, name, "after the create settles", false).await;
     let read = stored_tags(&emulator, &arn, "after the create settles").await;
@@ -238,7 +241,8 @@ async fn tags_written_while_a_change_applies_survive_the_settle_the_clock_owes()
         "case AddTags(while updating): expected {expected:?}, got {read:?}"
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The CONDITION the clock owes, looked for again until it holds rather than waited out.
+    settled_domain(&emulator, name).await;
 
     assert_processing(&emulator, name, "after the update settles", false).await;
     let read = stored_tags(&emulator, &arn, "after the update settles").await;

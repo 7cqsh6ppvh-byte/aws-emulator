@@ -42,7 +42,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, hold_work, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
+    SETTLE_WAIT,
 };
 use super::service_software_update::{seed, with_update_available};
 
@@ -279,30 +280,11 @@ async fn processing_status(emulator: &Emulator, name: &str) -> String {
 /// Hold `name` in whatever in-flight state it is in: every due instant the clock would
 /// land is pushed out by [`HELD`], so no assertion below races the settling of the
 /// work the case put in flight.
+///
+/// The pushing itself is [`super::domain_lifecycle::hold_work`], the crate's one writer of
+/// those instants; what this adds is the span, far enough out that nothing here can land it.
 fn hold(emulator: &Emulator, name: &str) {
-    let far = SystemTime::now() + HELD;
-    let store = emulator.store();
-    let mut guard = store.lock();
-    let domain = guard
-        .domains
-        .get_mut(name)
-        .unwrap_or_else(|| panic!("case hold({name:?}): the domain must have been created"));
-    if domain.processing_until.is_some() {
-        domain.processing_until = Some(far);
-    }
-    for change in &mut domain.changes {
-        if change.completes_at.is_some() {
-            change.completes_at = Some(far);
-        }
-    }
-    for run in &mut domain.upgrades {
-        if !run.applied {
-            run.completes_at = far;
-        }
-    }
-    if let Some(deployment) = domain.service_software.deployment.as_mut() {
-        deployment.completes_at = far;
-    }
+    hold_work(emulator, name, HELD);
 }
 
 /// Put `name` into the in-flight state `work` names, and hold it there.

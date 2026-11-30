@@ -30,7 +30,8 @@
 
 use serde_json::json;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    APPLICATION_DOES_NOT_EXIST, INDEX_NAME_PATTERN, NO_PROGRESS_INFORMATION,
+    APPLICATION_DOES_NOT_EXIST, APPLICATION_STATUS_ACTIVE, INDEX_NAME_PATTERN,
+    NO_PROGRESS_INFORMATION,
 };
 
 use super::application_updates::{create_application, get_application, update_application};
@@ -39,7 +40,8 @@ use super::data_source_attachments::{
 };
 use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{
-    error_code, string_member, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    error_code, poll_until, provisioning_in_flight, string_member, Answer, Emulator, PREFIX,
+    RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 use super::index_registry::{create as create_index, get as get_index, stored_names};
 use super::migration_listing::list_migrations;
@@ -314,9 +316,13 @@ async fn the_attachment_refusals_name_the_application_and_the_data_source() {
         domain_arn(&emulator, "wording-unattached-a").await,
         domain_arn(&emulator, "wording-unattached-b").await,
     ];
-    // "The application must be in the ACTIVE state" for a detach, so the provisioning the
-    // create owes the application is let fall due before the rows below.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // "The application must be in the ACTIVE state" for a detach, so the CONDITION the rows
+    // below need — the application having reached it — is looked for again until it holds.
+    poll_until("the application reaching ACTIVE", || async {
+        get_application(&emulator, &id).await.body["status"].as_str()
+            == Some(APPLICATION_STATUS_ACTIVE)
+    })
+    .await;
     for arn in &unattached {
         // (operation, the request, the sentence that operation states). The two
         // operations word the same miss differently: the READ states it as the absent
@@ -358,6 +364,10 @@ async fn the_attachment_refusals_name_the_application_and_the_data_source() {
     // status the attachment rests in.
     for name in ["wording-pending-a", "wording-pending-b"] {
         let arn = domain_arn(&emulator, name).await;
+        // The attachment is PENDING because its data source is still being provisioned, so
+        // the record is left resting in that state: the clock owes the provisioning a create
+        // starts from the instant that create answers.
+        provisioning_in_flight(&emulator, name);
         let attached = attach(&emulator, &id, json!({ "dataSourceArn": arn })).await;
         assert_eq!(
             attached.status, 200,

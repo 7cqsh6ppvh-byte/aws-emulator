@@ -10,8 +10,17 @@
 //! > the ONE span the clock owes it has passed, and every read materialises what the clock
 //! > already owed — so the state a client was told to wait for IS observable on a read of
 //! > the resource, and stays observable on every later read, while a caller acting inside
-//! > that span still observes the transient status (the span is never zero, which is what
-//! > keeps the in-flight state and the state errors that go with it reachable).
+//! > that span still observes the transient status.
+//!
+//! Each kind's span is the service's own. For the DOMAIN it is the instant the create
+//! answers (`DOMAIN_PROVISIONING`): the transient status such a domain rests in is published
+//! by the create itself, and the caller's next call already reports the provisioned domain,
+//! because a client waiting for a domain goes on to wait for everything it creates ON it and
+//! cannot pay one of its own poll intervals per wait. A case about the state a domain being
+//! provisioned rests in holds the record in it
+//! (`super::domain_lifecycle::provisioning_in_flight`), which is
+//! [`super::domain_activity_gates`]' and [`super::domain_endpoint_publication`]'s axis rather
+//! than this one's.
 //!
 //! The rows span the kinds, not one recorded call: the DOMAIN itself
 //! (`DomainStatus$Created`/`Processing`/`DomainProcessingStatus`), a PACKAGE
@@ -34,12 +43,13 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     DEPLOYMENT_STATUS_COMPLETED, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
-    DOMAIN_WORK, PACKAGE_ASSOCIATION_CHANGE, PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING,
-    PACKAGE_TYPE_TXT_DICTIONARY, PROCESSING_STATUS_ACTIVE, PROCESSING_STATUS_CREATING,
-    PROVISIONING, VPC_ENDPOINT_CHANGE, VPC_ENDPOINT_STATUS_ACTIVE, VPC_ENDPOINT_STATUS_CREATING,
+    DOMAIN_PROVISIONING, PACKAGE_ASSOCIATION_CHANGE, PACKAGE_STATUS_AVAILABLE,
+    PACKAGE_STATUS_COPYING, PACKAGE_TYPE_TXT_DICTIONARY, PROCESSING_STATUS_ACTIVE,
+    PROCESSING_STATUS_CREATING, PROVISIONING, VPC_ENDPOINT_CHANGE, VPC_ENDPOINT_STATUS_ACTIVE,
+    VPC_ENDPOINT_STATUS_CREATING,
 };
 
-use super::domain_lifecycle::{Answer, Emulator, PREFIX, SETTLE_WAIT};
+use super::domain_lifecycle::{poll_until, Answer, Emulator, PREFIX};
 use super::package_associations::create_package;
 
 /// What a client that CHAINS these waits — one per resource of a sequence — observes, in
@@ -75,7 +85,7 @@ fn kinds() -> Vec<Kind> {
     vec![
         Kind {
             case: "a domain",
-            span: DOMAIN_WORK,
+            span: DOMAIN_PROVISIONING,
             transient: PROCESSING_STATUS_CREATING,
             terminal: PROCESSING_STATUS_ACTIVE,
         },
@@ -267,19 +277,9 @@ async fn every_minted_resource_reaches_the_status_the_clock_owes_it() {
         "case {}: the create answers the transient status, expected {:?}, got {answered:?}",
         kind.case, kind.transient
     );
-    // Inside the span: the read a client takes straight after the create still reports the
-    // transient status, which is what keeps the in-flight state reachable.
-    let inside = domain_status(&emulator, domain).await;
-    assert_eq!(
-        inside.as_deref(),
-        Some(kind.transient),
-        "case {}: a read inside the span reports the transient status, got {inside:?}",
-        kind.case
-    );
-
-    tokio::time::sleep(SETTLE_WAIT).await;
-
-    // After the span: the status a client polls for is observable, and stays so.
+    // The create's own answer is where the transient status of a domain's provisioning is
+    // published, and the clock owes the outcome from that instant: the read a client takes
+    // next already reports the terminal status, and every later read reports it too.
     for probe in 1..=2 {
         let settled = domain_status(&emulator, domain).await;
         assert_eq!(
@@ -308,7 +308,11 @@ async fn every_minted_resource_reaches_the_status_the_clock_owes_it() {
         kind.case
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The CONDITION the clock owes, looked for again until it holds rather than waited out.
+    poll_until(kind.case, || async {
+        package_status(&emulator, &package_id).await.as_deref() == Some(kind.terminal)
+    })
+    .await;
 
     for probe in 1..=2 {
         let settled = package_status(&emulator, &package_id).await;
@@ -388,10 +392,16 @@ async fn every_minted_resource_reaches_the_status_the_clock_owes_it() {
         kind.case
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Both CONDITIONS the clock owes, looked for again until they hold rather than waited out:
+    // the association and the endpoint were started inside the same span, so one wait settles
+    // both and each then reports the status the clock owed it, on every read.
+    poll_until("the association and the endpoint the clock owed a status", || async {
+        association_status(&emulator, domain, &package_id).await.as_deref()
+            == Some(table[2].terminal)
+            && endpoint_status(&emulator, &endpoint_id).await.as_deref() == Some(table[3].terminal)
+    })
+    .await;
 
-    // The association and the endpoint were started inside the same span, so one wait
-    // settles both: each reports the status the clock owed it, on every read.
     for probe in 1..=2 {
         let settled = association_status(&emulator, domain, &package_id).await;
         assert_eq!(

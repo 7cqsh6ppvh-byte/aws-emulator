@@ -211,7 +211,21 @@ async fn every_read_of_this_surface_resolves_a_domain_the_other_api_version_crea
         let case = row.case;
 
         // The SINGLE describe reports the same resource: the same identity, and the
-        // configuration the modern create recorded.
+        // configuration the modern create recorded. The identity is compared against a MODERN
+        // READ of the same domain rather than against the create's own answer, so the two
+        // surfaces are compared at the same point of the domain's life: a create answers the
+        // domain in the status its provisioning rests in and publishes no address for it,
+        // while both surfaces report the provisioned domain — and the address it publishes —
+        // from the call after it.
+        let modern_read = served(
+            &router,
+            case,
+            "GET",
+            &format!("/2021-01-01/opensearch/domain/{}", row.name),
+            None,
+        )
+        .await;
+        let modern_read = modern_read["DomainStatus"].clone();
         let described = served(
             &router,
             case,
@@ -223,7 +237,7 @@ async fn every_read_of_this_surface_resolves_a_domain_the_other_api_version_crea
         let status = &described["DomainStatus"];
         for member in ["DomainName", "DomainId", "ARN", "Created", "Endpoint"] {
             assert_eq!(
-                status[member], modern[member],
+                status[member], modern_read[member],
                 "case {case:?}: the describe must report {member} as the modern surface does, \
                  got {status}"
             );

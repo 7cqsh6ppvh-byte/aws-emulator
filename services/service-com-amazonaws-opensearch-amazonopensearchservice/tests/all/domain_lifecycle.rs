@@ -958,6 +958,63 @@ pub(crate) async fn create_baseline(emulator: &Emulator, name: &str) -> Value {
     answer.body["DomainStatus"].clone()
 }
 
+/// Hold whatever work is in flight on `name` for `span`: every due instant the clock would
+/// land — the domain's own `Processing` window, the change it is applying, an engine version
+/// upgrade and a service software deployment — is moved to `span` from now, so the state the
+/// work put the record in is observable to the reads a case takes next.
+///
+/// The ONE place that writes those instants, so a case that needs a domain resting in an
+/// in-flight state reaches it here rather than reaching into the record itself: pass a span
+/// the clock will land while the case waits for it ([`settled_domain`], [`poll_until`]), or
+/// one far enough out that nothing can land it ([`super::domain_activity_gates`], whose
+/// cases are about the state itself).
+pub(crate) fn hold_work(emulator: &Emulator, name: &str, span: Duration) {
+    let far = std::time::SystemTime::now() + span;
+    let store = emulator.store();
+    let mut guard = store.lock();
+    let domain = guard
+        .domains
+        .get_mut(name)
+        .unwrap_or_else(|| panic!("case hold_work({name:?}): the domain must have been created"));
+    if domain.processing_until.is_some() {
+        domain.processing_until = Some(far);
+    }
+    for change in &mut domain.changes {
+        if change.completes_at.is_some() {
+            change.completes_at = Some(far);
+        }
+    }
+    for run in &mut domain.upgrades {
+        if !run.applied {
+            run.completes_at = far;
+        }
+    }
+    if let Some(deployment) = domain.service_software.deployment.as_mut() {
+        deployment.completes_at = far;
+    }
+}
+
+/// Leave the provisioning of `name` in flight for as long as work on a domain that already
+/// exists takes (`crate::state::DOMAIN_WORK`), so the state a domain being provisioned rests
+/// in — `Processing` with the `Creating` status, the change it is applying still pending, no
+/// address published, no node to report — is observable to the reads a case takes next, and
+/// lands on the clock while the case waits for it ([`settled_domain`], [`poll_until`]).
+///
+/// The clock owes the provisioning a create starts from the instant that create ANSWERS
+/// (`crate::state::DOMAIN_PROVISIONING`): that answer is where a client observes the state
+/// the service minted, and the client's next call reads the provisioned domain — which is
+/// what keeps a client's chain of readiness waits affordable. A case about the in-flight
+/// state itself therefore puts the record into it, the way [`super::domain_activity_gates`]
+/// holds every other kind of work on a domain in flight, instead of racing the call that
+/// would settle it.
+pub(crate) fn provisioning_in_flight(emulator: &Emulator, name: &str) {
+    hold_work(
+        emulator,
+        name,
+        service_com_amazonaws_opensearch_amazonopensearchservice::state::DOMAIN_WORK,
+    );
+}
+
 /// The same baseline domain on a release whose engine SERVES the index-management
 /// operations (`CreateIndex`, `GetIndex`, `UpdateIndex`, `DeleteIndex`), asserting the
 /// create was accepted.
@@ -987,6 +1044,13 @@ async fn a_created_domain_is_persisted_and_read_back_member_for_member() {
     let emulator = Emulator::new();
     let name = "my-domain";
     let created = create_baseline(&emulator, name).await;
+    // The read below compares the create's answer member for member, so the record is left
+    // resting in the provisioning the create started: the clock owes that provisioning from
+    // the instant the create answers, so the read would otherwise report the settled domain
+    // ([`provisioning_in_flight`]; what the settle itself moves is the rule
+    // [`a_configuration_change_settles_from_processing_to_active_on_the_clock`] and
+    // [`super::successive_domain_transitions`] assert).
+    provisioning_in_flight(&emulator, name);
 
     assert_eq!(
         created["DomainName"].as_str(),
@@ -1333,14 +1397,17 @@ async fn an_updated_option_replaces_only_itself_and_bumps_only_its_own_revision(
     // The log-publishing row publishes to a log group, which has to exist before an
     // option enabling it is accepted.
     emulator.created_log_group(CHANGE_LOG_GROUP).await;
-    // The domains are created first so ONE wait settles every one of them: a domain
-    // that is still being provisioned has work in flight, and the update under test
-    // is a further change, which such a domain refuses.
+    // Each domain is settled before the row acts on it: a domain that is still being
+    // provisioned has work in flight, and the update under test is a further change, which
+    // such a domain refuses. The CONDITION is looked for again until it holds rather than
+    // waited out.
     let rows = change_rows();
     for index in 0..rows.len() {
         create_baseline(&emulator, &format!("merge-{index}")).await;
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
+    for index in 0..rows.len() {
+        settled_domain(&emulator, &format!("merge-{index}")).await;
+    }
 
     for (index, (option, value, _)) in rows.into_iter().enumerate() {
         let name = format!("merge-{index}");
@@ -1446,13 +1513,16 @@ async fn a_dry_run_reports_the_change_it_would_make_and_stores_nothing() {
     emulator.created_log_group(CHANGE_LOG_GROUP).await;
     let rows = change_rows();
 
-    // One domain per row, all created up front so a single wait settles them: a dry
-    // run against a domain still provisioning cannot predict a deployment type, and
-    // that case is asserted separately below.
+    // One domain per row, each settled before the row acts on it: a dry run against a domain
+    // still provisioning cannot predict a deployment type, and that case is asserted
+    // separately below. The CONDITION is looked for again until it holds rather than waited
+    // out.
     for index in 0..rows.len() {
         create_baseline(&emulator, &format!("dry-{index}")).await;
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
+    for index in 0..rows.len() {
+        settled_domain(&emulator, &format!("dry-{index}")).await;
+    }
 
     for (index, (option, value, deployment)) in rows.into_iter().enumerate() {
         let name = format!("dry-{index}");
@@ -1517,6 +1587,10 @@ async fn a_dry_run_reports_the_change_it_would_make_and_stores_nothing() {
     // "Undetermined - The domain is in the middle of an update and can't predict the
     // deployment type."
     create_baseline(&emulator, "dry-unsettled").await;
+    // A dry run cannot predict a deployment type while the domain is in the middle of one, so
+    // the record is left resting in the provisioning the create started: the clock owes that
+    // provisioning from the instant the create answers.
+    provisioning_in_flight(&emulator, "dry-unsettled");
     let unsettled = emulator
         .update_config(
             "dry-unsettled",
@@ -1537,6 +1611,10 @@ async fn a_configuration_change_settles_from_processing_to_active_on_the_clock()
     let emulator = Emulator::new();
     let name = "settling-domain";
     create_baseline(&emulator, name).await;
+    // The case spans the settle, so the record is left resting in the provisioning the create
+    // started — the clock owes it from the instant that create answers — and the span held
+    // here is landed by the poll below.
+    provisioning_in_flight(&emulator, name);
 
     // Straight after the create the domain is still provisioning, and so is every
     // option the create gave it a value for: each is a property the change in flight is

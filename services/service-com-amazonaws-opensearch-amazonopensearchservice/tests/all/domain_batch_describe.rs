@@ -22,7 +22,9 @@
 
 use serde_json::{json, Value};
 
-use super::domain_lifecycle::{Answer, Emulator, PREFIX, SETTLE_WAIT};
+use super::domain_lifecycle::{
+    provisioning_in_flight, settled_domain, Answer, Emulator, PREFIX, SETTLE_WAIT,
+};
 
 /// `POST /2021-01-01/opensearch/domain-info` with `names` as its `DomainNames`.
 ///
@@ -230,6 +232,10 @@ async fn a_batch_read_reports_the_configuration_the_clock_has_made_due() {
     let emulator = Emulator::new();
     let name = "clock-domain";
     create(&emulator, name).await;
+    // The case spans the settle, so the record is left resting in the provisioning the create
+    // started — the clock owes it from the instant that create answers — and the span held
+    // here is landed by the wait below.
+    provisioning_in_flight(&emulator, name);
 
     let case = "straight after the create";
     let list = status_list(&emulator, case, &[name]).await;
@@ -240,7 +246,8 @@ async fn a_batch_read_reports_the_configuration_the_clock_has_made_due() {
         list[0]["Processing"]
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // The CONDITION the clock owes, looked for again until it holds rather than waited out.
+    settled_domain(&emulator, name).await;
 
     let case = "once the provisioning span has fallen due";
     let list = status_list(&emulator, case, &[name]).await;

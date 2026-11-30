@@ -34,7 +34,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    error_code, settled_domain, string_member, Answer, Emulator, PREFIX, SETTLE_WAIT,
+    error_code, provisioning_in_flight, settled_domain, string_member, Answer, Emulator, PREFIX,
+    SETTLE_WAIT,
 };
 
 /// The Region the test requests are signed for — the one the domains' Availability
@@ -463,9 +464,11 @@ async fn health_of_a_domain_still_creating_withholds_what_the_cluster_has_not_re
         "ZoneAwarenessConfig": { "AvailabilityZoneCount": 2 },
     });
     create_domain(&emulator, case, name, &cluster).await;
+    // The case is about the state a domain being provisioned rests in, so the record is left
+    // resting in it: the clock owes the provisioning a create starts from the instant that
+    // create answers, so the read below would otherwise find the cluster up.
+    provisioning_in_flight(&emulator, name);
 
-    // No wait: the provisioning span is deliberately not zero, so the cluster has not
-    // come up yet.
     let body = health_body(&emulator, case, name).await;
     assert_counts_are_modelled(case, &body);
 
@@ -521,8 +524,8 @@ async fn health_of_a_domain_still_creating_withholds_what_the_cluster_has_not_re
     );
 
     // Once the provisioning the clock owed it falls due, the same read reports the
-    // cluster.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // cluster — the CONDITION is looked for again until it holds rather than waited out.
+    settled_domain(&emulator, name).await;
     let settled = health_body(&emulator, case, name).await;
     assert_eq!(
         (

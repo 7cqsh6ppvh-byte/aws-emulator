@@ -32,8 +32,8 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    create_baseline, error_code, settled_domain, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS,
-    SETTLE_WAIT,
+    create_baseline, error_code, provisioning_in_flight, settled_domain, Emulator, PREFIX,
+    RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 
 /// The option blocks and members the service fills in for a domain created without
@@ -132,6 +132,11 @@ fn cluster_defaults() -> Vec<(&'static str, Value)> {
 
 /// `CreateDomain` for `name` with `body`'s members, asserting it was accepted, and the
 /// `DomainStatus` it answered with.
+///
+/// The record is left resting in the provisioning the create started
+/// ([`provisioning_in_flight`]), because the cases below read the domain while the service is
+/// still provisioning it: the clock owes that provisioning from the instant the create
+/// answers, and each case lands it by waiting for the condition.
 async fn created(emulator: &Emulator, name: &str, body: Value) -> Value {
     let mut request = body;
     request["DomainName"] = json!(name);
@@ -141,6 +146,7 @@ async fn created(emulator: &Emulator, name: &str, body: Value) -> Value {
         "case CreateDomain({name:?}, {request}): expected 200, got {} with {:?}",
         answer.status, answer.body
     );
+    provisioning_in_flight(emulator, name);
     answer.body["DomainStatus"].clone()
 }
 

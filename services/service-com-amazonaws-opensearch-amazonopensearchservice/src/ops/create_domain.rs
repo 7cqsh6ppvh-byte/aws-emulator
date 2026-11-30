@@ -394,7 +394,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.encryption_at_rest_options.take(),
             );
 
-        let mut store = state.lock();
+        // The store is held for the whole of the create's own work and released by the end of
+        // THIS block, before anything is awaited: the listener the domain is published on is
+        // opened below, and no call of this service holds a store across an await.
+        let (domain_status, arn, encryption) = {
+            let mut store = state.lock();
 
         // "Defaults to the latest version of OpenSearch" — a domain runs ONE engine
         // release, the one the request named or, when it named none, the LATEST
@@ -1044,7 +1048,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored.arn.clone(),
             stored.encryption_at_rest_options.clone(),
         );
-        drop(store);
+            (domain_status, arn, encryption)
+        };
         // The domain the create accepted publishes to the destinations it enabled, and
         // resolving one of those destinations PROBES it: the test stream the caller's own
         // write opens in every destination that exists, and the one this service's principal
@@ -1075,15 +1080,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ADDRESS this domain's data plane is published at: a listener of its own, opened
         // here — with this store released, as the two steps above are — so the address a
         // client is handed is one it can dial as the HOST `DomainStatus$Endpoint` is
-        // ([`crate::state::domain_plane`]). A domain publishes no address at all until its
-        // cluster is up, a span after this call, so every read that can report one is later
-        // than this.
-        crate::state::domain_plane::publish_in_background(
+        // ([`crate::state::domain_plane`]). AWAITED rather than spawned, because the clock
+        // owes this domain's provisioning from the instant this call answers
+        // ([`crate::state::DOMAIN_PROVISIONING`]): the very next call reports the domain
+        // provisioned, so the address it publishes has to be the listener's by then, and
+        // readiness and a dialable address become observable at the same instant. The open
+        // itself needs no store, and nothing is published on an engine that vends no listener
+        // or cannot bind — the domain then keeps the prefixed path-style address.
+        crate::state::domain_plane::publish(
             ::std::sync::Arc::clone(&self.engine),
             &state,
             &name,
             ctx.callback().clone(),
-        );
+        )
+        .await;
         Ok(CreateDomainOutput {
             domain_status: Some(domain_status),
         })
