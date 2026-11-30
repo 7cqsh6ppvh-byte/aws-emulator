@@ -150,6 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
         let Some(record) = store.services.remove(&input.service_arn) else {
             return Err(DeleteServiceErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
@@ -173,6 +174,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Its EVENT LOG went with the record too, for the same reason: the log is the log
         // of that service, so there is no log left for this delete to be recorded in and no
         // reader that could reach one.
+        //
+        // The SYSTEMS it referenced are another matter: they outlive the service, and each of
+        // them has lost a service, so that change goes in each system's own log. It is stated
+        // from the record this call removed, because nothing else holds the association any
+        // more.
+        for (system_arn, service) in crate::state::ServiceAssociationChange::all_of(&record) {
+            store.record_system_event(
+                &system_arn,
+                &crate::state::SystemChange::ServiceDisassociated { service },
+                now,
+            );
+        }
 
         Ok(DeleteServiceOutput {
             service_arn: record.service_arn,

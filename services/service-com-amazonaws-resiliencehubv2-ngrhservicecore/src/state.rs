@@ -58,7 +58,10 @@
 //! from.
 //!
 //! [`service_events`] holds the EVENT LOG of a service: the record every mutation of a
-//! service, or of a resource inside it, appends to and `ListServiceEvents` reports.
+//! service, or of a resource inside it, appends to and `ListServiceEvents` reports, and
+//! [`system_events`] holds the same log for a SYSTEM — what every mutation of a system, of a
+//! user journey inside it, or of which services reference it appends to and
+//! `ListSystemEvents` reports.
 //!
 //! [`effective_policy`] holds the derivation behind `Service$effectivePolicyValues`: which
 //! policies reach one service — its own, and those of the user journeys it is associated
@@ -88,6 +91,7 @@ mod not_found;
 mod policies;
 mod service_events;
 mod service_tests;
+mod system_events;
 mod systems;
 mod tagging;
 mod test_sources;
@@ -153,6 +157,13 @@ pub use test_templates::{
     TemplatePrecondition, TestActionSpec, TestTemplateParameterSpec, MULTI_AZ_RTO_REQUIRED_MESSAGE,
     MULTI_REGION_RESOURCES_REQUIRED_MESSAGE, PARAMETER_TYPE_INTEGER, PARAMETER_TYPE_STRING,
     PARAMETER_TYPE_STRING_LIST, TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE,
+};
+pub use system_events::{
+    ServiceAssociationChange, SystemChange, SystemEventRecord, MAX_EVENTS_PER_SYSTEM,
+    SYSTEM_EVENT_CREATED, SYSTEM_EVENT_POLICY_ASSOCIATED, SYSTEM_EVENT_POLICY_DISASSOCIATED,
+    SYSTEM_EVENT_SERVICE_ASSOCIATED, SYSTEM_EVENT_SERVICE_DISASSOCIATED,
+    SYSTEM_EVENT_USER_JOURNEY_CREATED, SYSTEM_EVENT_USER_JOURNEY_DELETED,
+    SYSTEM_EVENT_USER_JOURNEY_UPDATED,
 };
 pub use systems::{
     mint_system_arn, system_in_use_message, SystemCreateRequest, SystemIdempotencyRecord,

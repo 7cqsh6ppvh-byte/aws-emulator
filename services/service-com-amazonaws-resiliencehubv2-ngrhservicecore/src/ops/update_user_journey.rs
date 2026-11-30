@@ -194,6 +194,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one means "leave it alone": the value the caller sent becomes the journey's, and a
         // member the caller omitted keeps what it held. Neither the `userJourneyId` nor
         // `createdAt` is a member of this request, so neither can change here.
+        //
+        // The description as it stands BEFORE the merge is read off the record first: the
+        // system's event log reports the description's old value beside its new one, and
+        // once the merge is done the record no longer holds the old one.
+        let description_before = record.description.clone();
+        let policy_before = record.policy_arn.clone();
         if let Some(name) = input.name {
             record.name = name;
         }
@@ -212,8 +218,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The body comes from the record's own `UserJourney` projection, the one path
         // `CreateUserJourney` and `GetUserJourney` answer from as well, so a later read
         // cannot disagree with what this call reported.
-        Ok(UpdateUserJourneyOutput {
-            user_journey: record.to_user_journey(),
-        })
+        let user_journey = record.to_user_journey();
+
+        // What this update did, as the SYSTEM's event log records it: a journey is a resource
+        // inside its system, so updating one is a change to that system. Appended AFTER the
+        // merge, so the log holds an entry only for a change the store really took.
+        store.record_system_event(
+            &input.system_arn,
+            &crate::state::SystemChange::UserJourneyUpdated {
+                user_journey_id: input.user_journey_id,
+                description_before,
+            },
+            now,
+        );
+        // A journey that comes to name a DIFFERENT resilience policy changes which policies
+        // are in reach of the system, so the system's log records the one it dropped and the
+        // one it took on — the same reading `UpdateService` takes of a service's own
+        // `policyArn`. A request that restated the same ARN changed neither.
+        if user_journey.policy_arn != policy_before {
+            if let Some(policy_arn) = policy_before {
+                store.record_system_event(
+                    &input.system_arn,
+                    &crate::state::SystemChange::PolicyDisassociated { policy_arn },
+                    now,
+                );
+            }
+            if let Some(policy_arn) = user_journey.policy_arn.clone() {
+                store.record_system_event(
+                    &input.system_arn,
+                    &crate::state::SystemChange::PolicyAssociated { policy_arn },
+                    now,
+                );
+            }
+        }
+
+        Ok(UpdateUserJourneyOutput { user_journey })
     }
 }

@@ -237,6 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the service referenced BEFORE this call, so the references this merge
         // establishes and drops can be recorded in its event log once the merge is done.
         let policy_before = record.policy_arn.clone();
+        let associations_before = crate::state::ServiceAssociationChange::all_of(record);
         let systems_before: Vec<String> = record
             .associated_systems
             .iter()
@@ -275,6 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service did not hold before is an association, one it no longer holds is a
         // disassociation, and a reference the request restated unchanged is neither.
         let policy_after = record.policy_arn.clone();
+        let associations_after = crate::state::ServiceAssociationChange::all_of(record);
         let systems_after: Vec<String> = record
             .associated_systems
             .iter()
@@ -317,6 +319,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &crate::state::ServiceChange::SystemAssociated {
                     system_arn: system_arn.clone(),
                 },
+                now,
+            );
+        }
+        // The same changes seen from the SYSTEMS: a service that references a system is a
+        // service IN that system, so each system's own log records the association this merge
+        // established or dropped. The dropped one is stated from what the service referenced
+        // BEFORE the merge, because its record no longer holds it.
+        for (system_arn, service) in associations_before
+            .into_iter()
+            .filter(|(before, _)| !systems_after.contains(before))
+        {
+            store.record_system_event(
+                &system_arn,
+                &crate::state::SystemChange::ServiceDisassociated { service },
+                now,
+            );
+        }
+        for (system_arn, service) in associations_after
+            .into_iter()
+            .filter(|(after, _)| !systems_before.contains(after))
+        {
+            store.record_system_event(
+                &system_arn,
+                &crate::state::SystemChange::ServiceAssociated { service },
                 now,
             );
         }

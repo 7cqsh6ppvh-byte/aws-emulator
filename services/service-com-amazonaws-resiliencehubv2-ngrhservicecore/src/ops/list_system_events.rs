@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSystemEvents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSystemEvents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSystemEvents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the event log of ONE system — every change made to it, to a user journey inside
+//! it, or to which services reference it — narrowed by the modelled `eventTypes` and
+//! time-window filters and cut into `@paginated` pages. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +144,165 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSystemEvents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSystemEventsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSystemEvents"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListSystemEventsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A `nextToken` must be one this service issued; anything else is a bad request,
+        // not an empty page. `None` means "start from the beginning".
+        let resume_from: Option<u64> = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(position) => Some(position),
+                None => {
+                    return Err(
+                        ListSystemEventsErrorModeled::ValidationException(forged_token()).into(),
+                    );
+                }
+            },
+        };
+
+        // `maxResults` is modelled `range 1..100` with a default of 100, so the boundary
+        // refuses anything outside the range and supplies the default for a request that
+        // omits it. A value that still arrives outside the range is refused here rather
+        // than quietly served at some other page size.
+        let page_size = if (crate::state::MAX_RESULTS_MIN..=crate::state::MAX_RESULTS_MAX)
+            .contains(&input.max_results)
+        {
+            input.max_results as usize
+        } else {
+            return Err(ListSystemEventsErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "maxResults must be between {} and {}",
+                    crate::state::MAX_RESULTS_MIN,
+                    crate::state::MAX_RESULTS_MAX
+                ),
+                reason: Some("INVALID_FIELD_VALUE".to_string()),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: "maxResults".to_string(),
+                    message: format!(
+                        "must be between {} and {}",
+                        crate::state::MAX_RESULTS_MIN,
+                        crate::state::MAX_RESULTS_MAX
+                    ),
+                }]),
+            })
+            .into());
+        };
+
+        // The window the request asks for, in milliseconds since the epoch: an absent
+        // bound is unbounded on that side, and a bound this clock cannot represent is read
+        // as that side's extreme rather than as a window nothing falls in.
+        let from = input
+            .start_time
+            .map_or(i64::MIN, |start| start.to_millis().unwrap_or(i64::MIN));
+        let until = input
+            .end_time
+            .map_or(i64::MAX, |end| end.to_millis().unwrap_or(i64::MAX));
+
+        // WHAT the ARN names is settled before WHETHER it is stored: `Arn`'s modelled
+        // pattern admits a value that names another service's resource, another kind of this
+        // service's resource, or no resource kind at all, and such a value is a fault in the
+        // request rather than a system that has gone (see `crate::state::arn_shape`).
+        if let Some(invalid) = crate::state::system_arn_rejection(&input.system_arn) {
+            return Err(ListSystemEventsErrorModeled::ValidationException(invalid).into());
+        }
+
+        let store = state.lock();
+
+        // A token is valid only if it names a position this store actually handed out
+        // (positions start at 1), so a well-formed token this service never issued is
+        // refused rather than answered with a page.
+        if let Some(position) = resume_from {
+            if position == 0 || position > store.highest_sequence() {
+                return Err(
+                    ListSystemEventsErrorModeled::ValidationException(forged_token()).into(),
+                );
+            }
+        }
+
+        // The log lives inside its system's record, so a `systemArn` naming no system is a
+        // 404 — not an empty list, which would claim the system exists and has never been
+        // changed.
+        let Some(system) = store.systems.get(&input.system_arn) else {
+            return Err(ListSystemEventsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(
+                    crate::state::SYSTEM_RESOURCE_TYPE,
+                    &input.system_arn,
+                ),
+            )
+            .into());
+        };
+
+        // The log is reported in the order its events were recorded, which is ascending
+        // `sequence` order — the order every listing in this crate scans in and the one its
+        // page tokens name a position in.
+        let matched: Vec<&crate::state::SystemEventRecord> = system
+            .events_in_log_order()
+            .iter()
+            .filter(|event| event.sequence >= resume_from.unwrap_or(0))
+            .filter(|event| within(event, from, until))
+            .filter(|event| wanted_type(event, input.event_types.as_deref()))
+            .collect();
+
+        Ok(ListSystemEventsOutput {
+            events: matched
+                .iter()
+                .take(page_size)
+                .map(|event| event.to_system_event(&input.system_arn))
+                .collect(),
+            // The token names where the NEXT page resumes, and is emitted only when there
+            // is one: the last page carries no token.
+            next_token: matched
+                .get(page_size)
+                .map(|event| crate::state::encode_page_token(event.sequence)),
+        })
+    }
+}
+
+/// Whether `event` falls in the window `[from, until]`, in milliseconds since the epoch.
+///
+/// `startTime` is "the start time for filtering events" and `endTime` "the end time", so
+/// both bounds are inclusive: an event recorded exactly at a bound is inside the window
+/// the caller named.
+fn within(event: &crate::state::SystemEventRecord, from: i64, until: i64) -> bool {
+    let at = crate::state::to_date_time(event.timestamp)
+        .to_millis()
+        .unwrap_or_default();
+    (from..=until).contains(&at)
+}
+
+/// Whether `event` is one of the types the request asked for.
+///
+/// `eventTypes` is "the type of events to include in the results", so a request that names
+/// some reports only those and one that names none reports every type. A list that arrives
+/// EMPTY names no type to narrow by and so constrains nothing, the same as an absent one.
+/// The values are modelled `SystemEventType` members, so the boundary has already refused
+/// anything outside them by the time this runs.
+fn wanted_type(event: &crate::state::SystemEventRecord, wanted: Option<&[String]>) -> bool {
+    match wanted {
+        None => true,
+        Some([]) => true,
+        Some(types) => types.iter().any(|kind| kind == &event.event_type),
+    }
+}
+
+/// The refusal for a `nextToken` this service did not issue: the member is named and its
+/// rule stated, the way the boundary validator words a refusal.
+fn forged_token() -> ValidationException {
+    ValidationException {
+        message: "nextToken is not a token this service issued".to_string(),
+        reason: Some("INVALID_FIELD_VALUE".to_string()),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "nextToken".to_string(),
+            message: "must be a nextToken returned by a previous ListSystemEvents call"
+                .to_string(),
+        }]),
     }
 }

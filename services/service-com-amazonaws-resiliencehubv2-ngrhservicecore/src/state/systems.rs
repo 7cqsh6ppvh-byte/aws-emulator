@@ -26,8 +26,8 @@ use crate::ops::types::{AssociatedSystem, System, SystemSummary};
 
 use super::{
     not_found_message, tag_map_view, to_date_time, user_journey_not_found_for_system_message,
-    ComAmazonawsResiliencehubv2NgrhservicecoreState, UserJourneyIdempotencyRecord,
-    UserJourneyRecord, ARN_SERVICE_NAMESPACE, SYSTEM_RESOURCE_TYPE,
+    ComAmazonawsResiliencehubv2NgrhservicecoreState, SystemEventRecord,
+    UserJourneyIdempotencyRecord, UserJourneyRecord, ARN_SERVICE_NAMESPACE, SYSTEM_RESOURCE_TYPE,
 };
 
 /// The resource type a system's ARN carries.
@@ -84,6 +84,10 @@ pub struct SystemRecord {
     /// `clientToken` -> what that token created on this system, so a repeat of the
     /// `CreateUserJourney` call it was first used for answers the journey that call created.
     pub user_journey_idempotency: BTreeMap<String, UserJourneyIdempotencyRecord>,
+    /// What has been done to this system, in the order it was done. See
+    /// [`system_events`](super::system_events): the log is the log OF this system, so
+    /// deleting the system takes it with the rest of the record.
+    pub events: Vec<SystemEventRecord>,
 }
 
 impl SystemRecord {

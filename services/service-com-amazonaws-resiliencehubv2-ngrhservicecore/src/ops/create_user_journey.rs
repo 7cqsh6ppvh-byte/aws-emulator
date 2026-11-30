@@ -269,6 +269,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         system.user_journeys.insert(user_journey_id, record);
 
+        // What this create did, as the SYSTEM's event log records it: a journey is a resource
+        // inside its system, so creating one is a change to that system. Appended AFTER the
+        // journey is stored, so the log holds an entry only for a change the store really
+        // took — and never for the idempotent replay above, which changed nothing.
+        store.record_system_event(
+            &system_arn,
+            &crate::state::SystemChange::UserJourneyCreated {
+                user_journey_id: user_journey.user_journey_id.clone(),
+            },
+            now,
+        );
+        // A journey created naming a resilience policy puts that policy in reach of the
+        // system, which is a change to the system beside the journey's own creation — the way
+        // a service created naming one records the association beside its creation.
+        if let Some(policy_arn) = user_journey.policy_arn.clone() {
+            store.record_system_event(
+                &system_arn,
+                &crate::state::SystemChange::PolicyAssociated { policy_arn },
+                now,
+            );
+        }
+
         Ok(CreateUserJourneyOutput { user_journey })
     }
 }

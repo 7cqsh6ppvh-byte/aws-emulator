@@ -467,8 +467,9 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
             .map_or_else(|| system_arn.to_string(), |record| record.name.clone())
     }
 
-    /// How a description names the policy `policy_arn` — see [`Self::system_label`].
-    fn policy_label(&self, policy_arn: &str) -> String {
+    /// How a description names the policy `policy_arn` — see [`Self::system_label`]. Shared
+    /// with the SYSTEM event log, which names a policy the same way.
+    pub(super) fn policy_label(&self, policy_arn: &str) -> String {
         self.policies
             .get(policy_arn)
             .map_or_else(|| policy_arn.to_string(), |record| record.name.clone())

@@ -362,9 +362,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for system_arn in associated {
             store.record_service_event(
                 &service_arn,
-                &crate::state::ServiceChange::SystemAssociated { system_arn },
+                &crate::state::ServiceChange::SystemAssociated {
+                    system_arn: system_arn.clone(),
+                },
                 now,
             );
+            // The same change seen from the SYSTEM: a service that references it is a
+            // service IN that system, so the system's own log records the association too.
+            // Read off the stored service record, so the entry states the association the
+            // store really holds.
+            let association = store
+                .services
+                .get(&service_arn)
+                .and_then(|record| crate::state::ServiceAssociationChange::of(record, &system_arn));
+            if let Some(service) = association {
+                store.record_system_event(
+                    &system_arn,
+                    &crate::state::SystemChange::ServiceAssociated { service },
+                    now,
+                );
+            }
         }
         Ok(CreateServiceOutput { service })
     }

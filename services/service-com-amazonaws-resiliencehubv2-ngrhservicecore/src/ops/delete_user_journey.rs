@@ -150,6 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
 
         // Both addressing members' lengths and patterns are modelled, so a malformed one is
         // already refused with a 400 `ValidationException` before this handler runs. WHAT
@@ -187,6 +188,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The id echoed back is the removed record's own, which is the value the request
         // addressed it by.
+        //
+        // What this delete did, as the SYSTEM's event log records it: a journey is a resource
+        // inside its system, so removing one is a change to that system. Appended AFTER the
+        // removal, so the log holds an entry only for a change the store really took — and
+        // the entry carries the removed journey's name, since the record it would be read
+        // from is the one that is gone.
+        store.record_system_event(
+            &input.system_arn,
+            &crate::state::SystemChange::UserJourneyDeleted {
+                user_journey_id: removed.user_journey_id.clone(),
+                name: removed.name,
+            },
+            now,
+        );
+        // The journey took its policy reference with it, so a policy it was the only holder of
+        // is no longer in reach of the system: that is a change to the system too.
+        if let Some(policy_arn) = removed.policy_arn {
+            store.record_system_event(
+                &input.system_arn,
+                &crate::state::SystemChange::PolicyDisassociated { policy_arn },
+                now,
+            );
+        }
+
         Ok(DeleteUserJourneyOutput {
             user_journey_id: removed.user_journey_id,
         })

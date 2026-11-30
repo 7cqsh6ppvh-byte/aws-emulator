@@ -254,6 +254,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to replay.
             user_journeys: Default::default(),
             user_journey_idempotency: Default::default(),
+            // The log of what has been done to this system starts empty; the create's own
+            // entry goes in through `record_system_event` below, the one path every system
+            // event this crate records is appended through.
+            events: Vec::new(),
         };
 
         store
@@ -270,7 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The response is projected through the same path every later read answers from.
         let system = record.to_system();
-        store.systems.insert(system_arn, record);
+        let name = record.name.clone();
+        store.systems.insert(system_arn.clone(), record);
+        // Appended AFTER the record is stored, so the log holds an entry only for a change
+        // the store really took.
+        store.record_system_event(
+            &system_arn,
+            &crate::state::SystemChange::Created { name },
+            now,
+        );
         Ok(CreateSystemOutput { system })
     }
 }
