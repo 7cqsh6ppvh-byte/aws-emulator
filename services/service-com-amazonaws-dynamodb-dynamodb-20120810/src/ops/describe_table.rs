@@ -14,7 +14,9 @@
 //! later than one [`crate::state::STATUS_TRANSITION`] — and reports the status the clock
 //! holds at the instant it answers. Nothing else about the transient span changes: the
 //! creating call's own response reports `CREATING`, and every operation the state refuses
-//! while a table is not `ACTIVE` still refuses it.
+//! while a table is not `ACTIVE` still refuses it. A table an IMPORT is still filling is
+//! reported as it stands, because that table's readiness is the import task's rather than a
+//! transition the clock owes the table on its own.
 //!
 //! ## Shape of an operation
 //!
@@ -170,10 +172,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whose DeleteTable span has elapsed is gone, and this is a read, so that is
             // the only write it makes.
             store.apply_due_transitions(now);
-            store
+            let settles_in = store
                 .table(&region, &name)
                 .map_err(lift)?
-                .creation_settles_in(now)
+                .creation_settles_in(now);
+            // A table another TASK is still filling is reported AS IT STANDS instead: an
+            // import CREATES its target table and loads it — "the table is created ... while
+            // the import is in progress" — so that table is `CREATING` for as long as the
+            // import runs, and a caller polling it is asking whether the import has
+            // finished. Waiting that span out here would report the table ready while the
+            // task that fills it is still running, which is exactly what the poll is for.
+            settles_in.filter(|_| !store.import_in_progress_for_table(&region, &name, now))
         };
         // A client confirms a new table is usable by polling THIS operation, at an
         // interval orders of magnitude longer than the span the emulator compresses the

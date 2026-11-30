@@ -197,4 +197,23 @@ impl<'a> ReadFilter<'a> {
             Self::Expression(condition) => condition.document_paths(),
         }
     }
+
+    /// How a surface that states a filter beside a key condition refuses a filter that speaks
+    /// of one of the key attributes that condition selects by: "A FilterExpression does not
+    /// allow key attributes. You cannot define a filter expression based on a partition key or
+    /// a sort key".
+    ///
+    /// Stated once here, for every surface that states the rule: the two reads that state the
+    /// same members, and the filtered EXPORT, whose `FilterSpecification` states them too
+    /// ("when you provide this parameter, FilterExpression can only reference non-key
+    /// attributes" — `FilterSpecification$KeyConditionExpression`,
+    /// [`crate::state::ExportSelection::resolve`]). One rule, one sentence. The variable parts
+    /// are the member the request stated its filter through ([`Self::stated_member`]) and the
+    /// key attribute it named.
+    pub fn key_attribute_refusal(&self, key: &str) -> RequestError {
+        RequestError::Validation(format!(
+            "{} can only contain non-primary key attributes: Primary key attribute: {key}",
+            self.stated_member()
+        ))
+    }
 }

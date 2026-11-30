@@ -21,6 +21,18 @@
 //! export is asked for under must be stated, and a destination prefix it names must take
 //! the length the member is held to.
 //!
+//! A FILTERED export writes only part of the table: "only items that match the key
+//! conditions and filter expressions are exported", carrying "the attributes you want to
+//! retrieve" (`$FilterSpecification`). The criteria are read in the languages the reads of
+//! this service state the same members in and bound to the table's own key schema
+//! ([`crate::state::ExportSelection`]), and the record keeps what the request stated
+//! ([`crate::state::RequestedExportFilter`]), so the export readers report the criteria the
+//! export was taken with.
+//!
+//! The data is written in the format the request named — "valid values for `ExportFormat`
+//! are `DYNAMODB_JSON` or `ION`" (`$ExportFormat`) — both renderings of the same records
+//! ([`crate::state::exported_objects`], [`crate::state::ion_item_line`]).
+//!
 //! The export's own WRITE is the caller's: its objects are written into the destination
 //! bucket with the permissions of the principal that asked for the export
 //! ([`crate::state::export_write_denial`]), so an export whose write the policies in force
@@ -278,17 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the export the token stands for however the table has moved on since.
             if let Some(token) = input.client_token.as_deref() {
                 if let Some(started) = store.export_for_client_token(&region, token, now) {
-                    // No RECORDED export carries the filter criteria below: a request
-                    // naming them is refused before anything is recorded
-                    // ([`unsupported_capability`]), so a replay that names them differs
-                    // from the export the token stands for by construction, and every
-                    // member the record does keep — the incremental period among them — is
-                    // compared on the record itself.
-                    let names_unrecorded = input.filter_specification.is_some();
-                    if !names_unrecorded
-                        && started.table_name == name
-                        && started.request == request
-                    {
+                    if started.table_name == name && started.request == request {
                         return Ok(ExportTableToPointInTimeOutput {
                             export_description: Some(started.describe(now)),
                         });
@@ -296,6 +298,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(export_conflict());
                 }
             }
+            // WHICH of the table's items this export writes and which of their attributes:
+            // the criteria the request stated, read against the table the export reads
+            // ([`crate::state::ExportSelection`]). A fault of those criteria is a fault of
+            // the REQUEST, so it is settled before any point in time is resolved — and after
+            // the table is in hand, because the key schema the key condition binds to is
+            // that table's.
+            let selection = crate::state::ExportSelection::resolve(
+                input.filter_specification.as_ref(),
+                table,
+            )
+            .map_err(bad_request)?;
             // "The table must have point in time recovery enabled, and you can export data
             // from any time within the point in time recovery window" (this operation's
             // doc): a table whose recovery is off has no such window, so there is no point
@@ -327,16 +340,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             )
             .map_err(incremental_refusal)?;
-            // A capability this emulator cannot write real exported data for is refused as
-            // "not written yet" rather than accepted and answered with a record of the
-            // export the caller did not ask for. AFTER the modelled refusals above: what
-            // the request asks of a table with no point in time to export from, or of a
-            // token that already stands for another export, is beside the point.
-            if let Some(capability) = unsupported_capability(&input, &request) {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "ExportTableToPointInTime with {capability}"
-                )));
-            }
             // The catalogue is budgeted like every other growth site in this store, by the
             // records it holds ([`crate::state::MAX_EXPORTS_PER_REGION`]).
             if store.export_count_in(&region) >= crate::state::MAX_EXPORTS_PER_REGION {
@@ -360,22 +363,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // period an incremental one is taken over
             // ([`crate::state::PointInTimeRecovery::changes_between`]). The figures the
             // record reports are this data's own.
+            //
+            // What the CRITERIA select of it is what the export writes: "only items that
+            // match the key conditions and filter expressions are exported", carrying "the
+            // attributes you want to retrieve" (`$FilterSpecification` and its
+            // `$ProjectionExpression`), so a filtered export's own figures count what it
+            // really wrote.
             let exported = match &incremental {
-                Some(window) => crate::state::ExportedData::Changes(
-                    table.point_in_time_recovery.changes_between(
+                Some(window) => {
+                    let mut changes = Vec::new();
+                    for change in table.point_in_time_recovery.changes_between(
                         &table.items,
                         window.from,
                         window.to,
                         |item| table.key_attributes(item),
-                    ),
-                ),
-                None => crate::state::ExportedData::Snapshot(
-                    table
+                    ) {
+                        if let Some(written) = selection
+                            .writes_change(table, &change)
+                            .map_err(bad_request)?
+                        {
+                            changes.push(written);
+                        }
+                    }
+                    crate::state::ExportedData::Changes(changes)
+                }
+                None => {
+                    let mut items = Vec::new();
+                    for item in table
                         .point_in_time_recovery
                         .items_at(&table.items, export_time)
                         .into_values()
-                        .collect(),
-                ),
+                    {
+                        if selection.writes(table, &item).map_err(bad_request)? {
+                            items.push(selection.written(&item));
+                        }
+                    }
+                    crate::state::ExportedData::Snapshot(items)
+                }
             };
             // The point in time the data this export wrote reflects: the instant a full
             // export was taken at, and the exclusive end of the period an incremental one
@@ -568,6 +592,13 @@ fn requested_members(
                 export_view_type: stated.export_view_type.clone(),
             },
         ),
+        // The filter criteria AS STATED, for the same reason: two calls that stated the
+        // same criteria ask for the same export, and what those criteria SELECT is settled
+        // against the table the export reads ([`crate::state::ExportSelection`]).
+        filter_specification: input
+            .filter_specification
+            .as_ref()
+            .map(crate::state::RequestedExportFilter::stated),
     })
 }
 
@@ -591,28 +622,6 @@ fn incremental_refusal(
             .into()
         }
     }
-}
-
-/// The capability this request asks for that no stored export record carries yet, if any.
-///
-/// A `FilterSpecification` reports only the items a condition selects, which is a fact
-/// about a table's data this store does not keep and so cannot report from: a request
-/// asking for it is refused as unimplemented rather than answered with a record of the
-/// UNFILTERED export it did not ask for.
-fn unsupported_capability(
-    input: &ExportTableToPointInTimeInput,
-    request: &crate::state::ExportRequest,
-) -> Option<&'static str> {
-    if input.filter_specification.is_some() {
-        return Some("FilterSpecification");
-    }
-    // An export writes the items it read in the format the request names, and the Amazon
-    // Ion encoding of an item is not written yet — so an export that would be answered
-    // with data in the OTHER format it did not ask for is refused instead.
-    if request.export_format == crate::state::EXPORT_FORMAT_ION {
-        return Some("ExportFormat ION");
-    }
-    None
 }
 
 /// The point in time this export reads the table at.

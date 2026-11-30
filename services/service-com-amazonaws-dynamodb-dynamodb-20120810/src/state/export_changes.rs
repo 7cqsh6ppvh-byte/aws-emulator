@@ -405,7 +405,10 @@ pub fn change_record_json(change: &ItemChange, old_images: bool) -> ::serde_json
 
 /// The instant a change record carries: epoch MICROSECONDS, as a string — the resolution
 /// the metadata of an incremental export's record states a write at.
-fn write_timestamp_micros(at: SystemTime) -> String {
+///
+/// Read by both renderings of that record — the DynamoDB JSON one above and the Ion one
+/// beside it ([`super::export_ion`]) — so the two state the same instant the same way.
+pub(super) fn write_timestamp_micros(at: SystemTime) -> String {
     at.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_micros())
         .to_string()

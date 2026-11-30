@@ -14848,6 +14848,7 @@ dependencies = [
  "flate2",
  "hex",
  "http",
+ "ion-rs",
  "memchr",
  "percent-encoding",
  "rand 0.9.5",

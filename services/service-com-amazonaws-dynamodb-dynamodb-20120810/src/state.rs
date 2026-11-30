@@ -27,6 +27,7 @@ use crate::ops::types::{
     ExpectedAttributeValue,
     ExportDescription,
     ExportSummary,
+    FilterSpecification,
     GlobalSecondaryIndexDescription, GlobalSecondaryIndexInfo,
     GlobalSecondaryIndexWarmThroughputDescription,
     ImportSummary, ImportTableDescription, InputFormatOptions, InputS3Configuration,
@@ -4443,6 +4444,18 @@ pub use export_objects::*;
 /// `crate::state::…`.
 mod export_changes;
 pub use export_changes::*;
+
+/// The Amazon Ion rendering of the data an export writes, which is the second of the two
+/// formats `ExportFormat` declares. Re-exported below, so every caller still names them
+/// `crate::state::…`.
+mod export_ion;
+pub use export_ion::*;
+
+/// The criteria a FILTERED export is taken with — which items it writes and which of their
+/// attributes — in its own file beside the objects it writes. Re-exported below, so every
+/// caller still names them `crate::state::…`.
+mod export_filter;
+pub use export_filter::*;
 
 /// Whether the CALLING PRINCIPAL may make the Amazon S3 calls a table export or a table
 /// import performs for it, in its own file: it is one rule, read by both of the surfaces

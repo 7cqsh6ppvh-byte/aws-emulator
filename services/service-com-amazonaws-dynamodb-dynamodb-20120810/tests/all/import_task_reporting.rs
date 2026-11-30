@@ -29,39 +29,21 @@
 //! S3 and CloudWatch Logs on ONE engine — the source objects and the log group are those
 //! services' own resources, so they are read where those services hold them.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{create_bucket, dispatch_as, ok, put_object, REGION};
+use crate::emulator::{
+    create_bucket, dispatch_as, emulator_with_s3_and_logs, ok, put_object, REGION,
+};
 
 /// The bucket every source of this suite is read from.
 const BUCKET: &str = "import-task-reporting";
 
 /// A bucket the object store holds none of, which is a source nothing can be read from.
 const MISSING_BUCKET: &str = "import-task-reporting-absent";
-
-/// One emulator holding this service, Amazon S3 and CloudWatch Logs, over ONE shared
-/// engine: an import reads objects S3 holds and reports a log group CloudWatch Logs holds,
-/// so both are mounted beside DynamoDB exactly as `core/router` assembles them.
-fn emulator_with_s3_and_logs() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService::new(Arc::clone(&engine)),
-    );
-    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(
-        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
-    );
-    router
-}
 
 /// Send one CLOUDWATCH LOGS operation in [`REGION`], signed for that service (`logs`) and
 /// named under its own `X-Amz-Target` prefix.

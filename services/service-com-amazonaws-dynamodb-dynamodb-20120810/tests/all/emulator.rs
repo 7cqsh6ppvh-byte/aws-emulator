@@ -220,6 +220,19 @@ pub fn emulator_with_s3_and_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     (router, engine)
 }
 
+/// One emulator holding this service, Amazon S3 AND CloudWatch Logs, over ONE shared engine.
+///
+/// What a suite about the IMPORT surface needs: an import reads objects Amazon S3 holds and
+/// reports the log group CloudWatch Logs holds for its per-row errors, so both are mounted
+/// beside DynamoDB exactly as `core/router` assembles them.
+pub fn emulator_with_s3_and_logs() -> MultiServiceRouter {
+    let (mut router, engine) = emulator_with_s3_and_engine();
+    router.register_service(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
+    );
+    router
+}
+
 /// An Amazon S3 client over this emulator's own in-process callback — the seam an export
 /// writes its objects through and an import reads them from, so what a suite writes here
 /// is what the import really reads.

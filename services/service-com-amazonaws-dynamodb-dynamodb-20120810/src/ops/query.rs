@@ -625,10 +625,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // expression member it never sent.
         let filter_attributes: ::std::collections::BTreeSet<String> = filter.attributes();
         if let Some(key) = condition.key_named_among(&filter_attributes) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "{} can only contain non-primary key attributes: Primary key attribute: {key}",
-                filter.stated_member()
-            )));
+            return Err(lift(filter.key_attribute_refusal(key)));
         }
         // What is left of the filter's paths is then held to the key schema this query
         // ADDRESSES: the table's own and, where the request named one, the index's — which
@@ -1154,8 +1151,12 @@ impl Operator {
 
 /// One resolved key condition: an attribute, the comparison stated about it, and its
 /// operand values.
+///
+/// What [`parse_key_condition_expression`] answers with, so it is named by every surface
+/// that reads that member — the query here and the filtered export beside it
+/// ([`crate::state::ExportSelection`]) — while what one carries stays this module's.
 #[derive(Debug, Clone)]
-struct Comparison {
+pub(crate) struct Comparison {
     attribute: String,
     /// The comparison this states ABOUT the attribute, which is the mirror image of the
     /// operator the expression wrote where it wrote the operand first
@@ -1330,7 +1331,13 @@ fn first_request_settled_defect(comparisons: &[Comparison]) -> Option<KeyConditi
 
 /// The key conditions a `Query` runs, encoded against the key schema the query was
 /// pointed at — the table's own, or a secondary index's.
-struct KeyCondition {
+///
+/// Reached by the FILTERED EXPORT surface as well: "this parameter uses the same syntax as
+/// `KeyConditionExpression` in `Query`" (`FilterSpecification$KeyConditionExpression`), so
+/// the export's own criteria are bound and read by this one resolution rather than by a
+/// second reading of the same member ([`crate::state::ExportSelection`]).
+#[derive(Debug)]
+pub(crate) struct KeyCondition {
     /// The attribute the partition key value below belongs to, which is how a STORED
     /// item's own value for it is found when the query reads an index.
     partition_name: String,
@@ -1349,6 +1356,7 @@ struct KeyCondition {
 }
 
 /// The comparison a key condition states on the sort key of the schema it reads.
+#[derive(Debug)]
 struct SortCondition {
     name: String,
     operator: Operator,
@@ -1381,7 +1389,7 @@ impl KeyCondition {
     /// ([`crate::state::Table::key_condition_value`]), whichever schema names it — both
     /// where the operand BINDS to that key attribute, so both only once the table the
     /// condition is read against has been resolved.
-    fn resolve(
+    pub(crate) fn resolve(
         table: &crate::state::Table,
         schema: &[KeySchemaElement],
         comparisons: Vec<Comparison>,
@@ -1636,7 +1644,7 @@ impl KeyCondition {
     ///
     /// That is how an entry of a secondary index is judged: the key values that order it
     /// are the item's own attributes, not the primary key the item is stored under.
-    fn matches_entry(
+    pub(crate) fn matches_entry(
         &self,
         table: &crate::state::Table,
         item: &crate::state::Item,
@@ -1747,7 +1755,7 @@ impl KeyCondition {
     /// Answered in the order the SCHEMA declares its elements rather than in the order the
     /// filter's attributes happen to be collected, so a filter naming both of a schema's
     /// key attributes is refused for the partition key it named.
-    fn key_named_among<'n>(
+    pub(crate) fn key_named_among<'n>(
         &'n self,
         filtered: &::std::collections::BTreeSet<String>,
     ) -> Option<&'n str> {
@@ -2312,7 +2320,7 @@ fn multiple_attribute_names_in_one_condition() -> crate::state::RequestError {
 /// does NOT judge is the condition ITSELF: the types its operands can be compared with, and
 /// how it BINDS to a key schema, are read against the table the query is pointed at
 /// ([`KeyCondition::resolve`]).
-fn parse_key_condition_expression(
+pub(crate) fn parse_key_condition_expression(
     expression: &str,
     names: Option<&std::collections::HashMap<String, String>>,
     values: Option<&std::collections::HashMap<String, AttributeValue>>,

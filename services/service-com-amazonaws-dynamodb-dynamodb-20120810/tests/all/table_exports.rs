@@ -502,9 +502,12 @@ async fn an_accepted_export_is_recorded_and_read_back() {
              {reported}"
         );
 
-        // The reader answers from that one record, and the description it gives while the
-        // task runs is the one the write path gave — plus the kind of destination the
-        // record was written to, which only the catalogue's readers carry.
+        // The reader answers from that one record: the description it gives carries the
+        // members the write path gave — plus the kind of destination the record was written
+        // to, which only the catalogue's readers carry. The members the CLOCK derives are
+        // left out of the comparison: this reader answers a poll once the task has fallen
+        // due (`crate::ops::describe_export`), so it reports the finished task's own status
+        // and figures rather than the running description above.
         let read =
             description(&ok(&router, "DescribeExport", json!({"ExportArn": arn.clone()})).await);
         assert_eq!(
@@ -513,12 +516,26 @@ async fn an_accepted_export_is_recorded_and_read_back() {
             "case {case:?}: the reader names the kind of destination the export was \
              written to, got {read}"
         );
-        let mut without_destination = read.clone();
-        if let Some(members) = without_destination.as_object_mut() {
-            members.remove("DestinationType");
+        let settled_by_the_clock = [
+            "DestinationType",
+            "ExportStatus",
+            "EndTime",
+            "ExportManifest",
+            "ItemCount",
+            "BilledSizeBytes",
+        ];
+        let mut recorded = read.clone();
+        let mut stated = reported.clone();
+        for member in settled_by_the_clock {
+            if let Some(members) = recorded.as_object_mut() {
+                members.remove(member);
+            }
+            if let Some(members) = stated.as_object_mut() {
+                members.remove(member);
+            }
         }
         assert_eq!(
-            without_destination, reported,
+            recorded, stated,
             "case {case:?}: DescribeExport reports the record the export wrote"
         );
         started_exports.push((case, arn, extra));
@@ -947,55 +964,66 @@ async fn an_export_arn_no_export_is_held_under_is_refused() {
 }
 
 #[tokio::test]
-async fn a_capability_no_record_carries_yet_is_refused_as_unimplemented() {
+async fn every_modelled_export_format_and_the_filter_criteria_are_taken_and_recorded() {
     let router = emulator_with_destination().await;
     table_with_items(&router, "Incremental", 1).await;
     set_recovery(&router, "Incremental", true).await;
     let table_arn = state::table_arn(REGION, "Incremental");
 
-    // A filter reports only the items a condition selects and an Ion export the items in
-    // an encoding this emulator does not write: neither is something it can write real
-    // data for, so each is refused as not written yet rather than answered with a record
-    // of the unfiltered, DynamoDB-JSON export the caller did not ask for. (What an
-    // INCREMENTAL export writes is the table's own change history, so that one is served —
-    // `tests/all/incremental_table_exports.rs`.)
-    let cases: [(&str, Value); 3] = [
+    // "Valid values for ExportFormat are DYNAMODB_JSON or ION" (`$ExportFormat`) and "the
+    // criteria used to filter which items are included in the point-in-time export"
+    // (`$FilterSpecification`): each is a member of the request this surface serves, so the
+    // record carries what the request asked for. What each writes is asserted where the
+    // objects are read back (`tests/all/export_data_formats.rs`,
+    // `tests/all/export_filter_criteria.rs`).
+    let filter = json!({"FilterExpression": "attribute_exists(Payload)"});
+    let cases: [(&str, Value, &str, Value); 3] = [
         (
             "a filtered export",
-            json!({"FilterSpecification": {"FilterExpression": "attribute_exists(Payload)"}}),
+            json!({"FilterSpecification": filter.clone()}),
+            "DYNAMODB_JSON",
+            filter.clone(),
         ),
-        ("an Ion export", json!({"ExportFormat": "ION"})),
+        (
+            "an Ion export",
+            json!({"ExportFormat": "ION"}),
+            "ION",
+            Value::Null,
+        ),
         (
             "an Ion export of a filtered table",
-            json!({"ExportFormat": "ION",
-                   "FilterSpecification": {"FilterExpression": "attribute_exists(Payload)"}}),
+            json!({"ExportFormat": "ION", "FilterSpecification": filter.clone()}),
+            "ION",
+            filter.clone(),
         ),
     ];
 
-    for (case, extra) in cases {
+    for (case, extra, format, criteria) in cases {
         let mut body = export_body(&table_arn);
         for (member, value) in extra.as_object().cloned().unwrap_or_default() {
             body[member] = value;
         }
-        let (status, answered) = call(&router, "ExportTableToPointInTime", body).await;
+        // One token per row, so each row asks for an export of its own.
+        body["ClientToken"] = json!(format!("capability-{case}"));
+        let reported = description(&ok(&router, "ExportTableToPointInTime", body).await);
         assert_eq!(
-            status, 501,
-            "case {case:?}: expected HTTP 501, got {status} with {answered}"
-        );
-        assert_eq!(
-            error_code(&answered),
-            "NotImplemented",
-            "case {case:?}: a capability nothing can report is refused as unwritten, got \
-             {answered}"
+            (
+                reported["ExportStatus"].clone(),
+                reported["ExportFormat"].clone(),
+                reported["FilterSpecification"].clone(),
+            ),
+            (json!("IN_PROGRESS"), json!(format), criteria.clone()),
+            "case {case:?}: expected a started export in {format} carrying the criteria \
+             stated, got {reported}"
         );
     }
 
-    // Nothing was recorded for any of them.
+    // One export per accepted request is in the catalogue.
     let listed = ok(&router, "ListExports", json!({"TableArn": table_arn})).await;
     assert_eq!(
-        listed["ExportSummaries"],
-        json!([]),
-        "a refused export records nothing, got {listed}"
+        listed["ExportSummaries"].as_array().map(Vec::len),
+        Some(3),
+        "every accepted export is recorded, got {listed}"
     );
 }
 

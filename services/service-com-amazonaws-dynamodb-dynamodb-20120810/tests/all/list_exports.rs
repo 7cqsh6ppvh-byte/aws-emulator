@@ -87,6 +87,7 @@ fn export_record(
             s3_sse_algorithm: None,
             s3_sse_kms_key_id: None,
             incremental_export_specification: None,
+            filter_specification: None,
         },
         export_time: started_at,
         started_at,

@@ -71,6 +71,10 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # An import source may be CSV (`ImportTable$InputFormat`), whose quoting and escaping this
 # reads rather than splitting on the delimiter by hand (`state::import_objects`).
 csv = "1"
+# An export may be taken in the Amazon Ion format (`ExportTableToPointInTime$ExportFormat`):
+# the data file's Ion text is written by Amazon's own implementation of that format rather
+# than spelled out here (`state::export_ion`).
+ion-rs = { version = "=1.0.0-rc.11", features = ["experimental-reader-writer"] }
 # An import source may be Zstandard-compressed (`ImportTable$InputCompressionType`); the
 # pure-Rust decoder, so nothing links a system library (`state::import_objects`).
 ruzstd = "0.9"

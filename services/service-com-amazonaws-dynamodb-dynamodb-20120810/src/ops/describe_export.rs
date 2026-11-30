@@ -7,6 +7,14 @@
 //! end time are derived from the clock, so this and `ListExports` report one answer about
 //! the export `ExportTableToPointInTime` started.
 //!
+//! This is the operation a client polls an export to a terminal status with, at an interval
+//! far longer than the span this emulator compresses the task into, so a poll that lands
+//! while the clock still owes the export its completion is answered once it has fallen due
+//! — never later than one [`crate::state::STATUS_TRANSITION`] — and reports the status the
+//! clock holds at the instant it answers. Nothing else about the transient span changes: the
+//! starting call's own response reports `IN_PROGRESS`, and `ListExports` reports the status
+//! the clock holds when it is asked.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -144,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
-        let now = ::std::time::SystemTime::now();
+        let mut now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         // "The Amazon Resource Name (ARN) associated with the export" (`$ExportArn`):
         // held to the form and the scope such an ARN takes before anything is looked up.
@@ -163,10 +171,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
+        // How much of the export task the clock still owes when this poll lands
+        // ([`crate::state::Export::completion_settles_in`]). The store guard is dropped with
+        // the block, so nothing else is held while this request waits below.
+        let still_running = {
+            let mut store = state.lock();
+            // Finish any transition the clock already made due before reporting; this is a
+            // read, so that is the only write it makes. An export's own `IN_PROGRESS` ->
+            // `COMPLETED` transition needs none: it is derived from the stored instants.
+            store.apply_due_transitions(now);
+            store
+                .export(&region, &input.export_arn)
+                .map_err(lift)?
+                .completion_settles_in(now)
+        };
+        // A client waits for an export by polling THIS operation, at an interval orders of
+        // magnitude longer than the span the emulator compresses the task into: answering
+        // "still running" to a poll that lands inside that span leaves the caller waiting out
+        // its whole interval for a transition already a fraction of a second away. So the
+        // poll is answered once the task has fallen due — never later than one span — and the
+        // status reported is still the one the clock holds at the instant this answers.
+        if let Some(left) = still_running {
+            ::tokio::time::sleep(left.min(crate::state::STATUS_TRANSITION)).await;
+            now = ::std::time::SystemTime::now();
+        }
+
         let mut store = state.lock();
-        // Finish any transition the clock already made due before reporting; this is a
-        // read, so that is the only write it makes. An export's own `IN_PROGRESS` ->
-        // `COMPLETED` transition needs none: it is derived from the stored instants.
         store.apply_due_transitions(now);
         let export = store.export(&region, &input.export_arn).map_err(lift)?;
 

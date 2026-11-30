@@ -171,6 +171,11 @@ pub struct ExportRequest {
     /// ([`RequestedIncrementalExport`]) — so two calls that state the same period ask for
     /// the same export, and one that states a different period asks for another.
     pub incremental_export_specification: Option<RequestedIncrementalExport>,
+    /// "The criteria used to filter which items are included in the point-in-time export"
+    /// (`$FilterSpecification`), as the request stated it ([`RequestedExportFilter`]) — so
+    /// two calls that state the same criteria ask for the same export, and one that states
+    /// different criteria asks for another.
+    pub filter_specification: Option<RequestedExportFilter>,
 }
 
 /// Why an export task did not write its data: "Status code for the result of the failed
@@ -301,6 +306,23 @@ impl Export {
         }
     }
 
+    /// How long the clock still owes this export its `IN_PROGRESS` -> terminal transition at
+    /// `now`, or `None` for an export whose span has already elapsed.
+    ///
+    /// Reaching a terminal status is what a client STARTS an export for, and it polls
+    /// `DescribeExport` to see it, at an interval far longer than the span this emulator
+    /// compresses the task into — so that reader answers a poll landing inside the span once
+    /// the transition has fallen due ([`crate::ops::describe_export`]), the way the table
+    /// reader answers a poll inside a table's creation. Nothing SLEEPS for the transition
+    /// itself: the status is derived from the stored instants at every read
+    /// ([`Self::status`]), so an export settles whether or not anybody asks.
+    pub fn completion_settles_in(&self, now: SystemTime) -> Option<Duration> {
+        self.completes_at
+            .duration_since(now)
+            .ok()
+            .filter(|left| !left.is_zero())
+    }
+
     /// "The time at which the export task completed" (`ExportDescription$EndTime`) —
     /// `None` while the task is still running, so no reader reports an end for work that
     /// has not finished.
@@ -420,13 +442,18 @@ impl Export {
             destination_type: None,
             export_type: Some(self.request.export_type.clone()),
             // The period an incremental export was taken over, which is the only kind of
-            // export that carries one ([`IncrementalExportWindow`]); an export's filter
-            // criteria are not written yet, so no record carries any.
+            // export that carries one ([`IncrementalExportWindow`]), and the criteria a
+            // FILTERED export was taken with, each read back from the record so every reader
+            // reports what the export was taken with.
             incremental_export_specification: self
                 .incremental
                 .as_ref()
                 .map(IncrementalExportWindow::describe),
-            filter_specification: None,
+            filter_specification: self
+                .request
+                .filter_specification
+                .as_ref()
+                .map(RequestedExportFilter::describe),
         }
     }
 

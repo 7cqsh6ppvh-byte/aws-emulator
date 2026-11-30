@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The criteria a FILTERED export is taken with: WHICH items it writes, and which of their
+//! attributes.
+//!
+//! "Contains the filter criteria used to limit which items are included in an export. If
+//! you don't include this parameter, all items and attributes are exported"
+//! (`FilterSpecification`). The three expression members it carries are the ones a READ of
+//! the same table narrows its page with, in the same languages:
+//!
+//! * `KeyConditionExpression` "filters items by key values ... This parameter uses the same
+//!   syntax as `KeyConditionExpression` in `Query`" (`FilterSpecification$KeyConditionExpression`),
+//!   so it is read by the one parser this crate has for that member
+//!   ([`crate::ops::query::parse_key_condition_expression`]) and bound to the table's own key
+//!   schema by the one resolution that binds it ([`crate::ops::query::KeyCondition`]);
+//! * `FilterExpression` "uses the same syntax as `FilterExpression` in `Query` and `Scan`"
+//!   (`$FilterExpression`), so it is the filter both of those reads state
+//!   ([`ReadFilter`]) — and, exactly as there, "when you provide [a
+//!   `KeyConditionExpression`], `FilterExpression` can only reference non-key attributes"
+//!   ($KeyConditionExpression), while a filtered export that states no key condition "can
+//!   also reference key attributes" ($FilterExpression);
+//! * `ProjectionExpression` names "the attributes you want to retrieve for items included in
+//!   the export", which is the projection a read reports by
+//!   ([`projection_expression_paths`], [`project_paths`]).
+//!
+//! So nothing about the language of a filtered export is written twice: this file is the
+//! ORDER those rules are asked in for this surface and the selection they make of the
+//! table's own data, and the export records what the request stated
+//! ([`RequestedExportFilter`]) so its readers report the criteria it was taken with.
+//!
+//! It lives beside [`super`] rather than inside it because it is one concern — which data a
+//! filtered export writes — and `super` re-exports it, so every caller still names it
+//! `crate::state::…`.
+
+use super::*;
+
+/// The member a filtered export's condition over the items arrives in, which is what its
+/// refusals name.
+const FILTER_EXPRESSION: &str = "FilterExpression";
+
+/// The member its condition over the KEY values arrives in.
+const KEY_CONDITION_EXPRESSION: &str = "KeyConditionExpression";
+
+/// The member the attributes it writes are named in.
+const PROJECTION_EXPRESSION: &str = "ProjectionExpression";
+
+/// What one `FilterSpecification` STATED, as the request stated it.
+///
+/// Held on the export's request record for the reason the incremental period is
+/// ([`RequestedIncrementalExport`]): a repeat under the same `ClientToken` has to be told
+/// from a changed one, and it is what the export readers report as the criteria the export
+/// was taken with ([`Self::describe`]).
+#[derive(Debug, Clone)]
+pub struct RequestedExportFilter {
+    /// "A condition that filters which items are included in the export"
+    /// (`FilterSpecification$FilterExpression`).
+    pub filter_expression: Option<String>,
+    /// "The attributes you want to retrieve for items included in the export"
+    /// (`$ProjectionExpression`).
+    pub projection_expression: Option<String>,
+    /// "A condition expression that filters items by key values" (`$KeyConditionExpression`).
+    pub key_condition_expression: Option<String>,
+    /// "One or more substitution tokens for attribute names in an expression"
+    /// (`$ExpressionAttributeNames`), in name order so one request always compares the same
+    /// way.
+    pub expression_attribute_names: BTreeMap<String, String>,
+    /// "One or more values that can be substituted in an expression"
+    /// (`$ExpressionAttributeValues`), in token order for the same reason.
+    pub expression_attribute_values: BTreeMap<String, AttributeValue>,
+}
+
+impl RequestedExportFilter {
+    /// The criteria `stated` states, as the record keeps them.
+    pub fn stated(stated: &FilterSpecification) -> Self {
+        Self {
+            filter_expression: stated.filter_expression.clone(),
+            projection_expression: stated.projection_expression.clone(),
+            key_condition_expression: stated.key_condition_expression.clone(),
+            expression_attribute_names: stated
+                .expression_attribute_names
+                .iter()
+                .flatten()
+                .map(|(token, name)| (token.clone(), name.clone()))
+                .collect(),
+            expression_attribute_values: stated
+                .expression_attribute_values
+                .iter()
+                .flatten()
+                .map(|(token, value)| (token.clone(), value.clone()))
+                .collect(),
+        }
+    }
+
+    /// These criteria as the export readers report them
+    /// (`ExportDescription$FilterSpecification`): "the filter criteria applied to the
+    /// export", read back from the record so every reader reports what the export was taken
+    /// with.
+    pub fn describe(&self) -> FilterSpecification {
+        FilterSpecification {
+            filter_expression: self.filter_expression.clone(),
+            projection_expression: self.projection_expression.clone(),
+            key_condition_expression: self.key_condition_expression.clone(),
+            expression_attribute_names: (!self.expression_attribute_names.is_empty()).then(|| {
+                self.expression_attribute_names
+                    .iter()
+                    .map(|(token, name)| (token.clone(), name.clone()))
+                    .collect()
+            }),
+            expression_attribute_values: (!self.expression_attribute_values.is_empty()).then(|| {
+                self.expression_attribute_values
+                    .iter()
+                    .map(|(token, value)| (token.clone(), value.clone()))
+                    .collect()
+            }),
+        }
+    }
+
+    /// The substituted VALUES as one comparable rendering: the DynamoDB JSON form of each
+    /// ([`attribute_value_json`]), which is how two requests' values are told apart —
+    /// `AttributeValue` is a wire union with no equality of its own, and the rendering is the
+    /// one form of a value this service already writes.
+    fn compared_values(&self) -> BTreeMap<&str, ::serde_json::Value> {
+        self.expression_attribute_values
+            .iter()
+            .map(|(token, value)| (token.as_str(), attribute_value_json(value)))
+            .collect()
+    }
+}
+
+/// Two stated filters are the same ask when every member they state is the same, the
+/// substituted values included: what a replayed `ClientToken` is compared on
+/// ([`ExportRequest`]).
+impl PartialEq for RequestedExportFilter {
+    fn eq(&self, other: &Self) -> bool {
+        self.filter_expression == other.filter_expression
+            && self.projection_expression == other.projection_expression
+            && self.key_condition_expression == other.key_condition_expression
+            && self.expression_attribute_names == other.expression_attribute_names
+            && self.compared_values() == other.compared_values()
+    }
+}
+
+impl Eq for RequestedExportFilter {}
+
+/// WHICH of a table's items one export writes and which of their attributes: the criteria
+/// of [`RequestedExportFilter`] read against the table the export reads.
+///
+/// An export that states no `FilterSpecification` selects every item and every attribute —
+/// "if you don't include this parameter, all items and attributes are exported" — which is
+/// what [`Self::unfiltered`] is.
+#[derive(Debug)]
+pub struct ExportSelection {
+    /// The condition over the items, in the form both reads of this service state it
+    /// ([`ReadFilter`]).
+    filter: ReadFilter<'static>,
+    /// The condition over the KEY values, bound to the table's own key schema.
+    key_condition: Option<crate::ops::query::KeyCondition>,
+    /// The attributes each exported item carries, and every attribute where the request
+    /// named none.
+    projection: Vec<DocumentPath>,
+}
+
+impl ExportSelection {
+    /// The selection an export that states no criteria makes: every item, every attribute.
+    pub fn unfiltered() -> Self {
+        Self {
+            filter: ReadFilter::Unfiltered,
+            key_condition: None,
+            projection: Vec::new(),
+        }
+    }
+
+    /// The selection `stated` makes of `table`'s items, with every rule the criteria are
+    /// held to — in the order a read of the same table asks them in:
+    ///
+    /// * the VALUES the criteria compare against, held to the documented rules for their
+    ///   types exactly as a value a read compares against is;
+    /// * each expression, read by the parser of the member it arrived in — so a text none of
+    ///   those languages can read is refused before any item is selected;
+    /// * both substitution tables, held to the expressions beside them: every token an
+    ///   expression dereferences is defined, and every token defined is referenced;
+    /// * the key condition, bound to the table's own key schema, which is where a condition
+    ///   that misses a key schema element or constrains it in a way the member does not take
+    ///   is refused ([`crate::ops::query::KeyCondition`]);
+    /// * "when you provide this parameter, `FilterExpression` can only reference non-key
+    ///   attributes" (`$KeyConditionExpression`), which is the rule the reads of this service
+    ///   state over the same two members, and so the sentence they state it with
+    ///   ([`ReadFilter::key_attribute_refusal`]);
+    /// * and the paths either condition addresses, held to the key schema the way a read's
+    ///   are ([`check_scalar_key_paths`]).
+    pub fn resolve(
+        stated: Option<&FilterSpecification>,
+        table: &Table,
+    ) -> Result<Self, RequestError> {
+        let Some(stated) = stated else {
+            return Ok(Self::unfiltered());
+        };
+        let names = stated.expression_attribute_names.as_ref();
+        let values = stated.expression_attribute_values.as_ref();
+        for (placeholder, value) in values.iter().copied().flatten() {
+            check_bare_substituted_value(placeholder, value)?;
+        }
+        check_substitution_total(values).map_err(unenveloped)?;
+        // The filter over the items: the one both reads of this service state, which is
+        // what makes "the same syntax as FilterExpression in Query and Scan" the same
+        // syntax. No LEGACY filter reaches this surface — a `FilterSpecification` has no
+        // member for one — so this states the expression alone.
+        let filter = ReadFilter::resolve(
+            FILTER_EXPRESSION,
+            stated.filter_expression.as_deref(),
+            None,
+            None,
+            Substitutions::new(names, values),
+        )?;
+        let comparisons = match stated.key_condition_expression.as_deref() {
+            Some(expression) => Some(crate::ops::query::parse_key_condition_expression(
+                expression, names, values,
+            )?),
+            None => None,
+        };
+        let projection = match stated.projection_expression.as_deref() {
+            Some(expression) => projected_paths(
+                PROJECTION_EXPRESSION,
+                projection_expression_paths(
+                    PROJECTION_EXPRESSION,
+                    expression,
+                    Substitutions::new(names, values),
+                )?,
+            )?,
+            None => Vec::new(),
+        };
+        // Every token either table defines must be one these expressions reference, and
+        // every token they dereference must be one the tables define — the rule every
+        // operation that takes expression members is held to. The key condition answers the
+        // undefined tokens of its OWN text where it is parsed, in the order that text states
+        // its operands' defects, exactly as `Query` leaves them to it.
+        Substitutions::new(names, values).check_all_referenced_outside(
+            &[
+                (FILTER_EXPRESSION, stated.filter_expression.as_deref()),
+                (
+                    KEY_CONDITION_EXPRESSION,
+                    stated.key_condition_expression.as_deref(),
+                ),
+                (
+                    PROJECTION_EXPRESSION,
+                    stated.projection_expression.as_deref(),
+                ),
+            ],
+            &[KEY_CONDITION_EXPRESSION],
+        )?;
+        let key_condition = match comparisons {
+            Some(comparisons) => Some(crate::ops::query::KeyCondition::resolve(
+                table,
+                &table.key_schema,
+                comparisons,
+            )?),
+            None => None,
+        };
+        // "When you provide this parameter, FilterExpression can only reference non-key
+        // attributes" (`$KeyConditionExpression`): the key attributes in force are the
+        // table's own, since an export reads the table itself rather than one of its
+        // indexes. A filtered export that states NO key condition is held to no such rule —
+        // "if you don't provide KeyConditionExpression, this expression can also reference
+        // key attributes" (`$FilterExpression`).
+        if let Some(condition) = &key_condition {
+            if let Some(key) = condition.key_named_among(&filter.attributes()) {
+                // ONE rule, ONE sentence: the one DynamoDB states this rule with, named
+                // once for every surface that states the rule
+                // ([`ReadFilter::key_attribute_refusal`]) — the reads that state the same
+                // two members and this export — with the member the request filtered
+                // through and the key attribute it named.
+                return Err(filter.key_attribute_refusal(key));
+            }
+        }
+        // A key attribute is declared as a scalar, so a path that reaches inside one
+        // addresses no location this table can hold — asked of the attributes the export
+        // writes and of the ones its filter reads, which is where a read asks it.
+        check_scalar_key_paths(table, projection.iter())?;
+        check_scalar_key_paths(table, filter.document_paths())?;
+        Ok(Self {
+            filter,
+            key_condition,
+            projection,
+        })
+    }
+
+    /// Whether this export writes `item`: "only items that match the key conditions and
+    /// filter expressions are exported" (`ExportTableToPointInTime$FilterSpecification`), so
+    /// an item has to satisfy both.
+    pub fn writes(&self, table: &Table, item: &Item) -> Result<bool, RequestError> {
+        if let Some(condition) = &self.key_condition {
+            if !condition.matches_entry(table, item)? {
+                return Ok(false);
+            }
+        }
+        self.filter.matches(item)
+    }
+
+    /// WHICH of a selected item's attributes this export writes: the ones the projection
+    /// names, and every one of them where the request named no projection — "if you don't
+    /// specify this parameter, all attributes are exported"
+    /// (`FilterSpecification$ProjectionExpression`).
+    pub fn written(&self, item: &Item) -> Item {
+        if self.projection.is_empty() {
+            return item.clone();
+        }
+        project_paths(item, &self.projection)
+    }
+
+    /// Whether this export writes the CHANGE `change` reports, and that change with each
+    /// image it carries narrowed to the attributes the export writes.
+    ///
+    /// An incremental export reports what a period did to an item, as the images on either
+    /// side of it ([`ItemChange`]) — so the criteria are read against the image the record
+    /// reports the item AS: the new one where the period left the item in place, and the old
+    /// one where it removed it. The item's KEYS are the record's own member rather than part
+    /// of either image, so the projection does not narrow them: a change record addresses
+    /// the item it is about.
+    pub fn writes_change(
+        &self,
+        table: &Table,
+        change: &ItemChange,
+    ) -> Result<Option<ItemChange>, RequestError> {
+        let Some(reported) = change.new_image.as_ref().or(change.old_image.as_ref()) else {
+            return Ok(None);
+        };
+        if !self.writes(table, reported)? {
+            return Ok(None);
+        }
+        Ok(Some(ItemChange {
+            at: change.at,
+            keys: change.keys.clone(),
+            old_image: change.old_image.as_ref().map(|image| self.written(image)),
+            new_image: change.new_image.as_ref().map(|image| self.written(image)),
+        }))
+    }
+}
