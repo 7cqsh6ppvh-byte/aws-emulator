@@ -887,6 +887,13 @@ impl ComAmazonawsSsmAmazonssmState {
     /// later caller sees. A run still going is stopped from `now`, and what that means for
     /// each level of it is settled from this instant
     /// ([`Self::settle_maintenance_window_runs`]) rather than written here.
+    ///
+    /// And the cancel is what WITHHOLDS the work the run had not started: "cancels any tasks in
+    /// the window that haven't already starting running", so every dispatch of it the cancel
+    /// stopped gives up the call it owed the service its task's `TaskArn` names
+    /// ([`Self::give_up_stopped_maintenance_window_starts`]) and nothing performs it after this
+    /// — while one that had already started "will continue to completion", keeping the action
+    /// it reports.
     pub fn cancel_maintenance_window_run(
         &mut self,
         region: &str,
@@ -905,6 +912,8 @@ impl ComAmazonawsSsmAmazonssmState {
         }
         // So the read that follows this call reports the run as the cancel left it.
         self.settle_maintenance_window_runs(now);
+        // A task the cancel caught before it ran performs nothing from here on.
+        self.give_up_stopped_maintenance_window_starts(region);
         true
     }
 

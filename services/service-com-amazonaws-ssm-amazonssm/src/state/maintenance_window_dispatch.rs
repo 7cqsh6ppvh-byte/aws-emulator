@@ -36,14 +36,16 @@
 //!
 //! # When the call happens
 //!
-//! The instant the run OPENED, which is the instant the window's schedule named and the clock
-//! reached ([`super::maintenance_window_runs`]) — a run dispatches its tasks when it opens, so
-//! the call was owed to the run from then on, whoever calls next. The walk that materialises a
-//! run is pure computation under this store's lock, so a call cannot be made there: the run
-//! records the call as OWED on the invocation ([`OwedTaskStart`]) and this module
-//! performs it, with no guard held, for whichever request next reports that surface
-//! ([`advance_maintenance_window_dispatches`]) — including the very request whose read opened
-//! the run. What ONE request performs is bounded both ways — at most [`MAX_STARTS_PER_CALL`]
+//! The instant the run DISPATCHED the task, which is the instant the task's priority group was
+//! dispatched ([`super::maintenance_window_runs`]) — "tasks in a maintenance window are
+//! scheduled in priority order" (`MaintenanceWindowTask$Priority`), so a task of a
+//! lower-priority group owes nothing while a higher-priority one is still running, and the
+//! call is owed from the instant that group was dispatched on, whoever calls next. The walk
+//! that materialises a run is pure computation under this store's lock, so a call cannot be
+//! made there: the run records the call as OWED on the invocation ([`OwedTaskStart`]) and this
+//! module performs it, with no guard held, for whichever request next reports that surface
+//! ([`advance_maintenance_window_dispatches`]) — including the very request whose read
+//! dispatched it. What ONE request performs is bounded both ways — at most [`MAX_STARTS_PER_CALL`]
 //! calls, and only while it has [`STARTS_CALL_CEILING`] left — so a request's cost does not
 //! grow with what the Region holds; the rest stay owed for the next one. A call one request
 //! TOOK is not taken by another until that request has recorded it or its claim has lapsed
@@ -224,54 +226,70 @@ pub enum StartOutcome {
 }
 
 impl ComAmazonawsSsmAmazonssmState {
+    /// Give up the call every dispatch of `region` a cancel STOPPED still owed, so nothing
+    /// performs work for a task that never ran.
+    ///
+    /// "Cancels any tasks in the window that haven't already starting running", as
+    /// `CancelMaintenanceWindowExecution`'s own documentation puts it: a dispatch the cancel
+    /// stopped is one that never started, so the call it owed the service its `TaskArn` names
+    /// is dropped rather than made — by the cancel itself, so no later request can find it
+    /// owed, and by every claim, so a dispatch an earlier pass stopped is dropped too.
+    pub fn give_up_stopped_maintenance_window_starts(&mut self, region: &str) {
+        for ((held_region, _, _, _), record) in self
+            .maintenance_window_execution_task_invocations
+            .iter_mut()
+        {
+            if held_region != region || record.owed_start.is_none() {
+                continue;
+            }
+            if record.status == EXECUTION_STATUS_CANCELLED
+                || record.status == EXECUTION_STATUS_CANCELLING
+            {
+                record.owed_start = None;
+            }
+        }
+    }
+
     /// TAKE one owed call of `region` at `now`, or `None` when the Region owes none a request
     /// may take.
     ///
-    /// A call is takeable once the RUN it belongs to has OPENED, because that is when a run
-    /// dispatches its tasks: what the clock then carries is how far the dispatch has GOT
-    /// ([`super::maintenance_window_runs`]), not when the call is made, so a caller that reads
-    /// the run the moment it opens has already had the call made for it. It stays takeable
-    /// while no other request holds a claim on it that has not lapsed
-    /// ([`START_CLAIM_LEASE`]). A dispatch a cancel of the run reached is not takeable at all:
-    /// the call it owed is given up here, because such a dispatch never ran.
+    /// A call is takeable once the clock has DISPATCHED the invocation that owes it — the
+    /// instant its priority group was dispatched, which is the instant the invocation reports
+    /// as its own start ([`super::maintenance_window_runs`]) — because a task performs its
+    /// work when the run dispatches it and not before: "tasks in a maintenance window are
+    /// scheduled in priority order" (`MaintenanceWindowTask$Priority`), so a task of a
+    /// lower-priority group is still WAITING while a higher-priority one runs and nothing has
+    /// been asked to perform it yet. What the clock then carries is how far the dispatch has
+    /// GOT, not when the call is made, so a dispatch the clock has already carried to an
+    /// outcome still has its call made — the run owed it from the instant it dispatched it,
+    /// whoever calls next. It stays takeable while no other request holds a claim on it that
+    /// has not lapsed ([`START_CLAIM_LEASE`]). A dispatch a cancel of the run reached is not
+    /// takeable at all: the call it owed is given up
+    /// ([`Self::give_up_stopped_maintenance_window_starts`]), because such a dispatch never
+    /// ran.
     pub fn claim_maintenance_window_start(
         &mut self,
         region: &str,
         now: SystemTime,
     ) -> Option<ClaimedStart> {
-        // Which runs of this Region the clock has opened, read before the invocations are
-        // walked so no two borrows of this store are held at once.
-        let opened: ::std::collections::BTreeSet<String> = self
-            .maintenance_window_executions
-            .iter()
-            .filter(|((held_region, _), run)| held_region == region && run.started_at <= now)
-            .map(|((_, window_execution_id), _)| window_execution_id.clone())
-            .collect();
-        let mut given_up: Vec<(String, String, String, String)> = Vec::new();
-        let mut claimed: Option<ClaimedStart> = None;
+        // A dispatch a cancel stopped owes nothing: the call it was going to make is given up
+        // before anything is taken, so no request can take one.
+        self.give_up_stopped_maintenance_window_starts(region);
         for ((held_region, run, task, invocation), record) in
             self.maintenance_window_execution_task_invocations.iter_mut()
         {
             if held_region != region {
                 continue;
             }
+            // The instant the RUN dispatched this invocation: a dispatch the clock has not
+            // reached yet is a task still queued behind a higher-priority group, and a task
+            // nothing has dispatched is a task nothing has been asked to perform.
+            if now < record.started_at {
+                continue;
+            }
             let Some(owed) = record.owed_start.as_mut() else {
                 continue;
             };
-            if record.status == EXECUTION_STATUS_CANCELLED
-                || record.status == EXECUTION_STATUS_CANCELLING
-            {
-                given_up.push((
-                    held_region.clone(),
-                    run.clone(),
-                    task.clone(),
-                    invocation.clone(),
-                ));
-                continue;
-            }
-            if !opened.contains(run) {
-                continue;
-            }
             let taken = owed.claimed_at.is_some_and(|at| {
                 at <= now && now.duration_since(at).unwrap_or_default() < START_CLAIM_LEASE
             });
@@ -279,21 +297,15 @@ impl ComAmazonawsSsmAmazonssmState {
                 continue;
             }
             owed.claimed_at = Some(now);
-            claimed = Some(ClaimedStart {
+            return Some(ClaimedStart {
                 region: held_region.clone(),
                 window_execution_id: run.clone(),
                 task_execution_id: task.clone(),
                 invocation_id: invocation.clone(),
                 owed: owed.clone(),
             });
-            break;
         }
-        for key in given_up {
-            if let Some(record) = self.maintenance_window_execution_task_invocations.get_mut(&key) {
-                record.owed_start = None;
-            }
-        }
-        claimed
+        None
     }
 
     /// Record what the call `claimed` came to, on the invocation that owed it.
@@ -548,15 +560,21 @@ mod tests {
         }
     }
 
-    /// RULE: a call is taken once the RUN it belongs to has opened — including by the very
-    /// read that opened it, before the invocation's own dispatch instant — is not taken twice
-    /// while a claim on it stands, and is given up for a dispatch a cancel reached. The rows
-    /// differ along the instant the claim is attempted at and the status the invocation stands
-    /// at.
+    /// When the run of [`owing_store`] DISPATCHED its invocation, which is the earliest instant
+    /// the call that dispatch owes may be taken at.
+    fn dispatched_at() -> SystemTime {
+        epoch(1_000) + RUN_STEP
+    }
+
+    /// RULE: a call is taken once the clock has DISPATCHED the invocation that owes it — never
+    /// before that instant, however long the run it belongs to has been open — is not taken
+    /// twice while a claim on it stands, and is given up for a dispatch a cancel reached. The
+    /// rows differ along the instant the claim is attempted at and the status the invocation
+    /// stands at.
     #[test]
-    fn an_owed_call_is_taken_once_its_run_has_opened() {
+    fn an_owed_call_is_taken_once_its_dispatch_instant_has_come() {
         // (case, the invocation's status, when the claim is attempted, taken)
-        let rows: [(&str, &str, SystemTime, bool); 5] = [
+        let rows: [(&str, &str, SystemTime, bool); 6] = [
             (
                 "before the run opened",
                 EXECUTION_STATUS_PENDING,
@@ -567,19 +585,25 @@ mod tests {
                 "the instant it opened, before the invocation's own dispatch instant",
                 EXECUTION_STATUS_PENDING,
                 epoch(1_000),
+                false,
+            ),
+            (
+                "a step into the run, one second before the dispatch instant",
+                EXECUTION_STATUS_PENDING,
+                dispatched_at() - Duration::from_secs(1),
+                false,
+            ),
+            (
+                "the instant the invocation was dispatched",
+                EXECUTION_STATUS_PENDING,
+                dispatched_at(),
                 true,
             ),
             ("long after it", "SUCCESS", epoch(100_000), true),
             (
                 "a dispatch a cancel stopped",
                 EXECUTION_STATUS_CANCELLED,
-                epoch(1_000),
-                false,
-            ),
-            (
-                "a dispatch a cancel is stopping",
-                EXECUTION_STATUS_CANCELLING,
-                epoch(1_000),
+                epoch(100_000),
                 false,
             ),
         ];
@@ -592,11 +616,54 @@ mod tests {
                 taken,
                 "case {case:?}: expected taken={taken}, got {claimed:?}"
             );
-            // A second request finds nothing to take: the call is claimed, or given up.
+            // A second request finds nothing to take: the call is claimed, not yet dispatched,
+            // or given up.
             let again = store.claim_maintenance_window_start("us-west-2", at);
             assert!(
                 again.is_none(),
                 "case {case:?}: expected the call not to be taken twice, got {again:?}"
+            );
+        }
+    }
+
+    /// RULE: a dispatch a cancel of its run STOPPED owes no call at all — the one it was going
+    /// to make is given up, so nothing performs work for a task that never ran — while a
+    /// dispatch the cancel did not stop keeps owing its own. The rows differ along the status
+    /// the invocation stands at, which is what a cancel leaves a dispatch at.
+    #[test]
+    fn a_stopped_dispatch_gives_up_the_call_it_owed() {
+        // (case, the invocation's status, the call still owed afterwards)
+        let rows: [(&str, &str, bool); 4] = [
+            ("a dispatch a cancel stopped", EXECUTION_STATUS_CANCELLED, false),
+            (
+                "a dispatch a cancel is stopping",
+                EXECUTION_STATUS_CANCELLING,
+                false,
+            ),
+            (
+                "a dispatch still waiting to run",
+                EXECUTION_STATUS_PENDING,
+                true,
+            ),
+            ("a dispatch that finished", "SUCCESS", true),
+        ];
+
+        for (case, status, owed) in rows {
+            let mut store = owing_store(status);
+            store.give_up_stopped_maintenance_window_starts(REGION);
+            let held = store
+                .maintenance_window_execution_task_invocation(
+                    REGION,
+                    RUN,
+                    "11111111-2222-3333-4444-555555555555",
+                    "66666666-7777-8888-9999-aaaaaaaaaaaa",
+                )
+                .expect("the invocation is still held");
+            assert_eq!(
+                held.owed_start.is_some(),
+                owed,
+                "case {case:?}: expected still owed={owed}, got {:?}",
+                held.owed_start
             );
         }
     }
@@ -615,7 +682,7 @@ mod tests {
 
         for (case, elapsed, again) in rows {
             let mut store = owing_store(EXECUTION_STATUS_PENDING);
-            let first = epoch(1_000);
+            let first = dispatched_at();
             assert!(
                 store
                     .claim_maintenance_window_start(REGION, first)
@@ -664,9 +731,9 @@ mod tests {
         for (case, outcome, execution_id, status, owed) in rows {
             let mut store = owing_store(EXECUTION_STATUS_PENDING);
             let claimed = store
-                .claim_maintenance_window_start(REGION, epoch(1_000))
+                .claim_maintenance_window_start(REGION, dispatched_at())
                 .expect("the owed call is taken");
-            store.record_maintenance_window_start(&claimed, outcome, epoch(1_010));
+            store.record_maintenance_window_start(&claimed, outcome, dispatched_at() + RUN_STEP);
             let held = store
                 .maintenance_window_execution_task_invocation(
                     &claimed.region,
