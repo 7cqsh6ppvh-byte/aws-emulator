@@ -210,15 +210,15 @@ impl DocumentFailure {
 }
 
 /// The `InvalidRequestException` a request naming a document format this
-/// operation does not translate is refused with: the content type the request
-/// declared, and the three a document may be in
-/// (`smithy_query shape=Document member=ContentType`).
-fn unsupported_content_type(content_type: &str) -> InvalidRequestException {
+/// operation does not translate is refused with.
+///
+/// The whole sentence is the service's fixed wording for this rejection: it
+/// reports neither the content type the request declared nor the three formats
+/// a document may be in (`smithy_query shape=Document member=ContentType`
+/// documents those), so nothing of the request is interpolated into it.
+fn unsupported_content_type() -> InvalidRequestException {
     InvalidRequestException {
-        message: Some(format!(
-            "Unsupported content type: {content_type}. Supported content types are \
-             {CONTENT_TYPE_PLAIN}, {CONTENT_TYPE_HTML} and {CONTENT_TYPE_WORD}."
-        )),
+        message: Some("The provided ContentType is not supported.".to_string()),
     }
 }
 
@@ -708,7 +708,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .contains(&content_type.as_str())
         {
             return Err(TranslateDocumentErrorModeled::InvalidRequestException(
-                unsupported_content_type(&input.document.content_type),
+                unsupported_content_type(),
             )
             .into());
         }

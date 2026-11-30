@@ -560,12 +560,22 @@ async fn a_document_translation_has_english_on_one_side_of_its_pair() {
     }
 }
 
+/// The refusal every document format outside the documented three is answered
+/// with: one fixed sentence, carrying nothing of the request.
+const UNSUPPORTED_CONTENT_TYPE_MESSAGE: &str = "The provided ContentType is not supported.";
+
 /// A document is translated in one of the three formats the model documents,
 /// whatever case its media type is written in; any other format is refused as
-/// an invalid request naming the content type the request declared.
+/// an invalid request, with the one fixed sentence for that rejection whatever
+/// format was declared.
 #[tokio::test]
 async fn only_the_documented_content_types_are_translated() {
-    let rows: [(&str, &str, u16); 7] = [
+    // The accepted formats are the three `smithy_query shape=Document
+    // member=ContentType` documents; the rejected rows are media types outside
+    // that set, each a different shape of value (a document format, another
+    // markup type, a structured data format, another Office Open XML package,
+    // a binary type).
+    let rows: [(&str, &str, u16); 10] = [
         ("unformatted text", CONTENT_TYPE_PLAIN, 200),
         ("HTML", CONTENT_TYPE_HTML, 200),
         ("a Word document", CONTENT_TYPE_WORD, 200),
@@ -573,6 +583,13 @@ async fn only_the_documented_content_types_are_translated() {
         ("a document format of its own", "application/pdf", 400),
         ("another text format", "text/xml", 400),
         ("an image", "image/png", 400),
+        ("a structured data format", "application/json", 400),
+        (
+            "a spreadsheet in the same package format as Word",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            400,
+        ),
+        ("an unnamed binary", "application/octet-stream", 400),
     ];
 
     let router = router();
@@ -600,11 +617,17 @@ async fn only_the_documented_content_types_are_translated() {
             );
             assert_eq!(
                 message(&body),
-                format!(
-                    "Unsupported content type: {content_type}. Supported content types are \
-                     {CONTENT_TYPE_PLAIN}, {CONTENT_TYPE_HTML} and {CONTENT_TYPE_WORD}."
-                ),
-                "case {case:?}: the refusal names the content type it rejected, got {body}"
+                UNSUPPORTED_CONTENT_TYPE_MESSAGE,
+                "case {case:?}: expected the fixed unsupported-content-type sentence, \
+                 got {body}"
+            );
+            assert!(
+                !message(&body).contains(content_type)
+                    && !message(&body).contains(CONTENT_TYPE_PLAIN)
+                    && !message(&body).contains(CONTENT_TYPE_HTML)
+                    && !message(&body).contains(CONTENT_TYPE_WORD),
+                "case {case:?}: the refusal interpolates no media type, got {:?}",
+                message(&body)
             );
         }
     }
