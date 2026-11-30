@@ -515,23 +515,42 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              Securely erase or destroy any sensitive data before asset disposal.",
         ),
     },
-    // Two of the common controls published under the asset loss objective: the catalog
-    // names each of them by the identifier recorded here, and this crate has the published
-    // NAME of these two but not their published paragraph, so no description is recorded
-    // for them (the test below still requires one to be served).
+    // The three common controls published under the asset loss objective: the catalog
+    // names each of them by the identifier recorded here and publishes the name and
+    // paragraph recorded beside it.
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "4kdrp1fqw2zy6shq95defui2y",
         name: "Asset loss prevention, recovery, and response",
         domain: Some(ASSET_MANAGEMENT),
-        description: None,
+        description: Some(
+            "Define and implement actions to prevent the accidental or malicious loss or \
+             theft of assets their recovery. Include notification reporting to the \
+             appropriate authorities and stakeholders.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "6rxe3eaojbhyha52wtvahsjxn",
         name: "Asset damage prevention and response",
         domain: Some(ASSET_MANAGEMENT),
-        description: None,
+        description: Some(
+            "Define and implement procedures for preventing, managing, and mitigating \
+             asset damage, including implementing asset protection mechanisms, assessing \
+             the extent of any identified damage, and taking steps to repair or replace \
+             the asset.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "6i6o73iaofk1dk6h4rgm6sccd",
+        name: "Asset security incident response",
+        domain: Some(ASSET_MANAGEMENT),
+        // The publication's own paragraph, including the two full stops it ends with.
+        description: Some(
+            "Define and implement procedures for identifying, assessing, and responding \
+             to asset-related security incidents..",
+        ),
     },
 ];
 

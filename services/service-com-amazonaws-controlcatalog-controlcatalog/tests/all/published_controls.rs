@@ -37,28 +37,54 @@ use serde_json::Value;
 
 use crate::control_catalog::{drain, Emulator};
 
+/// The AWS Config implementation type, as the catalog spells it.
+///
+/// `pub(crate)`: the spelling the sibling suite that reads the artefact rule imports,
+/// rather than respelling it beside its own table. Other suites in this target still
+/// carry their own copies.
+pub(crate) const CONFIG_RULE: &str = "AWS::Config::ConfigRule";
+
+/// The Security Hub implementation type.
+pub(crate) const SECURITY_HUB_CONTROL: &str = "AWS::SecurityHub::SecurityControl";
+
+/// The Organizations service control policy implementation type; the optional fourth
+/// segment names the policy kind the control is deployed as.
+pub(crate) const SERVICE_CONTROL_POLICY: &str = "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY";
+
+/// The Organizations resource control policy implementation type.
+pub(crate) const RESOURCE_CONTROL_POLICY: &str =
+    "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY";
+
+/// The CloudFormation hook implementation type, which a proactive control is deployed as.
+pub(crate) const CLOUDFORMATION_HOOK: &str = "AWS::CloudFormation::Type::HOOK";
+
 /// The implementation types this catalog publishes controls for, and whether Control
 /// Tower deploys a control of that type (which is what a `CT.…` designator marks).
 /// Source: the `ImplementationType` of the controls the catalog serves, each a published
 /// identifier of the implementing surface; the modeled shape itself is an open string
 /// (`smithy_query(query="shape", shape="ImplementationType")`).
 const IMPLEMENTATION_SURFACES: [(&str, bool); 5] = [
-    ("AWS::Config::ConfigRule", false),
-    ("AWS::SecurityHub::SecurityControl", false),
-    ("AWS::Organizations::Policy::SERVICE_CONTROL_POLICY", true),
-    ("AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY", true),
-    ("AWS::CloudFormation::Type::HOOK", true),
+    (CONFIG_RULE, false),
+    (SECURITY_HUB_CONTROL, false),
+    (SERVICE_CONTROL_POLICY, true),
+    (RESOURCE_CONTROL_POLICY, true),
+    (CLOUDFORMATION_HOOK, true),
 ];
 
-/// The implementation types of a control deployed as an Organizations policy: the
-/// implementation type's optional fourth segment names the kind of policy the
-/// implementing service deploys it as (`smithy_query(query="shape",
-/// shape="ImplementationDetails")`), and such a control IS that policy, so no
-/// implementing service assigns it a per-control identifier.
-const ORGANIZATIONS_POLICY_SURFACES: [&str; 2] = [
-    "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY",
-    "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY",
+/// The implementation types of a control deployed AS the artefact that enforces it: an
+/// Organizations policy, whose kind the implementation type's optional fourth segment
+/// names (`smithy_query(query="shape", shape="ImplementationDetails")`), or the
+/// CloudFormation hook a proactive control is deployed as. Such a control IS that
+/// artefact, so no implementing service assigns it a per-control identifier.
+const DEPLOYED_ARTIFACT_SURFACES: [&str; 3] = [
+    SERVICE_CONTROL_POLICY,
+    RESOURCE_CONTROL_POLICY,
+    CLOUDFORMATION_HOOK,
 ];
+
+/// The implementation types of a control deployed as an Organizations policy, the
+/// artefact kind whose type carries that fourth segment.
+const ORGANIZATIONS_POLICY_SURFACES: [&str; 2] = [SERVICE_CONTROL_POLICY, RESOURCE_CONTROL_POLICY];
 
 /// The designator prefix a Security Hub control is published under, as the `Aliases`
 /// documentation's `SH.S3.1` example spells it.
@@ -122,7 +148,7 @@ async fn every_alias_names_the_control_on_the_surface_that_issues_it() {
             if alias.starts_with(SECURITY_HUB_PREFIX) {
                 families_seen.insert(SECURITY_HUB_PREFIX);
                 assert_eq!(
-                    implementation_type, "AWS::SecurityHub::SecurityControl",
+                    implementation_type, SECURITY_HUB_CONTROL,
                     "case alias {alias} on {arn}: a Security Hub designator belongs to a \
                      Security Hub control, got implementation type {implementation_type}"
                 );
@@ -148,7 +174,7 @@ async fn every_alias_names_the_control_on_the_surface_that_issues_it() {
             } else if alias.starts_with(CONFIG_PREFIX) {
                 families_seen.insert(CONFIG_PREFIX);
                 assert_eq!(
-                    implementation_type, "AWS::Config::ConfigRule",
+                    implementation_type, CONFIG_RULE,
                     "case alias {alias} on {arn}: a Config designator belongs to a control \
                      an AWS Config rule implements, got implementation type \
                      {implementation_type}"
@@ -170,7 +196,7 @@ async fn every_alias_names_the_control_on_the_surface_that_issues_it() {
 
         // The rule holds in the other direction too: a Security Hub control IS
         // published under a Security Hub designator of its own.
-        if implementation_type == "AWS::SecurityHub::SecurityControl" {
+        if implementation_type == SECURITY_HUB_CONTROL {
             assert!(
                 aliases(control)
                     .iter()
@@ -377,13 +403,14 @@ async fn every_published_implementation_surface_is_served() {
                 Some(implementation_type),
                 "case {arn}: the filter returned a control of another surface"
             );
-            // A control deployed as an Organizations policy IS that policy, so it has no
-            // per-control identifier; every other surface issues one.
-            if ORGANIZATIONS_POLICY_SURFACES.contains(&implementation_type) {
+            // A control deployed AS the artefact that enforces it IS that artefact, so it
+            // has no per-control identifier; a surface that identifies the check itself
+            // issues one.
+            if DEPLOYED_ARTIFACT_SURFACES.contains(&implementation_type) {
                 assert!(
                     control["Implementation"]["Identifier"].is_null(),
-                    "case {arn}: a control deployed as an Organizations policy has no \
-                     identifier of its own, got {control:?}"
+                    "case {arn}: a control deployed as the artefact that enforces it has \
+                     no identifier of its own, got {control:?}"
                 );
             } else {
                 assert!(
@@ -398,29 +425,30 @@ async fn every_published_implementation_surface_is_served() {
     }
 }
 
-/// The `Implementation` a control deployed as an Organizations policy is served with,
-/// on the list page and on the control itself.
+/// The `Implementation` a control deployed AS the artefact that enforces it is served
+/// with, on the list page and on the control itself.
 ///
 /// The rule: a control's `Implementation` reports the surface that implements it —
 /// `Type` is `@required` while `Identifier` is OPTIONAL and is "[t]he identifier
 /// originally assigned by the Amazon Web Services service that implements the control"
 /// (`smithy_query(query="shape", shape="ImplementationSummary")`) — so a control a
-/// service deploys as an Organizations policy, which IS the control, is published with
-/// its `Type` ALONE and no `Identifier`, under the type whose optional fourth segment
-/// names the kind of policy it is deployed as, while still carrying the designators the
-/// catalog publishes it under.
+/// service deploys as the artefact that enforces it, an Organizations policy or the
+/// CloudFormation hook behind a proactive control, which IS the control, is published
+/// with its `Type` ALONE and no `Identifier`; an Organizations-policy type additionally
+/// names the policy kind in its optional fourth segment.
 ///
-/// The rows are every kind of Organizations policy the catalog publishes a control as,
-/// plus a contrast row per surface that DOES issue a per-control identifier, so the rule
-/// is not satisfied by a catalog that serves no identifier at all. Each row is walked at
-/// more than one page size, and the control is read back through `GetControl`.
+/// The rows are every artefact kind the catalog publishes a control as, plus a contrast
+/// row per surface that DOES issue a per-control identifier, so the rule is not satisfied
+/// by a catalog that serves no identifier at all. Each row is walked at more than one page
+/// size, and the control is read back through `GetControl`.
 #[tokio::test]
-async fn a_control_deployed_as_an_organizations_policy_is_served_with_its_type_alone() {
+async fn a_control_deployed_as_the_artifact_that_enforces_it_is_served_with_its_type_alone() {
     let emulator = Emulator::new();
 
     // Rows: each implementation surface the catalog publishes, with whether a control of
     // that surface carries the implementing service's own identifier.
     for (implementation_type, _) in IMPLEMENTATION_SURFACES {
+        let is_artifact = DEPLOYED_ARTIFACT_SURFACES.contains(&implementation_type);
         let is_policy = ORGANIZATIONS_POLICY_SURFACES.contains(&implementation_type);
         // An Organizations-policy type carries the optional fourth segment that names the
         // kind of policy; the modeled pattern admits three or four segments.
@@ -460,7 +488,7 @@ async fn a_control_deployed_as_an_organizations_policy_is_served_with_its_type_a
                     .keys()
                     .map(String::as_str)
                     .collect();
-                let expected_members: BTreeSet<&str> = if is_policy {
+                let expected_members: BTreeSet<&str> = if is_artifact {
                     ["Type"].into_iter().collect()
                 } else {
                     ["Identifier", "Type"].into_iter().collect()

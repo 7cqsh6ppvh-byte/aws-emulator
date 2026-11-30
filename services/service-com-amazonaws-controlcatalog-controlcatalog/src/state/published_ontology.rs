@@ -241,9 +241,7 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // and recovering from it — as an OBJECTIVE of its own (its published ARN is
             // recorded in PUBLISHED_CATALOG_IDENTIFIERS below). The three entries below are
             // the common controls it publishes, each under the identifier the library names
-            // it by and, for the two whose published wording this crate has, under its
-            // published name; the rest of their wording is the entry's subject written in
-            // this table's own voice, as the module header allows.
+            // it by and with the library's own published name and paragraph.
             (
                 "asset-loss-prevention-response-and-recovery",
                 "Asset loss prevention, response, and recovery",
@@ -252,17 +250,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "asset-loss-prevention-recovery-and-response",
                         "Asset loss prevention, recovery, and response",
-                        "Protect assets against loss and theft while they are in the organization's custody, report a loss as soon as it is noticed, and recover the asset where it can be recovered.",
+                        "Define and implement actions to prevent the accidental or malicious loss or theft of assets their recovery. Include notification reporting to the appropriate authorities and stakeholders.",
                     ),
                     (
                         "asset-damage-prevention-and-response",
                         "Asset damage prevention and response",
-                        "Protect assets against damage while they are in the organization's custody, and act on the exposure a damaged asset created.",
+                        "Define and implement procedures for preventing, managing, and mitigating asset damage, including implementing asset protection mechanisms, assessing the extent of any identified damage, and taking steps to repair or replace the asset.",
                     ),
                     (
-                        "asset-related-security-incident-procedures",
-                        "Asset-related security incident procedures",
-                        "Follow the procedures for a security incident that involves an organizational asset, including reporting it and recording what the response restored.",
+                        "asset-security-incident-response",
+                        "Asset security incident response",
+                        "Define and implement procedures for identifying, assessing, and responding to asset-related security incidents..",
                     ),
                 ],
             ),
@@ -1482,7 +1480,7 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "asset-related-security-incident-procedures",
+        "asset-security-incident-response",
         "6i6o73iaofk1dk6h4rgm6sccd",
     ),
     // The common controls published under the `asset-maintenance` objective.

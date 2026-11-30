@@ -24,18 +24,23 @@
 //! or the published release instant where the catalog's own value for it is recorded, so a
 //! control's `Name` and `CreateTime` are read against the catalog too. The remaining tests
 //! take EVERY control the service serves.
+//!
+//! The last test carries a further consequence of the same rule: the catalog's inventory
+//! holds every control the catalog publishes, so a published control ARN RESOLVES with
+//! that control's whole record — `ResourceNotFoundException` belongs to an ARN the catalog
+//! does not publish — and its rows span every modeled behavior and every surface the
+//! catalog publishes a control on, including the controls that ARE the artefact they are
+//! deployed as and so report their implementation type alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::control_catalog::{catalog_arn, drain, strings, Emulator};
-
-/// The AWS Config implementation type, as the catalog spells it.
-const CONFIG_RULE: &str = "AWS::Config::ConfigRule";
-
-/// The Security Hub implementation type, as the catalog spells it.
-const SECURITY_HUB_CONTROL: &str = "AWS::SecurityHub::SecurityControl";
+use crate::published_controls::{
+    CLOUDFORMATION_HOOK, CONFIG_RULE, RESOURCE_CONTROL_POLICY, SECURITY_HUB_CONTROL,
+    SERVICE_CONTROL_POLICY,
+};
 
 /// How the catalog classifies one control it publishes.
 struct Classification {
@@ -210,6 +215,107 @@ const PUBLISHED_CLASSIFICATIONS: &[Classification] = &[
         release_time: Some(1_779_840_000),
     },
 ];
+
+/// One control the catalog publishes, as the whole record a read of it answers with.
+///
+/// Source: the Control Catalog's own published control list — the designator the control
+/// is published under, the opaque identifier its ARN carries where this crate records one,
+/// the behavior and severity it is published with, the surface that implements it, the
+/// resource types it governs, the scope that decides whether `DeployableRegions` applies,
+/// and the instant it was released where this crate records that too.
+struct PublishedRecord {
+    /// A designator the control is published under, which identifies it catalog-wide and
+    /// is how this table finds the control without assuming its ARN.
+    alias: &'static str,
+    /// The opaque identifier the control's published ARN carries, where the catalog's
+    /// record for it is known; `None` for a control served under a minted identifier.
+    identifier: Option<&'static str>,
+    /// `ControlBehavior`.
+    behavior: &'static str,
+    /// `ControlSeverity`.
+    severity: &'static str,
+    /// `ImplementationType`.
+    implementation_type: &'static str,
+    /// `ImplementationIdentifier`, `None` for a control deployed AS the artefact that
+    /// enforces it (an Organizations policy, a CloudFormation hook), which no implementing
+    /// service assigns a per-control identifier.
+    implementation_identifier: Option<&'static str>,
+    /// `ControlScope`.
+    scope: &'static str,
+    governed_resources: &'static [&'static str],
+    /// `ParameterRequirementSummary`.
+    parameter_requirement_summary: &'static str,
+    /// The published release instant (`CreateTime`), in seconds since the Unix epoch,
+    /// where this crate records the catalog's own.
+    release_time: Option<i64>,
+}
+
+/// The published records this suite reads whole, spanning the class: the behaviors the
+/// recorded catalog publishes a named designator for, the surfaces behind them (an AWS
+/// Config managed rule, a Security Hub control and both kinds of Organizations policy),
+/// both scopes, and an empty against a populated governed-resource list. The remaining
+/// behavior, PROACTIVE, is published under no designator this crate records, so the test
+/// reaches it through the catalog itself rather than through a row here.
+const PUBLISHED_RECORDS: &[PublishedRecord] = &[
+    // A preventive control deployed as a service control policy: GLOBAL, so it reports no
+    // deployable Regions, and it accepts the exemption parameters its row carries.
+    PublishedRecord {
+        alias: "CT.IAM.PV.1",
+        identifier: None,
+        behavior: "PREVENTIVE",
+        severity: "CRITICAL",
+        implementation_type: SERVICE_CONTROL_POLICY,
+        implementation_identifier: None,
+        scope: "GLOBAL",
+        governed_resources: &[],
+        parameter_requirement_summary: "OPTIONAL",
+        release_time: None,
+    },
+    // The other kind of Organizations policy a control is deployed as.
+    PublishedRecord {
+        alias: "CT.S3.PV.8",
+        identifier: None,
+        behavior: "PREVENTIVE",
+        severity: "HIGH",
+        implementation_type: RESOURCE_CONTROL_POLICY,
+        implementation_identifier: None,
+        scope: "GLOBAL",
+        governed_resources: &["AWS::S3::Bucket"],
+        parameter_requirement_summary: "OPTIONAL",
+        release_time: None,
+    },
+    // A detective control over an AWS Config managed rule, the contrast row: the rule
+    // identifies the check, so the control reports that surface's own identifier.
+    PublishedRecord {
+        alias: "CONFIG.EC2.DT.1",
+        identifier: Some("27lgd3oknluio5kzcl324kr0d"),
+        behavior: "DETECTIVE",
+        severity: "MEDIUM",
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("EC2_INSTANCE_DETAILED_MONITORING_ENABLED"),
+        scope: "REGIONAL",
+        governed_resources: &["AWS::EC2::Instance"],
+        parameter_requirement_summary: "NONE",
+        release_time: Some(1_479_772_800),
+    },
+    // A second published ARN, over the other surface that identifies its own check: a
+    // Security Hub control the implementing service parameterises.
+    PublishedRecord {
+        alias: "SH.CONFIG.DT.1",
+        identifier: Some("9r3or4f2x3aq1jrnma6ddfp2y"),
+        behavior: "DETECTIVE",
+        severity: "CRITICAL",
+        implementation_type: SECURITY_HUB_CONTROL,
+        implementation_identifier: Some("Config.1"),
+        scope: "REGIONAL",
+        governed_resources: &[],
+        parameter_requirement_summary: "OPTIONAL",
+        release_time: Some(1_779_840_000),
+    },
+];
+
+/// The values the modeled `ControlBehavior` admits.
+const MODELED_BEHAVIORS: [&str; 3] = ["DETECTIVE", "PREVENTIVE", "PROACTIVE"];
 
 /// The values the modeled `ControlSeverity` admits.
 const MODELED_SEVERITIES: [&str; 4] = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
@@ -534,4 +640,302 @@ async fn every_served_control_carries_a_modeled_classification() {
             "case {arn}: two controls must not share the catalog identifier {identifier}"
         );
     }
+}
+
+/// A control the catalog publishes RESOLVES under the ARN it is published with, carrying
+/// its whole published record — and a read of it reports the same record the listing
+/// summarises.
+///
+/// The rule: the catalog's inventory holds every control the catalog publishes, so
+/// `GetControl` answers a published control ARN with that control's projection, and
+/// `ResourceNotFoundException` ("[t]he requested resource does not exist") is reserved
+/// for an ARN the catalog does not publish. What a resolved control reports is the
+/// catalog's published record for it: its designators, behavior, severity, implementing
+/// surface, scope, deployable Regions, governed resources and providers, parameter
+/// summary and release instant.
+///
+/// The rows span the class rather than one control picked by hand: every surface the
+/// catalog publishes a control on, both scopes, and an empty against a populated
+/// governed-resource list; the PROACTIVE half of the behavior span is taken from the
+/// catalog itself, because this crate records no designator for a proactive control. A row
+/// is found by the designator that identifies it catalog-wide, so no row assumes an ARN,
+/// and each is walked at two page sizes.
+#[tokio::test]
+async fn every_published_control_resolves_with_its_whole_published_record() {
+    let emulator = Emulator::new();
+
+    let mut behaviors_seen: BTreeSet<&str> = BTreeSet::new();
+    let mut surfaces_seen: BTreeSet<&str> = BTreeSet::new();
+    let mut scopes_seen: BTreeSet<&str> = BTreeSet::new();
+    let mut identifiers_recorded = 0usize;
+
+    for page_size in [None, Some(1u32)] {
+        let indexed = listing(&emulator, page_size, "{}").await;
+
+        for row in PUBLISHED_RECORDS {
+            let case = format!("{} maxResults={page_size:?}", row.alias);
+            let summary = indexed
+                .values()
+                .find(|control| {
+                    strings(control, "Aliases")
+                        .iter()
+                        .any(|alias| alias == row.alias)
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: the catalog must publish the control designated {}, \
+                         got {:?}",
+                        row.alias,
+                        indexed.keys().collect::<Vec<&String>>()
+                    )
+                });
+            let arn = summary["Arn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: a control carries its ARN"))
+                .to_string();
+            if let Some(identifier) = row.identifier {
+                assert_eq!(
+                    arn,
+                    catalog_arn(identifier),
+                    "case {case}: expected the ARN the catalog publishes the control \
+                     under, got {arn}"
+                );
+            }
+
+            // The published ARN RESOLVES: a catalogued control is never answered with
+            // the not-found class.
+            let (status, control) = emulator
+                .post("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: a published control ARN resolves, got {status} with \
+                 {control:?}"
+            );
+            assert_eq!(
+                control["Arn"].as_str(),
+                Some(arn.as_str()),
+                "case {case}: expected the ARN asked for, got {:?}",
+                control["Arn"]
+            );
+            // The @required members of `GetControlResponse`.
+            for member in ["Arn", "Name", "Description", "Behavior"] {
+                assert!(
+                    control[member].as_str().is_some_and(|text| !text.is_empty()),
+                    "case {case}: expected the required member {member}, got {:?}",
+                    control[member]
+                );
+            }
+            assert_eq!(
+                control["Behavior"].as_str(),
+                Some(row.behavior),
+                "case {case}: expected the published behavior {}, got {:?}",
+                row.behavior,
+                control["Behavior"]
+            );
+            assert_eq!(
+                control["Severity"].as_str(),
+                Some(row.severity),
+                "case {case}: expected the published severity {}, got {:?}",
+                row.severity,
+                control["Severity"]
+            );
+            assert_eq!(
+                control["ParameterRequirementSummary"].as_str(),
+                Some(row.parameter_requirement_summary),
+                "case {case}: expected ParameterRequirementSummary {}, got {:?}",
+                row.parameter_requirement_summary,
+                control["ParameterRequirementSummary"]
+            );
+            let parameters = control["Parameters"].as_array().cloned().unwrap_or_default();
+            assert_eq!(
+                parameters.is_empty(),
+                row.parameter_requirement_summary == "NONE",
+                "case {case}: a control summarised {} publishes {}its parameters, got {:?}",
+                row.parameter_requirement_summary,
+                if row.parameter_requirement_summary == "NONE" {
+                    "no "
+                } else {
+                    ""
+                },
+                control["Parameters"]
+            );
+            assert_eq!(
+                strings(&control, "GovernedResources"),
+                row.governed_resources,
+                "case {case}: expected the governed resource types the catalog publishes, \
+                 got {:?}",
+                control["GovernedResources"]
+            );
+            assert_eq!(
+                strings(&control, "GovernedProviders"),
+                vec!["AWS".to_string()],
+                "case {case}: expected the provider whose resources the control governs, \
+                 got {:?}",
+                control["GovernedProviders"]
+            );
+            assert_eq!(
+                control["Implementation"]["Type"].as_str(),
+                Some(row.implementation_type),
+                "case {case}: expected the implementing surface {}, got {:?}",
+                row.implementation_type,
+                control["Implementation"]
+            );
+            // A control that IS the artefact it is deployed as reports its type ALONE;
+            // one whose surface identifies the check reports that identifier too.
+            assert_eq!(
+                control["Implementation"]["Identifier"].as_str(),
+                row.implementation_identifier,
+                "case {case}: expected the implementation identifier {:?}, got {:?}",
+                row.implementation_identifier,
+                control["Implementation"]
+            );
+
+            let configuration = &control["RegionConfiguration"];
+            assert_eq!(
+                configuration["Scope"].as_str(),
+                Some(row.scope),
+                "case {case}: expected the published scope {}, got {configuration:?}",
+                row.scope
+            );
+            let regions = strings(configuration, "DeployableRegions");
+            if row.scope == "REGIONAL" {
+                assert!(
+                    !regions.is_empty(),
+                    "case {case}: a REGIONAL control reports the Regions it deploys to, \
+                     got {configuration:?}"
+                );
+                // The catalog reports a control's availability ordered by Region code,
+                // each Region once.
+                let mut ordered = regions.clone();
+                ordered.sort();
+                ordered.dedup();
+                assert_eq!(
+                    regions, ordered,
+                    "case {case}: expected the deployable Regions ordered by Region code \
+                     and each once, got {regions:?}"
+                );
+            } else {
+                assert!(
+                    configuration.get("DeployableRegions").is_none(),
+                    "case {case}: a GLOBAL control does not show DeployableRegions, got \
+                     {configuration:?}"
+                );
+            }
+
+            if let Some(release_time) = row.release_time {
+                assert_eq!(
+                    create_time(&case, &control),
+                    release_time,
+                    "case {case}: expected the published release instant {release_time}, \
+                     got {:?}",
+                    control["CreateTime"]
+                );
+            }
+
+            // The listing summarises the record the read answers with, so the two agree
+            // on every member the summary carries.
+            assert_eq!(
+                classification(&control),
+                classification(summary),
+                "case {case}: GetControl and ListControls must report one record, got \
+                 {control:?} and {summary:?}"
+            );
+            assert_eq!(
+                summary["Implementation"], control["Implementation"],
+                "case {case}: GetControl and ListControls must report one implementation, \
+                 got {:?} and {:?}",
+                summary["Implementation"],
+                control["Implementation"]
+            );
+
+            behaviors_seen.insert(row.behavior);
+            surfaces_seen.insert(row.implementation_type);
+            scopes_seen.insert(row.scope);
+            identifiers_recorded += usize::from(row.identifier.is_some());
+        }
+
+        // The same rule over the behavior no row above names, read off the catalog rather
+        // than off a hand-picked ARN: every PROACTIVE control the catalog serves is
+        // deployed as a CloudFormation hook — the artefact that enforces it, so it reports
+        // its implementation type alone — and resolves through `GetControl` with the record
+        // the listing summarises.
+        let proactive: Vec<&Value> = indexed
+            .values()
+            .filter(|control| control["Behavior"].as_str() == Some("PROACTIVE"))
+            .collect();
+        assert!(
+            !proactive.is_empty(),
+            "case maxResults={page_size:?}: the catalog must publish a PROACTIVE control \
+             for the hook half of the rule to be tested"
+        );
+        for summary in proactive {
+            let arn = summary["Arn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {summary:?}: a control carries its ARN"));
+            let case = format!("PROACTIVE control {arn} maxResults={page_size:?}");
+            assert_eq!(
+                summary["Implementation"]["Type"].as_str(),
+                Some(CLOUDFORMATION_HOOK),
+                "case {case}: a proactive control is deployed as a CloudFormation hook, \
+                 got {:?}",
+                summary["Implementation"]
+            );
+            assert!(
+                summary["Implementation"]["Identifier"].is_null(),
+                "case {case}: a control deployed as the artefact that enforces it has no \
+                 identifier of its own, got {:?}",
+                summary["Implementation"]
+            );
+            let (status, control) = emulator
+                .post("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: a published control ARN resolves, got {status} with \
+                 {control:?}"
+            );
+            assert_eq!(
+                classification(&control),
+                classification(summary),
+                "case {case}: GetControl and ListControls must report one record, got \
+                 {control:?} and {summary:?}"
+            );
+            behaviors_seen.insert("PROACTIVE");
+            surfaces_seen.insert(CLOUDFORMATION_HOOK);
+        }
+    }
+
+    // None of the assertions above is vacuous: the cases span every modeled behavior, each
+    // surface the rule distinguishes, both scopes, and more than one published ARN.
+    for behavior in MODELED_BEHAVIORS {
+        assert!(
+            behaviors_seen.contains(behavior),
+            "case {behavior}: the cases must span this behavior for the rule to be tested, \
+             saw {behaviors_seen:?}"
+        );
+    }
+    for surface in [
+        CONFIG_RULE,
+        SECURITY_HUB_CONTROL,
+        SERVICE_CONTROL_POLICY,
+        RESOURCE_CONTROL_POLICY,
+        CLOUDFORMATION_HOOK,
+    ] {
+        assert!(
+            surfaces_seen.contains(surface),
+            "case {surface}: the cases must span this implementing surface for the rule to \
+             be tested, saw {surfaces_seen:?}"
+        );
+    }
+    assert_eq!(
+        scopes_seen,
+        BTreeSet::from(["GLOBAL", "REGIONAL"]),
+        "case rows: the rows must span both modeled scopes, got {scopes_seen:?}"
+    );
+    assert!(
+        identifiers_recorded >= 2,
+        "case rows: more than one row must record a published catalog ARN for the \
+         resolution rule to be tested, saw {identifiers_recorded}"
+    );
 }

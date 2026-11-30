@@ -24,8 +24,9 @@
 //! * `implementation_type` / `implementation_identifier` are the implementing service's
 //!   own published identifiers: an AWS Config managed rule identifier
 //!   (`MULTI_REGION_CLOUD_TRAIL_ENABLED`), a Security Hub control id (`CloudTrail.1`),
-//!   or — for a control deployed as an Organizations policy, which IS the control and so
-//!   has no per-control identifier of its own — `None`.
+//!   or — for a control deployed AS the artefact that enforces it, an Organizations
+//!   policy or a CloudFormation hook, which IS the control and so has no per-control
+//!   identifier of its own — `None`.
 //!   Both members' character classes come from the model: `ImplementationType` is
 //!   `^[A-Za-z0-9]+(::[A-Za-z0-9_]+){2,3}$` and `ImplementationIdentifier`
 //!   `^[a-zA-Z0-9_\.-]+$` (`smithy_query(query="shape", shape="ImplementationType")`).
@@ -1374,6 +1375,12 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     // --- CloudFormation hooks: proactive controls ---------------------------
+    //
+    // A proactive control is deployed as a CloudFormation hook that rejects a
+    // non-compliant deployment before it runs, and the hook IS the control: no
+    // implementing service assigns it a per-control identifier, so its served
+    // `ImplementationSummary` carries its `Type` alone, exactly as an
+    // Organizations-policy control's does (see `implementation_identifier`).
     ControlSeed {
         slug: "require-encrypted-ebs-volumes",
         name: "Require encryption on Amazon EBS volumes at creation",
@@ -1382,7 +1389,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         behavior: PROACTIVE,
         severity: MEDIUM,
         implementation_type: CLOUDFORMATION_HOOK,
-        implementation_identifier: Some("AWS.EBS.EncryptionHook"),
+        implementation_identifier: None,
         control_tower_identifier: None,
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
@@ -1409,7 +1416,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         behavior: PROACTIVE,
         severity: MEDIUM,
         implementation_type: CLOUDFORMATION_HOOK,
-        implementation_identifier: Some("AWS.RDS.StorageEncryptionHook"),
+        implementation_identifier: None,
         control_tower_identifier: None,
         designators: NO_DESIGNATORS,
         scope: REGIONAL,
@@ -3828,23 +3835,34 @@ pub(super) fn is_organizations_policy(implementation_type: &str) -> bool {
     implementation_type == SERVICE_CONTROL_POLICY || implementation_type == RESOURCE_CONTROL_POLICY
 }
 
+/// Is the control deployed AS the artefact that enforces it — an Organizations policy or
+/// a CloudFormation hook?
+///
+/// Such a control IS the policy or the hook the implementing service deploys, so no
+/// implementing service assigns it a per-control identifier (see
+/// [`implementation_identifier`]); a control an AWS Config managed rule or a Security Hub
+/// control implements is a control OVER a check that surface identifies on its own.
+pub(super) fn is_deployed_artifact(implementation_type: &str) -> bool {
+    is_organizations_policy(implementation_type) || implementation_type == CLOUDFORMATION_HOOK
+}
+
 /// The identifier the surface that implements the control publishes for it, where it
 /// publishes one.
 ///
 /// `Identifier` is "[t]he identifier originally assigned by the Amazon Web Services
 /// service that implements the control" and is OPTIONAL, while `Type` is `@required`
-/// (`smithy_query(query="shape", shape="ImplementationSummary")`): a control deployed as
-/// an Organizations policy IS that policy, so no implementing service assigns it a
-/// per-control identifier and its served implementation carries the type alone, whichever
-/// kind of policy it is deployed as. Every other surface — an AWS Config managed rule, a
-/// Security Hub control, a CloudFormation hook — issues an identifier of its own, which
-/// the row records.
+/// (`smithy_query(query="shape", shape="ImplementationSummary")`): a control deployed AS
+/// the artefact that enforces it — an Organizations policy, or the CloudFormation hook a
+/// proactive control is deployed as — IS that artefact, so no implementing service assigns
+/// it a per-control identifier and its served implementation carries the type alone,
+/// whichever kind of artefact it is deployed as. A surface that identifies the check
+/// itself — an AWS Config managed rule, a Security Hub control — issues an identifier of
+/// its own, which the row records.
 pub(super) fn implementation_identifier(seed: &ControlSeed) -> Option<&'static str> {
     debug_assert!(
-        !is_organizations_policy(seed.implementation_type)
-            || seed.implementation_identifier.is_none(),
-        "{}: a control deployed as an Organizations policy publishes no identifier of \
-         its own",
+        !is_deployed_artifact(seed.implementation_type) || seed.implementation_identifier.is_none(),
+        "{}: a control deployed as the artefact that enforces it publishes no identifier \
+         of its own",
         seed.slug
     );
     seed.implementation_identifier
@@ -3913,20 +3931,20 @@ pub(super) fn parameter_requirement_summary(parameters: &[(&str, &str)]) -> &'st
 mod tests {
     use super::*;
 
-    /// A control deployed as an Organizations policy records no implementation
-    /// identifier, whichever kind of policy it is deployed as, and is still published
+    /// A control deployed AS the artefact that enforces it records no implementation
+    /// identifier, whichever kind of artefact it is deployed as, and is still published
     /// under a designator of its own.
     ///
     /// The lookup guards the first half with a `debug_assert!`, which a release build
     /// compiles out — so the invariant is checked here as well, where it holds for every
     /// build profile. The rows are every published control, so the rule is read off the
-    /// whole table rather than off one row, and both policy kinds have to appear for the
+    /// whole table rather than off one row, and every artefact kind has to appear for the
     /// assertions not to be vacuous.
     #[test]
-    fn a_control_deployed_as_an_organizations_policy_publishes_no_identifier() {
+    fn a_control_deployed_as_the_artifact_that_enforces_it_publishes_no_identifier() {
         let mut kinds_seen: Vec<&str> = Vec::new();
         for seed in PUBLISHED_CONTROLS {
-            if !is_organizations_policy(seed.implementation_type) {
+            if !is_deployed_artifact(seed.implementation_type) {
                 assert!(
                     seed.implementation_identifier.is_some(),
                     "case {}: a control implemented by {} carries that surface's own \
@@ -3943,21 +3961,30 @@ mod tests {
                 seed.slug,
                 seed.implementation_type
             );
-            assert!(
-                !aliases(seed).is_empty(),
-                "case {}: expected the designators the catalog publishes this control \
-                 under, got none",
-                seed.slug
-            );
+            // The absent identifier leaves such a control no less identifiable: every
+            // control this catalog records an Organizations policy for is published
+            // under a designator of its own as well.
+            if is_organizations_policy(seed.implementation_type) {
+                assert!(
+                    !aliases(seed).is_empty(),
+                    "case {}: expected the designators the catalog publishes this control \
+                     under, got none",
+                    seed.slug
+                );
+            }
             if !kinds_seen.contains(&seed.implementation_type) {
                 kinds_seen.push(seed.implementation_type);
             }
         }
-        for kind in [SERVICE_CONTROL_POLICY, RESOURCE_CONTROL_POLICY] {
+        for kind in [
+            SERVICE_CONTROL_POLICY,
+            RESOURCE_CONTROL_POLICY,
+            CLOUDFORMATION_HOOK,
+        ] {
             assert!(
                 kinds_seen.contains(&kind),
                 "case {kind}: the catalog must publish a control deployed as this kind \
-                 of Organizations policy for the rule to be tested, saw {kinds_seen:?}"
+                 of artefact for the rule to be tested, saw {kinds_seen:?}"
             );
         }
     }

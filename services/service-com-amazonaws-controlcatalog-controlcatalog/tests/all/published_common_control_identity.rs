@@ -69,8 +69,8 @@ const ASSET_MANAGEMENT_ID: &str = "d4msesd9vvmzmmuvlv06m92uq";
 /// processes", "Asset valuation", "Asset sensitivity", "Asset criticality", "Asset
 /// classification and categorization", "Asset labeling", "Inventory of authorized assets
 /// and automated discovery", "Asset inventory reconciliation and audit", "Unauthorized
-/// asset management", "Asset tracking", "Asset loss prevention, recovery, and response"
-/// and "Asset damage prevention and response" — and
+/// asset management", "Asset tracking", "Asset loss prevention, recovery, and response",
+/// "Asset damage prevention and response" and "Asset security incident response" — and
 /// otherwise the entry's subject written in the library's voice (as
 /// `src/state/published_ontology.rs`'s header records); for the latter the name assertion
 /// pins the catalog against its own table rather than against the publication, which is why
@@ -111,7 +111,7 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
             ),
             (
                 "6i6o73iaofk1dk6h4rgm6sccd",
-                "Asset-related security incident procedures",
+                "Asset security incident response",
             ),
         ],
     },
