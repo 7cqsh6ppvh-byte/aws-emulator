@@ -12,13 +12,14 @@
 //! Nothing is persisted and nothing of this service's own store is read: the question is
 //! about the submitted document and the account's IAM records, not about a pipeline.
 //!
-//! WHAT IS JUDGED, and what is not: the judgement is the roles the document names, which is
-//! the one judgement a create applies too. The SYNTAX of a configuration body is not judged
-//! here — the service's own wording for a body that does not parse as a Data Prepper document
-//! is in neither the model nor its documentation, so such a body submits no role to resolve
-//! and is reported the way a body naming no role is, rather than being refused with an
-//! invented message. A caller must not read `isValid` as a statement about anything beyond
-//! the roles; closing that gap needs AWS's wording for it and is its own change.
+//! WHAT IS JUDGED, and what is not: the judgement is what the document SAYS — the source
+//! PLUGINS its sub-pipelines name, which OpenSearch Ingestion runs a bounded set of, and the
+//! ROLES it names, which the service has to be able to take on. Both are the judgement a
+//! create applies too. What is still NOT judged is a body whose SYNTAX does not parse as a
+//! Data Prepper document at all: the service's own wording for that is in neither the model
+//! nor its documentation, so such a body names no plugin and no role and is reported the way
+//! a document naming neither is, rather than being refused with an invented message. Closing
+//! that last gap needs AWS's wording for it and is its own change.
 //!
 //! ## Shape of an operation
 //!
@@ -162,6 +163,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that only reports writes nothing.
         let _ = &self.engine;
         let region = crate::state::request_region(ctx);
+
+        // WHO may ask: the modelled `AccessDeniedException` is answered before the document
+        // is looked at, so a caller whose identity-based policies do not allow this action
+        // learns nothing about the body it submitted. The call addresses no single pipeline,
+        // so the resource it is judged against is the account's own.
+        crate::service::authorization::authorize_account(&*self.engine, ctx, Self::NAME)
+            .map_err(ValidatePipelineErrorModeled::AccessDeniedException)?;
 
         // The `@length(1, 100000)` on the member is modelled, so the boundary validator
         // already refused a body outside it; what is judged here is what the document SAYS.

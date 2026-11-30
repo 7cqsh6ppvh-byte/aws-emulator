@@ -41,6 +41,11 @@ yaml-rust2 = { version = "0.10", default-features = false }
 # configuration body's nesting, taken before it is parsed. `request_path`: the path of a
 # runtime-API request, read the one way every data plane reads it.
 service-common = { path = "../common" }
+# The IAM and STS stores the authorization gate (`src/service/authorization.rs`) resolves a
+# request's calling principal and the identity-based policies in force on it from: the
+# session STS minted the key for, and the documents IAM holds for the principal behind it.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The Amazon S3 request types that delivery builds (the object's body stream), from the SDK
 # the shared client is constructed from. Only the generated client is needed: the emulator
 # supplies the transport, so the SDK's own HTTPS stack is left out.
@@ -64,6 +69,10 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # configuration may name, and that question is IAM's answer about the role, so the roles are
 # created through the wire of the service that OWNS them. DEV-ONLY.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# `tests/all/request_authorization.rs` asserts WHO may reach this service's operations, so the
+# calling principal's role, its policies and its session are recorded in the stores the IAM and
+# STS services own. DEV-ONLY.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [lints]
 workspace = true

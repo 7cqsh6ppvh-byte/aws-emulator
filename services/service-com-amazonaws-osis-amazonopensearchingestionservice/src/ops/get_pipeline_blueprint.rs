@@ -148,6 +148,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // WHO may ask comes first: the modelled `AccessDeniedException` is answered before
+        // the catalog is read. A blueprint is the service's own published data rather than a
+        // pipeline of this account, so the resource the call is judged against is the
+        // account's own.
+        crate::service::authorization::authorize_account(&*self.engine, ctx, Self::NAME)
+            .map_err(GetPipelineBlueprintErrorModeled::AccessDeniedException)?;
         // The catalog is the same for every caller, so nothing in the request metadata
         // selects a record: `BlueprintName` and `Format` are the whole request.
         let _ = ctx;

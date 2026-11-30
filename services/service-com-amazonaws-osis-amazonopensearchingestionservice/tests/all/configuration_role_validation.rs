@@ -77,8 +77,24 @@ pub(crate) fn new_router() -> MultiServiceRouter {
     router
 }
 
+/// The access key id the calls below sign with by default: a long-term key neither STS nor
+/// IAM holds a record for, which is the account's own published credential.
+pub(crate) const ACCOUNT_KEY_ID: &str = "AKIDTEST";
+
 pub(crate) async fn call(
     router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Answer {
+    call_as(router, ACCOUNT_KEY_ID, method, path, body).await
+}
+
+/// One call signed with the access key id `access_key_id`, so a suite can ask what a
+/// particular principal's credentials are answered.
+pub(crate) async fn call_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
     method: &str,
     path: &str,
     body: Option<Value>,
@@ -94,8 +110,8 @@ pub(crate) async fn call(
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/osis/aws4_request, \
-                 SignedHeaders=host, Signature=abc"
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/osis/\
+                 aws4_request, SignedHeaders=host, Signature=abc"
             ),
         )
         .header("content-type", "application/json")
@@ -131,7 +147,7 @@ pub(crate) async fn call(
 }
 
 /// Percent-encode one form value the way an AWS SDK encodes an `awsQuery` body.
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         match byte {
@@ -146,7 +162,11 @@ fn form_encode(value: &str) -> String {
 
 /// One IAM call: IAM speaks `awsQuery`, so its parameters travel as a form body and its
 /// answer comes back as XML.
-async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in params {
         body.push('&');

@@ -41,6 +41,11 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
+//! Beside those seams this file owns [`authorization`], the IAM gate each operation asks
+//! before it answers: a request is served only where the identity-based policies in force on
+//! the principal that signed it allow `osis:<OperationName>` on the resource the request
+//! addresses.
+//!
 //! Three of those seams are taken for one reason: a PIPELINE this service creates publishes
 //! the address records are sent to (`Pipeline$IngestEndpointUrls`, "the ingestion endpoints
 //! for the pipeline, which you can send data to"), and what is spoken there is the pipeline's
@@ -59,6 +64,11 @@ use std::sync::Arc;
 /// which no modelled route names. See that module for why three of the seams below take it
 /// into account.
 pub mod ingest_plane;
+
+/// WHO may reach this service's operations: the IAM decision every operation takes before
+/// it reads or writes anything, and the modelled `AccessDeniedException` it refuses an
+/// unauthorized caller with.
+pub mod authorization;
 
 mod validation;
 

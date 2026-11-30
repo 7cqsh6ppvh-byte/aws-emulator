@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 mod blueprint_format;
 mod change_progress;
+mod configuration_plugins;
 mod configuration_roles;
 mod ingest_delivery;
 mod ingest_endpoint;
@@ -23,6 +24,10 @@ pub use blueprint_format::{
 };
 pub use change_progress::{
     create_change_progress, CHANGE_COMPLETED, CHANGE_FAILED, CHANGE_IN_PROGRESS,
+};
+pub use configuration_plugins::{
+    source_plugin_is_supported, unsupported_source_messages, unsupported_source_plugin,
+    SUPPORTED_SOURCE_PLUGINS,
 };
 pub use configuration_roles::{
     configuration_body_invalid, configuration_role_arns, configuration_validation_messages,

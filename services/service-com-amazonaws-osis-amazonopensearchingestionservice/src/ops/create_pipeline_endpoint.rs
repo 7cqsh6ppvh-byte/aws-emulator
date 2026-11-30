@@ -158,6 +158,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // WHO may ask comes first: the modelled `AccessDeniedException` is answered before
+        // the pipeline is looked at, so an unauthorized caller is told nothing about it. The
+        // resource is the pipeline ARN the request itself addresses.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.pipeline_arn,
+        )
+        .map_err(CreatePipelineEndpointErrorModeled::AccessDeniedException)?;
         let _ = ctx;
         let now = ::std::time::SystemTime::now();
 

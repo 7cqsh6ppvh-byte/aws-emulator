@@ -14,6 +14,11 @@
 //! ([`super::document_as_json`]); the question about a role is the tree's one question about
 //! one ([`::service_common::iam_role::role_is_unassumable`]), so this module states only
 //! WHICH roles a configuration names and how the refusal is worded.
+//!
+//! It also holds the crate's ONE judgement of a submitted body
+//! ([`configuration_validation_messages`]), which asks this module's question about the roles
+//! beside [`super::configuration_plugins`]'s question about the plugins the document names:
+//! one body gets one verdict, whichever operation submitted it.
 
 use ::serde_json::Value;
 
@@ -129,19 +134,25 @@ pub fn configuration_body_invalid(messages: &[String]) -> String {
 /// answers these messages as its `ValidationMessage` list and the others refuse the call with
 /// them wrapped in [`configuration_body_invalid`].
 ///
-/// What it judges is the roles the document names: a configuration reaches its sources and
-/// sinks under them, so one naming a role this service cannot take on describes a pipeline
-/// that could never run. What makes a role unassumable is IAM's answer about it
-/// ([`::service_common::iam_role::role_is_unassumable`]): this account holds no role under
-/// that name, or the trust policy the stored role carries does not admit the ingestion
-/// service principal. A value naming no role of this account establishes nothing, so nothing
-/// is reported about it.
+/// What it judges is what the document SAYS. Two questions, in the order a document is read:
+///
+/// * the PLUGINS it names — a sub-pipeline's source names the plugin that accepts its
+///   records, and OpenSearch Ingestion runs a bounded set of those
+///   ([`super::configuration_plugins::unsupported_source_messages`]), so a source naming a
+///   plugin outside it describes a pipeline the service could never run;
+/// * the ROLES it names — a configuration reaches its sources and sinks under them, so one
+///   naming a role this service cannot take on describes a pipeline that could never run.
+///   What makes a role unassumable is IAM's answer about it
+///   ([`::service_common::iam_role::role_is_unassumable`]): this account holds no role under
+///   that name, or the trust policy the stored role carries does not admit the ingestion
+///   service principal. A value naming no role of this account establishes nothing, so
+///   nothing is reported about it.
 pub async fn configuration_validation_messages(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     configuration_body: &str,
 ) -> Vec<String> {
-    let mut reported = Vec::new();
+    let mut reported = super::configuration_plugins::unsupported_source_messages(configuration_body);
     for role_arn in configuration_role_arns(configuration_body) {
         if ::service_common::iam_role::role_is_unassumable(
             ctx,

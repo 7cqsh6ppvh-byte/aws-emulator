@@ -145,6 +145,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // WHO may ask comes first: the modelled `AccessDeniedException` is answered before
+        // the record is looked at, so an unauthorized caller is told nothing about it. The
+        // resource is the ARN the request itself addresses.
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &input.arn)
+            .map_err(UntagResourceErrorModeled::AccessDeniedException)?;
         let _ = ctx;
 
         // A tag key in the namespace AWS keeps for its own tags is no more a caller's to

@@ -151,6 +151,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // WHO may ask comes first: the modelled `AccessDeniedException` is answered before
+        // the record is looked at, so an unauthorized caller is told nothing about it. The
+        // resource is the ARN the request itself addresses.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+        )
+        .map_err(GetResourcePolicyErrorModeled::AccessDeniedException)?;
         let _ = ctx;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
