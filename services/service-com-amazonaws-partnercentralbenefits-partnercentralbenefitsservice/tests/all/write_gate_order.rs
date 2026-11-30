@@ -17,7 +17,12 @@
 //! entitlement gate above. A request that breaks such a bound AND names a catalog the
 //! service does not hold, or comes from an un-entitled account, is therefore answered with
 //! the 404 or the denial, and gets this service's own `ValidationException` only once both
-//! of those passed.
+//! of those passed. On a write aimed at a record the service already holds, the same reason
+//! puts such a bound below the refusals that record's own state owns as well: the
+//! application's STATUS and its `Revision` each answer the modelled `ConflictException`, so
+//! a request aimed at a record that admits no content change is answered about that record
+//! whatever content it carries, and one logical request gets ONE answer on either write
+//! path.
 //!
 //! The tables span the class the rule covers rather than one call: every operation that
 //! binds a `Catalog` member, split into the writing and the reporting side (and the split
@@ -30,20 +35,26 @@
 //! The second rule's rows span the same way: every write operation that owns a bound on an
 //! unconstrained member (the create and the update, which carry such members directly, and
 //! the amendment, which writes them through a `FieldPath`), crossed with each member the
-//! bound applies to and each of the two state gates, and crossed back against the SAME
-//! bodies once both gates pass — where the bound is what answers them.
+//! bound applies to and each of the two request-level gates, and crossed back against the
+//! SAME bodies once both gates pass — where the bound is what answers them. The gates on
+//! the stored record are spanned the same way: every modelled `BenefitApplicationStatus`
+//! an update is refused from, and several forms of a `Revision` that is not the current
+//! one, crossed with each bounded member — against the same bodies that the bound itself
+//! answers once the record is a draft at its current revision.
 //!
 //! Every assertion goes over the wire through the shared
 //! [`crate::benefit_application_lifecycle::Harness`] (`MultiServiceRouter::dispatch`,
 //! `awsJson1_0`, `POST /`, `X-Amz-Target: PartnerCentralBenefitsService.<Operation>`).
 
 use serde_json::{json, Value};
+use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
     MAX_AMENDMENTS_PER_REQUEST, MAX_DETAILS_MEMBERS, MAX_DETAILS_VALUE_LEN, SEEDED_CATALOGS,
-    VALIDATION_REASON_FIELD,
+    STATUS_PENDING_SUBMISSION, TERMINAL_STATUSES, UPDATABLE_STATUSES, VALIDATION_REASON_FIELD,
 };
 
 use crate::amend_benefit_application::{amend_body, amendment};
+use crate::application_status_gates::reach;
 use crate::benefit_application_lifecycle::{error_code, text, Harness, CATALOG};
 use crate::catalog_resolution_one_accessor::store_snapshot;
 use crate::details_document_guard::flat_object;
@@ -674,5 +685,301 @@ async fn a_modelled_constraint_outranks_the_state_gates_and_this_services_own_bo
                 row.expected
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The same rule, against the gates on the STORED RECORD: its status and its revision
+// ---------------------------------------------------------------------------
+
+/// The sentence a refusal that the application's STATUS owns carries, written out here
+/// rather than read from the service's own helper so the text itself is under test; the
+/// variable parts are the record under test, the status it is in, and the change that
+/// status does not allow.
+fn status_conflict(id: &str, status: &str, action: &str) -> String {
+    format!("benefit application {id} is {status}, so it cannot be {action}")
+}
+
+/// The sentence an optimistic-concurrency refusal carries, written out here for the same
+/// reason: the stored revision first, the revision the request named second.
+fn revision_conflict(id: &str, current: &str, requested: &str) -> String {
+    format!("benefit application {id} is at revision {current}, not {requested}")
+}
+
+/// Require the modelled `ConflictException` the record's own state answers with: HTTP 409,
+/// the code, and the exact sentence.
+async fn assert_state_gate_refused(
+    harness: &Harness,
+    case: &str,
+    operation: &str,
+    body: &Value,
+    expected: &str,
+) {
+    let (status, out) = harness.call(operation, body).await;
+    assert_eq!(
+        status, 409,
+        "case {case:?} on {operation}: expected the 409 the record's state owns, got {status} \
+         with {out:?}"
+    );
+    assert_eq!(
+        error_code(&out),
+        "ConflictException",
+        "case {case:?} on {operation}: expected ConflictException, got {out:?}"
+    );
+    let message = message_of(&out)
+        .unwrap_or_else(|| panic!("case {case:?} on {operation}: no Message: {out:?}"));
+    assert_eq!(
+        message, expected,
+        "case {case:?} on {operation}: expected {expected:?}, got {message:?}"
+    );
+}
+
+/// One stored application of [`CATALOG`] carrying a bounded value in both list members, so
+/// a row aimed at it differs from its neighbours only in the value under test and in the
+/// state the record is in, and the amendment path has an element to write.
+async fn seed_bounded_application(harness: &Harness, case: &str, token: &str) -> String {
+    let benefit_identifier = text(case, &harness.active_benefit().await, "Id");
+    let created = harness
+        .create(
+            case,
+            &json!({
+                "Catalog": CATALOG,
+                "ClientToken": token,
+                "BenefitIdentifier": benefit_identifier,
+                "Name": "state-before-content",
+                "PartnerContacts": [{ "Email": "ada@example.com", "Phone": "+1-555-0100" }],
+                "FileDetails": [{
+                    "FileURI": "s3://partner-bucket/plan.pdf",
+                    "BusinessUseCase": "funding request",
+                }],
+            }),
+        )
+        .await;
+    text(case, &created, "Id")
+}
+
+/// The rows of the bound table that the UPDATE path carries, aimed at one stored record.
+fn update_rows(identifier: &str, revision: &str) -> Vec<OwnBound> {
+    requests_breaking_a_bound_this_service_owns(UNKNOWN_BENEFIT, identifier, revision)
+        .into_iter()
+        .filter(|row| row.operation == "UpdateBenefitApplication")
+        .collect()
+}
+
+/// The same body as a different REQUEST, so no row is read as a retry of another.
+fn with_client_token(body: &Value, token: &str) -> Value {
+    let mut body = body.clone();
+    body["ClientToken"] = json!(token);
+    body
+}
+
+/// The application's STATUS outranks every bound this service owns: an update aimed at a
+/// record that admits no content change is answered with that record's 409
+/// `ConflictException` even when the content it carries breaks a bound, and nothing is
+/// persisted.
+///
+/// The rows are every modelled `BenefitApplicationStatus`
+/// (`BENEFIT_APPLICATION_STATUS_VALUES`, so the set cannot drift from the model) crossed
+/// with each member this service bounds — and the draft rows are the other side of the
+/// order, where the gate passes and the bound itself is what answers, so the table pins a
+/// decision rather than a constant.
+#[tokio::test]
+async fn the_status_gate_outranks_a_bound_this_service_owns() {
+    let harness = Harness::new();
+    for (index, status) in BENEFIT_APPLICATION_STATUS_VALUES.iter().enumerate() {
+        let seed_case = format!("an application in {status}");
+        let identifier =
+            seed_bounded_application(&harness, &seed_case, &format!("status-gate-seed-{index}"))
+                .await;
+        reach(&harness, &seed_case, CATALOG, &identifier, status).await;
+
+        let before = harness.get(&seed_case, &identifier).await;
+        // The CURRENT revision, so a refusal below is the status's and not the revision
+        // check's.
+        let revision = text(&seed_case, &before, "Revision");
+        let snapshot = store_snapshot(&harness);
+        for (row_index, row) in update_rows(&identifier, &revision).into_iter().enumerate() {
+            let case = format!("{status}, {}", row.case);
+            let body = with_client_token(&row.body, &format!("status-gate-{index}-{row_index}"));
+            if UPDATABLE_STATUSES.contains(status) {
+                let (http, out) = harness.call(row.operation, &body).await;
+                assert_own_bound_refused(&case, http, &out, row.member, &row.requirement);
+            } else {
+                assert_state_gate_refused(
+                    &harness,
+                    &case,
+                    row.operation,
+                    &body,
+                    &status_conflict(&identifier, status, "updated"),
+                )
+                .await;
+            }
+        }
+        let after = harness.get(&seed_case, &identifier).await;
+        assert_eq!(
+            after, before,
+            "case {seed_case:?}: a refused update must change nothing, got {after:?}"
+        );
+        assert_eq!(
+            store_snapshot(&harness),
+            snapshot,
+            "case {seed_case:?}: a refused update must change no stored record"
+        );
+    }
+}
+
+/// Optimistic concurrency outranks them too: an update built on a revision that is not the
+/// record's current one is answered with the revision's 409 `ConflictException` even when
+/// the content it carries breaks a bound — while the SAME bodies carrying the current
+/// revision are answered by the bound itself.
+///
+/// The rows differ along the form the stale revision takes (one behind, one ahead, and a
+/// value that is not a number at all) crossed with each bounded member, on a draft whose
+/// status gate passes, so the only gate left is the revision's.
+#[tokio::test]
+async fn the_revision_gate_outranks_a_bound_this_service_owns() {
+    let harness = Harness::new();
+    let identifier =
+        seed_bounded_application(&harness, "a draft at its current revision", "revision-gate-seed")
+            .await;
+    let before = harness.get("a draft at its current revision", &identifier).await;
+    assert_eq!(
+        before["Status"],
+        json!(STATUS_PENDING_SUBMISSION),
+        "the subject must be a draft, so the status gate passes: got {before:?}"
+    );
+    let current = text("a draft at its current revision", &before, "Revision");
+    let number: u64 = current
+        .parse()
+        .unwrap_or_else(|error| panic!("the stored revision {current:?} is a number: {error}"));
+    let snapshot = store_snapshot(&harness);
+
+    let stale: [(&str, String); 3] = [
+        ("one revision behind", (number - 1).to_string()),
+        ("one revision ahead", (number + 1).to_string()),
+        ("a revision that is not a number", "not-a-revision".to_string()),
+    ];
+    for (index, (revision_case, named)) in stale.iter().enumerate() {
+        for (row_index, row) in update_rows(&identifier, named).into_iter().enumerate() {
+            let case = format!("{revision_case}, {}", row.case);
+            let body = with_client_token(&row.body, &format!("revision-gate-{index}-{row_index}"));
+            assert_state_gate_refused(
+                &harness,
+                &case,
+                row.operation,
+                &body,
+                &revision_conflict(&identifier, &current, named),
+            )
+            .await;
+        }
+    }
+
+    // The other side of that order: the same bodies at the current revision are answered
+    // by the bound this service owns.
+    for (row_index, row) in update_rows(&identifier, &current).into_iter().enumerate() {
+        let case = format!("the current revision, {}", row.case);
+        let body = with_client_token(&row.body, &format!("revision-gate-current-{row_index}"));
+        let (http, out) = harness.call(row.operation, &body).await;
+        assert_own_bound_refused(&case, http, &out, row.member, &row.requirement);
+    }
+
+    let after = harness.get("a draft at its current revision", &identifier).await;
+    assert_eq!(
+        after, before,
+        "a refused update must change nothing, got {after:?}"
+    );
+    assert_eq!(
+        store_snapshot(&harness),
+        snapshot,
+        "a refused update must change no stored record"
+    );
+}
+
+/// One logical request gets ONE answer whichever write path it arrives on: the same
+/// out-of-bound value for the same stored member of the same record is answered by that
+/// record's state on both the update and the amendment path, and by the bound itself on
+/// each path whose own state gate passes.
+///
+/// The rows are every modelled `BenefitApplicationStatus`, which is what makes the two
+/// paths comparable: an update is admitted only by a draft and an amendment by any
+/// non-terminal record, so each row states which gate each path is answering.
+#[tokio::test]
+async fn one_logical_request_gets_one_answer_on_either_write_path() {
+    let harness = Harness::new();
+    let over_long = "v".repeat(MAX_DETAILS_VALUE_LEN + 1);
+    let value_bound = max_length(MAX_DETAILS_VALUE_LEN);
+    for (index, status) in BENEFIT_APPLICATION_STATUS_VALUES.iter().enumerate() {
+        let seed_case = format!("an application in {status}");
+        let identifier =
+            seed_bounded_application(&harness, &seed_case, &format!("one-answer-seed-{index}"))
+                .await;
+        reach(&harness, &seed_case, CATALOG, &identifier, status).await;
+        let before = harness.get(&seed_case, &identifier).await;
+        let revision = text(&seed_case, &before, "Revision");
+
+        // The same stored member (`PartnerContacts[0].Phone`), the same out-of-bound
+        // value, once as the list the update supplies and once as the value an amendment
+        // writes.
+        let update = json!({
+            "Catalog": CATALOG,
+            "ClientToken": format!("one-answer-update-{index}"),
+            "Identifier": identifier,
+            "Revision": revision,
+            "PartnerContacts": [{ "Email": "ada@example.com", "Phone": over_long }],
+        });
+        let amend = amend_body(
+            &identifier,
+            &revision,
+            &format!("one-answer-amend-{index}"),
+            json!([amendment("PartnerContacts[0].Phone", &over_long)]),
+        );
+
+        let case = format!("{status}, the update path");
+        if UPDATABLE_STATUSES.contains(status) {
+            let (http, out) = harness.call("UpdateBenefitApplication", &update).await;
+            assert_own_bound_refused(
+                &case,
+                http,
+                &out,
+                "partnerContacts.1.member.phone",
+                &value_bound,
+            );
+        } else {
+            assert_state_gate_refused(
+                &harness,
+                &case,
+                "UpdateBenefitApplication",
+                &update,
+                &status_conflict(&identifier, status, "updated"),
+            )
+            .await;
+        }
+
+        let case = format!("{status}, the amendment path");
+        if TERMINAL_STATUSES.contains(status) {
+            assert_state_gate_refused(
+                &harness,
+                &case,
+                "AmendBenefitApplication",
+                &amend,
+                &status_conflict(&identifier, status, "amended"),
+            )
+            .await;
+        } else {
+            let (http, out) = harness.call("AmendBenefitApplication", &amend).await;
+            assert_own_bound_refused(
+                &case,
+                http,
+                &out,
+                "amendments.1.member.newValue",
+                &value_bound,
+            );
+        }
+
+        let after = harness.get(&seed_case, &identifier).await;
+        assert_eq!(
+            after, before,
+            "case {seed_case:?}: neither refused write may change anything, got {after:?}"
+        );
     }
 }
