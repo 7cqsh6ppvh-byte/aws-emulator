@@ -79,8 +79,10 @@
 //!
 //! A handshake that every step above let through would be answered `101 Switching
 //! Protocols` — and is, on the api's own socket ([`transport`]). On THIS endpoint it is
-//! answered `501` `NotImplemented` with the sentence [`NO_WEBSOCKET_TRANSPORT_MESSAGE`],
-//! which names the address the api IS reached at.
+//! answered the ADDRESS of that socket: `307` with the `Location` field naming the api's
+//! announced URI with the stage this handshake addressed appended
+//! ([`apis_socket_location`]), and the sentence [`NO_WEBSOCKET_TRANSPORT_MESSAGE`] in the
+//! body for whoever reads it.
 //!
 //! The emulator's front door serves one BUFFERED request per call — `emulator_server`'s
 //! production listener hands each request to the router and writes the one response it
@@ -89,13 +91,12 @@
 //! buffered response. Nothing in that path can hand the connection's byte stream to a
 //! service, so a `101` answered HERE would promise a session nothing can carry: the client
 //! would see the upgrade succeed and then read EOF on its first frame, and a connection id
-//! minted for it would be addressable while no socket existed. That is a fabricated
-//! success, so it is refused instead — the same answer, for the same reason, that the
-//! Transcribe Streaming WebSocket transport gives
-//! (`service-com-amazonaws-transcribestreaming-transcribe/src/ops/types/event_stream.rs`,
-//! which refuses the upgrade with its operation's own modelled error). `501` is this
-//! emulator's "not implemented" channel (`crate::scaffolded`), and it is not a retryable
-//! 5xx: a client learns to dial the announced socket rather than retrying for ever.
+//! minted for it would be addressable while no socket existed. That is a fabricated success.
+//! What this endpoint CAN do is say where the session is: a client that follows the field
+//! re-makes its handshake on the api's own socket and gets the real `101` there, with the
+//! connection request behind it and the frames after it, so nothing of the session is
+//! promised by an address that does not carry one. The answer is TEMPORARY (`307`) because
+//! the address is this process's: the port the core assigned that api's listener.
 //!
 //! An authorizer's own ALLOW/DENY decision and the connection request's own backend reply are
 //! each an invocation of a Lambda function, which is AWAITED, while
@@ -142,8 +143,8 @@ use smithy_server_runtime::http;
 // every answer is rendered in. One owner, so the two planes cannot disagree about them.
 use super::data_plane::{
     addresses_connections, api_id_of_host, authority_of, first_segment, header_of, json_response,
-    path_of, presents_identity_source, query_parameters, FORBIDDEN_MESSAGE, FORBIDDEN_STATUS,
-    UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
+    path_of, presents_identity_source, query_of, query_parameters, FORBIDDEN_MESSAGE,
+    FORBIDDEN_STATUS, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
 };
 // What the credential a connection request PRESENTED came to, which is what an `AWS_IAM`
 // `$connect` route needs to know about its caller: the one reading of that question in this
@@ -174,31 +175,31 @@ const WEBSOCKET_PROTOCOL: &str = "websocket";
 /// handshake from any other upgrade request.
 const SEC_WEBSOCKET_KEY: &str = "sec-websocket-key";
 
-/// The error code the capability refusal carries, in the `x-amzn-errortype` header
-/// [`super::data_plane::json_response`] sets. The value is the one [`crate::scaffolded`]
-/// renders for an unimplemented capability.
-const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
-
-/// The reason a deployed WebSocket stage cannot complete the handshake. Stated to a
-/// developer in one sentence, because the distinction they need first is "this emulator
-/// has no WebSocket transport" rather than "the stage is misconfigured"; see the module
-/// docs for why no `101` is answered.
+/// Why a handshake is not COMPLETED at this emulator's own SERVICE endpoint, stated to a
+/// developer in one sentence beside the address it is sent to instead: the distinction they
+/// need first is "this endpoint cannot switch a connection" rather than "the stage is
+/// misconfigured". See the module docs.
 pub const NO_WEBSOCKET_TRANSPORT_MESSAGE: &str =
     "NO_WEBSOCKET_TRANSPORT: this emulator's front door serves one buffered request per \
      call and cannot switch a connection to the WebSocket protocol, so an RFC 6455 opening \
-     handshake made HERE is refused; the api's own socket, which completes the handshake \
-     and carries its frames, is the one its ApiEndpoint announces";
+     handshake made HERE is answered with the address that completes it: the api's own \
+     socket, which carries its frames, is the one its ApiEndpoint announces";
 
-/// [`NO_WEBSOCKET_TRANSPORT_MESSAGE`] naming the address this api IS reached at, so a
-/// developer who made the handshake against the service endpoint reads where to make it
-/// instead.
-fn wrong_endpoint_message(api_endpoint: &str) -> String {
-    format!("{NO_WEBSOCKET_TRANSPORT_MESSAGE}: {api_endpoint}")
+/// [`NO_WEBSOCKET_TRANSPORT_MESSAGE`] naming the address the handshake is sent to, so a
+/// developer who made it against the service endpoint reads where it was sent.
+fn switch_address_message(location: &str) -> String {
+    format!("{NO_WEBSOCKET_TRANSPORT_MESSAGE}: {location}")
 }
 
-/// The status the capability refusal carries: [`crate::scaffolded`]'s 501, which an SDK
-/// retry classifier does not treat as retryable.
-const NOT_IMPLEMENTED_STATUS: u16 = 501;
+/// The status an admitted handshake earns here: `307`, which names another address for THIS
+/// request and "does not allow the method to be changed" (RFC 9110 §15.4.8), so the client's
+/// `GET` and every handshake field it carried are re-made at the address below. Temporary
+/// because that address is this process's — the port the core assigned the api's listener —
+/// so nothing may remember it past this api's life.
+const SWITCH_ADDRESS_STATUS: u16 = 307;
+
+/// The field the answer names that address in (RFC 9110 §10.2.2).
+const LOCATION_FIELD: &str = "location";
 
 /// The sentence [`UNPLACEABLE_STATUS`] carries for a WEBSOCKET api.
 const INTERNAL_MESSAGE: &str = "Internal server error";
@@ -518,7 +519,7 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
-    let announced = offered.announced.clone();
+    let socket = apis_socket_location(&offered, req);
     // The two ids every gateway answer about this connection request names it by, kept here
     // because the decision below is performed on the offer itself.
     let connection_id = offered.connection.connection_id.clone();
@@ -549,9 +550,9 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
         }
         None => refused_by_the_records(&offered),
     };
-    // A connection request nothing refused is one this endpoint would answer `101` — and
-    // cannot. See the module docs.
-    refusal.unwrap_or_else(|| no_transport_refusal(&announced))
+    // A connection request nothing refused is one this endpoint cannot answer `101` to, so it
+    // is answered the address that can. See the module docs.
+    refusal.unwrap_or_else(|| switch_to_the_apis_socket(&socket))
 }
 
 /// The transport this seam performs a connection request over and the runtime it is awaited
@@ -623,19 +624,98 @@ fn refused_by_the_records(offered: &OfferedHandshake) -> Option<RtResponse> {
     }
 }
 
-/// The refusal an ADMITTED handshake earns on this endpoint: the capability this emulator's
-/// front door does not have, naming the address the api IS reached at. See the module docs.
-fn no_transport_refusal(announced: &str) -> RtResponse {
+/// The answer an ADMITTED handshake earns on this endpoint: the ADDRESS that completes it —
+/// the socket this api is served on — as a `307` a client re-makes its handshake at.
+///
+/// This endpoint cannot switch a connection to another protocol (see the module docs), and
+/// the api's socket can, so what is answered here is where that socket is rather than a
+/// refusal: a client that follows the field reaches the `101`, the connection request behind
+/// it and the frames after it, all on the one address this api announces. The body still
+/// states the reason in words, for a client that reads it rather than the field.
+///
+/// A `307` whose field could not be written would name no address at all, which is an answer
+/// a client can act on even less than the refusal this replaced — so the field is written
+/// FIRST, and an address this emulator could not state is the gateway's own `500` instead
+/// ([`ApisSocket::location`] already keeps the one request-derived part of it out of the way).
+fn switch_to_the_apis_socket(socket: &ApisSocket) -> RtResponse {
+    // The stage's own address, not the whole field: the field carries the handshake's own
+    // query string, which on this plane is where a presigned caller's credential travels
+    // ([`super::invoke::sigv4_authentication`]), and a credential belongs in no log.
     tracing::info!(
-        %announced,
-        "refusing a WebSocket opening handshake on the service endpoint: this api's socket \
-         is the one its ApiEndpoint announces"
+        sent_to = %socket.stage_address,
+        "sending a WebSocket opening handshake made on the service endpoint to the socket \
+         this api's ApiEndpoint announces"
     );
-    json_response(
-        NOT_IMPLEMENTED_STATUS,
-        &wrong_endpoint_message(announced),
-        Some(NOT_IMPLEMENTED_CODE),
-    )
+    let mut answer = json_response(
+        SWITCH_ADDRESS_STATUS,
+        &switch_address_message(&socket.location),
+        None,
+    );
+    if answer
+        .headers_mut()
+        .try_insert(LOCATION_FIELD, socket.location.clone())
+        .is_err()
+    {
+        tracing::warn!(
+            sent_to = %socket.stage_address,
+            "this emulator could not state the address a WebSocket handshake made on the \
+             service endpoint is served at"
+        );
+        return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
+    }
+    answer
+}
+
+/// Where a handshake made at this endpoint is sent: the api's own socket, in the two readings
+/// the answer needs.
+#[derive(Debug, Clone)]
+struct ApisSocket {
+    /// The api's announced socket with the stage this handshake addressed appended, and
+    /// nothing of the request in it — the reading this emulator's own log records.
+    stage_address: String,
+    /// The address the CLIENT is sent to: [`Self::stage_address`] with the query string the
+    /// handshake carried.
+    location: String,
+}
+
+/// The address a handshake made at this endpoint is sent to: the api's announced socket, the
+/// stage this handshake addressed, and the query string it carried.
+///
+/// "The stage name is typically appended to this URI to form a complete path to a deployed
+/// API stage" (`Api$ApiEndpoint`), so the stage the handshake resolved is appended to the
+/// announced URI as given; the query string travels with it because a connection request's
+/// event reports it (`queryStringParameters`), so the re-made handshake has to carry what
+/// the first one did.
+///
+/// That query string is the one part of the address the REQUEST decides, and a field value
+/// cannot carry every byte a URI can (the typed field encoder refuses the control characters
+/// of RFC 9110 §5.5). So it is weighed through that encoder here and DROPPED when it cannot be
+/// stated: a client is then sent to the stage's address, which is this service's own records
+/// and always statable, rather than to no address at all.
+fn apis_socket_location(offered: &OfferedHandshake, req: &RtRequest) -> ApisSocket {
+    let announced = offered.announced.trim_end_matches('/');
+    let stage = offered.connection.stage_name.as_str();
+    let stage_address = format!("{announced}/{stage}");
+    let location = match query_of(req.uri()).filter(|query| !query.is_empty()) {
+        Some(query) => {
+            let carried = format!("{stage_address}?{query}");
+            if ::http::HeaderValue::try_from(carried.as_str()).is_ok() {
+                carried
+            } else {
+                tracing::info!(
+                    sent_to = %stage_address,
+                    "this handshake's query string cannot be stated as a field value, so the \
+                     address it is sent to carries the stage alone"
+                );
+                stage_address.clone()
+            }
+        }
+        None => stage_address.clone(),
+    };
+    ApisSocket {
+        stage_address,
+        location,
+    }
 }
 
 /// Serve one opening handshake addressed at this emulator's own SERVICE endpoint WITH the
@@ -653,9 +733,9 @@ fn no_transport_refusal(announced: &str) -> RtResponse {
 ///   `$connect` route whose function refuses the client is answered with the status and the
 ///   body that function returned.
 ///
-/// Only the ADMITTED handshake still cannot be served here: that one needs the `101` and the
-/// socket behind it, which this seam cannot give (see the module docs), so it is refused
-/// [`NOT_IMPLEMENTED_STATUS`] naming the address the api IS reached at.
+/// Only the ADMITTED handshake still cannot be COMPLETED here: that one needs the `101` and
+/// the socket behind it, which this seam cannot give (see the module docs), so it is answered
+/// the address of the socket that can ([`switch_to_the_apis_socket`]).
 pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
@@ -665,10 +745,10 @@ pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
-    let announced = offered.announced.clone();
+    let socket = apis_socket_location(&offered, req);
     refused_by_the_decision(ctx.callback(), offered)
         .await
-        .unwrap_or_else(|| no_transport_refusal(&announced))
+        .unwrap_or_else(|| switch_to_the_apis_socket(&socket))
 }
 
 /// Everything a handshake's answer needs from the REQUEST and from this service's STORE, read

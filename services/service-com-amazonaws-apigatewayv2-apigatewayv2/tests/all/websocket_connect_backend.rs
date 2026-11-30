@@ -535,14 +535,14 @@ async fn a_patch_that_leaves_request_parameters_off_the_connection_requests_rout
 const UNPLACEABLE: u16 = 500;
 const UNPLACEABLE_MESSAGE: &str = "Internal server error";
 
-/// The status an ADMITTED connection request earns at this emulator's own SERVICE endpoint,
-/// and the error code it carries: that endpoint serves one BUFFERED request per call and so
-/// switches no connection to the WebSocket protocol — the api's own announced socket is where
-/// the `101` is answered (`websocket_transport_data_plane.rs`, and the first table above).
-/// What the last table asserts is that an admitted connection request reaches THIS refusal
-/// instead of the [`UNPLACEABLE`] a configuration that cannot be served earns.
-const NOT_IMPLEMENTED: u16 = 501;
-const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
+/// The status an ADMITTED connection request earns at this emulator's own SERVICE endpoint:
+/// that endpoint serves one BUFFERED request per call and so switches no connection to the
+/// WebSocket protocol — the api's own announced socket is where the `101` is answered
+/// (`websocket_transport_data_plane.rs`, and the first table above), so an admitted handshake
+/// is sent THERE, with `Location` naming that socket and this handshake's stage. What the
+/// last table asserts is that an admitted connection request reaches that answer instead of
+/// the [`UNPLACEABLE`] a configuration that cannot be served earns.
+const SWITCH_ADDRESS: u16 = 307;
 
 /// What a row's `$connect` route fronts.
 #[derive(Debug, Clone, Copy)]
@@ -565,8 +565,8 @@ enum Connect {
 /// What the handshake to the deployed stage is answered with.
 #[derive(Debug, Clone, Copy)]
 enum Expected {
-    /// ADMITTED: nothing of the api refuses the connection request, so the handshake reaches
-    /// the capability refusal the service endpoint ends in.
+    /// ADMITTED: nothing of the api refuses the connection request, so the handshake is sent
+    /// on to the socket the service endpoint cannot be.
     Admitted,
     /// Refused with the gateway's own `500` and its sentence.
     Unplaceable,
@@ -850,22 +850,24 @@ fn assert_connection_answer(
     match expected {
         Expected::Admitted => {
             assert_eq!(
-                answer.status, NOT_IMPLEMENTED,
+                answer.status, SWITCH_ADDRESS,
                 "case {case:?} ({seam}): nothing of this api refuses the connection request, \
-                 so the handshake must reach the capability refusal and not a {UNPLACEABLE}, \
-                 got {}",
+                 so the handshake must be sent to the api's socket and not answered a \
+                 {UNPLACEABLE}, got {}",
                 answer.summary()
             );
             assert_eq!(
-                answer.error_type.as_deref(),
-                Some(NOT_IMPLEMENTED_CODE),
-                "case {case:?} ({seam}): expected the capability refusal's own code, got {}",
+                answer.location.as_deref(),
+                Some(format!("{}/{STAGE}", deployed.announced).as_str()),
+                "case {case:?} ({seam}): the answer must name the address this api IS reached \
+                 at ({:?}) with the stage appended, got {}",
+                deployed.announced,
                 answer.summary()
             );
             assert!(
                 message(answer).contains(&deployed.announced),
-                "case {case:?} ({seam}): the refusal must name the address this api IS reached \
-                 at ({:?}), got {}",
+                "case {case:?} ({seam}): the answer must say in words where this api IS \
+                 reached ({:?}), got {}",
                 deployed.announced,
                 answer.summary()
             );

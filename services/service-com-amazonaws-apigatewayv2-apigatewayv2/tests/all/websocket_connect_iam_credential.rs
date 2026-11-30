@@ -66,8 +66,9 @@ const LET_THROUGH: u16 = 500;
 const LET_THROUGH_MESSAGE: &str = "Internal server error";
 
 /// The status this emulator's SERVICE endpoint answers a handshake every step let through,
-/// which is the one answer that addressing owes an admitted upgrade.
-const NOT_IMPLEMENTED: u16 = 501;
+/// which is the one answer that addressing owes an admitted upgrade: the ADDRESS of the
+/// socket that completes it (`src/service/websocket.rs`).
+const SWITCH_ADDRESS: u16 = 307;
 
 /// The stage every row deploys.
 const STAGE: &str = "live";
@@ -456,9 +457,9 @@ async fn an_api_holding_no_connect_route_requires_no_credential() {
 
     let answer = at_the_service_endpoint(&emulator, &served, &[], "").await;
     assert_eq!(
-        answer.status, NOT_IMPLEMENTED,
-        "case {case:?}: expected {NOT_IMPLEMENTED} for an admitted handshake the service \
-         endpoint cannot upgrade, got {}",
+        answer.status, SWITCH_ADDRESS,
+        "case {case:?}: expected {SWITCH_ADDRESS} for an admitted handshake the service \
+         endpoint cannot upgrade itself, got {}",
         answer.summary()
     );
     assert_ne!(

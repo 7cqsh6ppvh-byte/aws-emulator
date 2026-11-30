@@ -66,12 +66,12 @@ const TEMPORARY_REDIRECT: u16 = 307;
 /// the address it carries.
 const UPSTREAM: &str = "https://upstream.example.com/orders";
 
-/// What a WEBSOCKET api's handshake is answered with at the SERVICE endpoint while the
-/// endpoint serves: this emulator's front door carries no WebSocket transport, so it refuses
-/// an otherwise admitted handshake there and names the socket the `ApiEndpoint` announces
-/// (`websocket_handshake_data_plane`). The api's own socket is driven in the second case
-/// below, where a served handshake really is a `101`.
-const NOT_IMPLEMENTED: u16 = 501;
+// What a WEBSOCKET api's handshake is answered with at the SERVICE endpoint while the
+// endpoint serves: this emulator's front door switches no connection to the WebSocket
+// protocol, so it sends an otherwise admitted handshake to the socket the `ApiEndpoint`
+// announces, with the TEMPORARY_REDIRECT above and that address in `Location`
+// (`websocket_handshake_data_plane`). The api's own socket is driven in the second case
+// below, where a served handshake really is a `101`.
 
 /// The error code the front door answers when NO service claims a request: asserted absent,
 /// because an api that turned its default endpoint off is still the api that endpoint
@@ -413,10 +413,19 @@ fn assert_served(case: &str, protocol_type: &str, answer: &Answer) {
         return;
     }
     assert_eq!(
-        answer.status, NOT_IMPLEMENTED,
-        "case {case:?}: expected {NOT_IMPLEMENTED} for a handshake this endpoint cannot \
-         upgrade, got {}",
+        answer.status, TEMPORARY_REDIRECT,
+        "case {case:?}: expected {TEMPORARY_REDIRECT} sending a handshake this endpoint \
+         cannot upgrade to the api's own socket, got {}",
         answer.summary()
+    );
+    assert!(
+        answer
+            .location
+            .as_deref()
+            .is_some_and(|location| location.starts_with("wss://")),
+        "case {case:?}: that answer must name the WebSocket address the api announces, got \
+         {:?}",
+        answer.location
     );
 }
 

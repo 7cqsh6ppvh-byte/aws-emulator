@@ -20,17 +20,19 @@
 //! > holds is answered BY THAT API'S OWN DATA PLANE, computed from the api's and the
 //! > stage's stored records: a stage the endpoint does not serve (no stage of that name,
 //! > or no deployment released to it) is `403` `{"message":"Forbidden"}`, and a DEPLOYED
-//! > stage is `501` `NotImplemented` naming the absent capability — never the front door's
-//! > `404 UnknownService`, and never a `101 Switching Protocols`, which would promise a
-//! > socket this emulator cannot carry.
+//! > stage is sent to the address that COMPLETES the handshake — `307` with `Location`
+//! > naming the api's announced socket and the stage this handshake addressed — never the
+//! > front door's `404 UnknownService`, and never a `101 Switching Protocols`, which would
+//! > promise a socket this address cannot carry.
 //!
-//! Why `501` and not `101`: this emulator's front door serves one BUFFERED request per
-//! call and hands a service no connection to switch protocols on, so after a `101` there
-//! is no socket to carry frames, nothing to run `$connect` / the route-selection route /
-//! `$disconnect` over, and no session a minted connection id could address. A `101` would
-//! be a fabricated success — the client would see the upgrade and then read EOF — so the
-//! handshake is refused with the status this emulator answers for a capability it does not
-//! have, exactly as the Transcribe Streaming WebSocket transport refuses its own upgrade.
+//! Why the address and not a `101`: this emulator's front door serves one BUFFERED request
+//! per call and hands a service no connection to switch protocols on, so after a `101`
+//! there is no socket to carry frames, nothing to run `$connect` / the route-selection
+//! route / `$disconnect` over, and no session a minted connection id could address. A `101`
+//! here would be a fabricated success — the client would see the upgrade and then read EOF.
+//! The api's own socket DOES carry all of that, so what this address answers is where that
+//! socket is, which a client re-makes its handshake at and gets the real `101` from
+//! (`websocket_transport_data_plane` drives it over a real connection).
 //!
 //! The rows span what the rule generalises over: how the handshake addresses the api (its
 //! own `execute-api` host, the emulator's own endpoint, a custom domain host), the field
@@ -53,12 +55,15 @@ pub(crate) const CLIENT_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 /// The status a successful upgrade would carry. Asserted ABSENT: see the module docs.
 const SWITCHING_PROTOCOLS: u16 = 101;
 
-/// The status this emulator answers for a capability it does not have
-/// (`crate::scaffolded`'s channel).
-const NOT_IMPLEMENTED: u16 = 501;
+/// The status this address answers an admitted handshake with: the temporary redirect RFC
+/// 9110 §15.4.8 gives for a request another address serves, which "does not allow the method
+/// to be changed", so the client re-makes the same `GET` there.
+const SWITCH_ADDRESS: u16 = 307;
 
-/// The error code that status carries, in `x-amzn-errortype`.
-const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
+/// The status this emulator answers for a capability it does not have
+/// (`crate::scaffolded`'s channel) — asserted ABSENT on the handshake path: the handshake is
+/// SERVED, at the address the answer names.
+const NOT_IMPLEMENTED: u16 = 501;
 
 /// The status and sentence an `execute-api` endpoint answers for an api or a stage it does
 /// not serve.
@@ -104,6 +109,9 @@ struct Deployed {
     /// The host of the api's own `ApiEndpoint`, read back off the create response rather
     /// than spelled out here, so the handshake addresses the endpoint the service reported.
     endpoint_host: String,
+    /// The `ApiEndpoint` the create ANNOUNCED, as given: for a WEBSOCKET api the socket its
+    /// data plane is served on, which is the address a handshake made here is sent to.
+    announced: String,
     stage: String,
 }
 
@@ -204,6 +212,7 @@ async fn deploy_api(
     Deployed {
         api_id,
         endpoint_host,
+        announced,
         stage: stage.to_string(),
     }
 }
@@ -474,23 +483,28 @@ async fn a_deployed_websocket_stage_answers_the_handshake_from_its_own_records()
             row.case, answer.accept
         );
         assert_eq!(
-            answer.status, NOT_IMPLEMENTED,
-            "case {:?}: expected {NOT_IMPLEMENTED} for a deployed WebSocket stage, got {}",
+            answer.status, SWITCH_ADDRESS,
+            "case {:?}: expected {SWITCH_ADDRESS} for a deployed WebSocket stage, got {}",
             row.case,
             answer.summary()
         );
+        // The address it names is the api's OWN announced socket with this handshake's
+        // stage appended — "the stage name is typically appended to this URI to form a
+        // complete path to a deployed API stage" (`Api$ApiEndpoint`) — so a client that
+        // follows it reaches the one address that carries the session.
         assert_eq!(
-            answer.error_type.as_deref(),
-            Some(NOT_IMPLEMENTED_CODE),
-            "case {:?}: expected the error code {NOT_IMPLEMENTED_CODE}, got {}",
+            answer.location.as_deref(),
+            Some(format!("{}/{}", deployed.announced, row.stage).as_str()),
+            "case {:?}: expected the announced socket {:?} with the stage appended, got {}",
             row.case,
+            deployed.announced,
             answer.summary()
         );
         let reason = message(&answer);
         assert!(
             reason.contains("WebSocket") && reason.contains("ApiEndpoint"),
-            "case {:?}: the refusal must say this endpoint carries no WebSocket transport \
-             and name the one the api announces, rather than read as a misconfigured \
+            "case {:?}: the answer must say this endpoint switches no connection itself and \
+             name the socket the api announces, rather than read as a misconfigured \
              stage, got {reason:?}",
             row.case
         );
@@ -763,8 +777,15 @@ async fn a_stage_name_two_websocket_apis_hold_names_no_one_api() {
         )
         .await;
         assert_eq!(
-            answer.status, NOT_IMPLEMENTED,
+            answer.status, SWITCH_ADDRESS,
             "api {}: its own endpoint host identifies it, got {}",
+            deployed.api_id,
+            answer.summary()
+        );
+        assert_eq!(
+            answer.location.as_deref(),
+            Some(format!("{}/prod", deployed.announced).as_str()),
+            "api {}: the answer must name that api's own socket, got {}",
             deployed.api_id,
             answer.summary()
         );
