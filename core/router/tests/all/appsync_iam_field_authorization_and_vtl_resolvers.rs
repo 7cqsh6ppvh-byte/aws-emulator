@@ -1091,6 +1091,9 @@ async fn a_call_selecting_a_permitted_and_a_refused_field_is_served_in_part() {
             "path": ["other"],
             "errorType": "Unauthorized",
             "message": "Not Authorized to access other on type Query",
+            // Every error about a selection states where that selection was written in the
+            // document this call carried: `other` is the seventeenth column of its one line.
+            "locations": [{"line": 1, "column": 17}],
         }]),
         "case {case:?}: expected one error naming the refused field, got {answered}"
     );

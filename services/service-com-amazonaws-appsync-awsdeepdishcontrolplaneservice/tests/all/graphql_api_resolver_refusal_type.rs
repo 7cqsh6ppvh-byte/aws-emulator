@@ -14,7 +14,10 @@
 //! > <typeName>", where `<fieldName>` is the field being resolved and `<typeName>` is the type
 //! > the SERVED SCHEMA DECLARES FOR THAT FIELD, with everything it is wrapped in (lists,
 //! > non-null) taken off. The field itself resolves to nothing, nothing else of its definition
-//! > runs, and every sibling of the document resolves beside it.
+//! > runs, and every sibling of the document resolves beside it — except where the refused
+//! > field is itself declared NON-NULL, in which case the null it resolves to is thrown up to
+//! > the first position above it that admits one, which is the request's own `data` for a field
+//! > of the operation's root type.
 //!
 //! The rows span what the rule generalises over: the KIND of type the refused field is
 //! declared as (a built-in scalar, a numeric scalar, an AWS scalar, an object type, an enum
@@ -130,7 +133,10 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
         Row {
             case: "a field declared as a non-null list of non-null enum values",
             query: "query { deniedGrades open }",
-            data: json!({"deniedGrades": Value::Null, "open": OPEN_VALUE}),
+            // The refused field is declared NON-NULL, so the null it resolves to is thrown up
+            // to the first position that admits one: there is no nullable ancestor between it
+            // and the request's own `data`, which is that position.
+            data: Value::Null,
             path: vec![json!("deniedGrades")],
             field: "deniedGrades",
             declared: "Grade",

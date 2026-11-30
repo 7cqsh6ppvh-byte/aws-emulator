@@ -68,6 +68,23 @@ pub(super) fn located(location: Option<DocumentLocation>, error: &mut JsonMap<St
     }
 }
 
+/// `error` with the position in the request's document it is about written onto it, or
+/// `error` as it stands where there is no position to state.
+///
+/// A GraphQL error carries its `locations` whatever ELSE it carries: an error about a
+/// selection that was executed names the path of the field in the result AND the position
+/// that selection was written at, which is how tooling maps a reported error back onto the
+/// document the client sent. The one place an error of a FIELD is given its position, so
+/// every class of them — a bound the field met, a refusal of it, what its definition raised
+/// and what it appended — states it the same way.
+pub(super) fn located_error(error: Json, location: Option<DocumentLocation>) -> Json {
+    let Json::Object(mut members) = error else {
+        return error;
+    };
+    located(location, &mut members);
+    Json::Object(members)
+}
+
 /// The member a GraphQL error states the positions it is about in.
 const LOCATIONS_MEMBER: &str = "locations";
 

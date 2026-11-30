@@ -69,10 +69,25 @@ use schema_validation::schema_validation_errors;
 /// WHERE in the request's own document a validation error is about.
 mod document_location;
 pub use document_location::DocumentLocation;
+use document_location::located_error;
 
 /// The stage that checks one request's VARIABLES against the variable definitions the
 /// operation declares, which GraphQL coerces them against before execution.
 mod variable_values;
+
+/// The coercion of a resolved value against the type the schema declares for its field, which
+/// is what propagates the `null` of a failed non-null field to the nearest nullable ancestor.
+mod null_propagation;
+
+/// The limits the API's own configuration puts on one request: the depth of the document it
+/// executes and the resolvers that document may invoke.
+mod operation_limits;
+use operation_limits::OperationLimits;
+
+/// What rendering one of a step's mapping templates came to, including the early `#return`
+/// that ends the step it belongs to.
+mod rendered;
+use rendered::Rendered;
 
 /// The GraphQL request a client POSTs: "a JSON object with a `query`", with the operation to
 /// run and the variables its document is parameterised by.
@@ -550,10 +565,11 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
     // The type the operation's fields belong to: the type the API's schema binds as that
     // operation's root, which is what says WHICH resolvers the selection addresses — beside
     // the QUERY root, which is the type the introspection system's own two root fields are
-    // fields of, and WHETHER this API serves those two at all
-    // ([`Execution::introspected`]). All three read off ONE guard of the store, so one
-    // request is answered against one configuration of the API.
-    let Some((root_type, query_root, introspects)) = context
+    // fields of, WHETHER this API serves those two at all ([`Execution::introspected`]) and
+    // the LIMITS its configuration puts on one request ([`operation_limits`]). All of them
+    // read off ONE guard of the store, so one request is answered against one configuration
+    // of the API.
+    let Some((root_type, query_root, introspects, limits)) = context
         .state
         .lock()
         .graphql_apis
@@ -568,6 +584,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
                 root_type,
                 api.query_root_type(),
                 super::introspection::serves_introspection(api),
+                OperationLimits::of_api(api),
             )
         })
     else {
@@ -662,6 +679,8 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         now,
         enhanced,
         withheld: BTreeMap::new(),
+        limits,
+        limits_met: Vec::new(),
     };
     let data = execution
         .resolve_fields(&root_type, &Json::Null, &fields, Vec::new(), 0)
@@ -941,6 +960,13 @@ struct Execution<'a> {
     /// request, so one act on a source API is weighed once however many parents the field is
     /// resolved over.
     withheld: BTreeMap<(String, String), Option<String>>,
+    /// The LIMITS the API's configuration puts on this request ([`operation_limits`]), read
+    /// ONCE before the first field is dispatched: the depth its document may reach and the
+    /// resolvers it may invoke.
+    limits: OperationLimits,
+    /// The classes of limit this request has already been reported as falling out of: a limit
+    /// is about the OPERATION, so it is reported once however many selections met it.
+    limits_met: Vec<&'static str>,
 }
 
 impl Execution<'_> {
@@ -1015,6 +1041,10 @@ impl Execution<'_> {
             let mut answers = Vec::with_capacity(parents.len());
             for (index, (path, source)) in parents.iter().enumerate() {
                 let mut resolved = JsonMap::new();
+                // Whether a field of THIS parent's selection holds a null the schema admits
+                // no null in, which is what makes the parent itself the null
+                // ([`null_propagation`]).
+                let mut propagated = false;
                 for (at, field) in fields.iter().enumerate() {
                     let mut field_path = path.clone();
                     field_path.push(json!(field.key));
@@ -1025,9 +1055,23 @@ impl Execution<'_> {
                     // What the RESULT holds is counted down in host code, for the reason
                     // [`MAX_ANSWER_BYTES`] records: every value placed in it passes here.
                     let value = self.affordable_answer(value, &field_path);
-                    resolved.insert(field.key.clone(), value);
+                    // And every value placed in it is coerced against the type the schema
+                    // declares for its field: a null a non-null field is left holding is
+                    // thrown up to the nearest ancestor that admits one, so the object this
+                    // selection belongs to becomes that null while the error of the field
+                    // that failed stays reported where it failed. The siblings are still
+                    // resolved, so their own errors are reported too.
+                    match self.admitted(type_name, &field.name, value) {
+                        Some(value) => {
+                            resolved.insert(field.key.clone(), value);
+                        }
+                        None => propagated = true,
+                    }
                 }
-                answers.push(Json::Object(resolved));
+                answers.push(match propagated {
+                    true => Json::Null,
+                    false => Json::Object(resolved),
+                });
             }
             answers
         })
@@ -1051,7 +1095,24 @@ impl Execution<'_> {
         ready: Option<Result<Json, Failure>>,
     ) -> Json {
         if depth >= MAX_SELECTION_DEPTH {
-            self.fault(field_error(path, &format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}.")));
+            self.field_fault(
+                field.location,
+                field_error(path, &format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}.")),
+            );
+            return Json::Null;
+        }
+        // A selection NESTED PAST the depth the API's own configuration allows one is not
+        // dispatched at all: the request is answered with the one typed error of that limit
+        // and this selection's `null`, while the levels above it stand
+        // ([`operation_limits`]).
+        if self
+            .limits
+            .beyond_depth(operation_limits::selection_depth(path))
+        {
+            self.limit_met(
+                operation_limits::DEPTH_LIMIT_ERROR_TYPE,
+                operation_limits::DEPTH_LIMIT_MESSAGE,
+            );
             return Json::Null;
         }
         // A field the authorization in front of the API refused this caller resolves to
@@ -1065,7 +1126,10 @@ impl Execution<'_> {
                 refused_type == type_name && *refused_field == field.name
             })
         {
-            self.fault(unauthorized_field(path, type_name, &field.name));
+            self.field_fault(
+                field.location,
+                unauthorized_field(path, type_name, &field.name),
+            );
             return Json::Null;
         }
         // And so does one the SCHEMA guards by Cognito group membership that this caller's
@@ -1079,7 +1143,10 @@ impl Execution<'_> {
                 &groups,
             );
             if !refused.is_empty() {
-                self.fault(unauthorized_field(path, type_name, &field.name));
+                self.field_fault(
+                    field.location,
+                    unauthorized_field(path, type_name, &field.name),
+                );
                 return Json::Null;
             }
         }
@@ -1093,7 +1160,10 @@ impl Execution<'_> {
             &field.name,
             self.request.auth_mode.as_deref(),
         ) {
-            self.fault(unauthorized_field(path, type_name, &field.name));
+            self.field_fault(
+                field.location,
+                unauthorized_field(path, type_name, &field.name),
+            );
             return Json::Null;
         }
         // The fields GraphQL's INTROSPECTION SYSTEM adds to every schema are answered from
@@ -1104,10 +1174,13 @@ impl Execution<'_> {
             // What the introspection answers of ONE request may hold is counted down in host
             // code, for the reason [`MAX_INTROSPECTED_BYTES`] records.
             if !self.affordable_introspection(&value) {
-                self.fault(field_error(
-                    path,
-                    &format!("{TOO_MUCH_INTROSPECTION} {MAX_INTROSPECTED_BYTES} bytes."),
-                ));
+                self.field_fault(
+                    field.location,
+                    field_error(
+                        path,
+                        &format!("{TOO_MUCH_INTROSPECTION} {MAX_INTROSPECTED_BYTES} bytes."),
+                    ),
+                );
                 return Json::Null;
             }
             if field.selections.is_empty() || value.is_null() {
@@ -1125,11 +1198,14 @@ impl Execution<'_> {
         // ([`super::merged_api`]). Decided ahead of the walk, so no resolver of it ran.
         if plan.as_ref().is_some_and(|plan| plan.source.is_some()) {
             if let Some(refusal) = self.merged_refusal(type_name, &field.name) {
-                self.fault(json!({
-                    "path": path.to_vec(),
-                    "errorType": super::field_auth::UNAUTHORIZED_FIELD_ERROR_TYPE,
-                    "message": refusal,
-                }));
+                self.field_fault(
+                    field.location,
+                    json!({
+                        "path": path.to_vec(),
+                        "errorType": super::field_auth::UNAUTHORIZED_FIELD_ERROR_TYPE,
+                        "message": refusal,
+                    }),
+                );
                 return Json::Null;
             }
         }
@@ -1190,13 +1266,27 @@ impl Execution<'_> {
                 None => match plan {
                     // A field the API attaches no resolver to is the member of the object its
                     // parent resolved to, which is what a GraphQL object's own field is.
-                    None => Ok(self.member_of(type_name, source, &field.name, path)),
+                    None => Ok(self.member_of(type_name, source, &field.name, path, field.location)),
                     Some(plan) => {
                         if self.runs >= MAX_RESOLVER_RUNS {
-                            self.fault(field_error(
-                                path,
-                                &format!("{TOO_MANY_RUNS} {MAX_RESOLVER_RUNS}."),
-                            ));
+                            self.field_fault(
+                                field.location,
+                                field_error(
+                                    path,
+                                    &format!("{TOO_MANY_RUNS} {MAX_RESOLVER_RUNS}."),
+                                ),
+                            );
+                            return Json::Null;
+                        }
+                        // And no resolver past the invocations the API's own configuration
+                        // allows one request is invoked either: the field is not resolved,
+                        // and the request carries the one typed error of that limit beside
+                        // what it did resolve ([`operation_limits`]).
+                        if self.limits.beyond_resolvers(self.runs) {
+                            self.limit_met(
+                                operation_limits::RESOLVER_LIMIT_ERROR_TYPE,
+                                operation_limits::RESOLVER_LIMIT_MESSAGE,
+                            );
                             return Json::Null;
                         }
                         self.runs = self.runs.saturating_add(1);
@@ -1226,7 +1316,7 @@ impl Execution<'_> {
         // ([`super::api_cache::refused_evictions`]).
         for refusal in api_cache::refused_evictions(self.extensions.get(stated..).unwrap_or(&[]))
         {
-            self.fault(field_error(path, &refusal));
+            self.field_fault(field.location, field_error(path, &refusal));
         }
         // How long resolving this field took, which is the span both the field's own trace and
         // the resolver's own `Latency` series report.
@@ -1262,7 +1352,7 @@ impl Execution<'_> {
         let appended = ::std::mem::take(&mut self.appended);
         let appended_errors = appended.len();
         for appended in appended {
-            self.fault(appended.document(path));
+            self.field_fault(field.location, appended.document(path));
         }
         // What the resolver's own invocation came to, where the API asked for resolver-level
         // metrics: the invocation, the span it took and the GraphQL errors it produced — the
@@ -1292,7 +1382,7 @@ impl Execution<'_> {
                     }
                     false => failure.document(path),
                 };
-                self.fault(reported);
+                self.field_fault(field.location, reported);
                 return Json::Null;
             }
         };
@@ -1325,7 +1415,10 @@ impl Execution<'_> {
     ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = Json> + Send + 'f>> {
         Box::pin(async move {
             if depth >= MAX_SELECTION_DEPTH {
-                self.fault(field_error(path, &format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}.")));
+                self.field_fault(
+                    field.location,
+                    field_error(path, &format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}.")),
+                );
                 return Json::Null;
             }
             match value {
@@ -1346,10 +1439,13 @@ impl Execution<'_> {
                         element_path.push(json!(index));
                         if matches!(element, Json::Object(_)) {
                             if inner >= MAX_SELECTION_DEPTH {
-                                self.fault(field_error(
-                                    &element_path,
-                                    &format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}."),
-                                ));
+                                self.field_fault(
+                                    field.location,
+                                    field_error(
+                                        &element_path,
+                                        &format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}."),
+                                    ),
+                                );
                                 projected.push(Some(Json::Null));
                                 continue;
                             }
@@ -1540,6 +1636,7 @@ impl Execution<'_> {
         source: &Json,
         field_name: &str,
         path: &[Json],
+        location: Option<DocumentLocation>,
     ) -> Json {
         if let Some(member) = source.get(field_name) {
             return member.clone();
@@ -1559,10 +1656,13 @@ impl Execution<'_> {
             .cloned()
             .unwrap_or(Json::Null);
         if !self.affordable_introspection(&expanded) {
-            self.fault(field_error(
-                path,
-                &format!("{TOO_MUCH_INTROSPECTION} {MAX_INTROSPECTED_BYTES} bytes."),
-            ));
+            self.field_fault(
+                location,
+                field_error(
+                    path,
+                    &format!("{TOO_MUCH_INTROSPECTION} {MAX_INTROSPECTED_BYTES} bytes."),
+                ),
+            );
             return Json::Null;
         }
         expanded
@@ -1693,6 +1793,38 @@ impl Execution<'_> {
             .and_then(|field| field.value_type.clone())
     }
 
+    /// `value` as the type the schema declares for `field_name` of `type_name` ADMITS it, or
+    /// `None` where the null it holds has to be thrown up to that field's own parent
+    /// ([`null_propagation`] states the rule).
+    ///
+    /// A field the schema declares no type for admits whatever it resolved to: there is no
+    /// declaration to coerce it against. That is every field of the INTROSPECTION system's own
+    /// types too, whose declarations are that system's rather than this API's.
+    fn admitted(&self, type_name: &str, field_name: &str, value: Json) -> Option<Json> {
+        match self.field_type(type_name, field_name) {
+            Some(declared) => null_propagation::coerced(&declared, value),
+            None => Some(value),
+        }
+    }
+
+    /// Report the LIMIT the API's configuration put on this request and the request fell out
+    /// of, ONCE per class ([`operation_limits`]): the limit is about the operation, so a
+    /// second selection meeting the same one adds no second error.
+    fn limit_met(&mut self, error_type: &'static str, message: &'static str) {
+        if self.limits_met.contains(&error_type) {
+            return;
+        }
+        self.limits_met.push(error_type);
+        self.fault(operation_limits::limit_error(error_type, message));
+    }
+
+    /// Report one error ABOUT A SELECTION: the error as the field states it, carrying WHERE in
+    /// the request's own document that selection was written ([`DocumentLocation`]) — which is
+    /// how a client maps the error back onto the document it sent.
+    fn field_fault(&mut self, location: Option<DocumentLocation>, error: Json) {
+        self.fault(located_error(error, location));
+    }
+
     /// Run `plan` for one field and answer the value the field resolves to.
     ///
     /// A UNIT resolver runs its own request step, resolves the result against the data source
@@ -1752,7 +1884,16 @@ impl Execution<'_> {
                 Some(template) => {
                     let context = step_context(&base, &stash, &Json::Null, None, &Json::Null);
                     let rendered = self.rendered(template, &context, &mut stash).await?;
-                    read_rendered(&rendered, REQUEST_TEMPLATE)?
+                    let produced = rendered.value(REQUEST_TEMPLATE)?;
+                    // An early `#return` in the BEFORE template ends the RESOLVER: its
+                    // functions and its after template do not run, and the value that
+                    // `#return` named is the field's — exactly as
+                    // `runtime.earlyReturn(value)` ends a pipeline resolver written in
+                    // APPSYNC_JS above.
+                    if rendered.early {
+                        return Ok(produced);
+                    }
+                    produced
                 }
                 None => Json::Null,
             },
@@ -1780,7 +1921,7 @@ impl Execution<'_> {
                     let context =
                         step_context(&base, &stash, &previous, Some(&previous), &Json::Null);
                     let rendered = self.rendered(template, &context, &mut stash).await?;
-                    read_rendered(&rendered, RESPONSE_TEMPLATE)
+                    rendered.value(RESPONSE_TEMPLATE)
                 }
                 None => Ok(previous),
             },
@@ -2003,7 +2144,17 @@ impl Execution<'_> {
             Some(template) => {
                 let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
                 let rendered = self.rendered(template, &context, stash).await?;
-                read_rendered(&rendered, REQUEST_TEMPLATE)?
+                let produced = rendered.value(REQUEST_TEMPLATE)?;
+                // An early `#return` in the request template ends THIS STEP with the value it
+                // named: the data source the step names is not called and its response
+                // template does not run, so the step generated no request for a data source
+                // and its trace carries none — the same thing `runtime.earlyReturn(value)`
+                // does to a step written in APPSYNC_JS ([`Self::run_step`]).
+                if rendered.early {
+                    self.record_response(recorded, &produced);
+                    return Ok(produced);
+                }
+                produced
             }
             None => Json::Null,
         };
@@ -2029,7 +2180,7 @@ impl Execution<'_> {
                 let appended_before = self.appended.len();
                 let context = step_context(base, stash, &result, previous, &error);
                 let rendered = self.rendered(template, &context, stash).await?;
-                let answered = read_rendered(&rendered, RESPONSE_TEMPLATE)?;
+                let answered = rendered.value(RESPONSE_TEMPLATE)?;
                 if let Some(failure) = unhandled {
                     if self.appended.len() == appended_before {
                         return Err(failure);
@@ -2131,12 +2282,26 @@ impl Execution<'_> {
     /// request's own template time ([`MAX_TEMPLATE_RUNTIME`]), which each evaluation charges
     /// what it took back against, so the templates of one request cannot add up past it
     /// however many fields it selects and nothing a request waits for spends it.
+    /// Evaluate one template over `context`, carrying onto `stash` what it left there and
+    /// onto this execution the errors it appended.
+    ///
+    /// The evaluation is SYNCHRONOUS host work with no await point of its own, so it is run
+    /// on the blocking pool rather than on the connection's own task — the same seam the
+    /// APPSYNC_JS runs of this service use ([`appsync_js`]) — and the caller waits no longer
+    /// than [`TEMPLATE_WAIT_CEILING`] for it. The budget it is given is what is LEFT of this
+    /// request's own template time ([`MAX_TEMPLATE_RUNTIME`]), which each evaluation charges
+    /// what it took back against, so the templates of one request cannot add up past it
+    /// however many fields it selects and nothing a request waits for spends it.
+    ///
+    /// What the answer carries is the text the run rendered AND how the run ended, because an
+    /// early `#return` ends the step the template belongs to with the value it named
+    /// ([`Rendered`]).
     async fn rendered(
         &mut self,
         template: &str,
         context: &Json,
         stash: &mut Json,
-    ) -> Result<String, Failure> {
+    ) -> Result<Rendered, Failure> {
         let budget = MAX_TEMPLATE_RUNTIME.saturating_sub(self.template_spent);
         if budget.is_zero() {
             return Err(format!(
@@ -2170,7 +2335,11 @@ impl Execution<'_> {
         if let Some(raised) = evaluation.raised {
             return Err(Failure::Raised(raised));
         }
-        Ok(evaluation.text)
+        Ok(Rendered {
+            text: evaluation.text,
+            early: evaluation.returned_early,
+            returned: evaluation.returned,
+        })
     }
 
     /// The result the step's data source produces for the request its `request` function
@@ -2633,6 +2802,20 @@ impl Execution<'_> {
                 .map(|_| Err(format!("{TOO_MANY_RUNS} {MAX_RESOLVER_RUNS}.").into()))
                 .collect();
         }
+        // And the API's own resolver-count limit is charged the same way: an invocation that
+        // would take the request past the resolvers it allows is not performed at all, so
+        // every member of it resolves to nothing and the request carries the one typed error
+        // of that limit ([`operation_limits`]).
+        if self
+            .limits
+            .beyond_resolvers(self.runs.saturating_add(members.len()).saturating_sub(1))
+        {
+            self.limit_met(
+                operation_limits::RESOLVER_LIMIT_ERROR_TYPE,
+                operation_limits::RESOLVER_LIMIT_MESSAGE,
+            );
+            return members.iter().map(|_| Ok(Json::Null)).collect();
+        }
         self.runs = self.runs.saturating_add(members.len());
         // Where in the result each member sits, which is what an error of it is reported under.
         let paths: Vec<Vec<Json>> = members
@@ -2667,7 +2850,7 @@ impl Execution<'_> {
             // What this member's own templates APPENDED is reported under its own path, which
             // is what appending an error is for.
             for appended in ::std::mem::take(&mut self.appended) {
-                self.fault(appended.document(path));
+                self.field_fault(field.location, appended.document(path));
             }
             prepared.push(requested.map(|requested| (base, stash, requested)));
         }
@@ -2778,7 +2961,7 @@ impl Execution<'_> {
             }
         };
         let mut resolved = Vec::with_capacity(members.len());
-        for (path, ready) in paths.iter().zip(prepared) {
+        for ((path, member), ready) in paths.iter().zip(members.iter()).zip(prepared) {
             let (base, mut stash, requested) = match ready {
                 Ok(ready) => ready,
                 Err(failure) => {
@@ -2807,7 +2990,10 @@ impl Execution<'_> {
                 .batched_response(&step, &base, &mut stash, &result, in_pipeline)
                 .await;
             for appended in ::std::mem::take(&mut self.appended) {
-                self.fault(appended.document(path));
+                self.field_fault(
+                    fields.get(member.field).and_then(|field| field.location),
+                    appended.document(path),
+                );
             }
             resolved.push(answered);
         }
@@ -2841,7 +3027,12 @@ impl Execution<'_> {
                 Some(template) => {
                     let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
                     let rendered = self.rendered(template, &context, stash).await?;
-                    read_rendered(&rendered, REQUEST_TEMPLATE).map(Evaluated::plain)
+                    // An early `#return` ends this member's step with the value it named, as
+                    // `runtime.earlyReturn(value)` does ([`Evaluated`]).
+                    Ok(Evaluated {
+                        value: rendered.value(REQUEST_TEMPLATE)?,
+                        early: rendered.early,
+                    })
                 }
                 None => Ok(Evaluated::plain(Json::Null)),
             },
@@ -2882,7 +3073,7 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.response {
                 Some(template) => {
                     let rendered = self.rendered(template, &context, stash).await?;
-                    read_rendered(&rendered, RESPONSE_TEMPLATE)
+                    rendered.value(RESPONSE_TEMPLATE)
                 }
                 None => Ok(result.clone()),
             },

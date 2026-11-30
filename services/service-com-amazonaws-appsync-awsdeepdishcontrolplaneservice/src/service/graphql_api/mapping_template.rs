@@ -156,6 +156,14 @@ pub struct Evaluation {
     /// Whether an early `#return` ended the run rather than the end of the template — a run
     /// that was CUT SHORT, which is reported differently from one that ran through.
     pub returned_early: bool,
+    /// The VALUE an early `#return` named, where it named one: "#return(data)" ends the
+    /// evaluation with that value as the template's own result, so a caller that resolves a
+    /// field takes the value itself rather than reading the rendered text back as the JSON a
+    /// template renders — a returned string is a string, not an unquoted document.
+    ///
+    /// `None` for a run no `#return` ended, and for a `#return` that named no value: such a
+    /// run ends with the text rendered up to that point, which is the text above.
+    pub returned: Option<Json>,
 }
 
 /// Why an evaluation produced no text.
@@ -217,6 +225,7 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
         Err(fault) => return Err(fault),
     };
     let returned_early = flow == Flow::Return;
+    let returned = run.returned.clone();
     Ok(Evaluation {
         context: run
             .env
@@ -225,11 +234,16 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
             .unwrap_or(Json::Object(JsonMap::new())),
         // "#return(data)" ends the evaluation with the value it names as the template's own
         // result; one naming no value ends it with the text rendered up to that point.
-        text: run.returned.unwrap_or(run.out),
+        text: run
+            .returned
+            .as_ref()
+            .map(values::rendered)
+            .unwrap_or(run.out),
         appended: run.appended,
         logs: run.logs,
         raised,
         returned_early,
+        returned,
     })
 }
 
@@ -318,9 +332,10 @@ struct Run {
     appended: Vec<Raised>,
     /// The lines `$util.log.info` / `$util.log.error` wrote, under [`MAX_LOG_ENTRIES`].
     logs: Vec<String>,
-    /// The value an early `#return` named, as the text it renders to, which is the whole
-    /// result of a run that reached one.
-    returned: Option<String>,
+    /// The value an early `#return` named, which is the whole result of a run that reached
+    /// one — held as the VALUE rather than as the text it renders to, because a caller
+    /// resolving a field takes that value as the field's own ([`Evaluation::returned`]).
+    returned: Option<Json>,
 }
 
 impl Run {
@@ -459,7 +474,7 @@ impl Run {
                 Node::Return(value) => {
                     if let Some(expression) = value {
                         let produced = self.expr(expression)?;
-                        self.returned = Some(values::rendered(&produced));
+                        self.returned = Some(produced);
                     }
                     return Ok(Flow::Return);
                 }

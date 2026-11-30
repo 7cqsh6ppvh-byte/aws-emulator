@@ -254,8 +254,9 @@ const MAX_RESULT_BYTES: usize = 65_536;
 /// What one render came to, as this operation answers it.
 enum Answered {
     /// The template RENDERED: the text it produced, the context as it left it, the lines it
-    /// logged and the errors it appended — and, where it RAISED, the error it raised.
-    Rendered(Evaluation),
+    /// logged and the errors it appended — and, where it RAISED, the error it raised. Boxed,
+    /// because what one evaluation carries is far larger than the diagnostics beside it.
+    Rendered(Box<Evaluation>),
     /// The template could not be evaluated at all: it does not parse, it names something this
     /// reader does not implement, it ran past one of its bounds, or it exceeded one of the
     /// service's own processing limits. The diagnostic is what the answer reports.
@@ -270,7 +271,7 @@ async fn rendered(template: String, context: ::serde_json::Value) -> Answered {
         mapping_template::evaluate(&template, &context, MAX_EVALUATION)
     });
     match ::tokio::time::timeout(CALLER_WAIT_CEILING, running).await {
-        Ok(Ok(Ok(evaluation))) => Answered::Rendered(evaluation),
+        Ok(Ok(Ok(evaluation))) => Answered::Rendered(Box::new(evaluation)),
         // A template this could not evaluate at all — one that does not parse, one naming
         // something this reader does not publish, one that ran past a bound — is an answer
         // about the TEMPLATE, which the response reports through its `error` member. A
@@ -320,6 +321,7 @@ fn answer(
 ) -> Result<EvaluateMappingTemplateOutput, EvaluateMappingTemplateError> {
     match answered {
         Answered::Rendered(evaluation) => {
+            let evaluation = *evaluation;
             if evaluation.text.len() > MAX_RESULT_BYTES {
                 return Err(bad_request(format!(
                     "{TOO_MUCH_RESULT} {MAX_RESULT_BYTES} bytes."
