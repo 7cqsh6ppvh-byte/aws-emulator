@@ -19,7 +19,9 @@
 //! halves of the response — and the create paths — to each OTHER, so they own the agreement
 //! and the per-version refusals, and a catalogue repopulated from every value the enum can
 //! spell would still satisfy them. The catalogue reader itself is the one in
-//! `tests/all/modelled_instance_type_surface.rs`.
+//! `tests/all/modelled_instance_type_surface.rs`. This suite judges what the discovery call
+//! PUBLISHES; `tests/all/documented_hardware_host_builds.rs` is its create-path counterpart,
+//! holding the hosts the two creates BUILD to the same documented offering.
 //!
 //! Where each clause comes from (`smithy_query(query="operation", operation="GetVersions")`,
 //! `smithy_query(query="shape", shape="VcfVersionInfo,InstanceTypeEsxVersionsInfo,\
@@ -62,7 +64,8 @@ use crate::modelled_instance_type_surface::{
 /// shape="HostInfoForCreate", member="instanceType")`) — "With VCF 5.2.x, you can use only
 /// the `i4i.metal`, `i7i.metal-24xl`, and `i7i.metal-48xl` instance types. All of these
 /// instance types are supported with `vcfVersion` set to `SELF_DEPLOYED`."
-const DOCUMENTED_INSTANCE_TYPES: [&str; 3] = ["i4i.metal", "i7i.metal-24xl", "i7i.metal-48xl"];
+pub(crate) const DOCUMENTED_INSTANCE_TYPES: [&str; 3] =
+    ["i4i.metal", "i7i.metal-24xl", "i7i.metal-48xl"];
 
 /// The prefix of a `VcfVersion` value naming a VCF 5.2.x release, the releases the note
 /// above speaks about (`smithy_query(query="shape", shape="VcfVersion")` reports `VCF-5.2.1`
@@ -72,12 +75,12 @@ const VCF_5_2_PREFIX: &str = "VCF-5.2.";
 /// The `VcfVersion` value naming the mode in which the CALLER installs VCF, the second half
 /// of the note above ("All of these instance types are supported with `vcfVersion` set to
 /// `SELF_DEPLOYED`").
-const SELF_DEPLOYED: &str = "SELF_DEPLOYED";
+pub(crate) const SELF_DEPLOYED: &str = "SELF_DEPLOYED";
 
 /// Whether the documented offering speaks about `vcf_version`: a VCF 5.2.x release, or the
 /// self-deployed mode. A version outside both is one the note says nothing about, so it is
 /// no row of this suite.
-fn is_documented_version(vcf_version: &str) -> bool {
+pub(crate) fn is_documented_version(vcf_version: &str) -> bool {
     vcf_version.starts_with(VCF_5_2_PREFIX) || vcf_version == SELF_DEPLOYED
 }
 
@@ -85,7 +88,7 @@ fn is_documented_version(vcf_version: &str) -> bool {
 /// API can spell and the service does not provide, which is what the rows below look for in
 /// the published catalogue. Read from the enum this crate generates FROM the model, so a
 /// model that gains a value gains a row.
-fn undocumented_modelled_types() -> Vec<&'static str> {
+pub(crate) fn undocumented_modelled_types() -> Vec<&'static str> {
     evs_types::INSTANCE_TYPE_VALUES
         .iter()
         .copied()

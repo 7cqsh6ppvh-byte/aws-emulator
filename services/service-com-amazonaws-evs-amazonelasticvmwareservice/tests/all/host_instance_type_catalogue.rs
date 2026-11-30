@@ -85,7 +85,7 @@ pub(crate) fn vcf_version_providing(instance_type: &str) -> &'static str {
 /// A `hostName` holds letters, digits and hyphens only (`smithy_query(query="shape",
 /// shape="HostName")` reports the pattern `^([a-zA-Z0-9\-]*)$`), so a value worked into a
 /// host name has its separators replaced.
-fn slug(value: &str) -> String {
+pub(crate) fn slug(value: &str) -> String {
     value
         .chars()
         .map(|character| {
@@ -100,7 +100,7 @@ fn slug(value: &str) -> String {
 
 /// The EC2 instance types `GetVersions` reports for each VCF version it provides, in the
 /// order it reported them: the catalogue every row below takes its verdict from.
-async fn published_catalogue(router: &Emulator) -> Vec<(String, Vec<String>)> {
+pub(crate) async fn published_catalogue(router: &Emulator) -> Vec<(String, Vec<String>)> {
     let (status, body) = call(router, "GetVersions", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -154,7 +154,7 @@ async fn published_catalogue(router: &Emulator) -> Vec<(String, Vec<String>)> {
 /// Create an environment at `vcf_version` and settle the deployment the clock owes it, so a
 /// host can be added to it. The VLAN blocks are `/24`, so one `vmkManagement` subnet holds
 /// every host a row adds.
-async fn deployed_environment(
+pub(crate) async fn deployed_environment(
     router: &Emulator,
     case: &str,
     vcf_version: &str,
@@ -188,7 +188,7 @@ async fn deployed_environment(
 }
 
 /// The `fieldList` members a refusal named, in the order it named them.
-fn named_members(body: &Value) -> Vec<String> {
+pub(crate) fn named_members(body: &Value) -> Vec<String> {
     body["fieldList"]
         .as_array()
         .map(|entries| {
@@ -201,7 +201,7 @@ fn named_members(body: &Value) -> Vec<String> {
 }
 
 /// The `fieldList` sentence reported for one member, or `None` when it named no such entry.
-fn message_for(body: &Value, member: &str) -> Option<String> {
+pub(crate) fn message_for(body: &Value, member: &str) -> Option<String> {
     body["fieldList"].as_array().and_then(|entries| {
         entries
             .iter()
@@ -212,7 +212,11 @@ fn message_for(body: &Value, member: &str) -> Option<String> {
 }
 
 /// The instance types the hosts of an environment report, as a set.
-async fn listed_instance_types(router: &Emulator, case: &str, environment: &str) -> BTreeSet<String> {
+pub(crate) async fn listed_instance_types(
+    router: &Emulator,
+    case: &str,
+    environment: &str,
+) -> BTreeSet<String> {
     let (status, body) = call(
         router,
         "ListEnvironmentHosts",
@@ -235,7 +239,7 @@ async fn listed_instance_types(router: &Emulator, case: &str, environment: &str)
 /// `CreateEnvironment$hosts` is modelled `@length(min: 4, max: 4)`
 /// (`smithy_query(query="shape", shape="HostInfoForCreateList")`), so a create carries
 /// exactly four entries.
-const HOSTS_LENGTH: usize = 4;
+pub(crate) const HOSTS_LENGTH: usize = 4;
 
 /// The instance types the `hosts` entries of each create ask for, one entry list per
 /// create: the modelled instance types spread over as many creates as it takes at
