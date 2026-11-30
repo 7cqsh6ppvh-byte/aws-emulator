@@ -152,26 +152,30 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// any build that has not been marked as completed. The default is 60 minutes."
 pub const DEFAULT_BUILD_TIMEOUT_MINUTES: i32 = 60;
 
-/// How far apart the clock holds the LEVELS of a batch build: the span one level
-/// of its builds is held behind the level it depends on
-/// ([`batch_group_settle_due_millis`]), and the span the batch itself takes after
-/// its last level has finished.
+/// The span the clock holds a build for before the transition it owes that build
+/// falls due: the time its build environment is PROVISIONED in, before the first
+/// command of its buildspec runs.
 ///
-/// A batch build is a COMPOSITE — `buildspec`'s `batch/build-graph` lets a build
-/// name the builds it `depends-on`, and such a build may not run before the ones it
-/// depends on have finished — so its levels are ordered on the clock, one span per
-/// level. The span is CHOSEN (AWS documents no build duration: it depends on the
-/// buildspec), inside the 250-750 ms band this project fixes for an emulated
-/// transition, and it is deliberately not zero, so a caller that reads a batch
-/// build straight after starting it still observes `IN_PROGRESS`. The due instant
-/// is stored, never slept on.
+/// Every build CodeBuild mints walks `SUBMITTED`, `QUEUED` and `PROVISIONING`
+/// before any command of any phase runs, so a build that has just been minted —
+/// by `StartBuild`, by `RetryBuild` or as one group of a batch — is still
+/// `IN_PROGRESS`, with `buildComplete` false, when its caller reads it next,
+/// whatever its own commands state they take. The span is CHOSEN (AWS documents no
+/// provisioning time: it depends on the environment the build is given) and it is
+/// deliberately not zero, so a caller acting straight after the start still
+/// observes the build in flight and the phase it sits in. The due instant is
+/// stored, never slept on.
 ///
-/// A build started on its OWN depends on nothing, so nothing holds it: it is owed
-/// its run at the instant it was started ([`crate::ops`]'s `StartBuild` and
-/// `RetryBuild`), and the only time a client then waits for its outcome is the time
-/// the build's own commands state they take, on the compressed clock a build's
-/// spans run on ([`build_queue::BUILD_CLOCK_SCALE`]) — never a span this emulator
-/// chose on top of it.
+/// It is also how far apart the clock holds the LEVELS of a batch build
+/// ([`batch_group_settle_due_millis`]) and the span the batch itself takes after
+/// its last level has finished: a batch build is a COMPOSITE — `buildspec`'s
+/// `batch/build-graph` lets a build name the builds it `depends-on`, and such a
+/// build may not run before the ones it depends on have finished — so its levels
+/// are ordered on the clock, one span per level.
+///
+/// What a client waits for BEYOND it is the time the build's own commands state
+/// they take, on the compressed clock a build's spans run on
+/// ([`build_queue::BUILD_CLOCK_SCALE`]).
 pub const BUILD_SETTLE_MILLIS: i64 = 750;
 
 /// How long after `StartSandbox` the clock owes a sandbox's move out of `QUEUED`

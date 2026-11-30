@@ -196,7 +196,10 @@ async fn poll_build_until(
 /// The service stores the instant the build was submitted at and never sleeps for it, so
 /// moving it back is the same thing as that much of the wait having elapsed. The record's own
 /// `startTime` is moved with it, because that is the instant it reports.
-fn age_queue_wait(engine: &Arc<engine::InMemoryEngine>, id: &str, millis: i64) {
+///
+/// `pub(crate)`: the suites whose subject is a span the clock holds a build for position that
+/// clock the same way, so they share this rather than each growing a copy of it.
+pub(crate) fn age_queue_wait(engine: &Arc<engine::InMemoryEngine>, id: &str, millis: i64) {
     let handle = engine.state::<CodeBuildState>();
     let mut guard = handle.lock();
     let stored = guard

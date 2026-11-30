@@ -385,11 +385,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StoredBuild {
                     build: build.clone(),
                     start_millis: now,
-                    // Owed its run at the instant it was started, exactly as the build
-                    // a `StartBuild` mints is (`crate::ops::start_build`): a retry is a
-                    // build of its own, and nothing of this emulator's holds it back
-                    // from the outcome its commands state.
-                    settle_due_millis: now,
+                    // A retry is a build of its own, so its environment is
+                    // provisioned before any command of it runs, exactly as the
+                    // build a `StartBuild` mints is
+                    // (`crate::ops::start_build`): the transition out of the queue
+                    // falls due a provisioning span after the retry
+                    // (`crate::state::BUILD_SETTLE_MILLIS`), so the read that
+                    // follows reports the retried build IN_PROGRESS.
+                    settle_due_millis: now + crate::state::BUILD_SETTLE_MILLIS,
                     // A retry "restarts a build", so it uploads to the destinations the
                     // build it retries was started with, exactly as it runs that build's
                     // source and specification again.

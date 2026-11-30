@@ -33,10 +33,10 @@ const ACCESS_KEY_ID: &str = "AKIDCODEBUILDTEST";
 /// Long enough for a build whose commands state up to a minute of work to have reached
 /// its outcome.
 ///
-/// A build takes the time its own commands STATE they take, on the compressed clock this
-/// service runs a build's spans on (one stated minute per second), and that is the only
-/// thing between a started build and its outcome: a build whose commands state nothing has
-/// reached it by the time the first read of it performs it.
+/// What stands between a started build and its outcome is the span its environment is
+/// provisioned in (`state::BUILD_SETTLE_MILLIS`) and then the time the build's own commands
+/// STATE they take, on the compressed clock this service runs a build's spans on (one stated
+/// minute per second). This is past both, for a build whose commands state up to a minute.
 pub(crate) const PAST_THE_SETTLE_SPAN: Duration = Duration::from_millis(1_100);
 
 /// A buildspec whose `build` phase runs one command stating it takes `seconds` seconds.
@@ -221,6 +221,54 @@ pub(crate) async fn settled_build(
     let build = start_build(router, merged(json!({"projectName": project}), extra)).await;
     let id = build["id"].as_str().expect("a build id").to_string();
     read_until_complete(router, &id).await
+}
+
+/// The `StatusType` a build that has not ended reports
+/// (`smithy_query(query="shape",shape="StatusType")`: SUCCEEDED, FAILED, FAULT, TIMED_OUT,
+/// IN_PROGRESS, STOPPED).
+const IN_PROGRESS: &str = "IN_PROGRESS";
+
+/// The `BuildPhaseType` values a build walks, in the order it reaches them
+/// (`smithy_query(query="shape",shape="BuildPhaseType")`).
+pub(crate) const BUILD_PHASE_SEQUENCE: [&str; 11] = [
+    "SUBMITTED",
+    "QUEUED",
+    "PROVISIONING",
+    "DOWNLOAD_SOURCE",
+    "INSTALL",
+    "PRE_BUILD",
+    "BUILD",
+    "POST_BUILD",
+    "UPLOAD_ARTIFACTS",
+    "FINALIZING",
+    "COMPLETED",
+];
+
+/// See [`BUILD_PHASE_SEQUENCE`]: the terminal marker, which only a build that has ENDED
+/// reports as the phase it is in.
+pub(crate) const COMPLETED_PHASE: &str = "COMPLETED";
+
+/// Assert `build` is reported as a build still in flight: `IN_PROGRESS`, not complete, with
+/// no `endTime` and sitting in a phase before the terminal marker.
+///
+/// `what` names the answer being asserted, so a row says which read reported wrongly.
+pub(crate) fn assert_in_flight(case: &str, what: &str, build: &Value) {
+    assert_eq!(
+        (
+            build["buildStatus"].as_str(),
+            build["buildComplete"].as_bool(),
+            build["endTime"].clone(),
+        ),
+        (Some(IN_PROGRESS), Some(false), json!(null)),
+        "case {case:?}: {what} must report the build {IN_PROGRESS}, not complete and with no \
+         endTime, got {build}"
+    );
+    let phase = build["currentPhase"].as_str().unwrap_or_default();
+    assert!(
+        BUILD_PHASE_SEQUENCE.contains(&phase) && phase != COMPLETED_PHASE,
+        "case {case:?}: {what} must report a phase before {COMPLETED_PHASE}, got {phase:?} in \
+         {build}"
+    );
 }
 
 /// The `(phaseType, phaseStatus)` pairs a build reports, in the order it reached them.

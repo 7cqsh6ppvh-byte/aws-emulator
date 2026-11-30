@@ -52,21 +52,25 @@
 //! happened to look: a build nothing rations was owed its machine, and therefore its run and
 //! the wait before the run may be read, at that instant whether or not anybody called — so a
 //! client that looks once, late, sees the record the clock already owed rather than a build
-//! that starts over when it is read. A build started on its own is owed its machine at the
-//! instant it was started, so that wait is the ONLY one a client has for its outcome: the
-//! time the build's own commands state they take, and nothing this emulator chose on top of
-//! it. A build whose commands state time is therefore still running when a client looks
-//! straight after starting it, and a build that states none — one that runs nothing at all —
-//! is over when the client's first read performs it, rather than making that client wait out
-//! a span for an outcome this process has already computed.
+//! that starts over when it is read.
 //!
-//! One consequence of that is deliberate: what a build can still be asked for depends on
-//! what its own commands state, not on how soon the request arrives. A `StopBuild` reaches a
-//! build whose commands state time, and interrupts the phase it is in; a build whose commands
-//! state none is already over once anything has read it, and a stop then keeps the outcome
-//! that build reached, exactly as a stop of any finished build does. On AWS such a build
-//! would still be provisioning, because there a container has to be started; here nothing is
-//! started and there is nothing to interrupt.
+//! A build is never owed its machine at the instant it was asked for, because the environment
+//! it runs in is PROVISIONED first: every build walks `SUBMITTED`, `QUEUED` and
+//! `PROVISIONING` before the first command of its buildspec runs, so the instant a build
+//! becomes due is a provisioning span after the call that minted it
+//! ([`super::BUILD_SETTLE_MILLIS`]) — however little its own commands state they take. Until
+//! that instant the build is in its `QUEUED` phase, `buildStatus` `IN_PROGRESS` and
+//! `buildComplete` false, so a client that reads a build it has just started, retried or
+//! fanned a batch out into finds a build in flight rather than one that has already ended,
+//! and a client that waits for the build to be running has something to wait for. What a
+//! client waits for BEYOND that span is only the time the build's own commands state they
+//! take.
+//!
+//! What a build can therefore still be asked for depends on the clock and not on how fast the
+//! caller is: a `StopBuild` that arrives while a build is still being provisioned interrupts
+//! the phase it is in, exactly as one that arrives while its commands are running interrupts
+//! the phase those commands are in, and a stop of a build that has already ended keeps the
+//! outcome that build reached.
 //!
 //! The two views can therefore be read apart: a build whose commands stated minutes reports
 //! itself finished, with the `endTime` those commands stated, while the machine it ran on is

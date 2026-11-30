@@ -3,26 +3,29 @@
 //! WHEN what a build came to may be read: the answer the FIRST `BatchGetBuilds` after the
 //! start gives.
 //!
-//! RULE under test: the only time between starting a build and reading its outcome is the
-//! time the build's OWN commands state they take, on the compressed clock this service runs
-//! a build's spans on — never a span the service chose on top of it. So a build whose
-//! commands state no time has reached its outcome by the time the first read of it performs
-//! its run, and a build whose commands state time is `IN_PROGRESS` until that stated time
-//! has run out, however the reader asks. `StartBuild`'s own answer is the transient state
-//! either way: AWS answers a started build `IN_PROGRESS`.
+//! RULE under test: a build is reported as RUNNING before it is reported as finished. Every
+//! build CodeBuild mints walks `SUBMITTED`, `QUEUED` and `PROVISIONING` before the first
+//! command of its buildspec runs, so the first independent read of a build that has just
+//! been started reports `buildStatus` `IN_PROGRESS` with `buildComplete` false and a
+//! `currentPhase` before the terminal marker — whatever that build's own commands state they
+//! take, and whether they will succeed or fail. Its outcome becomes readable once the clock
+//! owes it: the span its environment is provisioned in, plus the time its own commands state
+//! they take. `StartBuild`'s own answer is that same transient state: AWS answers a started
+//! build `IN_PROGRESS`.
 //!
-//! Why it is a rule and not a preference: a client finds out what a build came to by
-//! POLLING `BatchGetBuilds` at a cadence of tens of seconds, so a span of the service's own
-//! — however short — is a whole poll interval that client waits for an outcome this process
-//! has already computed, once per build.
+//! Why it is a rule and not a preference: a client acts on a build it started — it attaches
+//! to the build's logs once the build is running, counts the builds a project has in flight,
+//! or stops the build it just started — and every one of those reads the build back first. A
+//! build that is already terminal on that read is indistinguishable from a synchronous call,
+//! so nothing a client waits for ever happens.
 //!
 //! The second half of the suite is the behaviour that wait hides: the authorization
 //! differential a container build carries, driven exactly as a client drives it and read
-//! with ONE `BatchGetBuilds` per build. Amazon ECR holds the repositories and the policy
-//! each of them shares itself with, IAM holds the build role's own documents, CloudWatch
-//! Logs holds what the build reported and CodeBuild runs the builds, so the four are
-//! mounted on ONE engine; what the registry holds afterwards is read through Amazon ECR's
-//! own reads, never out of the build record.
+//! back through `BatchGetBuilds` until the build reports itself complete. Amazon ECR holds
+//! the repositories and the policy each of them shares itself with, IAM holds the build
+//! role's own documents, CloudWatch Logs holds what the build reported and CodeBuild runs
+//! the builds, so the four are mounted on ONE engine; what the registry holds afterwards is
+//! read through Amazon ECR's own reads, never out of the build record.
 //!
 //! The rows differ along what the rule generalises over: the time a build's commands state
 //! (none declared at all, a command that states none, a command that states minutes, a time
@@ -42,7 +45,7 @@ use super::ecr_repository_policy_authorizes_a_build::{
     described_image, ecr_ok, emulator, image_not_found_message, image_tags,
     privileged_environment, repository_arn, UNSET_IDENTIFIER_MEMBER,
 };
-use super::project_build_lifecycle::{buildspec_taking, SETTLE_DEADLINE};
+use super::project_build_lifecycle::{assert_in_flight, buildspec_taking, SETTLE_DEADLINE};
 
 /// How long a wait below leaves before it looks again. The wait itself ends on the
 /// CONDITION, under the crate's own generous [`SETTLE_DEADLINE`], which is there only so a
@@ -119,17 +122,15 @@ struct Row {
     project_buildspec: String,
     /// The `StartBuild` members the row sends beside the project name.
     overrides: Value,
-    /// The `buildStatus` the FIRST read of the build must report — [`IN_PROGRESS`] for a
-    /// build whose own commands state time that has not run out.
-    first_read: &'static str,
     /// The `buildStatus` the build comes to rest in.
     outcome: &'static str,
 }
 
-/// RULE: the first read of a started build reports what the build's OWN commands came to,
-/// unless those commands state time that has not run out yet.
+/// RULE: the first independent read of a build that has just been started reports it still
+/// running — its environment is provisioned before any command of it runs — and the build
+/// then comes to rest in what its OWN commands came to.
 #[tokio::test]
-async fn the_first_read_of_a_build_reports_what_its_own_commands_came_to() {
+async fn the_first_read_of_a_build_reports_a_build_still_running() {
     let router = emulator();
     let role = role_stating(
         &router,
@@ -143,35 +144,30 @@ async fn the_first_read_of_a_build_reports_what_its_own_commands_came_to() {
             case: "a project whose buildspec declares no command at all",
             project_buildspec: "version: 0.2".to_string(),
             overrides: json!({}),
-            first_read: SUCCEEDED,
             outcome: SUCCEEDED,
         },
         Row {
             case: "a command that states no time",
             project_buildspec: buildspec(&["echo nothing to wait for"]),
             overrides: json!({}),
-            first_read: SUCCEEDED,
             outcome: SUCCEEDED,
         },
         Row {
             case: "a command that states no time and fails",
             project_buildspec: buildspec(&["cat /no/such/file"]),
             overrides: json!({}),
-            first_read: FAILED,
             outcome: FAILED,
         },
         Row {
             case: "a command that states two minutes",
             project_buildspec: buildspec_taking(120),
             overrides: json!({}),
-            first_read: IN_PROGRESS,
             outcome: SUCCEEDED,
         },
         Row {
             case: "a start-time override whose command states two minutes",
             project_buildspec: "version: 0.2".to_string(),
             overrides: json!({"buildspecOverride": buildspec_taking(120)}),
-            first_read: IN_PROGRESS,
             outcome: SUCCEEDED,
         },
     ];
@@ -188,22 +184,14 @@ async fn the_first_read_of_a_build_reports_what_its_own_commands_came_to() {
         .await;
 
         let id = started(&router, case, &project, row.overrides.clone()).await;
+        // The read a client makes straight after the start, through the service's own
+        // reporting operation rather than out of the start's answer: the build is still
+        // being provisioned, whatever its commands state they take.
         let first = read_once(&router, case, &id).await;
-        assert_eq!(
-            first["buildStatus"],
-            json!(row.first_read),
-            "case {case:?}: the first read must report {}, got {first}",
-            row.first_read
-        );
-        assert_eq!(
-            first["buildComplete"],
-            json!(row.first_read != IN_PROGRESS),
-            "case {case:?}: buildComplete must agree with the status the first read \
-             reported, got {first}"
-        );
+        assert_in_flight(case, "the first read after the start", &first);
 
-        // Whatever the first read said, the build comes to rest in its own outcome — and a
-        // build the first read already reported is not run a second time by the next one.
+        // And the build comes to rest in its own outcome — a build the clock has settled is
+        // not run a second time by the next read.
         let settled = read_until_complete(&router, case, &id).await;
         assert_eq!(
             settled["buildStatus"],
@@ -317,7 +305,7 @@ enum Shared {
 }
 
 /// One stage of the differential: what the repository shares itself with, the build to run
-/// and what it must come to at the FIRST read of it.
+/// and what it must come to rest in.
 struct Stage {
     /// The case, named in every assertion.
     case: &'static str,
@@ -328,7 +316,7 @@ struct Stage {
     /// Whether the build PULLS the seeded image (and pushes the very image it delivered),
     /// rather than seeding the repository.
     pull: bool,
-    /// The `buildStatus` the first read of the build must report.
+    /// The `buildStatus` the build must come to rest in.
     status: &'static str,
     /// The tags the addressed repository holds once the build has been read.
     held: Vec<&'static str>,
@@ -337,10 +325,10 @@ struct Stage {
 /// RULE: a repository's own policy decides the registry calls a build makes against it — an
 /// explicit `Deny` for the role the build RUNS AS withholds the pull, so the build FAILS and
 /// the tag it would have delivered is absent, and once that policy is gone the identical
-/// build succeeds and the tag is there. Every verdict is read with ONE `BatchGetBuilds` per
-/// build, which is what a client that polls a build gets on its first look.
+/// build succeeds and the tag is there. Every verdict is read off the build record a client
+/// polls `BatchGetBuilds` for until the build reports itself complete.
 #[tokio::test]
-async fn a_repository_policy_decides_a_pull_build_read_once() {
+async fn a_repository_policy_decides_a_pull_build() {
     let router = emulator();
     let denied_repository = "first-read-denied";
     let allowed_repository = "first-read-allowed";
@@ -491,12 +479,19 @@ async fn a_repository_policy_decides_a_pull_build_read_once() {
         }
         let id = started(&router, case, project, overrides).await;
 
-        // ONE read: what a client polling this build is told the first time it looks.
-        let build = read_once(&router, case, &id).await;
+        // What a client polling this build is told once the clock owes it its outcome. The
+        // read straight after the start reports a build that is still being provisioned,
+        // which is the first half of this suite's rule.
+        assert_in_flight(
+            case,
+            "the first read after the start",
+            &read_once(&router, case, &id).await,
+        );
+        let build = read_until_complete(&router, case, &id).await;
         assert_eq!(
             build["buildStatus"],
             json!(stage.status),
-            "case {case:?}: the first read must report the build {}, got {build}",
+            "case {case:?}: the build must come to rest {}, got {build}",
             stage.status
         );
 
