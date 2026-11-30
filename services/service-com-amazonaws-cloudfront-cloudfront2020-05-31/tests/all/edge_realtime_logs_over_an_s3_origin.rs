@@ -124,14 +124,21 @@ const TWO_FIELDS: &[&str] = &["cs-uri-stem", "sc-status"];
 /// All four share the engine: the edge fetches the origin out of the object store, delivers the
 /// record into the data stream Kinesis holds, and asks IAM what the delivery role allows, so only
 /// a router carrying all of them can serve the pipeline end to end.
-struct Emulator {
-    setup: MultiServiceRouter,
+///
+/// `pub(crate)` so a sibling suite over the same pipeline reuses this harness rather than growing
+/// a copy of it ([`crate::dialled_published_domain_s3_origin_realtime_logs`], whose viewer dials
+/// the address the distribution published instead of dispatching in process), which is why the
+/// shared ENGINE is held beside the routers: the address this emulator opened for a distribution
+/// is read from the store on it.
+pub(crate) struct Emulator {
+    pub(crate) setup: MultiServiceRouter,
     viewers: MultiServiceRouter,
     callback: EmbeddedEmulator,
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let setup = mounted(&engine, false);
         let viewers = mounted(&engine, true);
@@ -140,6 +147,7 @@ impl Emulator {
             setup,
             viewers,
             callback,
+            engine,
         }
     }
 
@@ -151,7 +159,7 @@ impl Emulator {
 
     /// Create `bucket`, put `body` at `key` in it and grant CloudFront the read — through Amazon
     /// S3's OWN API, so the object the edge fetches is one a client really put there.
-    async fn staged_origin(&self, case: &str, bucket: &str, key: &str, body: &str) {
+    pub(crate) async fn staged_origin(&self, case: &str, bucket: &str, key: &str, body: &str) {
         let s3 = self.s3();
         s3.create_bucket()
             .bucket(bucket)
@@ -160,7 +168,22 @@ impl Emulator {
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: creating {bucket} must succeed, got {error:?}")
             });
-        s3.put_object()
+        self.staged_object(case, bucket, key, body).await;
+        s3.put_bucket_policy()
+            .bucket(bucket)
+            .policy(grant(bucket))
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: the policy of {bucket} must be stored, got {error:?}")
+            });
+    }
+
+    /// Put `body` at `key` in a bucket [`staged_origin`](Self::staged_origin) already created —
+    /// for a suite whose one origin holds several objects.
+    pub(crate) async fn staged_object(&self, case: &str, bucket: &str, key: &str, body: &str) {
+        self.s3()
+            .put_object()
             .bucket(bucket)
             .key(key)
             .body(::aws_sdk_s3::primitives::ByteStream::from(
@@ -170,14 +193,6 @@ impl Emulator {
             .await
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: putting {bucket}/{key} must succeed, got {error:?}")
-            });
-        s3.put_bucket_policy()
-            .bucket(bucket)
-            .policy(grant(bucket))
-            .send()
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: the policy of {bucket} must be stored, got {error:?}")
             });
     }
 }
@@ -230,7 +245,9 @@ fn grant(bucket: &str) -> String {
 
 /// `CreateOriginAccessControl` for an `s3` origin CloudFront signs every request to, answering
 /// the control's id.
-async fn origin_access_control(setup: &MultiServiceRouter, case: &str, name: &str) -> String {
+///
+/// `pub(crate)` for the reason [`Emulator`] is.
+pub(crate) async fn origin_access_control(setup: &MultiServiceRouter, case: &str, name: &str) -> String {
     let created = call(
         setup,
         "POST",
@@ -262,7 +279,9 @@ async fn origin_access_control(setup: &MultiServiceRouter, case: &str, name: &st
 /// `CreateDistribution` over the S3 origin `bucket` fronted by the origin access control
 /// `control`, whose DEFAULT cache behaviour names `realtime_log_config_arn` when the row attaches
 /// one; answers the distribution's `(Id, DomainName)`.
-async fn distribution(
+///
+/// `pub(crate)` for the reason [`Emulator`] is.
+pub(crate) async fn distribution(
     setup: &MultiServiceRouter,
     case: &str,
     caller_reference: &str,
