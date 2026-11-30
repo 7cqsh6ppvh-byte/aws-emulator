@@ -28,14 +28,15 @@
 //! different shapes (an Anycast static IP list's `ipl-` + lowercase hex, a distribution
 //! tenant's `dt_` + the minted token alphabet, a key group's UUID), every operation the
 //! recorded behaviour puts under each rule, both member names those identifiers arrive in
-//! (`Id` and `DistributionTenantId`), and seven forms an identifier can take that is no
-//! identifier at all — an id of a kind drawn from another form, a namespace label with no
-//! separator, the right characters in the wrong case, the resource's NAME, a bare word, a
-//! lone separator and, for the namespaced kinds, a run of the alphabet CloudFront writes an
-//! ENTITY identifier of another family in. Each kind also carries identifiers the store holds
-//! nothing for — including, for the Anycast static IP list, other labels, other body widths
-//! and other body alphabets than the one this service mints — and each operation is exercised
-//! against the resource that
+//! (`Id` and `DistributionTenantId`), and the forms an identifier can take that is no
+//! identifier of its kind at all — an id of a kind drawn from another form, a namespace label
+//! with no separator, the right characters in the wrong case, the resource's NAME, a bare word,
+//! a lone separator and, for the distribution tenant, a run of the alphabet CloudFront writes
+//! an ENTITY identifier of another family in. Each kind also carries identifiers the store
+//! holds nothing for — including, for the Anycast static IP list, other labels, other body
+//! widths and other body alphabets than the one this service mints, and a value of the
+//! entity-identifier alphabet, which that kind's recorded answers resolve as well — and each
+//! operation is exercised against the resource that
 //! really exists, so the precheck is shown not to refuse the calls it must serve. How wide
 //! each OPERATION reads a tenant identifier is its own recorded contract, so the identifiers
 //! that only the siblings of `GetInvalidationForDistributionTenant` resolve live in
@@ -273,9 +274,10 @@ async fn call_op(router: &MultiServiceRouter, op: Op, id: &str, version: &str) -
 ///
 /// One row per form such a value takes — another namespace's id, the namespace label with no
 /// separator at all, the right characters in the wrong case, the resource's own NAME, a bare
-/// word, a lone separator, and — for the kinds whose ids are namespaced — a run of the alphabet
-/// CloudFront writes an ENTITY identifier of another family in, which carries no namespace
-/// label either — so the rule is asserted over the class rather than over the recorded token.
+/// word, a lone separator, and — for the distribution tenant, whose recorded answers read only
+/// the namespace label — a run of the alphabet CloudFront writes an ENTITY identifier of
+/// another family in, which carries no namespace label either — so the rule is asserted over
+/// the class rather than over the recorded token.
 fn malformed(kind: Kind, name: &str, minted: &str) -> Vec<(String, String)> {
     let foreign = match kind {
         // A key group id, which is a UUID: a kind drawn from a form that carries neither a
@@ -307,10 +309,11 @@ fn malformed(kind: Kind, name: &str, minted: &str) -> Vec<(String, String)> {
         ("a lone separator".to_string(), "-".to_string()),
     ];
     // A distribution's id, written in the alphabet CloudFront writes an ENTITY identifier in:
-    // it carries no namespace label, so for a kind whose ids ARE namespaced it is no
-    // identifier of that kind at all. The key group's own `foreign` row is already of that
-    // alphabet.
-    if kind != Kind::KeyGroup {
+    // it carries no namespace label, so for the distribution tenant — whose recorded answers
+    // read the namespace label alone — it is no identifier of that kind at all. The key
+    // group's own `foreign` row is already of that alphabet, and the Anycast static IP list's
+    // recorded answers RESOLVE a value of it, so it is one of that kind's absent-id rows.
+    if kind == Kind::DistributionTenant {
         rows.push((
             "the entity-identifier alphabet, which carries no namespace".to_string(),
             "EDFDVBD6EXAMPLE".to_string(),
@@ -324,7 +327,9 @@ fn malformed(kind: Kind, name: &str, minted: &str) -> Vec<(String, String)> {
 ///
 /// For the namespaced kinds the rows vary the parts nothing in the model constrains — the
 /// namespace label, the body's width and the body's alphabet — because none of them can
-/// refuse an identifier: only the store knows which ids were issued.
+/// refuse an identifier: only the store knows which ids were issued. The Anycast static IP
+/// list carries a value of the entity-identifier alphabet as well, the other form CloudFront
+/// writes an identifier in and one its routes resolve.
 fn well_formed_but_absent(kind: Kind) -> Vec<(String, String)> {
     match kind {
         Kind::AnycastIpList => vec![
@@ -347,6 +352,10 @@ fn well_formed_but_absent(kind: Kind) -> Vec<(String, String)> {
             (
                 "the same label under the other separator".to_string(),
                 "ipl_0123456789abcdef0".to_string(),
+            ),
+            (
+                "a value of the entity-identifier alphabet".to_string(),
+                "EDFDVBD6EXAMPLE".to_string(),
             ),
         ],
         Kind::DistributionTenant => vec![

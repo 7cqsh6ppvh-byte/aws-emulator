@@ -792,8 +792,9 @@ pub const ANYCAST_IP_LIST_STATUS_DEPLOYING: &str = "Deploying";
 ///
 /// `AnycastIpList$Id` carries no pattern in the model, so this is the form this service
 /// writes an id in rather than a constraint it may read an id against: an identifier a
-/// caller submits is read with [`is_namespaced_resource_id`], which is why a list id under
-/// another namespace label is answered as a list that is ABSENT rather than as an identifier
+/// caller submits is read with [`anycast_ip_list_id_is_resolvable`], which is why a list id
+/// under another namespace label, and one written in the alphabet an entity identifier is
+/// written in, are each answered as a list that is ABSENT rather than as an identifier
 /// that cannot be read.
 pub const ANYCAST_IP_LIST_ID_PREFIX: &str = "ipl-";
 

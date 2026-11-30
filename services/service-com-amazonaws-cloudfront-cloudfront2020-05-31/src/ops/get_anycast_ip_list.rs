@@ -4,7 +4,8 @@
 //!
 //! Reports the Anycast static IP list `Id` names, read from the one record
 //! `CreateAnycastIpList` stored, together with the version token of that record. An `Id`
-//! carrying no namespace a CloudFront identifier is written under is `InvalidArgument`,
+//! written in no form CloudFront writes an identifier in — neither under a namespace label
+//! nor in the alphabet an entity identifier is written in — is `InvalidArgument`,
 //! decided before the store is consulted; an id it CAN read that no stored list carries is
 //! `EntityNotFound`.
 //!
@@ -151,17 +152,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
-        // What the REQUEST alone decides about the id is whether it could be an identifier
-        // CloudFront issued for a namespaced resource at all: `Id` carries no pattern in the
-        // model, so neither the namespace label nor the width or alphabet of the body is a
-        // constraint to refuse a value on — the `ipl-` + hex form this service MINTS is one
-        // namespace an Anycast static IP list id is written under, never the only one
-        // ([`crate::state::is_namespaced_resource_id`], the one reading every operation of
-        // the namespaced family addresses its resource by). A value of that form is resolved
-        // against the store below, so one that was never issued is a list that is ABSENT,
-        // while a value carrying no namespace at all is an identifier this operation cannot
-        // read.
-        if !crate::state::is_namespaced_resource_id(&input.id) {
+        // What the REQUEST alone decides about the id is whether it is written in a form
+        // CloudFront writes an identifier in at all: `Id` carries no pattern in the model, so
+        // neither a namespace label nor the width or alphabet of a body is a constraint to
+        // refuse a value on — the `ipl-` + hex form this service MINTS is one form an Anycast
+        // static IP list id is written in, never the only one
+        // ([`crate::state::anycast_ip_list_id_is_resolvable`], the one reading this surface's
+        // mutation shares). A value under a namespace label, and one written in the alphabet
+        // an entity identifier is written in, are each resolved against the store below, so
+        // one that was never issued is a list that is ABSENT, while a value of neither form is
+        // an identifier this operation cannot read.
+        if !crate::state::anycast_ip_list_id_is_resolvable(&input.id) {
             return Err(GetAnycastIpListErrorModeled::InvalidArgument(
                 crate::state::invalid_id_format("Id"),
             )

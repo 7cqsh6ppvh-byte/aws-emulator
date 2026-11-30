@@ -1116,11 +1116,12 @@ pub(super) const MAX_ID_NAMESPACE_LABEL_LEN: usize = 3;
 /// a separator (`_` or `-`), and a non-empty body of identifier characters (ASCII
 /// alphanumerics and those same separators).
 ///
-/// This is ALL a request alone decides about such an identifier, and it is what EVERY
-/// operation that addresses one by a path member reads it with — the Anycast static IP list's
-/// (`GetAnycastIpList$Id`, `UpdateAnycastIpList$Id`) as much as the distribution tenant's
-/// (`DeleteDistributionTenant$Id`, …), so no two routes of the family disagree about what an
-/// identifier IS. Those members are plain `string` in the
+/// This is ALL a request alone decides about such an identifier, and it is what an operation
+/// addressing a resource of the namespaced family by a path member reads it with — the
+/// distribution tenant's (`DeleteDistributionTenant$Id`, …) — and one half of what the Anycast
+/// static IP list's routes read theirs with
+/// ([`anycast_ip_list_id_is_resolvable`], whose recorded answers resolve a value of the
+/// entity-identifier alphabet as well). Those members are plain `string` in the
 /// model — no `@pattern`, no `@length` — so neither the label, nor the width of the body,
 /// nor its alphabet is a constraint this service may refuse a value on: the ids it MINTS are
 /// one form of a namespace, never the only form CloudFront writes one in. Whether an
@@ -1128,8 +1129,9 @@ pub(super) const MAX_ID_NAMESPACE_LABEL_LEN: usize = 3;
 /// STORE — so a value of this form that nothing answers to is a resource that is ABSENT (the
 /// operation's not-found code, status and fixed sentence), while a value carrying NO namespace
 /// at all — a bare word, a run of characters around no separator, a UUID, an identifier of a
-/// kind whose ids are not namespaced — was never an identifier of such a resource and is the
-/// identifier that cannot be read at all ([`invalid_id_format`]).
+/// kind whose ids are not namespaced — carries no namespace label for such a resource and is,
+/// on the routes that read this form alone, the identifier that cannot be read at all
+/// ([`invalid_id_format`]).
 pub fn is_namespaced_resource_id(value: &str) -> bool {
     let Some(separator) = value.find(['_', '-']) else {
         return false;

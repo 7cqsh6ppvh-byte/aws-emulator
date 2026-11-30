@@ -5,27 +5,30 @@
 //! RULE: `Id` is a plain `string` path label on every operation addressed by one
 //! (`smithy_query(query="operation",operation="GetAnycastIpList,UpdateAnycastIpList")` — no
 //! `@pattern`, no `@length`), so the only values such an operation may refuse unread are the
-//! ones carrying NO namespace a CloudFront identifier of a namespaced resource is written
-//! under. A value written under a namespace label (`ipl-…`, whatever label, body width, body
-//! alphabet or separator it carries) could have been issued, so it is resolved against the
-//! STORE and one no list answers to is the list reported ABSENT — `EntityNotFound` (404) with
-//! its fixed sentence. A value carrying no namespace at all — a bare word, a name, a UUID, a
-//! label with its separator dropped, or a run of the alphabet an ENTITY identifier of another
-//! CloudFront family is written in — was never an identifier of this resource and is the
-//! argument the operation cannot read, `InvalidArgument` (400) with the sentence naming the
-//! member it arrived in.
+//! ones written in NO form CloudFront writes an identifier in. A value written under a
+//! namespace label (`ipl-…`, whatever label, body width, body alphabet or separator it
+//! carries), and a value written in the alphabet an ENTITY identifier is written in (decimal
+//! digits and uppercase ASCII, carrying no separator, at any width), could each have been
+//! issued, so each is resolved against the STORE and one no list answers to is the list
+//! reported ABSENT — `EntityNotFound` (404) with its fixed sentence. A value of neither form —
+//! a bare word, a name, a UUID, a namespace label with its separator dropped, or a run of
+//! identifier characters carrying one of another case or outside the alphabet — was never an
+//! identifier of any CloudFront resource and is the argument the operation cannot read,
+//! `InvalidArgument` (400) with the sentence naming the member it arrived in.
 //!
 //! Because the TARGET is resolved before anything the body submits is read, every row drives
 //! the update twice — once with a body the update can apply and once with a body carrying an
 //! unparseable CIDR range — and both answer the row's own refusal: what the request says about
 //! the list cannot change what the service says about an identifier that addresses nothing.
 //!
-//! The rows span what the rule generalises over: the namespace label and separator, the body's
-//! width and alphabet, and then every way a value carries no namespace at all — the label with
-//! its separator dropped, the entity-identifier alphabet at several widths and compositions
-//! (another CloudFront family's own minted identifier among them), a UUID, a word, a name and a
-//! lone separator — across the two operations addressed by such an identifier. The list that
-//! really EXISTS is driven through both operations as well, so the reading is shown not to
+//! The rows span what the rule generalises over: for the identifiers that resolve, the
+//! namespace label and separator, the body's width and alphabet, and then the
+//! entity-identifier alphabet at several widths and compositions (another CloudFront family's
+//! own minted identifier among them); for the ones that resolve to nothing readable, every way
+//! a value is written in neither form — the label with its separator dropped, the identifier
+//! alphabet with one character of another case and with one outside it, a UUID, a word, a name
+//! and a lone separator — across the two operations addressed by such an identifier. The list
+//! that really EXISTS is driven through both operations as well, so the reading is shown not to
 //! refuse the calls it must serve.
 //!
 //! The wire harness is [`crate::distribution_lifecycle`]'s, the create and read
@@ -67,11 +70,10 @@ struct Row {
 /// Every identifier the rule is asserted over.
 ///
 /// The readable rows vary the parts nothing in the model constrains — the namespace label, the
-/// separator, and the body's width and alphabet — since none of them can refuse an identifier:
-/// only the store knows which were issued. The unreadable rows carry no namespace at all, in
-/// each way a value carries none, including a run of the alphabet CloudFront writes an ENTITY
-/// identifier in: an identifier of that family names a distribution or an origin access
-/// control, never a list of this one.
+/// separator, the body's width and alphabet, and then the entity-identifier alphabet at
+/// several widths and compositions — since none of them can refuse an identifier: only the
+/// store knows which were issued. The unreadable rows are written in neither form CloudFront
+/// writes an identifier in, in each way a value is written in neither.
 fn rows() -> Vec<Row> {
     let readable = [
         (
@@ -98,12 +100,6 @@ fn rows() -> Vec<Row> {
             "a label this service never mints, over a body of 32 digits",
             "zz_99999999999999999999999999999999".to_string(),
         ),
-    ];
-    let unreadable = [
-        (
-            "the minted label with its separator dropped",
-            "ipl0123456789abcdef0".to_string(),
-        ),
         (
             "the entity-identifier alphabet, letters over digits",
             "IAL1A2B3C4D5E6".to_string(),
@@ -117,12 +113,22 @@ fn rows() -> Vec<Row> {
             "0123456789".to_string(),
         ),
         (
+            "the entity-identifier alphabet, one character wide",
+            "Z".to_string(),
+        ),
+        (
             "the entity-identifier alphabet, far wider than any id this service mints",
             "Q".repeat(512),
         ),
         (
             "another CloudFront family's minted identifier",
             "EDFDVBD6EXAMPLE".to_string(),
+        ),
+    ];
+    let unreadable = [
+        (
+            "the minted label with its separator dropped",
+            "ipl0123456789abcdef0".to_string(),
         ),
         (
             "the entity-identifier alphabet with one lower-case character",

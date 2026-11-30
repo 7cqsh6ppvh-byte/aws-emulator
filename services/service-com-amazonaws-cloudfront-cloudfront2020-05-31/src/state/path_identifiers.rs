@@ -35,6 +35,12 @@
 //! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
 //!   is the identifier they report they cannot read, and every other value — in any characters,
 //!   at any width — is carried through to the store ([`unresolved_public_key`]);
+//! * the ANYCAST STATIC IP LIST reads whether the value is written in ANY form CloudFront
+//!   writes an identifier in — under a namespace label ([`super::is_namespaced_resource_id`])
+//!   or in the alphabet an entity identifier is written in ([`super::is_entity_id_form`]) —
+//!   and carries every such value through to the store
+//!   ([`anycast_ip_list_id_is_resolvable`]), because the recorded answers of its routes report
+//!   an identifier of either form that no stored list carries as the list that is ABSENT;
 //! * the ORIGIN ACCESS CONTROL reads the ALPHABET and nothing more
 //!   ([`unresolved_origin_access_control_id`]), the way the distribution does and for the same
 //!   reason: its identifiers come from the namespace its kind SHARES with the distributions,
@@ -141,3 +147,31 @@ pub fn unresolved_origin_access_control_id(id: &str) -> NoSuchOriginAccessContro
 /// `GetMonitoringSubscription$DistributionId`), which is the member such a route names when
 /// it reports an identifier it cannot read ([`super::unresolved_distribution_id`]).
 pub const ADDRESSED_BY_DISTRIBUTION_ID: &str = "DistributionId";
+
+/// Whether an Anycast static IP list `Id` bound to the request path is resolved against the
+/// store, rather than refused unread as an argument the operation cannot read
+/// ([`id_format_invalid_message`]).
+///
+/// `GetAnycastIpList$Id` and `UpdateAnycastIpList$Id` are plain `string` `@httpLabel`s the
+/// model constrains no further
+/// (`smithy_query(query="operation",operation="GetAnycastIpList,UpdateAnycastIpList")` — no
+/// `@pattern`, no `@length`), so neither a namespace label, nor the width of a body, nor its
+/// alphabet is a constraint these routes may refuse a value on: the only thing the REQUEST
+/// alone settles is whether the value is written in a form CloudFront writes an identifier in
+/// AT ALL. Two forms are, and this kind's recorded answers resolve both: a value under a
+/// namespace label ([`is_namespaced_resource_id`] — whatever label, separator, body width and
+/// body alphabet it carries) and a value written in the alphabet an entity identifier is
+/// written in ([`is_entity_id_form`] — decimal digits and uppercase ASCII, carrying no
+/// separator). WHICH identifier of either form was ever issued is a property of the STORE, so
+/// one no stored list answers to is the list reported ABSENT
+/// ([`anycast_ip_list_not_found`]), before the `If-Match` precondition and before anything the
+/// body submits is read. A value of NEITHER form — a bare word, a name, a UUID, a namespace
+/// label with its separator dropped, a run of identifier characters with one of another case
+/// or of another alphabet among them — was never an identifier of any CloudFront resource, so
+/// no stored list could answer to it and the route reports the identifier it cannot READ.
+///
+/// The ONE reading both routes of this surface share, so the read and the mutation cannot
+/// disagree about what an identifier is.
+pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
+    is_namespaced_resource_id(id) || is_entity_id_form(id)
+}

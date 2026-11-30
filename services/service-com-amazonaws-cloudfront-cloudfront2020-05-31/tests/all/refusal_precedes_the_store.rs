@@ -9,11 +9,12 @@
 //! client takes. One rule, in the two shapes the argument takes:
 //!
 //! * an operation addressing an Anycast static IP list by its path `Id` decides whether the
-//!   value could be an identifier of a namespaced resource AT ALL before it resolves it and
+//!   value is written in a form CloudFront writes an identifier in AT ALL — under a namespace
+//!   label, or in the alphabet an entity identifier is written in — before it resolves it and
 //!   before it evaluates the `If-Match` the mutation runs under: a value of no such form is
 //!   the argument the operation cannot read — 400 `InvalidArgument`,
 //!   [`id_format_invalid_message`] naming the member it arrived in — whatever the header
-//!   carries, while a value of that form the store holds nothing for is the absent list (404
+//!   carries, while a value of either form the store holds nothing for is the absent list (404
 //!   `EntityNotFound`, [`ANYCAST_IP_LIST_NOT_FOUND_MESSAGE`]);
 //! * the resource-policy surface decides the resource TYPE from the parsed `ResourceArn`
 //!   before it resolves it: an ARN naming any type other than the one the surface attaches
@@ -24,11 +25,11 @@
 //!
 //! The rows differ along what the rule generalises over: for the identifier, the form that
 //! makes a value unreadable (an upper-cased namespace, a label too long to be one, a label
-//! with no separator, another resource kind's id, the alphabet an entity identifier of another
-//! CloudFront family is written in, a lone separator) crossed with every
+//! with no separator, a UUID, a lone separator) crossed with every
 //! `If-Match` the mutation can carry (the list's current version, a token of no version shape
 //! and a well-formed token never minted), and the parts of a readable identifier nothing
-//! constrains (the namespace label, the body's width, its alphabet and the separator); for
+//! constrains (the namespace label, the body's width, its alphabet and the separator, and the
+//! alphabet an entity identifier is written in); for
 //! the ARN, the resource type it names, whether the resource EXISTS (each type is asked about
 //! twice, once by the ARN its create minted and once by an ARN of the same type naming
 //! nothing), how this emulator holds the resource, and which of the three operations asks.
@@ -81,8 +82,9 @@ async fn live_list(router: &MultiServiceRouter, name: &str) -> (String, String) 
     )
 }
 
-/// The forms a value takes that carry NO namespace a CloudFront identifier of a namespaced
-/// resource is written under: `(case, value)`.
+/// The forms a value takes that are written in NO form CloudFront writes an identifier in —
+/// neither under a namespace label nor in the alphabet an entity identifier is written in:
+/// `(case, value)`.
 ///
 /// `minted` is the id a create really handed out and `name` the list's own name, so the rows
 /// are built from this run's record rather than from literals.
@@ -104,8 +106,8 @@ fn unreadable(minted: &str, name: &str) -> Vec<(String, String)> {
             "anycastiplist-0123456789".to_string(),
         ),
         (
-            "the alphabet an entity identifier of another family is written in".to_string(),
-            "IAL1A2B3C4D5E6".to_string(),
+            "the identifier alphabet with one character of another case".to_string(),
+            "IAL1a2B3C4D5E6".to_string(),
         ),
     ]
 }
@@ -115,7 +117,9 @@ fn unreadable(minted: &str, name: &str) -> Vec<(String, String)> {
 ///
 /// `Id` is a plain `string` in the model — no pattern and no length — so the namespace label,
 /// the body's width, the body's alphabet and the separator are all parts nothing may refuse a
-/// value on, and each row varies one of them.
+/// value on, and each row varies one of them; the last rows carry no namespace label at all
+/// and are written in the alphabet an entity identifier is written in, which is the other form
+/// CloudFront writes an identifier in.
 fn readable_but_absent() -> Vec<(String, String)> {
     vec![
         (
@@ -141,6 +145,18 @@ fn readable_but_absent() -> Vec<(String, String)> {
         (
             "a label this service never mints, over a body of 32 digits".to_string(),
             "zz_99999999999999999999999999999999".to_string(),
+        ),
+        (
+            "the entity-identifier alphabet, letters over digits".to_string(),
+            "IAL1A2B3C4D5E6".to_string(),
+        ),
+        (
+            "the entity-identifier alphabet, digits alone".to_string(),
+            "0123456789".to_string(),
+        ),
+        (
+            "another CloudFront family's minted identifier".to_string(),
+            "EDFDVBD6EXAMPLE".to_string(),
         ),
     ]
 }
@@ -172,9 +188,9 @@ async fn the_anycast_update_reads_its_identifier_before_the_store_and_the_precon
     let (id, etag) = live_list(&router, name).await;
     let id_format_invalid = id_format_invalid_message("Id");
 
-    // A value that is no identifier of a namespaced resource is the ARGUMENT failure, under
-    // every header the mutation can carry: neither the store nor the precondition can say
-    // anything about an identifier that addresses nothing.
+    // A value written in no form CloudFront writes an identifier in is the ARGUMENT failure,
+    // under every header the mutation can carry: neither the store nor the precondition can
+    // say anything about an identifier that addresses nothing.
     for (case, candidate) in unreadable(&id, name) {
         // The read of the same resource answers the same argument failure for the same value,
         // so the two sides of the surface agree about what an identifier is.
