@@ -51,11 +51,11 @@ const POLL: Duration = Duration::from_millis(25);
 /// The `Resource`s the AWS SDK integration family names the Secrets Manager operations
 /// this suite drives by: that family's token for the service (its SDK id `Secrets Manager`
 /// lower-cased with the space dropped) and the operation in lowerCamelCase.
-const GET_SECRET_VALUE: &str = "arn:aws:states:::aws-sdk:secretsmanager:getSecretValue";
+pub(crate) const GET_SECRET_VALUE: &str = "arn:aws:states:::aws-sdk:secretsmanager:getSecretValue";
 /// See [`GET_SECRET_VALUE`].
 const DESCRIBE_SECRET: &str = "arn:aws:states:::aws-sdk:secretsmanager:describeSecret";
 /// See [`GET_SECRET_VALUE`].
-const PUT_SECRET_VALUE: &str = "arn:aws:states:::aws-sdk:secretsmanager:putSecretValue";
+pub(crate) const PUT_SECRET_VALUE: &str = "arn:aws:states:::aws-sdk:secretsmanager:putSecretValue";
 /// See [`GET_SECRET_VALUE`].
 const LIST_SECRET_VERSION_IDS: &str =
     "arn:aws:states:::aws-sdk:secretsmanager:listSecretVersionIds";
@@ -63,11 +63,11 @@ const LIST_SECRET_VERSION_IDS: &str =
 /// The IAM actions those calls are taken under: each of these operations publishes its
 /// permission under its own name, so the action is that service's namespace and the
 /// operation's name.
-const GET_SECRET_VALUE_ACTION: &str = "secretsmanager:GetSecretValue";
+pub(crate) const GET_SECRET_VALUE_ACTION: &str = "secretsmanager:GetSecretValue";
 /// See [`GET_SECRET_VALUE_ACTION`].
 const DESCRIBE_SECRET_ACTION: &str = "secretsmanager:DescribeSecret";
 /// See [`GET_SECRET_VALUE_ACTION`].
-const PUT_SECRET_VALUE_ACTION: &str = "secretsmanager:PutSecretValue";
+pub(crate) const PUT_SECRET_VALUE_ACTION: &str = "secretsmanager:PutSecretValue";
 /// See [`GET_SECRET_VALUE_ACTION`].
 const LIST_VERSION_IDS_ACTION: &str = "secretsmanager:ListSecretVersionIds";
 
@@ -82,18 +82,18 @@ const UNRELATED_ACTION: &str = "logs:PutLogEvents";
 const REFUSED_ERROR: &str = "SecretsManager.SecretsManagerException";
 
 /// The name the AWS SDK's own client gives this service in the metadata of a refusal.
-const REFUSAL_SERVICE: &str = "SecretsManager";
+pub(crate) const REFUSAL_SERVICE: &str = "SecretsManager";
 
 /// The status Secrets Manager answers an unauthorized call with: the client-error status
 /// every error of that model carries.
-const REFUSAL_STATUS: u16 = 400;
+pub(crate) const REFUSAL_STATUS: u16 = 400;
 
 /// The terminal statuses a run reaches
 /// (`smithy_query(query="shape",shape="ExecutionStatus")`: `RUNNING`, `SUCCEEDED`,
 /// `FAILED`, `TIMED_OUT`, `ABORTED`, `PENDING_REDRIVE`).
-const FAILED: &str = "FAILED";
+pub(crate) const FAILED: &str = "FAILED";
 /// See [`FAILED`].
-const SUCCEEDED: &str = "SUCCEEDED";
+pub(crate) const SUCCEEDED: &str = "SUCCEEDED";
 
 /// The staging label a read that names no version answers from, which is also the one a
 /// create stakes its first version under.
@@ -130,7 +130,7 @@ impl Workflow {
 /// A version id inside the modelled `length 32..64` of a `ClientRequestToken`
 /// (`smithy_query(query="operation",operation="CreateSecret,PutSecretValue")` on that
 /// service's model), which a version-creating write names its new version by.
-fn version_token(unique: &str) -> String {
+pub(crate) fn version_token(unique: &str) -> String {
     let token = format!("sfn-secret-task-version-token-{unique}");
     let mut token: String = token.chars().take(64).collect();
     while token.chars().count() < 32 {
@@ -140,12 +140,17 @@ fn version_token(unique: &str) -> String {
 }
 
 /// Step Functions, IAM and Secrets Manager over ONE engine.
-struct Chain {
+///
+/// `pub(crate)` because `tests/all/secretsmanager_sdk_task_state_refusal.rs` asks a second
+/// question of the same three services — what a call one of them REFUSES for the state of
+/// the secret reaches a `Task` state as — and `tests/all/main.rs` is one crate root: one
+/// wiring, reached through `crate::secretsmanager_sdk_task_integration`.
+pub(crate) struct Chain {
     router: MultiServiceRouter,
 }
 
 impl Chain {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -201,7 +206,7 @@ impl Chain {
     }
 
     /// Call one Step Functions operation, requiring a 200.
-    async fn sfn(&self, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sfn(&self, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self
             .rpc("states", "AWSStepFunctions", "1.0", operation, body)
             .await;
@@ -215,7 +220,7 @@ impl Chain {
     /// Call one Secrets Manager operation through its own API, requiring a 200: the
     /// service shape its `X-Amz-Target` names is `secretsmanager` and its protocol is
     /// `awsJson1_1`.
-    async fn secrets(&self, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn secrets(&self, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self
             .rpc("secretsmanager", "secretsmanager", "1.1", operation, body)
             .await;
@@ -262,7 +267,7 @@ impl Chain {
 
     /// A role trusted by this service, carrying `policy` as its baseline inline document,
     /// by the ARN IAM minted for it.
-    async fn role(&self, name: &str, policy: &Value) -> String {
+    pub(crate) async fn role(&self, name: &str, policy: &Value) -> String {
         let created = self
             .iam(
                 "CreateRole",
@@ -294,7 +299,7 @@ impl Chain {
 
     /// A secret holding `value` under the friendly name `name`, created through Secrets
     /// Manager's own `CreateSecret`; answers the ARN that service minted for it.
-    async fn secret(&self, name: &str, value: &str) -> String {
+    pub(crate) async fn secret(&self, name: &str, value: &str) -> String {
         let created = self
             .secrets(
                 "CreateSecret",
@@ -392,7 +397,7 @@ fn answered(answer: &Value) -> (Option<&str>, Option<&str>, String) {
 
 /// The result document a SUCCEEDED run reports, which for an AWS SDK integration is the
 /// invoked operation's own output document.
-fn result(answer: &Value, case: &str) -> Value {
+pub(crate) fn result(answer: &Value, case: &str) -> Value {
     assert_eq!(
         answer.get("status").and_then(Value::as_str),
         Some(SUCCEEDED),
