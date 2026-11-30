@@ -889,6 +889,19 @@ impl Provisioner {
                 ))
                 .await
             }
+            // That service's own read of the MediaPackage v2 resource the declaration
+            // addresses — its `Get…` of the one kind the declaration is, by the hierarchy of
+            // names every call about one takes. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::MediaPackageV2Resource(resource_kind) => {
+                Box::pin(describe_mediapackagev2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                ))
+                .await
+            }
             // Amazon CloudWatch investigations' own read of ONE investigation group, by the
             // ARN it minted for the group — this resource's physical id.
             Self::AiOpsInvestigationGroup => {

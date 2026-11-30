@@ -588,6 +588,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         IVS_STAGE => IVS_STAGE_ATTRIBUTES,
         IVS_INGEST_CONFIGURATION => IVS_INGEST_CONFIGURATION_ATTRIBUTES,
         IVS_STORAGE_CONFIGURATION => IVS_STORAGE_CONFIGURATION_ATTRIBUTES,
+        // Each of the three NAMED AWS Elemental MediaPackage v2 types publishes the ARN these
+        // naming rules compose from the hierarchy of names the declaration states, beside the
+        // read-only values that service decides — the two instants it keeps for the resource
+        // and, for a channel group, the egress domain it announces the group under — which
+        // reach the resource off that service's own answer rather than from here. (Neither
+        // POLICY type publishes an attribute: a policy is the document ON one of them, and its
+        // whole identity is the names its call addresses it by.)
+        MEDIAPACKAGEV2_CHANNEL_GROUP => MEDIAPACKAGEV2_CHANNEL_GROUP_ATTRIBUTES,
+        MEDIAPACKAGEV2_CHANNEL => MEDIAPACKAGEV2_CHANNEL_ATTRIBUTES,
+        MEDIAPACKAGEV2_ORIGIN_ENDPOINT => MEDIAPACKAGEV2_ORIGIN_ENDPOINT_ATTRIBUTES,
         // A Direct Connect gateway and a resiliency group each publish the identifier AWS
         // Direct Connect minted for them, which is the one return value these naming rules
         // compute a stand-in for before the resource exists.
@@ -2194,6 +2204,21 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         WAFV2_WEB_ACL | WAFV2_RULE_GROUP | WAFV2_IP_SET | WAFV2_REGEX_PATTERN_SET => {
             WAFV2_ENTITY_IDENTITY
         }
+        // The two AWS Elemental MediaPackage v2 POLICY types: a channel policy is
+        // `<ChannelGroupName>|<ChannelName>` and an origin endpoint policy
+        // `<ChannelGroupName>|<ChannelName>|<OriginEndpointName>`. Neither is a resource of
+        // that service's own — a policy IS the IAM document on a channel or on an endpoint,
+        // which `PutChannelPolicy`/`PutOriginEndpointPolicy` attach, their reads answer and
+        // their deletes take away — so that service mints no identifier for one and the type
+        // declares no name: what identifies the policy is the names its call addresses it by,
+        // which is what its schema declares as its primary identifier and what its `Ref`
+        // returns.
+        crate::state::provisioner::mediapackagev2_resources::MEDIAPACKAGEV2_CHANNEL_POLICY => {
+            crate::state::provisioner::mediapackagev2_resources::CHANNEL_ADDRESS
+        }
+        crate::state::provisioner::mediapackagev2_resources::MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY => {
+            crate::state::provisioner::mediapackagev2_resources::ORIGIN_ENDPOINT_ADDRESS
+        }
         _ => &[],
     }
 }
@@ -2416,6 +2441,18 @@ pub fn name_scope_properties(resource_type: &str) -> &'static [&'static str] {
         // one name hold two statements, and Athena creates both.
         crate::state::provisioning::athena_resources::ATHENA_PREPARED_STATEMENT => {
             &["WorkGroup"]
+        }
+        // A CHANNEL's name identifies it within one channel GROUP, and an ORIGIN ENDPOINT's
+        // within one channel: every call of AWS Elemental MediaPackage v2 on a channel binds
+        // the group as a URI label beside the channel's name, and every call on an endpoint
+        // binds both — and each name "must be unique for your account in the AWS Region and
+        // channel group" / "in the AWS Region and channel", which is the same statement. So two
+        // groups each holding a channel of one name hold two channels, and AWS creates both.
+        MEDIAPACKAGEV2_CHANNEL => {
+            &[crate::state::provisioner::mediapackagev2_resources::CHANNEL_GROUP_NAME_PROPERTY]
+        }
+        MEDIAPACKAGEV2_ORIGIN_ENDPOINT => {
+            crate::state::provisioner::mediapackagev2_resources::CHANNEL_ADDRESS
         }
         _ => &[],
     }

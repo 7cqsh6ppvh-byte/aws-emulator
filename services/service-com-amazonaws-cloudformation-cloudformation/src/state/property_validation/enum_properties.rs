@@ -193,9 +193,12 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// ([`APIGATEWAY_QUOTA_PERIOD_VALUES`]), the second of them a member nested one level down in
 /// that structured property. The next is the `Type` of each NODE of an `AWS::Bedrock::Flow`'s
 /// definition ([`BEDROCK_FLOW_NODE_TYPE_VALUES`]), a member nested inside the elements of a
-/// list inside that structured property. The last is the `DatasetType` of an
+/// list inside that structured property. The next is the `DatasetType` of an
 /// `AWS::Personalize::Dataset` ([`PERSONALIZE_DATASET_TYPE_VALUES`]), a property of the
-/// resource itself.
+/// resource itself. The last five are the AWS Elemental MediaPackage v2 group: a channel's
+/// `InputType` and `OutputLockingMode`, and an origin endpoint's `ContainerType`,
+/// `UriSeparator` and `StreamNameOutputMode` ([`MEDIAPACKAGEV2_INPUT_TYPE_VALUES`] and the
+/// sets beside it).
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -283,7 +286,63 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["DatasetType"],
         values: PERSONALIZE_DATASET_TYPE_VALUES,
     },
+    // The AWS Elemental MediaPackage v2 pair of types that publish an `enum` property of their
+    // own: a CHANNEL's `InputType` — "it defines whether the channel allows CMAF ingest, HLS
+    // ingest, or server-side multiview output" — and its `OutputLockingMode`, and an ORIGIN
+    // ENDPOINT's `ContainerType` — "the type of container to attach to this origin endpoint" —
+    // with the two settings that shape the URIs it publishes. Each is a value no handler of its
+    // type could be given outside the set its schema states, so the schema validation refuses
+    // it before anything is asked of MediaPackage v2 — which is what fails the RESOURCE and
+    // rolls the stack back rather than leaving a channel or an endpoint that service would have
+    // refused.
+    EnumProperty {
+        resource_type: crate::state::template::MEDIAPACKAGEV2_CHANNEL,
+        property: &["InputType"],
+        values: MEDIAPACKAGEV2_INPUT_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::MEDIAPACKAGEV2_CHANNEL,
+        property: &["OutputLockingMode"],
+        values: MEDIAPACKAGEV2_OUTPUT_LOCKING_MODE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::MEDIAPACKAGEV2_ORIGIN_ENDPOINT,
+        property: &["ContainerType"],
+        values: MEDIAPACKAGEV2_CONTAINER_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::MEDIAPACKAGEV2_ORIGIN_ENDPOINT,
+        property: &["UriSeparator"],
+        values: MEDIAPACKAGEV2_URI_SEPARATOR_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::MEDIAPACKAGEV2_ORIGIN_ENDPOINT,
+        property: &["StreamNameOutputMode"],
+        values: MEDIAPACKAGEV2_STREAM_NAME_OUTPUT_MODE_VALUES,
+    },
 ];
+
+/// The `enum`s the registry schemas of `AWS::MediaPackageV2::Channel` and
+/// `AWS::MediaPackageV2::OriginEndpoint` state for the properties above, each in the order that
+/// schema states them — which is the order a refusal lists the set back in.
+///
+/// These are the values of AWS Elemental MediaPackage v2's own `InputType`,
+/// `OutputLockingMode`, `ContainerType`, `UriSeparator` and `StreamNameOutputMode`
+/// (`smithy_query(query="shape",
+/// shape="InputType,OutputLockingMode,ContainerType,UriSeparator,StreamNameOutputMode",
+/// model_path="services/service-com-amazonaws-mediapackagev2-mediapackagev2/smithy-model/\
+/// com-amazonaws-mediapackagev2-mediapackagev2.json")`), in each enum's declaration order.
+///
+/// The enum members NESTED inside an endpoint's `Segment` structure — the SCTE filters, the
+/// output timestamp mode, the encryption method and presets — have no row: the set each of them
+/// is held to is not one this stage knows from the type's schema, so they are left to the
+/// service that owns the endpoint, which validates them against the same enums.
+pub const MEDIAPACKAGEV2_INPUT_TYPE_VALUES: &[&str] = &["HLS", "CMAF", "MULTIVIEW"];
+pub const MEDIAPACKAGEV2_OUTPUT_LOCKING_MODE_VALUES: &[&str] =
+    &["EPOCH_LOCKED", "NON_EPOCH_LOCKED"];
+pub const MEDIAPACKAGEV2_CONTAINER_TYPE_VALUES: &[&str] = &["TS", "CMAF", "ISM"];
+pub const MEDIAPACKAGEV2_URI_SEPARATOR_VALUES: &[&str] = &["UNDERSCORE", "HYPHEN"];
+pub const MEDIAPACKAGEV2_STREAM_NAME_OUTPUT_MODE_VALUES: &[&str] = &["INDEX", "PASSTHROUGH_NAME"];
 
 /// The `enum` the registry schema of `AWS::ApiGateway::UsagePlanKey` states for the kind of key
 /// an association puts in a plan.

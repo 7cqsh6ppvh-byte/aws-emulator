@@ -593,6 +593,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `UpdateChannelGroup` changes a group's description, `UpdateChannel` a channel's
+            // description and its CMAF-only configurations, and `UpdateOriginEndpoint` the
+            // whole packaging configuration of an endpoint — and either POLICY is re-put by the
+            // same call that created it. So a changed declaration of any of the five reaches
+            // the resource rather than replacing it. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::MediaPackageV2Resource(resource_kind) => {
+                Box::pin(update_mediapackagev2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdateInvestigationGroup` "updates the configuration of the specified
             // investigation group" by the ARN Amazon CloudWatch investigations minted, taking
             // the role it gathers data as, its encryption configuration, its tag key

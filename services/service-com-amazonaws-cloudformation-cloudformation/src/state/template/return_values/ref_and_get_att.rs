@@ -13,6 +13,11 @@ use crate::state::provisioner::bedrock_agentcore_gateways as agentcore_targets;
 // beside the arms that provision those types, so this catalogue and those arms cannot name
 // the same thing differently.
 use crate::state::provisioner::docdb_resources;
+// The AWS Elemental MediaPackage v2 family's signing name, the properties that address one of
+// its resources and the segments its hierarchy nests them under, which live beside the arms
+// that provision those types, so this catalogue and those arms cannot name the same thing
+// differently.
+use crate::state::provisioner::mediapackagev2_resources as mediapackagev2;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -3035,6 +3040,46 @@ pub(crate) fn return_values(
             }
             (arn, attributes)
         }
+        // AWS Elemental MediaPackage v2: the channel group, the channel and the origin endpoint
+        // the three NAMED `AWS::MediaPackageV2::*` types declare. Each type's `Ref` returns the
+        // resource's ARN (its primary identifier) and `Fn::GetAtt` reads that ARN as `Arn`.
+        //
+        // The ARN is COMPUTED rather than a stand-in: every ARN of that service is the
+        // hierarchy of names the declaration states, under this account and the stack's Region
+        // (`channelGroup/<group>/channel/<channel>/originEndpoint/<endpoint>`), so this is the
+        // ARN its own create answers with. The read-only values that service decides — the two
+        // instants it keeps for the resource, and a channel group's `EgressDomain` — are not
+        // computed here: each reaches the resource off that service's own answer
+        // ([`super::provisioner::Provisioner::MediaPackageV2Resource`]).
+        //
+        // (The two POLICY types have no arm: a policy is the document ON one of those
+        // resources, so its identity is the names its call addresses it by
+        // ([`composite_identity_properties`]) and it publishes no attribute.)
+        MEDIAPACKAGEV2_CHANNEL_GROUP
+        | MEDIAPACKAGEV2_CHANNEL
+        | MEDIAPACKAGEV2_ORIGIN_ENDPOINT => {
+            let arn = ::emulator_server::emulator_arn(
+                mediapackagev2::MEDIAPACKAGEV2_SIGNING_NAME,
+                region,
+                &mediapackagev2_arn_path(resource_type, properties, name, scope, budget),
+            );
+            attributes.insert("Arn".to_string(), arn.clone());
+            // The two instants that service keeps for every resource, and the egress domain it
+            // announces a channel group under: each is its own and reaches the resource off its
+            // answer rather than from here.
+            let service_assigned: &[&str] = if resource_type == MEDIAPACKAGEV2_CHANNEL_GROUP {
+                &["CreatedAt", "EgressDomain", "ModifiedAt"]
+            } else {
+                &["CreatedAt", "ModifiedAt"]
+            };
+            for attribute in service_assigned {
+                attributes.insert(
+                    (*attribute).to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            (arn, attributes)
+        }
         // AWS Direct Connect's own control plane: the gateway an
         // `AWS::DirectConnect::DirectConnectGateway` declares and the group an
         // `AWS::DirectConnect::ResiliencyGroup` declares. Either type's `Ref` returns the
@@ -4775,4 +4820,73 @@ fn redshift_serverless_attributes(
             ((*attribute).to_string(), value)
         })
         .collect()
+}
+
+/// The RESOURCE PATH of the ARN one of the three NAMED `AWS::MediaPackageV2::*` types
+/// publishes: the hierarchy of names that service addresses the resource by, under the
+/// segments its own `@http` bindings nest them in
+/// (`channelGroup/<group>/channel/<channel>/originEndpoint/<endpoint>`).
+///
+/// The resource's OWN name is its physical name, which the naming rules already computed from
+/// the declaration or generated for it; each PARENT is the property the declaration names it
+/// by, evaluated through the template's intrinsics so `ChannelGroupName: !Ref GroupName` is
+/// the group. A declaration naming no parent falls back to the resource's own name: that
+/// declaration addresses no resource at all, and the create is what refuses it
+/// ([`crate::state::provisioner::mediapackagev2_resources`]).
+fn mediapackagev2_arn_path(
+    resource_type: &str,
+    properties: &Value,
+    name: &str,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> String {
+    let group = match resource_type == MEDIAPACKAGEV2_CHANNEL_GROUP {
+        true => name.to_string(),
+        false => declared_or(
+            properties,
+            mediapackagev2::CHANNEL_GROUP_NAME_PROPERTY,
+            name,
+            scope,
+            budget,
+        ),
+    };
+    let mut path = format!("{}/{group}", mediapackagev2::CHANNEL_GROUP_SEGMENT);
+    if resource_type == MEDIAPACKAGEV2_CHANNEL_GROUP {
+        return path;
+    }
+    let channel = match resource_type == MEDIAPACKAGEV2_CHANNEL {
+        true => name.to_string(),
+        false => declared_or(
+            properties,
+            mediapackagev2::CHANNEL_NAME_PROPERTY,
+            name,
+            scope,
+            budget,
+        ),
+    };
+    path.push_str(&format!("/{}/{channel}", mediapackagev2::CHANNEL_SEGMENT));
+    if resource_type == MEDIAPACKAGEV2_CHANNEL {
+        return path;
+    }
+    path.push_str(&format!(
+        "/{}/{name}",
+        mediapackagev2::ORIGIN_ENDPOINT_SEGMENT
+    ));
+    path
+}
+
+/// One property of a declaration as the text it resolves to through the template's
+/// intrinsics, or `fallback` where the declaration states it as nothing.
+fn declared_or(
+    properties: &Value,
+    property: &str,
+    fallback: &str,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> String {
+    properties
+        .get(property)
+        .and_then(|value| text(value, scope, 0, budget))
+        .filter(|declared| !declared.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }

@@ -1547,6 +1547,17 @@ pub(super) enum Provisioner {
     /// the resource takes. Each value names which of the five the declaration is, so the one
     /// set of arms serves them all ([`ivs_realtime`]).
     IvsRealTimeResource(ivs_realtime::Resource),
+    /// The five `AWS::MediaPackageV2::*` resources the AWS Elemental MediaPackage v2
+    /// live-video control plane makes: the channel group `CreateChannelGroup` makes, the
+    /// channel `CreateChannel` makes inside one group, the IAM policy `PutChannelPolicy`
+    /// attaches to one channel, the origin endpoint `CreateOriginEndpoint` makes on one
+    /// channel and the policy `PutOriginEndpointPolicy` attaches to one endpoint, each
+    /// removed by that service's own `Delete…`. Nothing about any of their identities is that
+    /// service's to MINT: every call about one takes the HIERARCHY of names a declaration
+    /// states, and the ARN of a named resource is that path under the account and Region. Each
+    /// value names which of the five the declaration is, so the one set of arms serves them
+    /// all ([`mediapackagev2_resources`]).
+    MediaPackageV2Resource(mediapackagev2_resources::Resource),
     /// `AWS::AIOps::InvestigationGroup`: the per-Region investigation group Amazon CloudWatch
     /// investigations' own `CreateInvestigationGroup` makes, `UpdateInvestigationGroup`
     /// reconfigures and `DeleteInvestigationGroup` removes. That service MINTS the `arn` the
@@ -2343,6 +2354,10 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             .or_else(|| {
                 ivs_realtime_provisioner_for(resource_type)
                     .map(Provisioner::IvsRealTimeResource)
+            })
+            .or_else(|| {
+                mediapackagev2_provisioner_for(resource_type)
+                    .map(Provisioner::MediaPackageV2Resource)
             })
             .or_else(|| {
                 vpc_lattice_provisioner_for(resource_type)
@@ -3274,6 +3289,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each delete addresses the MediaPackage v2 resource by the HIERARCHY of names its
+            // declaration carries, which is what every call of that service on one takes — a
+            // policy included, since a policy is the document on a channel or on an endpoint
+            // rather than a resource with an identifier of its own. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::MediaPackageV2Resource(resource_kind) => {
+                Box::pin(delete_mediapackagev2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                ))
+                .await
+            }
             // The investigation group is removed by the ARN Amazon CloudWatch investigations
             // minted for it, which is this resource's physical id and the `identifier` that
             // delete takes.
@@ -3760,6 +3789,11 @@ pub(in crate::state) mod ses_mail_manager;
 /// control plane. Visible to the rest of this service's state because this family's own
 /// resource-type names and the identity of the service they call live beside those arms.
 pub(in crate::state) mod ivs_realtime;
+/// The AWS Elemental MediaPackage v2 arms: the five `AWS::MediaPackageV2::*` resources of
+/// that live-video control plane. Visible to the rest of this service's state because this
+/// family's own resource-type names, the properties that address one of its resources and the
+/// identity of the service they call live beside those arms.
+pub(in crate::state) mod mediapackagev2_resources;
 /// The AWS X-Ray GROUP arms, beside the sampling-rule arms of the same service in
 /// [`platform_services`]: a group's identity is an ARN X-Ray draws per group, so its create,
 /// delete and read are their own concern.
@@ -3994,6 +4028,7 @@ use platform_services::*;
 use ses_email_identities::*;
 use ses_mail_manager::*;
 use ivs_realtime::*;
+use mediapackagev2_resources::*;
 use xray_groups::*;
 use route53_policies::*;
 pub(crate) use application_services::*;

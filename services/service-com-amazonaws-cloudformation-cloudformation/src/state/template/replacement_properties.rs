@@ -2,6 +2,11 @@
 
 use super::*;
 
+// The properties that address one AWS Elemental MediaPackage v2 resource, which live beside
+// the arms that provision those types, so this catalogue and those arms cannot name the same
+// member differently.
+use crate::state::provisioner::mediapackagev2_resources as mediapackagev2;
+
 /// Whether a REPLACEMENT of this type must delete the resource it replaces BEFORE creating the
 /// one that replaces it.
 ///
@@ -256,6 +261,31 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // it identifies asks for a DIFFERENT configuration. (Its `Name` is in that same
         // position through [`name_is_create_only`], that call taking no name either.)
         IVS_INGEST_CONFIGURATION => &["IngestProtocol", "InsecureIngest", "UserId"],
+        // A MediaPackage v2 CHANNEL keeps what its create fixed: its `InputType` is "an
+        // immutable field" and its `OutputLockingMode` "is immutable after channel creation",
+        // and neither is a member of `UpdateChannel` — which takes a channel's description, its
+        // input-switch and output-header configurations and its multiview configuration
+        // (`smithy_query(query="operation",operation="CreateChannel,UpdateChannel")`) — so a
+        // declaration restating either asks for a DIFFERENT channel, which CloudFormation
+        // replaces. Its own name, and the GROUP it lives in, are in that position through
+        // [`name_is_create_only`] and [`composite_identity_properties`]'s reading of a child's
+        // address: every call on the channel binds the group beside the name.
+        MEDIAPACKAGEV2_CHANNEL => &[
+            mediapackagev2::CHANNEL_GROUP_NAME_PROPERTY,
+            "InputType",
+            "OutputLockingMode",
+        ],
+        // An ORIGIN ENDPOINT keeps the channel it is attached to, for that same reason: every
+        // call on the endpoint binds the group and the channel beside the endpoint's name, so a
+        // declaration naming another parent asks for a different endpoint. Every other property
+        // of the type is a member of `UpdateOriginEndpoint`, which takes the whole packaging
+        // configuration.
+        MEDIAPACKAGEV2_ORIGIN_ENDPOINT => mediapackagev2::CHANNEL_ADDRESS,
+        // Either POLICY type keeps the resource it is the policy OF: that is its whole
+        // identity, so a declaration re-pointing any part of it names a DIFFERENT policy
+        // ([`composite_identity_properties`]). The document itself is re-put in place.
+        MEDIAPACKAGEV2_CHANNEL_POLICY => mediapackagev2::CHANNEL_ADDRESS,
+        MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY => mediapackagev2::ORIGIN_ENDPOINT_ADDRESS,
         // An investigation group keeps the RETENTION its create fixed: `retentionInDays` is a
         // member of `CreateInvestigationGroup` and of no member of `UpdateInvestigationGroup`
         // — which takes the group's role, encryption configuration, tag key boundaries, chat

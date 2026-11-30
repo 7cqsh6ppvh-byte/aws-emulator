@@ -3365,6 +3365,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     IVS_STAGE,
     IVS_INGEST_CONFIGURATION,
     IVS_STORAGE_CONFIGURATION,
+    // The three NAMED AWS Elemental MediaPackage v2 types: each publishes the ARN its own
+    // hierarchy of names makes, beside the read-only values that service decides for the
+    // resource. (The two POLICY types publish none and so are not here: the names the policy
+    // is addressed by are its whole identity, which its `Ref` returns, and this catalogue is
+    // the types whose published RETURN VALUES this emulator carries.)
+    MEDIAPACKAGEV2_CHANNEL_GROUP,
+    MEDIAPACKAGEV2_CHANNEL,
+    MEDIAPACKAGEV2_ORIGIN_ENDPOINT,
     IAM_ACCESS_KEY,
     "AWS::IAM::Role",
     // The AWS IoT Core Device Advisor suite definition, publishing the id that service mints

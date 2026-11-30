@@ -3004,3 +3004,53 @@ pub(super) const IVS_STAGE_ATTRIBUTES: &[&str] = &["ActiveSessionId", "Arn"];
 pub(super) const IVS_INGEST_CONFIGURATION_ATTRIBUTES: &[&str] =
     &["Arn", "ParticipantId", "State", "StreamKey"];
 pub(super) const IVS_STORAGE_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn"];
+
+/// The five resource types the AWS Elemental MediaPackage v2 live-video control plane
+/// publishes, which a template declares under the `MediaPackageV2` namespace that model's own
+/// `sdkId` fixes:
+///
+/// * a CHANNEL GROUP — "the top-level resource that consists of channels and origin
+///   endpoints", which `CreateChannelGroup` makes. "Ref returns the ChannelGroup ARN", and
+///   `Fn::GetAtt` reads `Arn`, `EgressDomain`, `CreatedAt` and `ModifiedAt`;
+/// * a CHANNEL — the input a group receives content streams on, which `CreateChannel` makes
+///   inside one group. "Ref returns the Channel ARN", and `Fn::GetAtt` reads `Arn`,
+///   `CreatedAt` and `ModifiedAt`;
+/// * a CHANNEL POLICY — the IAM policy `PutChannelPolicy` attaches to one channel. It is no
+///   resource of that service's own but the document ON a channel, which that call addresses
+///   by the channel group and the channel alone — so the PAIR is its identity
+///   ([`super::composite_identity_properties`]), which is what its `Ref` returns, and it
+///   publishes no attribute of its own;
+/// * an ORIGIN ENDPOINT — the output of the live content, which `CreateOriginEndpoint` makes
+///   on one channel. "Ref returns the OriginEndpoint ARN", and `Fn::GetAtt` reads `Arn`,
+///   `CreatedAt` and `ModifiedAt`;
+/// * an ORIGIN ENDPOINT POLICY — the IAM policy `PutOriginEndpointPolicy` attaches to one
+///   endpoint, in exactly the channel policy's position: the TRIPLE that call addresses one
+///   by is its identity and it publishes no attribute of its own.
+///
+/// None of the three named resources' identities is a value that service MINTS: every ARN of
+/// this service is `channelGroup/<group>[/channel/<channel>[/originEndpoint/<endpoint>]]`
+/// under the account and Region, so the ARN the naming rules compute from the declaration is
+/// the one that service answers — which is why [`identity_is_service_assigned`] names none of
+/// them.
+pub const MEDIAPACKAGEV2_CHANNEL_GROUP: &str = "AWS::MediaPackageV2::ChannelGroup";
+pub const MEDIAPACKAGEV2_CHANNEL: &str = "AWS::MediaPackageV2::Channel";
+pub const MEDIAPACKAGEV2_CHANNEL_POLICY: &str = "AWS::MediaPackageV2::ChannelPolicy";
+pub const MEDIAPACKAGEV2_ORIGIN_ENDPOINT: &str = "AWS::MediaPackageV2::OriginEndpoint";
+pub const MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY: &str =
+    "AWS::MediaPackageV2::OriginEndpointPolicy";
+
+/// Every `Fn::GetAtt` attribute each of the three NAMED types publishes, in the sorted order
+/// a resource's own attribute map holds them in: the ARN the naming rules compute from the
+/// declaration, the two instants that service keeps for the resource, and — for a channel
+/// group — the DNS name it announces the group's egress under. The last three are that
+/// service's own and reach the resource off its report of it rather than from here.
+///
+/// The LIST-valued ones each type also publishes — a channel's `IngestEndpoints` and
+/// `IngestEndpointUrls`, an endpoint's `DashManifestUrls`, `HlsManifestUrls` and
+/// `LowLatencyHlsManifestUrls` — are not carried, for the reason stated at the head of
+/// [`super::ref_and_get_att`]: the attribute map is string-valued.
+pub(super) const MEDIAPACKAGEV2_CHANNEL_GROUP_ATTRIBUTES: &[&str] =
+    &["Arn", "CreatedAt", "EgressDomain", "ModifiedAt"];
+pub(super) const MEDIAPACKAGEV2_CHANNEL_ATTRIBUTES: &[&str] = &["Arn", "CreatedAt", "ModifiedAt"];
+pub(super) const MEDIAPACKAGEV2_ORIGIN_ENDPOINT_ATTRIBUTES: &[&str] =
+    &["Arn", "CreatedAt", "ModifiedAt"];
