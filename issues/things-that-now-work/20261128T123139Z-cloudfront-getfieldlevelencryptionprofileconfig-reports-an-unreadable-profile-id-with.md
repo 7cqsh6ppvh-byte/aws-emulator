@@ -48,3 +48,27 @@ Fixed vs variable message text: 'Id format is invalid' is fixed text in full -- 
 3. Expect HTTP 404 with $.ErrorResponse.Error.Message = 'Id format is invalid'; the emulator answers HTTP 404 with 'The specified field level encryption profile does not exist.'
 4. Compare ONLY $.ErrorResponse.Error.Message -- the status (404) and the error Code already match, so the fix must change the message emitted on the unreadable-identifier branch WITHOUT regressing the readable-but-absent branch.
 5. To confirm both branches hold after the fix, re-replay this fixture and the sibling field-level-encryption fixtures (cloudfront-field-level-encryption-not-found-errors, cloudfront-fle-config-not-found-and-invalid-ifmatch-errors, cloudfront-field-level-encryption-lifecycle) so that a well-formed-but-absent profile id still yields the modeled absent-record sentence.
+
+## Resolution
+
+Served, and now pinned. The code base drifted past the commit this issue was filed against: the
+profile's `/config` read already decides the sentence from the submitted value's form before it
+touches the store, through the one admission rule every operation addressed by a field-level
+encryption identifier shares (`state::unresolved_field_level_encryption_profile` over
+`state::id_format_refused_for`, called from
+`src/ops/get_field_level_encryption_profile_config.rs` beside the profile's resource read, its
+update and its delete). The replay of
+`cloudfront-field-level-encryption-profile-config-get-and-not-found` passes end to end and this
+issue's one key is reported `fixed`.
+
+What was missing was a check that the four routes cannot drift apart again — the regression this
+issue reports is exactly one of them wording a class of value differently from its siblings. That
+is now pinned by
+`tests/all/field_level_encryption_profile_routes_agree_on_identifier_admission.rs`, which drives
+the profile's resource read, its configuration read, its update and its delete over one table
+spanning the class (the width of a value of the identifier alphabet above, at and below the issued
+width; the leading character at the issued width, including every other namespace letter this
+service issues under, a letter no kind issues under and a leading digit; an identifier of another
+kind this account really holds; and the forms written outside the alphabet) and asserts, for every
+row, one status, one code and one sentence across all four — plus that none of those calls
+disturbed the stored profile.
