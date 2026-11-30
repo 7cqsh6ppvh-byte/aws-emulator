@@ -138,6 +138,7 @@ use super::template::{
     NEPTUNE_GRAPH_GRAPH_SNAPSHOT,
     NETWORK_SECURITY_MANAGER_POLICY, NETWORK_SECURITY_MANAGER_RULE,
     NETWORK_SECURITY_MANAGER_SCOPE, NETWORK_SECURITY_MANAGER_TEMPLATE,
+    OMICS_RUN_GROUP,
     POLLY_LEXICON,
     RBIN_RULE, SES_EMAIL_IDENTITY, SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     SES_MAILMANAGER_ADDRESS_LIST, SES_MAILMANAGER_ARCHIVE, SES_MAILMANAGER_RELAY,
@@ -960,6 +961,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     NETWORK_SECURITY_MANAGER_TEMPLATE,
     NETWORK_SECURITY_MANAGER_POLICY,
     NETWORK_SECURITY_MANAGER_SCOPE,
+    // AWS HealthOmics. The RUN GROUP is the quota a set of workflow runs shares, and it is
+    // created in the owning service (`super::provisioner`): `CreateRunGroup` POST /runGroup. The
+    // namespace's other published types have no entry yet — a catalogued type with no
+    // provisioner deploys as declared-only, which would report a stack resource nothing created.
+    OMICS_RUN_GROUP, // CreateRunGroup
     // Amazon OpenSearch Serverless
     "AWS::OpenSearchServerless::AccessPolicy",
     "AWS::OpenSearchServerless::Collection",

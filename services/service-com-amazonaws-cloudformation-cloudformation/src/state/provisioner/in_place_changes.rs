@@ -865,6 +865,13 @@ impl Provisioner {
             Self::DlmLifecyclePolicy => update_dlm_lifecycle_policy(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateRunGroup` reconfigures the run group the stack created, by the id AWS
+            // HealthOmics minted for it, taking its name and each of the four caps it enforces
+            // — so a changed declaration of any of them is applied to that group rather than
+            // replacing it. Its tags travel separately ([`Self::retag`]).
+            Self::OmicsRunGroup => update_omics_run_group(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // Each entity's own `Update…` reconfigures the one the stack created, by the ARN
             // AWS Network Security Manager minted for it, taking the description and the
             // configuration or associations it enforces — so a changed declaration of one of
@@ -1181,6 +1188,13 @@ impl Provisioner {
             // the set a policy is to end up carrying is reconciled.
             Self::DlmLifecyclePolicy => {
                 retag_dlm_lifecycle_policy(ctx, region, resource, declared, propagated).await
+            }
+            // A run group's tags are AWS HealthOmics' own `TagResource` and `UntagResource`:
+            // `CreateRunGroup`'s `tags` map applies to the group that call creates, and
+            // `UpdateRunGroup` carries no tags at all, so this is where the set a group is to
+            // end up carrying is reconciled.
+            Self::OmicsRunGroup => {
+                retag_omics_run_group(ctx, region, resource, declared, propagated).await
             }
             // A hypervisor's tags are Backup Gateway's own `TagResource` and `UntagResource`:
             // `ImportHypervisorConfiguration`'s `Tags` list applies to the hypervisor that call

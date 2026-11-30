@@ -1340,6 +1340,14 @@ impl Provisioner {
             Self::DlmLifecyclePolicy => {
                 create_dlm_lifecycle_policy(ctx, region, resource, propagated).await
             }
+            // `AWS::Omics::RunGroup` publishes `Tags` as a MAP, which is the shape
+            // `CreateRunGroup`'s own `tags` member takes, so a run group a stack creates carries
+            // the tags CloudFormation gives it beside the ones the declaration asks for.
+            // BOXED, as the arms that reach a service through another of this emulator's own
+            // are, so this arm's future does not widen the one every create is polled through.
+            Self::OmicsRunGroup => {
+                Box::pin(create_omics_run_group(ctx, region, resource, propagated)).await
+            }
             // Every `AWS::NetworkSecurityManager::*` type publishes `Tags`, and each of their
             // creates takes a `tags` MAP of its own, so an entity a stack creates carries the
             // tags CloudFormation gives it beside the ones the declaration asks for.

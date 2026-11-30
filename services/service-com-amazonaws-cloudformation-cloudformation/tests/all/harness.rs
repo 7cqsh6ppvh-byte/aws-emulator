@@ -459,6 +459,12 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
             Arc::clone(&engine),
         ),
     );
+    // AWS HealthOmics, for the `AWS::Omics::RunGroup` a stack really creates there, so a suite
+    // that deploys one reads the run group back through that service's own wire, by the id the
+    // stack publishes.
+    router.register_service(
+        service_com_amazonaws_omics_omics::EmulatedService::new(Arc::clone(&engine)),
+    );
     (router, engine)
 }
 

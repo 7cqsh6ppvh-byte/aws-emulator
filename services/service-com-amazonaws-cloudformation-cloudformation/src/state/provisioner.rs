@@ -547,7 +547,8 @@ use super::template::{
     DIRECTORY_SERVICE_MICROSOFT_AD, DIRECTORY_SERVICE_SIMPLE_AD,
     NETWORK_SECURITY_MANAGER_POLICY, NETWORK_SECURITY_MANAGER_RULE,
     NETWORK_SECURITY_MANAGER_SCOPE, NETWORK_SECURITY_MANAGER_TEMPLATE,
-    OPENSEARCH_DOMAIN, PIPES_PIPE, POLLY_LEXICON, POLLY_LEXICON_ARN_PATH, RBIN_RULE,
+    OPENSEARCH_DOMAIN, OMICS_RUN_GROUP, PIPES_PIPE, POLLY_LEXICON, POLLY_LEXICON_ARN_PATH,
+    RBIN_RULE,
     REDSHIFT_CLUSTER,
     REDSHIFT_CLUSTER_SUBNET_GROUP, RESOURCE_GROUPS_GROUP, ROUTE53RESOLVER_ENDPOINT,
     ROUTE53RESOLVER_FIREWALL_DOMAIN_LIST, ROUTE53RESOLVER_FIREWALL_RULE_GROUP,
@@ -1764,6 +1765,14 @@ pub(super) enum Provisioner {
     /// the `PolicyArn` it built around that id is the one attribute the type publishes
     /// ([`dlm_lifecycle_policies`]).
     DlmLifecyclePolicy,
+    /// `AWS::Omics::RunGroup`: the AWS HealthOmics run group `CreateRunGroup` makes out of the
+    /// name and the caps the declaration states, `UpdateRunGroup` reconfigures and
+    /// `DeleteRunGroup` removes. That service MINTS the group's id — the create takes no
+    /// identifier at all — so the `id` it answered is the resource's physical id and the `id`
+    /// label every call on a group takes, and the ARN it built around that id and the instant it
+    /// recorded the group at are the attributes the type publishes beside it
+    /// ([`omics_run_groups`]).
+    OmicsRunGroup,
     /// `AWS::NetworkSecurityManager::{Rule,Template,Policy,Scope}`: the rule, the template,
     /// the policy and the scope AWS Network Security Manager's own `CreateRule`,
     /// `CreateTemplate`, `CreatePolicy` and `CreateScope` make, the matching `Update…`
@@ -2275,6 +2284,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             kinesis_video::Resource::SignalingChannel,
         )),
         DLM_LIFECYCLE_POLICY => Some(Provisioner::DlmLifecyclePolicy),
+        OMICS_RUN_GROUP => Some(Provisioner::OmicsRunGroup),
         // Each AWS Network Security Manager entity names which of the four it is, so the one
         // set of arms serves every type; the catalogue still lists every provisioned type here.
         NETWORK_SECURITY_MANAGER_RULE => Some(Provisioner::NetworkSecurityManagerEntity(
@@ -3420,6 +3430,11 @@ impl Provisioner {
             Self::DlmLifecyclePolicy => {
                 delete_dlm_lifecycle_policy(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the group by the id AWS HealthOmics minted for it, which is
+            // this resource's physical id.
+            Self::OmicsRunGroup => {
+                delete_omics_run_group(ctx, region, physical_resource_id).await
+            }
             // The delete addresses the entity by the ARN AWS Network Security Manager minted
             // for it, which is this resource's physical id.
             Self::NetworkSecurityManagerEntity(entity) => {
@@ -3651,6 +3666,10 @@ pub(in crate::state) mod kinesis_video;
 /// `AWS::DLM::LifecyclePolicy` declares, created in the service that owns it so a client's own
 /// `GetLifecyclePolicy` and `GetLifecyclePolicies` resolve the identity the stack publishes.
 mod dlm_lifecycle_policies;
+/// The AWS HealthOmics RUN GROUP arms: the quota an `AWS::Omics::RunGroup` declares, created in
+/// the service that owns it so a client's own `GetRunGroup` and `ListRunGroups` resolve the
+/// identity the stack publishes and a run can be placed in it.
+mod omics_run_groups;
 /// The AWS Network Security Manager arms: the rule, the template, the policy and the scope an
 /// `AWS::NetworkSecurityManager::*` declares, created in the service that owns them so a
 /// client's own `ListRules`, `ListTemplates`, `ListPolicies` and `Get…` resolve the identities
@@ -4045,6 +4064,7 @@ use kinesis_video::{
     update_kinesis_video_resource,
 };
 use dlm_lifecycle_policies::*;
+use omics_run_groups::*;
 use network_security_manager::*;
 use neptune_graphs::*;
 use redshift_serverless::*;

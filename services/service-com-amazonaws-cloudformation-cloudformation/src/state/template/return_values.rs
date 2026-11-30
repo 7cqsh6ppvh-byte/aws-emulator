@@ -658,6 +658,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // id it minted, which these naming rules compute a stand-in for before the policy
         // exists.
         DLM_LIFECYCLE_POLICY => DLM_LIFECYCLE_POLICY_ATTRIBUTES,
+        // A run group publishes the ARN AWS HealthOmics built around the id it minted, the
+        // instant it recorded the group at and that id itself — the three values these naming
+        // rules compute a stand-in for before the group exists.
+        OMICS_RUN_GROUP => OMICS_RUN_GROUP_ATTRIBUTES,
         // Each AWS Network Security Manager entity publishes the ARN that service minted for
         // it and the id inside that ARN, both of which these naming rules compute a stand-in
         // for before the entity exists.
@@ -1595,6 +1599,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // satisfies that pattern for no template, so the identity in force is the one that
         // service answered.
         || resource_type == DLM_LIFECYCLE_POLICY
+        // An AWS HEALTHOMICS run group is one more: `CreateRunGroup` takes no identifier for the
+        // group — the declaration states its name and the four caps it enforces — and answers
+        // the `id` that service minted (a `RunGroupId`, `^[0-9]+$`), which is what "Ref returns
+        // the run group id" publishes and what `GetRunGroup`, `UpdateRunGroup` and
+        // `DeleteRunGroup` each address a group by. A name CloudFormation decides is no such
+        // id, so the identity in force is the one that service answered.
+        || resource_type == OMICS_RUN_GROUP
         // The four AWS NETWORK SECURITY MANAGER entities are four more: `CreateRule`,
         // `CreateTemplate`, `CreatePolicy` and `CreateScope` each take the entity's NAME and
         // no identifier at all, and each answers the `…Id` that service minted

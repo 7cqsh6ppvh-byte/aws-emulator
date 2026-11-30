@@ -1386,6 +1386,52 @@ pub(super) const DLM_LIFECYCLE_POLICY_PATH: &str = "policy";
 pub(super) const DLM_POLICY_ID_PREFIX: &str = "policy";
 pub(super) const DLM_POLICY_ID_DIGITS: usize = 16;
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an AWS HEALTHOMICS RUN GROUP: the quota a
+/// set of workflow runs shares, which that service's own `CreateRunGroup` makes. The middle
+/// segment is that model's own `awsService.sdkId` (`Omics`), as the resource-type namespace
+/// publishes it.
+///
+/// "Ref returns the run group id" — the type's primary identifier, and the `id` `@httpLabel`
+/// `GetRunGroup`, `UpdateRunGroup` and `DeleteRunGroup` each address one by — and `Fn::GetAtt`
+/// reads [`OMICS_RUN_GROUP_ATTRIBUTES`]. AWS HealthOmics MINTS that id (a `RunGroupId`,
+/// `^[0-9]+$`, which no name CloudFormation decides satisfies) and builds the `RunGroupArn`
+/// around it, and the create takes no identifier at all, which is why
+/// [`identity_is_service_assigned`] names this type: the identity in force is the one that
+/// service answered.
+pub const OMICS_RUN_GROUP: &str = "AWS::Omics::RunGroup";
+
+/// Every `Fn::GetAtt` attribute an [`OMICS_RUN_GROUP`] publishes, in the sorted order a
+/// resource's own attribute map holds them in: the ARN that service built, the instant it
+/// recorded the group at and the id it minted.
+///
+/// Source: the type's own "Return values" section, which publishes exactly the three read-only
+/// properties of its schema. The id and the ARN are that service's to mint, so both are
+/// STAND-INS of the forms its own model fixes until [`crate::state::provisioner`] has reported
+/// what `CreateRunGroup` really answered; the INSTANT is that service's clock, so it stands in
+/// ([`service_assigned_document`]) until the group reports it.
+pub(super) const OMICS_RUN_GROUP_ATTRIBUTES: &[&str] = &["Arn", "CreationTime", "Id"];
+
+/// AWS HealthOmics' ARN namespace, which is the namespace a run group's ARN carries (that
+/// model's own `awsService.arnNamespace`), and the resource path such an ARN carries before the
+/// id that service minted.
+pub(super) const OMICS_ARN_NAMESPACE: &str = "omics";
+pub(super) const OMICS_RUN_GROUP_PATH: &str = "runGroup";
+
+/// What a stand-in run group id is built of: the salt it is derived under, how many characters
+/// it carries and the alphabet those characters are drawn from — the modelled `RunGroupId`
+/// (`^[0-9]+$`, `@length 1..18`), which is DECIMAL rather than the hexadecimal most
+/// service-assigned identifiers are written over
+/// ([`derived_over`](super::super::naming_rules::derived_over) folds the digest into it).
+pub(super) const OMICS_RUN_GROUP_ID_SALT: &str = "omics/run-group";
+pub(super) const OMICS_RUN_GROUP_ID_DIGITS: usize = 7;
+pub(super) const OMICS_RUN_GROUP_ID_ALPHABET: &[u8] = b"0123456789";
+
+/// The attribute an [`OMICS_RUN_GROUP`] publishes the instant AWS HealthOmics recorded it at
+/// under, which is the one of its three return values no naming rule can compute: it is that
+/// service's clock, and it reaches the resource off its own report of the created group
+/// ([`crate::state::provisioner::Provisioner::OmicsRunGroup`]).
+pub(super) const OMICS_RUN_GROUP_CREATION_TIME_ATTRIBUTE: &str = "CreationTime";
+
 /// The `AWS::<cloudFormationName>::<Resource>` type of a NEPTUNE ANALYTICS graph: the graph
 /// database that service's own `CreateGraph` makes. The middle segment is the one the
 /// resource-type namespace publishes (`NeptuneGraph`), which is that model's own

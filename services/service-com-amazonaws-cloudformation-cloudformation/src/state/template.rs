@@ -2978,6 +2978,11 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // what it is called — so renaming one is a modification of it, not a recreation.
             | BCM_DASHBOARD
             | BCM_SCHEDULED_REPORT
+            // An AWS HEALTHOMICS run group is in that same position: `UpdateRunGroup` takes
+            // the `id` that service minted together with a new `name`, the group being
+            // identified by that id rather than by what it is called — so renaming one is a
+            // modification of it, not a recreation.
+            | OMICS_RUN_GROUP
             // A QUICK SETUP configuration manager is in that same position:
             // `UpdateConfigurationManager` takes the `ManagerArn` that service minted together
             // with a new `Name`, the manager being identified by that ARN rather than by what
@@ -3233,6 +3238,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Data Lifecycle Manager lifecycle policy, publishing the ARN that service
     // builds around the policy id it mints.
     DLM_LIFECYCLE_POLICY,
+    // The AWS HealthOmics run group, publishing the ARN that service builds around the id it
+    // mints, the instant it recorded the group at and that id itself.
+    OMICS_RUN_GROUP,
     // The AWS Direct Connect gateway and resiliency group, each publishing the identifier
     // that service mints for it, inside the ARN its `Ref` returns.
     DIRECT_CONNECT_GATEWAY,

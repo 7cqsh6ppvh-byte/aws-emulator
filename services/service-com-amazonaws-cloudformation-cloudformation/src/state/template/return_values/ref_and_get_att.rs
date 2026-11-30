@@ -3655,6 +3655,37 @@ pub(crate) fn return_values(
             );
             (arn, attributes)
         }
+        // AWS HealthOmics' own control plane: the run group an `AWS::Omics::RunGroup` declares.
+        // "Ref returns the run group id" — the `id` every call of that service on a group takes
+        // — and `Fn::GetAtt` reads [`OMICS_RUN_GROUP_ATTRIBUTES`]. That service MINTS the id:
+        // `CreateRunGroup` takes no identifier for the group and answers the `id` it assigned
+        // (a `RunGroupId`, `^[0-9]+$`) with the `RunGroupArn` built around it, so the two values
+        // here are STAND-INS of the forms its own model fixes, and the INSTANT it recorded the
+        // group at is its own clock — all three of which `super::provisioning` re-points at
+        // what that service reported for the group
+        // ([`super::provisioner::Provisioner::OmicsRunGroup`]).
+        OMICS_RUN_GROUP => {
+            let id = derived_over(
+                OMICS_RUN_GROUP_ID_SALT,
+                name,
+                OMICS_RUN_GROUP_ID_DIGITS,
+                OMICS_RUN_GROUP_ID_ALPHABET,
+            );
+            attributes.insert(
+                "Arn".to_string(),
+                ::emulator_server::emulator_arn(
+                    OMICS_ARN_NAMESPACE,
+                    region,
+                    &format!("{OMICS_RUN_GROUP_PATH}/{id}"),
+                ),
+            );
+            attributes.insert(
+                OMICS_RUN_GROUP_CREATION_TIME_ATTRIBUTE.to_string(),
+                service_assigned_document(name, OMICS_RUN_GROUP_CREATION_TIME_ATTRIBUTE),
+            );
+            attributes.insert("Id".to_string(), id.clone());
+            (id, attributes)
+        }
         // Amazon Data Lifecycle Manager's own control plane: the lifecycle policy an
         // `AWS::DLM::LifecyclePolicy` declares. "Ref returns the policy id" — the `PolicyId`
         // every call of that service on a policy takes — and `Fn::GetAtt` reads `Arn`. That

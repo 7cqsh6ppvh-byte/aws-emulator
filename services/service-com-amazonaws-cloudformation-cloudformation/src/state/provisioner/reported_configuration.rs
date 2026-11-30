@@ -1073,6 +1073,10 @@ impl Provisioner {
             Self::DlmLifecyclePolicy => {
                 describe_dlm_lifecycle_policy(ctx, region, physical_resource_id).await
             }
+            // AWS HealthOmics' own read of the run group, by the id it minted for it.
+            Self::OmicsRunGroup => {
+                describe_omics_run_group(ctx, region, physical_resource_id).await
+            }
             // AWS Network Security Manager's own read of the entity, by the ARN it minted for
             // it.
             Self::NetworkSecurityManagerEntity(entity) => {

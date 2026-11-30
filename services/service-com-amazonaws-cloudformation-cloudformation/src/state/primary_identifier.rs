@@ -142,6 +142,10 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // ("Ref returns the spending limit ARN"), which is the handle every spending-limit
         // API takes — the type declares no name a client could name one by.
         BRAKET_SPENDING_LIMIT => "SpendingLimitArn",
+        // An AWS HealthOmics RUN GROUP, identified by the `Id` that service minted for it ("Ref
+        // returns the run group id"), which is the `id` every run-group API takes as its URI
+        // label; its own `Name` is only what the group is called, and two groups may share one.
+        OMICS_RUN_GROUP => "Id",
         // The four AWS End User Messaging SMS and Voice types whose identity that service
         // assigns, each identified by the identifier its create minted — the handle every
         // later call of that service on the resource takes. None of them declares a name a

@@ -287,6 +287,11 @@ service-com-amazonaws-customerprofiles-customerprofiles-20200815 = { workspace =
 # mounted beside CloudFormation, or the create is refused and the stack fails — and the
 # retention rule the stack published is read back through that service's own wire.
 service-com-amazonaws-rbin-amazonrecyclebin = { workspace = true }
+# AWS HealthOmics, for the `AWS::Omics::RunGroup` a stack really creates there
+# (`state::provisioner::omics_run_groups`): a suite that deploys one must have its owning
+# service mounted beside CloudFormation, or the create is refused and the stack fails — and the
+# run group the stack published is read back through that service's own wire.
+service-com-amazonaws-omics-omics = { workspace = true }
 # AWS Amplify, for the `AWS::Amplify::App` and `AWS::Amplify::Branch` a stack really creates
 # there (`state::provisioner::amplify_apps`, `::amplify_branches`): a suite that deploys one
 # must have its owning service mounted beside CloudFormation, or the create is refused and the
