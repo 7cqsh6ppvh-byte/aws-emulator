@@ -206,6 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             environment.status = batch::STATUS_DELETING.to_string();
             environment.status_due_at = Some(now + batch::JOB_PHASE_MILLIS);
         }
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The environment stops existing when the move this call accepted falls due: the
+        // clock's work, which a client that waits for it makes no further Batch call for,
+        // so one in-process pump waits for it (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(DeleteServiceEnvironmentOutput {})
     }

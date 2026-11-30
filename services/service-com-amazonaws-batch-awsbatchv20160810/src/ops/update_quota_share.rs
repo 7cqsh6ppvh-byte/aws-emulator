@@ -234,9 +234,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         share.status = batch::STATUS_UPDATING.to_string();
         share.status_due_at = Some(now + batch::JOB_PHASE_MILLIS);
 
-        Ok(UpdateQuotaShareOutput {
+        let answered = UpdateQuotaShareOutput {
             quota_share_name: Some(share.name.clone()),
             quota_share_arn: Some(share.arn.clone()),
-        })
+        };
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The share settles out of `UPDATING` one span from now: the clock's work, which a
+        // client that waits for it makes no further Batch call for, so one in-process pump
+        // waits for it (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
+
+        Ok(answered)
     }
 }

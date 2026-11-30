@@ -278,6 +278,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         batch::settle_compute_environment_clusters(ctx, &*self.engine).await;
+        // An environment this read reported in a transient status still owes its settle,
+        // and a settling environment releases the jobs resting on its queues: the clock's
+        // work, and the client that made this read may make no further call, so one
+        // in-process pump waits for it (`state::drive_job_clock`). It materialises nothing
+        // early — only what the stored due instant has already made due — so what this
+        // reader was told stands.
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(answer)
     }

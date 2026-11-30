@@ -220,6 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cluster of an environment whose removal has already fallen due is deleted where
         // Amazon ECS holds it, with this store's lock released (`state::ecs_cluster`).
         batch::settle_compute_environment_clusters(ctx, &*self.engine).await;
+        // The environment stops existing when the move this call accepted falls due, and
+        // the backing cluster goes with it: the clock's work, which a client that waits
+        // for it makes no further Batch call for, so one in-process pump waits for it
+        // (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(DeleteComputeEnvironmentOutput {})
     }

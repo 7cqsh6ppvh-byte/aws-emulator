@@ -326,6 +326,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             selected
         };
         batch::publish_job_state_changes(ctx, &*self.engine, &region).await;
+        // The moves the jobs this read reported still owe are the clock's, and the client
+        // that made this read may make no further one: one in-process pump waits for them
+        // and publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &region);
 
         // "If used, only those jobs requiring the specified consumable resource
         // (consumableResource) and that match the value of the filters are listed": each

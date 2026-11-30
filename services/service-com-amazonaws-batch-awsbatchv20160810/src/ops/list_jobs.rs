@@ -301,6 +301,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (selected, summaries)
         };
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
+        // The moves the jobs this read reported still owe are the clock's, and the client
+        // that made this read may make no further one: one in-process pump waits for them
+        // and publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         let filters = input.filters.unwrap_or_default();
         if filters.len() > 1 {

@@ -202,6 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.consumable_resources.values().cloned().collect()
         };
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
+        // The moves the jobs holding these resources still owe are the clock's, and the
+        // client that made this read may make no further one: one in-process pump waits
+        // for them and publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         // "If used, only those consumable resources that match the filter are listed": each
         // entry narrows the listing further, and a resource matches an entry when any of

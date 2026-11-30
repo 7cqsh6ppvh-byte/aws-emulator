@@ -3611,6 +3611,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// drain publishes at most [`MAX_PUBLISHED_PER_DRAIN`] of them, so the rest are
     /// owed another wake-up (`now`, i.e. as soon as the pump's minimum tick allows)
     /// rather than the next call.
+    ///
+    /// What it waits for is every transition this store owes, not only a job's
+    /// ([`Self::next_owed_due_at`]): the settling of a compute environment or a job
+    /// queue is a transition of this service's clock too, and it is what releases the
+    /// jobs waiting behind it.
     pub fn next_job_due_or_release_pump(&mut self, now: i64, generation: u64) -> Option<i64> {
         if !self.pending_events.is_empty()
             || self.has_pending_log_streams()
@@ -3622,7 +3627,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         {
             return Some(now);
         }
-        match self.next_job_due_at() {
+        match self.next_owed_due_at() {
             Some(due) => Some(due),
             None => {
                 self.release_clock_pump(generation);

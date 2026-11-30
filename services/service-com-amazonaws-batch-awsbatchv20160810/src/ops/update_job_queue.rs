@@ -439,6 +439,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if compute_environments_changed {
             state.rearm_resting_jobs(now);
         }
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // What this update made due is the SCHEDULER's work, not the next caller's: the
+        // queue settles out of `UPDATING` one span from now, and the jobs the re-ordering
+        // above released are placed, run and publish each move they make. So this call
+        // leaves the pass that materialises and publishes all of that running
+        // (`state::drive_job_clock`), the way a submit does.
+        batch::drive_job_clock(ctx, &self.engine, &region);
 
         Ok(answered)
     }

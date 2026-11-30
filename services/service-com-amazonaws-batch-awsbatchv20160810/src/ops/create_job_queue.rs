@@ -353,6 +353,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         state.job_queues_by_arn.insert(arn.clone(), name.clone());
         state.job_queues.insert(name.clone(), queue);
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The queue settles out of `CREATING` one span from now: the clock's work, which a
+        // client that waits for it makes no further Batch call for, so one in-process pump
+        // waits for it (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &region);
 
         Ok(CreateJobQueueOutput {
             job_queue_name: name,

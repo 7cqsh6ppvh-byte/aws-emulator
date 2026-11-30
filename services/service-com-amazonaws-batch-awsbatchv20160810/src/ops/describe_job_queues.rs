@@ -227,6 +227,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 job_state_time_limit_actions: queue.job_state_time_limit_actions,
             })
             .collect();
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // A queue this read reported in a transient status still owes its settle: the
+        // clock's work, and the client that made this read may make no further call, so
+        // one in-process pump waits for it (`state::drive_job_clock`). It materialises
+        // nothing early — only what the stored due instant has already made due — so what
+        // this reader was told stands.
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(DescribeJobQueuesOutput {
             job_queues: Some(details),

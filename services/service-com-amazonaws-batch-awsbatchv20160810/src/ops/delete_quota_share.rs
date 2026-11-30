@@ -212,6 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
+        // The share's own removal is owed by the clock from this instant, and so is the
+        // ending of the jobs that go with it; a client that waits for either through
+        // EventBridge makes no further Batch call, so one in-process pump waits for them
+        // and publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(DeleteQuotaShareOutput {})
     }

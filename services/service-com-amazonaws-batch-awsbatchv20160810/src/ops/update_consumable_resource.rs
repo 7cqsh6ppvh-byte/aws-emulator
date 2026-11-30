@@ -312,6 +312,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             );
         }
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The placements this update released are the SCHEDULER's work, not the next
+        // caller's: this call leaves the pass that materialises and publishes them running
+        // (`state::drive_job_clock`), the way a submit does.
+        batch::drive_job_clock(ctx, &self.engine, &region);
 
         Ok(UpdateConsumableResourceOutput {
             consumable_resource_name: name,

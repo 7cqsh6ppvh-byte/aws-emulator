@@ -42,6 +42,55 @@ const MAX_CLOCK_WAIT_MILLIS: i64 = 5_000;
 /// submit starts a fresh pump.
 const MAX_CLOCK_WAKE_UPS: usize = 10_000;
 
+impl ComAmazonawsBatchAwsbatchv20160810State {
+    /// The earliest instant at which this store owes ANY transition
+    /// ([`Self::materialize_due`]), or `None` when it owes none.
+    ///
+    /// Not only a job's. What the clock owes this service is every transient status it
+    /// stored: a compute environment or a job queue leaving `CREATING`/`UPDATING` for
+    /// `VALID` or stopping existing, a quota share or a service environment doing the
+    /// same, the next move of a container job (held in the due index, so that one costs a
+    /// lookup) and the next move of a service job. Each of them is materialised by
+    /// [`Self::materialize_due`] and by nothing else, so each of them is an instant the
+    /// clock pump ([`drive_job_clock`]) has to wait for — a compute environment whose
+    /// settling is owed RELEASES the jobs resting on its queues
+    /// ([`ComAmazonawsBatchAwsbatchv20160810State::rearm_resting_jobs`]), which is a move
+    /// no job's own due instant records yet.
+    ///
+    /// Costs one lookup of the due index plus one walk of each of the stores
+    /// `materialize_due` itself walks, which [`limits::MAX_COMPUTE_ENVIRONMENTS`],
+    /// [`limits::MAX_JOB_QUEUES`], [`limits::MAX_SERVICE_ENVIRONMENTS`],
+    /// [`limits::MAX_QUOTA_SHARES`] and [`limits::MAX_JOBS`] bound.
+    pub fn next_owed_due_at(&self) -> Option<i64> {
+        [
+            self.next_job_due_at(),
+            self.compute_environments
+                .values()
+                .filter_map(|environment| environment.status_due_at)
+                .min(),
+            self.job_queues
+                .values()
+                .filter_map(|queue| queue.status_due_at)
+                .min(),
+            self.service_environments
+                .values()
+                .filter_map(|environment| environment.status_due_at)
+                .min(),
+            self.quota_shares
+                .values()
+                .filter_map(|share| share.status_due_at)
+                .min(),
+            self.service_jobs
+                .values()
+                .filter_map(|job| job.next_phase_due_at)
+                .min(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
 /// Publish the job state changes the CLOCK owes, as they fall due, with no further
 /// call from anybody.
 ///

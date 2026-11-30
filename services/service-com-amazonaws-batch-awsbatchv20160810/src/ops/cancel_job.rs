@@ -195,6 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state.cancel_job(&input.job_id, &input.reason, now);
         }
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
+        // The moves still owed are the clock's — a cancelled job gives its capacity back,
+        // which releases the jobs waiting for it — and a client watching through
+        // EventBridge makes no further Batch call: one in-process pump waits for them and
+        // publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(CancelJobOutput {})
     }

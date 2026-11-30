@@ -218,6 +218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
+        // The moves the shares' jobs still owe are the clock's, and the client that made
+        // this read may make no further one: one in-process pump waits for them and
+        // publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         // "If this parameter isn't used, ListQuotaShares returns up to 100 results and a
         // nextToken value if applicable": the page is bounded even when the request names

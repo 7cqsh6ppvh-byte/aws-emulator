@@ -404,6 +404,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 batch::client_exception(message),
             ))
         })?;
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The moves this job still owes are the clock's — the scheduler looks at it one
+        // span from now and dispatches its work to the service that runs it — and a client
+        // that waits for it makes no further Batch call, so one in-process pump waits for
+        // them (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &region);
 
         Ok(SubmitServiceJobOutput {
             job_arn: Some(arn),

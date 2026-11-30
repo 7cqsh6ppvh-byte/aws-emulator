@@ -14,6 +14,14 @@
 //! back to `VALID` is owed by the clock ([`crate::state::JOB_PHASE_MILLIS`]), exactly
 //! like the `CREATING` -> `VALID` move a create owes.
 //!
+//! Applying it is the SCHEDULER's work and not the next caller's, so this call leaves the
+//! pass that materialises and publishes it running ([`crate::state::drive_job_clock`]):
+//! an environment settling back `ENABLED` is what releases the jobs resting on its queues
+//! ("the Batch scheduler can attempt to place jobs from an associated job queue on the
+//! compute resources within the environment"), and a client that re-enables an
+//! environment and then waits for its job — through EventBridge, or at whatever cadence
+//! it polls — makes no further Batch call that could materialise either move.
+//!
 //! A `computeEnvironment` that resolves to nothing is refused the way every Batch
 //! resource resolver refuses an identifier it cannot resolve: the bare
 //! `<the ARN the identifier resolves to> does not exist`
@@ -565,9 +573,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         environment.status = batch::STATUS_UPDATING.to_string();
         environment.status_due_at = Some(now + batch::JOB_PHASE_MILLIS);
 
-        Ok(UpdateComputeEnvironmentOutput {
+        let answered = UpdateComputeEnvironmentOutput {
             compute_environment_name: Some(environment.name.clone()),
             compute_environment_arn: Some(environment.arn.clone()),
-        })
+        };
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // What this update made due is the SCHEDULER's work, not the next caller's: the
+        // environment settles out of `UPDATING` one span from now, and an environment
+        // settling back `ENABLED` releases the jobs resting on its queues
+        // (`state::ComAmazonawsBatchAwsbatchv20160810State::rearm_resting_jobs`) — which
+        // places them, runs their containers and publishes each move they make. So this
+        // call leaves the pass that materialises and publishes all of that running
+        // (`state::drive_job_clock`), the way a submit does: a client that re-enables an
+        // environment and then waits for its job through EventBridge alone makes no
+        // further Batch call, so a transition only the next reader would materialise would
+        // never be materialised at all.
+        batch::drive_job_clock(ctx, &self.engine, &region);
+
+        Ok(answered)
     }
 }

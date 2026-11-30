@@ -320,6 +320,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         batch::publish_job_state_changes(ctx, &*self.engine, &batch::request_region(ctx)).await;
+        // The moves the jobs at the front of this queue still owe are the clock's, and the
+        // client that made this read may make no further one: one in-process pump waits
+        // for them and publishes each as it falls due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(snapshot)
     }

@@ -232,6 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if capacity_changed {
             state.rearm_resting_service_jobs(now);
         }
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The dispatch of the jobs this update released is the clock's work, and a client
+        // that waits for one makes no further Batch call, so one in-process pump waits for
+        // it (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(UpdateServiceEnvironmentOutput {
             service_environment_name: name,

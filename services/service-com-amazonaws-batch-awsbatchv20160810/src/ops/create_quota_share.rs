@@ -271,6 +271,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags,
         };
         state.quota_shares.insert(arn.clone(), share);
+        // The lock is released before the clock is driven below.
+        drop(state);
+
+        // The share settles out of `CREATING` one span from now: the clock's work, which a
+        // client that waits for it makes no further Batch call for, so one in-process pump
+        // waits for it (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(CreateQuotaShareOutput {
             quota_share_name: Some(input.quota_share_name),

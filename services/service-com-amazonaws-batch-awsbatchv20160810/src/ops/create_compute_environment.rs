@@ -359,6 +359,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // released, so the environment reports the ARN that service answered with from the
         // moment it exists.
         batch::settle_compute_environment_clusters(ctx, &*self.engine).await;
+        // The environment settles out of `CREATING` one span from now, and a settling
+        // environment is what releases the jobs resting on its queues
+        // (`state::ComAmazonawsBatchAwsbatchv20160810State::rearm_resting_jobs`): both are
+        // the clock's work, and a client that waits for either makes no further Batch
+        // call, so one in-process pump waits for them and publishes each move as it falls
+        // due (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &region);
 
         Ok(CreateComputeEnvironmentOutput {
             compute_environment_name: Some(created.0),

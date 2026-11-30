@@ -169,6 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The work this job was dispatched as ends with the job: the stop the termination
         // owes the downstream service is the next step this drives.
         batch::advance_service_job_dispatch(&*self.engine, ctx, now).await;
+        // The dispatch of the jobs this termination released is the clock's work, and a
+        // client that waits for one makes no further Batch call, so one in-process pump
+        // waits for it (`state::drive_job_clock`).
+        batch::drive_job_clock(ctx, &self.engine, &batch::request_region(ctx));
 
         Ok(TerminateServiceJobOutput {})
     }
