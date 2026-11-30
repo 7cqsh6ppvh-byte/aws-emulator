@@ -173,13 +173,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The source-number and template ARNs a request carries, and the keys of the
-        // attribute map every channel carries, sit behind the
-        // `channelSubtypeParameters` union, which the centralized constraint walk does
-        // not reach — and a map key is one it never validates even where it does reach
-        // — so the shared check holds each of them to the `@length` and `@pattern` of
-        // the shape it targets. A constraint violation is a bad REQUEST, not a
-        // per-request outcome, so the whole batch is refused before any of it is
-        // taken — the list element is named the way the boundary walk spells one.
+        // attribute map every channel carries, are each held to the `@length` and
+        // `@pattern` of the shape it targets by the shared check: the map KEY is this
+        // check's own first line of defence, while the leaves of the structure behind
+        // the `channelSubtypeParameters` union member are a backstop — the one rule the
+        // union section of `crate::state` states for every call site. A constraint
+        // violation is a bad REQUEST, not a per-request outcome, so the whole batch is
+        // refused before any of it is taken — the list element is named the way the
+        // boundary walk spells one.
         if let Some(message) = input
             .outbound_requests
             .iter()

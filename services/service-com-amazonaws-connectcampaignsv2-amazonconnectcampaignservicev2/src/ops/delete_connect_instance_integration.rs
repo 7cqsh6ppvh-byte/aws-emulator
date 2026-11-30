@@ -178,9 +178,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // structure behind the union member, as a bad request, before the instance is
         // looked up or anything is removed: an ARN those bounds refuse is one no put
         // could have stored an integration under. A BACKSTOP rather than the first line
-        // of defence — the boundary validator reaches that structure's members and
-        // refuses such a value before `handle` runs — but it is what keeps this
-        // handler's own contract if that walk ever narrows.
+        // of defence, which is what the one rule the union section of `crate::state`
+        // states settles for a structure behind a union member — and it is what keeps
+        // this handler's own contract if that walk ever narrows.
         if let Some(message) = crate::state::integration_identifier_violation(
             "integrationIdentifier",
             &input.integration_identifier,

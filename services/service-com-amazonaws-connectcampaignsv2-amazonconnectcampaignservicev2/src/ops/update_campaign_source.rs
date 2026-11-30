@@ -19,10 +19,12 @@
 //! what this operation's modelled `InvalidCampaignStateException` reports.
 //!
 //! The ARN the source carries is checked first, through the shared
-//! [`crate::state::source_violation`]: it sits behind a union member, where the
-//! centralized constraint walk does not reach, so without that check a campaign could
-//! be stored — and projected by `DescribeCampaign` — holding an ARN the model's own
-//! shape forbids. A violation is this operation's modelled `ValidationException`.
+//! [`crate::state::source_violation`]: for the bare-string union member it is the only
+//! check there is, and for the `eventTrigger` structure behind the union it backstops
+//! the boundary validator — the one rule the union section of [`crate::state`] states.
+//! Without it a campaign could be stored — and projected by `DescribeCampaign` —
+//! holding an ARN the model's own shape forbids. A violation is this operation's
+//! modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -184,11 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The ARNs the `Source` union carries sit behind a union member, which the
-        // centralized constraint walk does not reach, so they are held to the
-        // `@length` and `@pattern` of the shape they target here — as a bad request,
-        // before anything is looked up or stored, so no campaign comes to hold a
-        // source `DescribeCampaign` would project outside the model's own shape.
+        // The ARNs the `Source` union carries are held to the `@length` and `@pattern`
+        // of the shape they target here — as a bad request, before anything is looked
+        // up or stored, so no campaign comes to hold a source `DescribeCampaign` would
+        // project outside the model's own shape. Which arm this is the first line of
+        // defence for and which it backstops is the one rule the union section of
+        // `crate::state` states for every call site.
         if let Some(message) = crate::state::source_violation("source", &input.source) {
             return Err(UpdateCampaignSourceErrorModeled::ValidationException(
                 ValidationException {

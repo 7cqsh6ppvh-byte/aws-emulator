@@ -17,10 +17,11 @@
 //! A config whose ARN the shape it targets does not admit, or whose `objectTypeNames`
 //! map is keyed by anything outside the model's `EventType` catalog, is a bad request,
 //! refused with the modelled `ValidationException` (HTTP 400) before any of that is
-//! asked: everything inside the union — and a map key most of all, which no constraint
-//! walk reaches — is judged by the shared check in
-//! [`crate::state::integration_config_violation`], which is what keeps the store from
-//! holding a key the summary shape does not admit.
+//! asked: everything inside the union is judged by the shared check in
+//! [`crate::state::integration_config_violation`] — the map key as its first line of
+//! defence and the structure's ARN as a backstop, the one rule the union section of
+//! [`crate::state`] states — which is what keeps the store from holding a key the
+//! summary shape does not admit.
 //!
 //! ## Shape of an operation
 //!
@@ -186,10 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instance is looked up or anything is stored: the ARN its member in force
         // carries, against the `@length` and `@pattern` of the shape it targets, and
         // the keys of a `customerProfiles` config's `objectTypeNames` map, against the
-        // model's `EventType` catalog — a map's KEY is the one thing the shared check's
-        // constraint walk cannot reach, since it captures an entry's key as the path
-        // segment of that entry's value rather than validating it as a leaf of its
-        // own. So the store never comes to hold a key `ListConnectInstanceIntegrations`
+        // model's `EventType` catalog. Which half this check is the first line of
+        // defence for (the map KEY) and which it backstops (the structure's own leaves)
+        // is the one rule the union section of `crate::state` states for every call
+        // site. So the store never comes to hold a key `ListConnectInstanceIntegrations`
         // would then report under a shape that does not admit it.
         if let Some(message) = crate::state::integration_config_violation(
             "integrationConfig",

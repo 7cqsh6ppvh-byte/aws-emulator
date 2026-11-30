@@ -551,6 +551,21 @@ pub fn communication_time_violation(
 // through both of them, so a codegen change that stopped descending past a union
 // member fails there rather than letting a campaign come to hold a config the model's
 // own shape forbids.
+//
+// What that rule makes of a check in a HANDLER follows from it, and is stated here once
+// for every call site rather than beside each of them: a check over the STRUCTURE behind
+// a union member is a BACKSTOP, because the boundary validator reaches that structure's
+// members and refuses such a value before `handle` runs, and it is what keeps a handler's
+// own contract if that walk ever narrows; a check over a bare-STRING union member, over a
+// union member's own `@length`, or over a map KEY is the FIRST and only line of defence,
+// because nothing weighed that leaf before the handler did. So a call site names which
+// side of that line its check is on and points back here, and whether a union-borne
+// helper is needed at all is decided in this one place.
+// `core/router/tests/all/connectcampaignsv2_union_borne_checks_are_one_rule.rs` pins both
+// halves end to end, through an operation of each: a leaf behind a structure arm is stated
+// in the SAME refusal as a violation of another member of the request — which only a walk
+// that reached both could have weighed — while a bare-string arm's ARN and a map key are
+// not, so they are stated only once that other member is admissible.
 
 /// The modelled `Arn` rules, from `smithy_query(query="shape", shape="Arn")`:
 /// `@length(min: 20, max: 500)` with the ARN `@pattern`.
@@ -661,13 +676,14 @@ fn structure_refusal(
 pub fn source_violation(member: &str, source: &Source) -> Option<String> {
     match source {
         // A bare string behind the union: judged against the member schema that
-        // carries `Arn`'s own constraints.
+        // carries `Arn`'s own constraints, and the first line of defence for it, as
+        // the union section above settles.
         Source::customerProfilesSegmentArn(arn) => {
             string_member_refusal(member, &SEGMENT_ARN_SCHEMA, arn)
         }
-        // A structure behind the union: its generated member schemas carry the
-        // model's constraints, so the walk judges it as the boundary would have —
-        // including the optional domain ARN, absent from a trigger that carries none.
+        // A structure behind the union: the same section settles this arm as the
+        // backstop, judged off the structure's own generated schema — including the
+        // optional domain ARN, absent from a trigger that carries none.
         Source::eventTrigger(trigger) => structure_refusal(
             &format!("{member}.eventTrigger"),
             trigger,
@@ -682,11 +698,12 @@ pub fn source_violation(member: &str, source: &Source) -> Option<String> {
 /// base, `LambdaArn` for the Lambda function, and the `EventType` catalog for the keys
 /// of the Customer Profiles `objectTypeNames` map.
 ///
-/// A structure's leaves are judged by the framework's own walk, which never validates
-/// a map's KEY, so the catalog an enum-keyed map is drawn from is weighed beside it
-/// through [`enum_map_keys_violation`] — without which an instance's integration could
-/// come to hold, and `ListConnectInstanceIntegrations` to report, a key the summary's
-/// own key shape does not admit.
+/// As the union section above settles it, the leaves of the structure behind the union
+/// member are a backstop here and a map's KEY is the first line of defence, so the
+/// catalog an enum-keyed map is drawn from is weighed beside them through
+/// [`enum_map_keys_violation`] — without which an instance's integration could come to
+/// hold, and `ListConnectInstanceIntegrations` to report, a key the summary's own key
+/// shape does not admit.
 pub fn integration_config_violation(member: &str, config: &IntegrationConfig) -> Option<String> {
     match config {
         IntegrationConfig::customerProfiles(profiles) => structure_refusal(
@@ -847,11 +864,11 @@ pub fn attribute_keys_violation<'k>(
 /// declares — the source-number and template ARNs among them, and the keys of the
 /// attribute map every channel carries.
 ///
-/// A structure's leaves are judged by the framework's own walk, which never validates
-/// a map's KEY, so the key shape of the `Attributes` map behind each channel is weighed
-/// beside them through [`attribute_keys_violation`] — without which a request could
-/// name an attribute `AttributeName` does not admit and still be taken into a
-/// campaign's buffer.
+/// As the union section above settles it, the leaves of the structure behind the channel
+/// in force are a backstop here and a map's KEY is the first line of defence, so the key
+/// shape of the `Attributes` map behind each channel is weighed beside them through
+/// [`attribute_keys_violation`] — without which a request could name an attribute
+/// `AttributeName` does not admit and still be taken into a campaign's buffer.
 pub fn channel_subtype_parameters_violation(
     member: &str,
     parameters: &ChannelSubtypeParameters,

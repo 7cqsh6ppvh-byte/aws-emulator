@@ -215,10 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The ARNs behind the `Source` union sit where the centralized constraint
-        // walk does not reach either, so the shared check holds them to the
-        // `@length` and `@pattern` of the shape they target before the campaign is
-        // stored — exactly as `UpdateCampaignSource` does when it replaces one.
+        // The ARNs behind the `Source` union are held to the `@length` and `@pattern`
+        // of the shape they target by the shared check, before the campaign is stored —
+        // exactly as `UpdateCampaignSource` does when it replaces one. Which arm this
+        // is the first line of defence for (the bare-string one) and which it backstops
+        // (the `eventTrigger` structure) is the one rule the union section of
+        // `crate::state` states for every call site.
         if let Some(message) = input
             .source
             .as_ref()
