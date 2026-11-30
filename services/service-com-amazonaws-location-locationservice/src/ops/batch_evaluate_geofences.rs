@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchEvaluateGeofences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchEvaluateGeofences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: evaluates every reported device position against the geofences stored
+//! under the named collection in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::geofence_collections`]
+//! and ANNOUNCES each crossing — `ENTER` into a geofence, `EXIT` out of one — on the
+//! account's default Amazon EventBridge bus
+//! ([`crate::state::geofence_events::publish`]), because "this operation always
+//! returns an empty response because geofences are asynchronously evaluated". A
+//! crossing is the difference from the membership the collection last observed for
+//! the same device ([`crate::state::GeofenceCollection::evaluate_device_position`]
+//! holds that membership for the documented 30 days), so a device that stays inside a
+//! geofence announces nothing further.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchEvaluateGeofences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An update whose position is not a WGS 84 coordinate is reported per-entry in
+//! `Errors` and evaluated against nothing; an unknown collection is a
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +166,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchEvaluateGeofences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchEvaluateGeofencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchEvaluateGeofences"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchEvaluateGeofencesErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The batch size caps the work one request can ask for. The model bounds
+        // `DevicePositionUpdates` at `len 1..10` and the request boundary refuses a
+        // violation, but the bound is re-checked here so the iteration below is
+        // never caller-sized even if the boundary check changes.
+        if input.device_position_updates.len() > crate::state::MAX_BATCH_UPDATES {
+            return Err(BatchEvaluateGeofencesErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "DevicePositionUpdates must hold at most {} entries; got {}",
+                        crate::state::MAX_BATCH_UPDATES,
+                        input.device_position_updates.len()
+                    ),
+                    reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: vec![ValidationExceptionField {
+                        name: DEVICE_POSITION_UPDATES_MEMBER.to_string(),
+                        message: format!(
+                            "at most {} entries are accepted in one batch",
+                            crate::state::MAX_BATCH_UPDATES
+                        ),
+                    }],
+                },
+            )
+            .into());
+        }
+
+        // The instant the evaluation ran, read from the clock once per request so
+        // every crossing one request announces is stated at one instant and every
+        // membership it records ages from one instant.
+        let evaluated_at = crate::state::now_millis();
+
+        // Read every entry BEFORE taking the state lock, so the lock is held only
+        // for the (at most `MAX_BATCH_UPDATES`) evaluations. Each entry stands on
+        // its own: one whose position is not a coordinate is reported in `Errors`
+        // and the entries beside it are still evaluated.
+        let mut observations = Vec::with_capacity(input.device_position_updates.len());
+        let mut errors = Vec::new();
+        for update in input.device_position_updates {
+            // Bound first, then move out of `update`: matching the call directly
+            // would hold the borrow of `update.position` across the arm that moves
+            // `update.device_id`.
+            let checked = crate::state::wgs84_position(&update.position);
+            match checked {
+                Ok(position) => observations.push(crate::state::DeviceObservation {
+                    device_id: update.device_id,
+                    sample_time: crate::state::from_date_time(&update.sample_time),
+                    position,
+                    accuracy: update.accuracy.map(|accuracy| accuracy.horizontal),
+                    position_properties: update
+                        .position_properties
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect(),
+                }),
+                Err(why) => errors.push(BatchEvaluateGeofencesError2 {
+                    device_id: update.device_id,
+                    sample_time: update.sample_time,
+                    error: BatchItemError {
+                        code: Some(crate::state::BATCH_VALIDATION_ERROR.to_string()),
+                        message: Some(why),
+                    },
+                }),
+            }
+        }
+
+        // The store's lock is taken for the evaluations alone and released before
+        // anything is announced: a lock over state shared between requests may not
+        // be held across an await.
+        let events = {
+            let mut store = state.lock();
+            let collection = store
+                .geofence_collections
+                .get_mut(&input.collection_name)
+                .ok_or_else(|| {
+                    BatchEvaluateGeofencesErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::resource_not_found(
+                                crate::state::GEOFENCE_COLLECTION_RESOURCE,
+                                &input.collection_name,
+                            ),
+                        },
+                    )
+                })?;
+            // The collection's own ARN is what an event names in `resources` and
+            // whose Region the event is published in.
+            let collection_arn = collection.arn.clone();
+            let mut events = Vec::new();
+            for observation in &observations {
+                for crossing in collection.evaluate_device_position(observation, evaluated_at) {
+                    events.push(crate::state::GeofenceEvent::of(
+                        &collection_arn,
+                        crossing,
+                        observation,
+                        evaluated_at,
+                    ));
+                }
+            }
+            events
+        };
+        crate::state::geofence_events::publish(ctx.callback(), &events).await;
+
+        // The answer carries the per-entry failures and nothing else: the crossings
+        // are announced on the bus, not returned here.
+        Ok(BatchEvaluateGeofencesOutput { errors })
     }
 }
+
+/// The input member a refusal about the batch of reported positions names.
+const DEVICE_POSITION_UPDATES_MEMBER: &str = "DevicePositionUpdates";

@@ -42,6 +42,12 @@ vector-tile = { path = "../vector-tile" }
 # The `EventId` of a forecasted geofence event: the modelled `Uuid` form, minted by
 # the maintained crate that owns both the random bits and that text layout.
 uuid = { version = "1", features = ["v4"] }
+# The AWS SDK for EventBridge, driven over the in-process callback
+# (`OperationContext::callback`): a geofence crossing `BatchEvaluateGeofences`
+# determines is announced on the account's default event bus
+# (`state::geofence_events`). Only the generated client is needed — the emulator
+# supplies the transport, so the SDK's own HTTPS stack and runtime are left out.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -55,6 +61,12 @@ hex = { workspace = true }
 # RFC 3986 percent-encoding, so a test can put an ARN in a single-segment
 # `@httpLabel` and tag keys in `@httpQuery` values the way an SDK does.
 percent-encoding = "2.3"
+# EventBridge and SQS are mounted beside this service on one engine in the
+# integration tests, because a geofence crossing is announced on the default event
+# bus and a rule on that bus delivers it to an SQS queue: without them mounted there
+# is nothing for the announcement to reach.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

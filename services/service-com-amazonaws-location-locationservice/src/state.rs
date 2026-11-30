@@ -44,6 +44,24 @@ pub use geofence_forecast::{
     SPEED_UNIT_KILOMETERS_PER_HOUR, SPEED_UNIT_MILES_PER_HOUR,
 };
 
+/// What evaluating a reported device position against a collection's geofences
+/// decides: which geofences enclose it, and which crossings that is against the
+/// membership the collection last observed for the device. Kept beside this module
+/// because the membership is state of the geofence COLLECTION, held for the span the
+/// API documents.
+mod geofence_evaluation;
+pub use geofence_evaluation::{
+    DeviceGeofenceState, DeviceObservation, GeofenceCrossing, DEVICE_GEOFENCE_RETENTION_MILLIS,
+    GEOFENCE_EVENT_ENTER, GEOFENCE_EVENT_EXIT, MAX_EVALUATED_DEVICES_PER_COLLECTION,
+};
+
+/// The event a geofence crossing announces on the account's event bus, and the
+/// in-process hop that publishes it. Kept beside this module because every member of
+/// an event is read off the stored geofence and the evaluation above, rather than off
+/// one request.
+pub mod geofence_events;
+pub use geofence_events::GeofenceEvent;
+
 /// The resource a tag operation's `ResourceArn` names, and the tag map it reads and
 /// writes on it, kept beside this module because the three tag operations and the
 /// resources' own reads all reach the same per-resource tag map.
@@ -273,6 +291,13 @@ pub struct GeofenceCollection {
     /// `DescribeGeofenceCollection` reports `GeofenceCount` as this map's size, so
     /// the count a read answers is however many geofences the collection holds.
     pub geofences: BTreeMap<String, Geofence>,
+    /// What this collection last observed about each device a position was evaluated
+    /// for, keyed by `DeviceId`: the geofences that enclosed it and when. A crossing
+    /// is the difference from this membership, so it is what makes an evaluation
+    /// report an `ENTER` once rather than on every position inside the geofence.
+    /// Written only by [`GeofenceCollection::evaluate_device_position`], which
+    /// applies the retention window and the memory bound.
+    pub device_geofences: BTreeMap<String, DeviceGeofenceState>,
 }
 
 /// One geofence stored under a collection: the members `GetGeofence` reports for
@@ -359,10 +384,12 @@ impl StoredPosition {
     }
 }
 
-/// Largest `Updates` batch `BatchUpdateDevicePosition` accepts, which is the API's
-/// own maximum: the `DevicePositionUpdateList` shape is `len 1..10`. The handler
-/// enforces it itself as well as relying on the request boundary, so the amount of
-/// work one request can ask for is never chosen by the caller.
+/// Largest `Updates` batch `BatchUpdateDevicePosition` accepts, and the largest
+/// `DevicePositionUpdates` batch `BatchEvaluateGeofences` accepts: both members
+/// target the same `DevicePositionUpdateList` shape, which is `len 1..10`, so the
+/// API's own maximum is one figure. Each handler enforces it itself as well as
+/// relying on the request boundary, so the amount of work one request can ask for is
+/// never chosen by the caller.
 pub const MAX_BATCH_UPDATES: usize = 10;
 
 /// Largest `DeviceIds` batch `BatchDeleteDevicePositionHistory` accepts, which is

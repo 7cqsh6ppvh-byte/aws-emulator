@@ -244,6 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new collection holds no geofences; the geofence writes
             // (`PutGeofence`, `BatchPutGeofence`) are what fill this map.
             geofences: ::std::collections::BTreeMap::new(),
+            // And no device has been observed against it yet;
+            // `BatchEvaluateGeofences` is what fills this map.
+            device_geofences: ::std::collections::BTreeMap::new(),
         };
 
         let output = CreateGeofenceCollectionOutput {

@@ -33,6 +33,7 @@ fn collection() -> GeofenceCollection {
         create_time: 0,
         update_time: 0,
         geofences: Default::default(),
+        device_geofences: Default::default(),
     }
 }
 
