@@ -1,44 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a metric alarm reports across a pause in publishing that lasts MINUTES, end to end over
-//! the wire.
+//! What a metric alarm reports across a PAUSE in publishing, and what it reports once that pause
+//! has become a SILENCE, end to end over the wire.
 //!
 //! # The rule under test
 //!
 //! > An alarm's state is decided by the most recent REAL datapoints its EVALUATION RANGE holds,
-//! > and that range reaches back over a span of clock measured in minutes rather than over a few
-//! > of the alarm's own periods — so an alarm whose newest non-missing datapoint still stands
-//! > against its threshold keeps the state that datapoint decided for the whole of a window a
-//! > client watches it across while nothing is published, and only data that contradicts it, or a
-//! > silence longer than that span, moves it; a silence longer than the span is decided by the
-//! > alarm's `TreatMissingData` arm.
+//! > and that range reaches back over a BOUNDED span of clock: wide enough to outlast the gap
+//! > between two consecutive datapoints of a series published at the coarsest granularity this
+//! > store aggregates one at (a minute), so an alarm whose newest non-missing datapoint still
+//! > stands against its threshold keeps the state that datapoint decided while a client's
+//! > publishing pauses — and no wider, so a series that has gone quiet for longer than that span
+//! > has no datapoint in the range at all and the alarm is decided by its `TreatMissingData` arm.
 //!
 //! CloudWatch "attempts to retrieve a higher number of data points than the number specified as
 //! Evaluation Periods", "the exact number of data points it attempts to retrieve depends on the
 //! length of the alarm period and whether it is based on a metric with standard resolution or high
 //! resolution", and "all real data points in the evaluation range are included in the evaluation"
-//! — so a pause is not data. `TreatMissingData` ("Sets how this alarm is to handle missing data
-//! points … Valid Values: `breaching | notBreaching | ignore | missing`",
-//! `PutMetricAlarmInput$TreatMissingData`) decides only the windows no real datapoint of the range
-//! stands for, which is what a silence longer than the range leaves behind.
+//! — so a gap between two publishes is not data, and a finer period buys a shorter list of
+//! datapoints rather than a shorter memory of the series. `TreatMissingData` ("Sets how this alarm
+//! is to handle missing data points … Valid Values: `breaching | notBreaching | ignore | missing`",
+//! `PutMetricAlarmInput$TreatMissingData`) decides the windows no real datapoint of the range
+//! stands for, which past the span is every window it covers.
 //!
-//! Why the length of the pause is the point: the windows an alarm's state is read ACROSS are
-//! minutes long — a scaling cooldown, a suspension of one scaling dimension, a deploy or
-//! maintenance freeze — and a client observes such a window by reading the alarm repeatedly while
-//! publishing nothing. An alarm that un-latches part-way through one makes the window unobservable:
-//! "nothing happened because the activity is suspended" cannot be told from "nothing happened
-//! because the alarm stopped asking".
+//! Why both halves of the bound are the point: an alarm that un-latches between two publishes
+//! reports a breach that is still current as resolved, and an alarm that never un-latches reports
+//! a publisher that has stopped as healthy — `INSUFFICIENT_DATA` (or the arm the client
+//! configured) is the one signal a client has that its series went silent, so the memory of the
+//! last datapoint has to end.
 //!
 //! # What the rows span
 //!
-//! Each row publishes ONE breaching datapoint into a series of its own, stamped a chosen number of
-//! minutes before the newest window its own alarm grades, and reads the state back through
-//! `DescribeAlarms`. They differ along what the rule generalises over: how long the pause is (one,
-//! three, five, ten and twelve minutes, and half an hour — past every row's range), the alarm's
-//! `Period` (10, 30, 60 and 300 seconds — "Valid values are 10, 20, 30, and any multiple of 60",
-//! `PutMetricAlarmInput$Period`), the `StorageResolution` the series is stored at (1 and 60), the
-//! comparison direction, the missing-data arm (`missing`, `notBreaching`, `breaching`, `ignore`),
-//! the "M out of N" shape, and whether contradicting data arrives during the pause.
+//! Each row publishes into a series of its own, stamped a chosen number of minutes before the
+//! newest window its own alarm grades, and reads the state back through `DescribeAlarms`. They
+//! differ along what the rule generalises over: how long the quiet spell is and whether it is
+//! inside the range or past it, the alarm's `Period` (10, 30, 60 and 300 seconds — "Valid values
+//! are 10, 20, 30, and any multiple of 60", `PutMetricAlarmInput$Period`), the `StorageResolution`
+//! the series is stored at (1 and 60), the comparison direction, the missing-data arm (`missing`,
+//! `notBreaching`, `breaching`, `ignore`), the "M out of N" shape, and whether contradicting data
+//! arrives during the pause.
 //!
 //! Nothing here waits out a span of the clock: a pause of any length is driven by stamping the
 //! row's datapoints in the windows its own alarm grades ([`crate::harness::graded_window_stamp`]).
@@ -102,8 +102,9 @@ struct Row {
 const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 
 const ROWS: &[Row] = &[
+    // ---- a pause the range outlasts: what real data decided still stands ----
     Row {
-        case: "a minute of silence after the breach, on one-minute periods",
+        case: "a minute of quiet after the breach, on one-minute periods",
         period: 60,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
@@ -114,84 +115,45 @@ const ROWS: &[Row] = &[
         expected: "ALARM",
     },
     Row {
-        case: "three minutes of silence after the breach, on one-minute periods",
-        period: 60,
-        evaluation_periods: 1,
-        datapoints_to_alarm: 1,
-        storage_resolution: 60,
-        comparison: "GreaterThanThreshold",
-        treat_missing: "missing",
-        data: &[datum(ABOVE, 3.0)],
-        expected: "ALARM",
-    },
-    Row {
-        case: "five minutes of silence under the notBreaching arm, on one-minute periods",
-        period: 60,
-        evaluation_periods: 1,
-        datapoints_to_alarm: 1,
-        storage_resolution: 60,
-        comparison: "GreaterThanThreshold",
-        treat_missing: "notBreaching",
-        data: &[datum(ABOVE, 5.0)],
-        expected: "ALARM",
-    },
-    Row {
-        case: "ten minutes of silence after the breach, on one-minute periods",
-        period: 60,
-        evaluation_periods: 1,
-        datapoints_to_alarm: 1,
-        storage_resolution: 60,
-        comparison: "GreaterThanThreshold",
-        treat_missing: "missing",
-        data: &[datum(ABOVE, 10.0)],
-        expected: "ALARM",
-    },
-    Row {
-        case: "twelve minutes of silence after the breach, on one-minute periods",
-        period: 60,
-        evaluation_periods: 1,
-        datapoints_to_alarm: 1,
-        storage_resolution: 60,
-        comparison: "GreaterThanThreshold",
-        treat_missing: "missing",
-        data: &[datum(ABOVE, 12.0)],
-        expected: "ALARM",
-    },
-    Row {
-        case: "ten minutes of silence after a breach of the scale-in direction",
-        period: 60,
-        evaluation_periods: 1,
-        datapoints_to_alarm: 1,
-        storage_resolution: 60,
-        comparison: "LessThanThreshold",
-        treat_missing: "missing",
-        data: &[datum(BELOW, 10.0)],
-        expected: "ALARM",
-    },
-    Row {
-        case: "ten minutes of silence on ten-second periods over a high-resolution series",
+        // The same pause on a high-resolution series graded at ten-second periods: a finer period
+        // searches MORE windows over the same span of clock rather than a shorter stretch of the
+        // series, so this breach is still the newest non-missing datapoint of the range.
+        case: "a minute of quiet on ten-second periods over a high-resolution series",
         period: 10,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         storage_resolution: 1,
         comparison: "GreaterThanThreshold",
         treat_missing: "missing",
-        data: &[datum(ABOVE, 10.0)],
+        data: &[datum(ABOVE, 1.0)],
         expected: "ALARM",
     },
     Row {
-        case: "ten minutes of silence on thirty-second periods under the notBreaching arm",
+        case: "a minute of quiet on thirty-second periods under the notBreaching arm",
         period: 30,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         storage_resolution: 1,
         comparison: "GreaterThanThreshold",
         treat_missing: "notBreaching",
-        data: &[datum(ABOVE, 10.0)],
+        data: &[datum(ABOVE, 1.0)],
         expected: "ALARM",
     },
     Row {
-        case: "five minutes of silence on five-minute periods",
+        case: "a minute of quiet after a breach of the scale-in direction",
+        period: 60,
+        evaluation_periods: 1,
+        datapoints_to_alarm: 1,
+        storage_resolution: 60,
+        comparison: "LessThanThreshold",
+        treat_missing: "missing",
+        data: &[datum(BELOW, 1.0)],
+        expected: "ALARM",
+    },
+    Row {
+        // A five-minute period reaches back over its own periods, which are wider than the span
+        // the range covers at the least, so a pause of one of them changes nothing.
+        case: "five minutes of quiet on five-minute periods",
         period: 300,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
@@ -202,52 +164,119 @@ const ROWS: &[Row] = &[
         expected: "ALARM",
     },
     Row {
-        case: "ten minutes of silence after one breach of a one-of-three alarm",
+        // A wider look-back searches a wider range, so a 1-of-3 alarm keeps the state one breach
+        // decided across a pause that is past a one-period alarm's range.
+        case: "five minutes of quiet after one breach of a one-of-three alarm",
         period: 60,
         evaluation_periods: 3,
         datapoints_to_alarm: 1,
         storage_resolution: 60,
         comparison: "GreaterThanThreshold",
         treat_missing: "missing",
-        data: &[datum(ABOVE, 10.0)],
+        data: &[datum(ABOVE, 5.0)],
         expected: "ALARM",
     },
     Row {
-        case: "five minutes of silence after data that contradicts the breach",
+        // Data that CONTRADICTS the breach decides the alarm whatever the arm says: the newest
+        // non-missing datapoint is the one under the threshold.
+        case: "a pause after data that contradicts the breach",
         period: 60,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         storage_resolution: 60,
         comparison: "GreaterThanThreshold",
         treat_missing: "missing",
-        data: &[datum(ABOVE, 10.0), datum(BELOW, 5.0)],
+        data: &[datum(ABOVE, 2.0), datum(BELOW, 1.0)],
         expected: "OK",
     },
+    // ---- a silence past the range: the missing-data arm decides, one arm per row ----
     Row {
-        case: "half an hour of silence, past the range, under the missing arm",
+        case: "five minutes of silence, past the range, under the missing arm",
         period: 60,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         storage_resolution: 60,
         comparison: "GreaterThanThreshold",
         treat_missing: "missing",
-        data: &[datum(ABOVE, 30.0)],
+        data: &[datum(ABOVE, 5.0)],
         expected: INSUFFICIENT_DATA,
     },
     Row {
-        case: "half an hour of silence, past the range, under the notBreaching arm",
+        case: "five minutes of silence, past the range, under the notBreaching arm",
         period: 60,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         storage_resolution: 60,
         comparison: "GreaterThanThreshold",
         treat_missing: "notBreaching",
-        data: &[datum(ABOVE, 30.0)],
+        data: &[datum(ABOVE, 5.0)],
         expected: "OK",
     },
     Row {
-        case: "half an hour of silence, past the range, under the breaching arm",
+        case: "five minutes of silence, past the range, under the breaching arm",
         period: 60,
+        evaluation_periods: 1,
+        datapoints_to_alarm: 1,
+        storage_resolution: 60,
+        comparison: "GreaterThanThreshold",
+        treat_missing: "breaching",
+        data: &[datum(BELOW, 5.0)],
+        expected: "ALARM",
+    },
+    Row {
+        // "ignore — the current alarm state is maintained": an evaluation that can decide
+        // nothing leaves the alarm where it stands, which for an alarm nothing has moved yet is
+        // the state its creation left it in.
+        case: "five minutes of silence, past the range, under the ignore arm",
+        period: 60,
+        evaluation_periods: 1,
+        datapoints_to_alarm: 1,
+        storage_resolution: 60,
+        comparison: "GreaterThanThreshold",
+        treat_missing: "ignore",
+        data: &[datum(ABOVE, 5.0)],
+        expected: INSUFFICIENT_DATA,
+    },
+    Row {
+        // The high-resolution twin of the same silence: ten-second periods search the same span
+        // of clock, so the series is just as silent there.
+        case: "five minutes of silence on ten-second periods under the missing arm",
+        period: 10,
+        evaluation_periods: 1,
+        datapoints_to_alarm: 1,
+        storage_resolution: 1,
+        comparison: "GreaterThanThreshold",
+        treat_missing: "missing",
+        data: &[datum(ABOVE, 5.0)],
+        expected: INSUFFICIENT_DATA,
+    },
+    Row {
+        case: "five minutes of silence on ten-second periods under the notBreaching arm",
+        period: 10,
+        evaluation_periods: 1,
+        datapoints_to_alarm: 1,
+        storage_resolution: 1,
+        comparison: "GreaterThanThreshold",
+        treat_missing: "notBreaching",
+        data: &[datum(ABOVE, 5.0)],
+        expected: "OK",
+    },
+    Row {
+        // A silence past the range of a 1-of-3 alarm too: no datapoint reaches either direction's
+        // minimum, and `missing` substitutes none, so nothing is decided.
+        case: "a quarter of an hour of silence past a one-of-three alarm's range",
+        period: 60,
+        evaluation_periods: 3,
+        datapoints_to_alarm: 1,
+        storage_resolution: 60,
+        comparison: "GreaterThanThreshold",
+        treat_missing: "missing",
+        data: &[datum(ABOVE, 15.0)],
+        expected: INSUFFICIENT_DATA,
+    },
+    Row {
+        case: "half an hour of silence on five-minute periods under the breaching arm",
+        period: 300,
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         storage_resolution: 60,
@@ -255,20 +284,6 @@ const ROWS: &[Row] = &[
         treat_missing: "breaching",
         data: &[datum(BELOW, 30.0)],
         expected: "ALARM",
-    },
-    Row {
-        // "ignore — the current alarm state is maintained": an evaluation that can decide
-        // nothing leaves the alarm where it stands, which for an alarm nothing has moved yet is
-        // the state its creation left it in.
-        case: "half an hour of silence, past the range, under the ignore arm",
-        period: 60,
-        evaluation_periods: 1,
-        datapoints_to_alarm: 1,
-        storage_resolution: 60,
-        comparison: "GreaterThanThreshold",
-        treat_missing: "ignore",
-        data: &[datum(ABOVE, 30.0)],
-        expected: INSUFFICIENT_DATA,
     },
 ];
 
@@ -325,7 +340,7 @@ async fn publish(router: &::smithy_server_runtime::MultiServiceRouter, row: &Row
 }
 
 #[tokio::test]
-async fn an_alarm_holds_what_real_data_decided_across_a_pause_of_minutes() {
+async fn an_alarm_holds_what_real_data_decided_only_while_the_range_still_holds_it() {
     let router = build_router();
     let mut names: Vec<String> = Vec::with_capacity(ROWS.len());
     for (index, row) in ROWS.iter().enumerate() {

@@ -33,8 +33,11 @@
 //!   length of the alarm period and whether it is based on a metric with standard resolution or
 //!   high resolution", so the range reaches back over a SPAN of clock rather than over a
 //!   multiple of the period alone ([`MINIMUM_EVALUATION_RANGE_SPAN_SECS`]): an alarm whose
-//!   newest non-missing datapoint still breaches keeps `ALARM` while a client's publishing is
-//!   paused, instead of being moved by the absence of new data;
+//!   newest non-missing datapoint still breaches keeps `ALARM` across the gap between two
+//!   datapoints of a client publishing at the coarsest cadence this store aggregates, instead of
+//!   being moved by the absence of new data — while the range stays narrow enough that a series
+//!   that has really gone SILENT is reported by the alarm's missing-data treatment within a few
+//!   periods of the silence;
 //! * a datapoint BREACHES when the comparison between it and `Threshold` holds;
 //! * an alarm whose statistic is a PERCENTILE may be configured to withhold its state while a
 //!   window is too thinly sampled for that percentile to mean anything — "If you specify
@@ -219,15 +222,24 @@ const SHORTEST_REGULAR_PERIOD_SECS: f64 = 60.0;
 /// and whether it is based on a metric with standard resolution or high resolution" and is not
 /// published as a number, so this count is the emulator's own bounded choice, and what it decides
 /// is how long a PAUSE in a client's publishing leaves an alarm where its last real datapoint put
-/// it. A pause is measured in MINUTES — a client publishes on a cadence of its own, and the
-/// windows an alarm's state is read across (a scaling cooldown, a suspension, a maintenance or
-/// deploy freeze) are minutes long and are observed by reading the alarm repeatedly while nothing
-/// is published — so a range of a few periods is too narrow to be the memory of a one-minute
-/// series: it un-latches an alarm that real data decided purely because the client went quiet,
-/// which is the one thing the evaluation range exists to prevent. This count is therefore a
-/// quarter-hour of the shortest regular period, wide enough to cover such a window whole and
-/// still bounded.
-const MINIMUM_EVALUATION_RANGE_PERIODS: f64 = 15.0;
+/// it. Both ends of that choice are a requirement:
+///
+/// * the range has to outlast the PAUSE between two consecutive datapoints of a client that is
+///   still publishing, or an alarm real data decided un-latches purely because the next datapoint
+///   has not landed yet. The coarsest cadence this store aggregates a series at is one minute
+///   ([`SHORTEST_REGULAR_PERIOD_SECS`], which is also what a regular-resolution series is stored
+///   at), and a client whose cadence is that coarse publishes a datapoint anywhere inside its
+///   span, so the newest one has to keep deciding the alarm for two further spans for every pause
+///   between two of its publishes to be outlasted;
+/// * and it has to be narrow enough that a series which has really gone silent is reported as
+///   missing: a client watches for `INSUFFICIENT_DATA` (or for the arm it configured) to learn
+///   that its publisher has stopped, and an alarm that holds its last data-driven state for a
+///   quarter of an hour tells it the publisher is still healthy. A silence is reported within a
+///   few of the alarm's own periods of this span instead.
+///
+/// Three spans is the narrowest count that satisfies the first, and so the one that satisfies the
+/// second best.
+const MINIMUM_EVALUATION_RANGE_PERIODS: f64 = 3.0;
 
 /// The span of clock the EVALUATION RANGE reaches back over at the least, whatever the alarm's
 /// period, in seconds.
@@ -243,11 +255,11 @@ const MINIMUM_EVALUATION_RANGE_PERIODS: f64 = 15.0;
 /// What it decides is what happens when a client STOPS publishing: the most recent real datapoint
 /// of the series keeps deciding the alarm for as long as it is inside the range ("all real data
 /// points in the evaluation range are included in the evaluation"), so an alarm whose newest
-/// non-missing datapoint still breaches holds `ALARM` until data that contradicts it arrives,
-/// instead of being moved by the ABSENCE of new data one look-back after the last publish — for
-/// the whole of a window a client watches the alarm across, not for the first few periods of it.
-/// The range stays bounded, so a series nothing publishes into for long enough is eventually
-/// decided by the missing-data treatment, as CloudWatch decides it.
+/// non-missing datapoint still breaches holds `ALARM` across the gap between two publishes
+/// instead of being moved by the ABSENCE of new data one look-back after the last one. Past the
+/// span, the windows the range covers hold nothing and the alarm is decided by its
+/// `TreatMissingData` arm — `INSUFFICIENT_DATA` under the default — which is how a client learns
+/// that the series went silent.
 const MINIMUM_EVALUATION_RANGE_SPAN_SECS: f64 =
     MINIMUM_EVALUATION_RANGE_PERIODS * SHORTEST_REGULAR_PERIOD_SECS;
 

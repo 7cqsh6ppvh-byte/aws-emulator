@@ -68,8 +68,10 @@ const EVALUATION_RANGE_PERIODS: i32 = 3;
 /// CloudWatch attempts to retrieve depends on the LENGTH of the alarm's period as well as on its
 /// look-back, so an alarm whose periods are finer than the shortest regular one searches more of
 /// them rather than a shorter stretch of its series — which is what the rows below have to reach
-/// past to drive a datapoint out of the range.
-const MINIMUM_EVALUATION_RANGE_SPAN_SECS: i32 = 900;
+/// past to drive a datapoint out of the range. The span is three of the shortest regular periods:
+/// long enough to outlast the pause between two datapoints of a series stored at the coarsest
+/// granularity, short enough that a silent series is reported as missing within a few periods.
+const MINIMUM_EVALUATION_RANGE_SPAN_SECS: i32 = 180;
 
 /// How many period windows the evaluation range of an alarm of `periods` evaluation periods on
 /// `period_secs`-second periods covers: the wider of the look-back's own multiple
