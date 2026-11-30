@@ -20,6 +20,11 @@
 //! page carries at most that many however large a `maxResults` asks for, and a listing with
 //! more to give hands out the cursor into the rest.
 //!
+//! The page size this listing ACCEPTS is lower than the `@range` maximum the model publishes
+//! for `maxResults` ([`MAX_RESULTS_ACCEPTED`]): a request asking for more than that is refused
+//! before any store is read, in the range clause the boundary validator words a value past a
+//! maximum in, so the refusal reads exactly like the one that bound earns.
+//!
 //! ---
 //!
 //! # Modeled contract for `ListFlowExecutions`
@@ -151,6 +156,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The page size this listing accepts, enforced BEFORE anything is read: the modelled
+        // `@range` on `maxResults` is the widest value the wire admits and the boundary
+        // validator has already refused a value outside it, but this listing serves a smaller
+        // page than that range publishes, so a request asking past it is refused and leaves
+        // the store untouched.
+        if let Some(requested) = input
+            .max_results
+            .filter(|asked| *asked > MAX_RESULTS_ACCEPTED)
+        {
+            return Err(ListFlowExecutionsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(above_the_accepted_page_size(requested)),
+                },
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListFlowExecutionsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -242,10 +264,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
         };
-        // `maxResults` is modelled 1..1000 and the boundary validator has already refused a
-        // value outside it, but the OUTPUT list is modelled `@length(max: 10)`, so a page
-        // carries at most that many however many were asked for — which is also what a
-        // request naming no `maxResults` takes.
+        // Every `maxResults` that reaches here is one this listing accepts (the modelled
+        // `@range` is the boundary validator's, the page size this listing serves is the check
+        // above), and the OUTPUT list is modelled `@length(max: 10)`, so a page carries at most
+        // that many however many were asked for — which is also what a request naming no
+        // `maxResults` takes.
         let limit = input
             .max_results
             .filter(|requested| *requested > 0)
@@ -269,3 +292,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The most summaries one page carries: the modelled `FlowExecutionSummaries` list is
 /// `@length(max: 10)`, so a page cannot hand back more however large a `maxResults` asks for.
 const MAX_SUMMARIES_PER_PAGE: usize = 10;
+
+/// The largest `maxResults` this listing accepts.
+///
+/// The modelled `@range` on the member (`1..1000`,
+/// `smithy_query(query="operation",operation="ListFlowExecutions")`) is what the WIRE admits
+/// and what the boundary validator checks; the page size this listing serves is smaller than
+/// that, so a value between the two is refused here rather than silently served. It is the
+/// member's own ceiling for THIS listing — the executions listing alone — and not a bound on
+/// anything else the service pages.
+const MAX_RESULTS_ACCEPTED: i32 = 50;
+
+/// The member a refusal of a `maxResults` past [`MAX_RESULTS_ACCEPTED`] names, spelled as a
+/// clause's member path spells it.
+const MAX_RESULTS_MEMBER: &str = "maxResults";
+
+/// The sentence that refusal states: the range clause the boundary validator words a value
+/// past a maximum in (`smithy_server_runtime::Violation::message`), naming the maximum this
+/// listing accepts and the value the request carried, inside the counting envelope every
+/// constraint refusal of this service states
+/// (`service_common::validation_message::envelope_over`).
+///
+/// Nothing of the wording is spelled here: the requirement, the clause, the envelope's count
+/// word and its separator are all the framework's and the tree's, so a refusal this handler
+/// words cannot drift from one the boundary validator wrote for the same member.
+fn above_the_accepted_page_size(requested: i32) -> String {
+    let clause = smithy_server_runtime::Violation {
+        path: MAX_RESULTS_MEMBER.to_string(),
+        kind: smithy_server_runtime::ViolationKind::MaxValue(MAX_RESULTS_ACCEPTED.to_string()),
+        value: Some(requested.to_string()),
+        sensitive: false,
+    }
+    .message();
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}

@@ -67,6 +67,13 @@ nix = { version = "0.31", default-features = false, features = ["resource"] }
 # to the 0.15 line again, which refuses to build on this toolchain, so it was pinned back to
 # the release named here (`cargo update -p malachite-bigint@0.15.0 --precise 0.12.0`, which
 # removes the second copy and pulls nothing new in).
+#
+# A merge that regenerates the lockfile re-opens exactly that edge, so the same pin is re-applied
+# after one: the lockfile currently holds `pymath`'s edge, and the copy `rustpython-vm` is built
+# against, at this one release, with no 0.15 entry left in it and nothing added. The whole
+# movement that re-pinning produces is the one named above — the second copy of this arithmetic
+# dropped and `prost-derive`'s iterator-adaptor edge settled on the `itertools` already in the
+# tree — and neither adds a crate, a source or a capability to the build.
 malachite-bigint = "=0.12.0"
 
 [dev-dependencies]

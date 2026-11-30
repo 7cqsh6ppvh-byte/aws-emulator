@@ -1222,7 +1222,12 @@ fn iterated_prompt_definition() -> Value {
 }
 
 /// The summaries one listing answered.
-fn summaries(case: &str, body: &Value) -> Vec<Value> {
+///
+/// `pub(crate)` because the suite pinning the page size this listing accepts
+/// (`tests/all/flow_execution_listing_page_size.rs`) reads the same member of the same
+/// response: one accessor for the listing's output, so the two cannot disagree about where the
+/// summaries are.
+pub(crate) fn summaries(case: &str, body: &Value) -> Vec<Value> {
     body["flowExecutionSummaries"]
         .as_array()
         .unwrap_or_else(|| {
@@ -1234,7 +1239,15 @@ fn summaries(case: &str, body: &Value) -> Vec<Value> {
 impl Emulator {
     /// One `ListFlowExecutions` call over the modelled URI, narrowed to `alias` when one is
     /// given, with `query` appended.
-    async fn list_flow_executions(&self, flow: &str, alias: Option<&str>, query: &str) -> Reply {
+    ///
+    /// `pub(crate)` for the reason [`summaries`] is: the listing's URI is built in one place, so
+    /// every suite driving `ListFlowExecutions` addresses it identically.
+    pub(crate) async fn list_flow_executions(
+        &self,
+        flow: &str,
+        alias: Option<&str>,
+        query: &str,
+    ) -> Reply {
         let narrowed = match alias {
             Some(alias) => format!("?flowAliasIdentifier={}", label(alias)),
             None => "?".to_string(),

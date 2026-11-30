@@ -32,3 +32,32 @@ botocore.exceptions.ClientError: An error occurred (NotImplemented) when calling
 Boot the bedrock-agent-runtime emulator
 Call ListFlowExecutions and observe HTTP 501 with no state persisted
 Replay any of the blocked units above and observe it fail on that refusal
+
+## Resolution
+
+`ListFlowExecutions` was already implemented when this was picked up (the handler carries no
+`//! SCAFFOLDED, NOT IMPLEMENTED:` line and composes its page from `crate::state::flow_execution`),
+and three of the four units above passed; the fourth failed later in the same operation, on the
+page size the listing accepts. `services/service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice/src/ops/list_flow_executions.rs`
+now refuses a `maxResults` above the maximum this listing serves with the modelled
+`ValidationException` (400), stated in the range clause and counting envelope the boundary
+validator words a value past a maximum in, before any store is read; `tests/all/flow_execution_listing_page_size.rs`
+pins that over a table of page sizes spanning both that maximum and the bounds the model
+publishes for the member. All four units now replay green.
+
+### Build notes (Cargo.lock)
+
+Two repairs were needed for the workspace to build at all, neither of which adds a crate, a
+source or a capability:
+
+* `cargo` refused the lockfile outright — `package
+  service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane is specified twice in the
+  lockfile`, where it appeared eight times byte-identically. The duplicate records are removed and
+  exactly one remains, for the workspace member the root manifest still declares.
+* the lockfile had drifted off the pin its own manifest declares: `malachite-bigint` is pinned
+  `=0.12.0` by `services/python-guest-substrate/Cargo.toml` (see the comment on that line for why
+  — the 0.15 line declares a `rust-version` ahead of this toolchain), while the lockfile held
+  `pymath`'s edge at 0.15.0, which does not compile here. The edge is pinned back to the release
+  that manifest names, as the comment there prescribes; the only other movement that re-resolution
+  produces is `prost-derive`'s iterator-adaptor edge settling on the `itertools` release already
+  in the tree, which that comment also records.
