@@ -501,6 +501,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/5f67801665323ce243c208079783ed895324e99a/models/credentialbroker/service/2026-07-01/credentialbroker-2026-07-01.json"
     },
     {
+      "shape_id": "com.amazonaws.credentialbrokercontrol#AWSTesseraControlPlane",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/5f67801665323ce243c208079783ed895324e99a/models/credentialbroker-control/service/2026-09-30/credentialbroker-control-2026-09-30.json"
+    },
+    {
       "shape_id": "com.amazonaws.customerprofiles#CustomerProfiles_20200815",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/customer-profiles/service/2020-08-15/customer-profiles-2020-08-15.json"
     },

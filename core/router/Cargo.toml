@@ -136,6 +136,7 @@ service-com-amazonaws-costandusagereportservice-awsorigamiservicegatewayservice 
 service-com-amazonaws-costexplorer-awsinsightsindexservice = { workspace = true }
 service-com-amazonaws-costoptimizationhub-costoptimizationhubservice = { workspace = true }
 service-com-amazonaws-credentialbroker-awstesseradataplane = { workspace = true }
+service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane = { workspace = true }
 service-com-amazonaws-customerprofiles-customerprofiles-20200815 = { workspace = true }
 service-com-amazonaws-databasemigrationservice-amazondmsv20160101 = { workspace = true }
 service-com-amazonaws-databrew-awsgluedatabrew = { workspace = true }
