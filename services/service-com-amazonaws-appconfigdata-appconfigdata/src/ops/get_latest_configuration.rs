@@ -23,7 +23,12 @@
 //! cleared from, every token entry the chain has minted
 //! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`]) — so a
 //! client re-presenting a token it still holds converges on the refusal exactly like one
-//! following the rotation. Every
+//! following the rotation. The instant a served poll happened at belongs to the chain the
+//! same way: the floor `RequiredMinimumPollIntervalInSeconds` sets is a constraint on the
+//! SESSION, so a served poll records its instant on every token entry of the chain
+//! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`]) and a
+//! client polling faster than the cadence it negotiated is refused whichever of its tokens
+//! it presents. Every
 //! answer — the content, the content
 //! type, the version label, the rotated token and the poll interval — is read out of
 //! persisted state: the session out of this service's own store, the configuration out
@@ -384,6 +389,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the refusal serves nothing and rotates nothing, so the same token answers
             // once the interval has passed.
             //
+            // The floor is a constraint on the SESSION — the client that established it
+            // may not call more frequently than the interval it asked for — so the instant
+            // it is measured from is the session's, carried by every token entry of the
+            // poll chain (`crate::state::Session::last_polled_at`, written by
+            // `crate::state::ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`
+            // below). A client re-presenting a token it still holds is therefore held to
+            // the same cadence as one following the rotation.
+            //
             // ONE value feeds both the floor enforced here and the interval reported
             // below, so the response never advertises a cadence other than the one
             // enforced. A non-positive stored value is no floor at all (the modelled
@@ -544,6 +557,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
             next_session.last_polled_at = Some(now);
+            // The instant a served poll happened at is the SESSION's, not the presented
+            // token's: `RequiredMinimumPollIntervalInSeconds` constrains the session, and
+            // every token of this poll chain resolves to it. So it is recorded on every
+            // entry of the chain and not only on the successor this poll mints — a token
+            // is bounded by time and by nothing else, so the client may re-present one it
+            // still holds, and that poll has to be held to the same floor
+            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`).
+            state.record_chain_poll(&session.chain, now);
             state.store_session(next_session, now)
         };
 

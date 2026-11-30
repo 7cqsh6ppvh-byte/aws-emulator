@@ -21,7 +21,10 @@
 //!   system returns `BadRequestException`" — so a token inside its lifetime is served
 //!   however many polls it has already served, and only a token past its lifetime is
 //!   refused `Expired`. "This token should only be used once" is guidance about which
-//!   token a client should present NEXT, not a second expiry.
+//!   token a client should present NEXT, not a second expiry. What a session's negotiated
+//!   poll floor bounds is the RATE the session may poll at, not how many times one of its
+//!   tokens may be presented ([`super::next_poll_token_poll_rate`]), so the presentations
+//!   below are made at the cadence the session asked for.
 //!
 //! The one input no operation takes is the passage of time, so a token's expiry instant
 //! is moved in the session store rather than waited out: the answer the handler computes
@@ -299,12 +302,25 @@ async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_present
         // re-presentations of a token the client still holds — the documented recovery
         // after a poll whose response it failed to persist. Each is served, each rotates
         // a fresh successor, and each reports the obligation the session negotiated.
+        //
+        // What ends a token is its LIFETIME, and that is the rule under test here, so each
+        // re-presentation is made at the cadence the session negotiated: the floor a
+        // session asks for binds the SESSION, so it binds every token of its poll chain
+        // (`super::next_poll_token_poll_rate`), and a client that polls faster is refused
+        // whichever of them it presents. A session that asked for no floor has nothing to
+        // honour and polls at once.
         let mut rotated: Vec<String> = Vec::new();
-        for presentation in [
+        for (index, presentation) in [
             "the first poll",
             "the first re-presentation",
             "the second re-presentation",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index > 0 {
+                honour_the_negotiated_cadence(&emulator, &initial, case);
+            }
             let reply = emulator.get_latest_configuration(&initial).await;
             assert_eq!(
                 reply.status,
@@ -370,6 +386,7 @@ async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_present
         // One margin short of its expiry the token is still inside its lifetime, so it is
         // still served.
         set_expiry(&emulator, &initial, SystemTime::now() + MARGIN);
+        honour_the_negotiated_cadence(&emulator, &initial, case);
         let inside = emulator.get_latest_configuration(&initial).await;
         assert_eq!(
             inside.status,
@@ -385,6 +402,21 @@ async fn a_token_inside_its_lifetime_is_served_however_often_it_has_been_present
         set_expiry(&emulator, &initial, SystemTime::now());
         let expired = emulator.get_latest_configuration(&initial).await;
         assert_expired(&expired, name);
+    }
+}
+
+/// Put the instant the session was last polled one whole negotiated interval into the
+/// past, so the poll that follows is the poll of a client honouring the cadence it was
+/// told to poll at — which is what a test about the token's LIFETIME has to be, since a
+/// session's floor is a constraint on the session and refuses an early poll whichever of
+/// its tokens the client presents. A session that negotiated no floor has nothing to
+/// honour, so nothing is moved.
+///
+/// The interval is up to a day long and the passage of time is the one input no operation
+/// takes, so the stored instant is moved instead of waited for.
+fn honour_the_negotiated_cadence(emulator: &Emulator, token: &str, case: &LifetimeCase) {
+    if let Some(requested) = case.requested {
+        emulator.backdate_last_poll(token, Duration::from_secs(u64::from(requested.unsigned_abs())));
     }
 }
 

@@ -202,10 +202,22 @@ pub struct Session {
     pub rollout_bucket: RolloutBucket,
     /// When the session itself was started.
     pub created_at: SystemTime,
+    /// When the token this entry is keyed by was minted: the poll that rotated it, or —
+    /// for a session's first token — when the session was started. The order the store
+    /// reclaims by when it is at its cap ([`Session::last_touched_at`]).
+    pub minted_at: SystemTime,
     /// When THIS token stops being usable ([`TOKEN_LIFETIME`] after it was minted).
     pub expires_at: SystemTime,
-    /// When this session was last polled, which is what the session's own minimum
-    /// poll interval is measured from. `None` until the first poll.
+    /// When the SESSION was last polled, which is what the session's own minimum poll
+    /// interval is measured from. `None` until the first poll.
+    ///
+    /// The instant belongs to the whole poll CHAIN rather than to one of its tokens:
+    /// `RequiredMinimumPollIntervalInSeconds` constrains the session — the client that
+    /// established it may not call more frequently than that — and every token the chain
+    /// has minted resolves to that one session. So every entry of this session's
+    /// [`Session::chain`] carries the same value, written together by the poll that served
+    /// ([`ComAmazonawsAppconfigdataAppconfigdataState::record_chain_poll`]), and whichever
+    /// still-live token of the chain the client presents next is held to the same floor.
     pub last_polled_at: Option<SystemTime>,
     /// When the token this entry is keyed by was last used for a poll, if it has been.
     /// A token is bounded by its lifetime and by nothing else, so this refuses no poll:
@@ -241,7 +253,7 @@ impl Session {
     /// session's first token, which no poll has used yet — when the session started.
     /// The order the store reclaims by when it is at its cap.
     pub fn last_touched_at(&self) -> SystemTime {
-        self.last_polled_at.unwrap_or(self.created_at)
+        self.minted_at
     }
 }
 
@@ -415,6 +427,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
             chain,
             rollout_bucket,
             created_at: now,
+            minted_at: now,
             expires_at: expiry(now),
             last_polled_at: None,
             last_used_at: None,
@@ -513,6 +526,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     pub fn store_session(&mut self, mut session: Session, now: SystemTime) -> String {
         self.reclaim_sessions(now);
         let token = self.mint_token(now);
+        session.minted_at = now;
         session.expires_at = expiry(now);
         session.last_used_at = None;
         self.sessions.insert(token.clone(), session);
@@ -522,6 +536,25 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// The session `token` resolves to, if any.
     pub fn session(&self, token: &str) -> Option<&Session> {
         self.sessions.get(token)
+    }
+
+    /// Record, on every token entry of `chain`, that the SESSION was polled at `now` —
+    /// the instant the session's own minimum poll interval is measured from
+    /// ([`Session::last_polled_at`]).
+    ///
+    /// `RequiredMinimumPollIntervalInSeconds` constrains the SESSION: the client that
+    /// established it may not poll more frequently than the interval it asked for. Every
+    /// token one chain has minted resolves to that one session, and a token is bounded by
+    /// TIME and by nothing else, so the client may present any token it still holds;
+    /// recording the instant on all of them is what holds the next poll to the floor
+    /// whichever token of the chain it presents, exactly as the withdrawal the triple owes
+    /// is recorded on all of them ([`Self::withdraw_chain`]).
+    pub fn record_chain_poll(&mut self, chain: &str, now: SystemTime) {
+        for session in self.sessions.values_mut() {
+            if session.chain == chain {
+                session.last_polled_at = Some(now);
+            }
+        }
     }
 
     /// Record that `token` served a poll at `now`.

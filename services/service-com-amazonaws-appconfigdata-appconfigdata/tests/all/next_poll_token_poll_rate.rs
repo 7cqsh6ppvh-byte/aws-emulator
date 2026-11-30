@@ -3,14 +3,16 @@
 //! The poll-rate obligation a next-poll token carries, driven end to end over HTTP.
 //!
 //! The rule under test, which is about the session's negotiated interval and not about
-//! one payload, one identifier or one interval value: a configuration token may not be
-//! presented before the poll interval the session negotiated has elapsed since the
-//! token was minted. Such a presentation is refused with the modelled
-//! `BadRequestException` (400), and the refusal has NO effect — it serves no
-//! configuration, rotates no token and records nothing, so the very same token is
-//! accepted once the interval has passed. A session that negotiated no floor of its own
-//! has nothing to enforce, and a brand-new session is never made to wait: the
-//! obligation is per token, not per configuration.
+//! one payload, one identifier or one interval value: a session may not be polled before
+//! the interval it negotiated has elapsed since the poll it was last served. Such a
+//! presentation is refused with the modelled `BadRequestException` (400), and the refusal
+//! has NO effect — it serves no configuration, rotates no token and records nothing, so
+//! the very same token is accepted once the interval has passed. The floor is a constraint
+//! on the SESSION, so it binds every token the session's poll chain has minted: a client
+//! re-presenting a token it still holds is held to the same cadence as one following the
+//! rotation. A session that negotiated no floor of its own has nothing to enforce, and a
+//! brand-new session is never made to wait: the obligation is per session, not per
+//! configuration.
 //!
 //! Every case drives real requests through the router harness the polling suite sets up
 //! ([`super::configuration_session_poll::Emulator`]), which mounts AppConfigData and the
@@ -219,7 +221,7 @@ async fn a_next_poll_token_may_not_be_presented_before_its_interval_has_elapsed(
             accepted.header("next-poll-interval-in-seconds")
         );
 
-        // The obligation belongs to the token, not to the configuration: a brand-new
+        // The obligation belongs to the SESSION, not to the configuration: a brand-new
         // session over the same triple is served at once, however long the interval the
         // first session negotiated.
         let fresh = start_session(&emulator, &hierarchy, case.requested).await;
@@ -238,6 +240,152 @@ async fn a_next_poll_token_may_not_be_presented_before_its_interval_has_elapsed(
             served.body
         );
     }
+}
+
+/// The floor a session negotiated is a constraint on the SESSION, so it binds every token
+/// of its poll chain: once the session has been polled, each token the chain has minted —
+/// the initial one it was started with as much as any successor the rotation handed back —
+/// is refused `PollIntervalNotSatisfied` until the interval has passed, and is served once
+/// it has. A session that negotiated no floor has nothing to enforce and serves every one
+/// of them at once.
+#[tokio::test]
+async fn a_sessions_floor_binds_every_token_of_its_poll_chain() {
+    for case in POLL_RATE_CASES {
+        let name = case.name;
+        let emulator = Emulator::new();
+        let hierarchy = deploy_through_a_custom_strategy(&emulator, case).await;
+
+        // A chain of three tokens, grown at the cadence the session negotiated: the
+        // initial token the session was started with, and the successors the two served
+        // polls handed back. The second poll is made with its interval behind it
+        // (`set_poll_instant`), because the session may not be polled faster than the
+        // floor it asked for.
+        let initial = start_session(&emulator, &hierarchy, case.requested).await;
+        let negotiated = case
+            .requested
+            .map(|seconds| Duration::from_secs(u64::from(seconds.unsigned_abs())));
+        let mut chain = vec![initial.clone()];
+        let mut presented = initial;
+        for poll in ["the first poll", "the second poll"] {
+            if let Some(interval) = negotiated.filter(|_| chain.len() > 1) {
+                set_poll_instant(&emulator, &presented, interval);
+            }
+            let served = emulator.get_latest_configuration(&presented).await;
+            assert_eq!(
+                served.status,
+                200,
+                "case {name}: {poll} expected 200, got {} body {}",
+                served.status,
+                served.text()
+            );
+            presented = served.next_token();
+            chain.push(presented.clone());
+        }
+
+        // The instant a served poll happened at is the SESSION's: every token the chain
+        // has minted records the same one, which is what holds them all to one cadence.
+        let instants = poll_instants(&emulator, &chain);
+        let session_was_polled_at = instants[0];
+        assert!(
+            session_was_polled_at.is_some()
+                && instants
+                    .iter()
+                    .all(|instant| *instant == session_was_polled_at),
+            "case {name}: every token of the chain must record the instant the session was \
+             last polled, got {instants:?}"
+        );
+
+        let Some(interval) = negotiated else {
+            // A session that asked for no floor has none to enforce, so every token of its
+            // chain is served at once — with the empty payload an unchanged version has.
+            for (index, token) in chain.iter().enumerate() {
+                let immediate = emulator.get_latest_configuration(token).await;
+                assert_eq!(
+                    immediate.status,
+                    200,
+                    "case {name}: token {index} of a chain with no floor may be presented at \
+                     once, got {} body {}",
+                    immediate.status,
+                    immediate.text()
+                );
+                assert_eq!(
+                    immediate.body.as_ref(),
+                    expected_payload(case, index),
+                    "case {name}: token {index} must serve what its own last-served version \
+                     says, got {:?}",
+                    immediate.body
+                );
+            }
+            continue;
+        };
+
+        // Inside the interval, EVERY token of the chain is refused — the one the client
+        // was handed last and the ones it still holds alike.
+        for (index, token) in chain.iter().enumerate() {
+            let early = emulator.get_latest_configuration(token).await;
+            assert_too_early(
+                &early,
+                name,
+                &format!("token {index} of the chain presented inside the interval"),
+            );
+        }
+
+        // And each of them is served once the interval the session negotiated has passed:
+        // the refusals above changed nothing, and what the floor bounds is the RATE, not
+        // which token of the chain the client presents.
+        for (index, token) in chain.iter().enumerate() {
+            set_poll_instant(&emulator, token, interval);
+            let accepted = emulator.get_latest_configuration(token).await;
+            assert_eq!(
+                accepted.status,
+                200,
+                "case {name}: token {index} must be served once the interval has passed, got \
+                 {} body {}",
+                accepted.status,
+                accepted.text()
+            );
+            assert_eq!(
+                accepted.body.as_ref(),
+                expected_payload(case, index),
+                "case {name}: token {index} must serve what its own last-served version \
+                 says, got {:?}",
+                accepted.body
+            );
+            let rotated = accepted.next_token();
+            assert!(
+                !chain.contains(&rotated),
+                "case {name}: token {index} must rotate a fresh successor, got {rotated}"
+            );
+        }
+    }
+}
+
+/// What the poll of the token at `index` of a session's chain serves: the entry the
+/// INITIAL token resolves to has been served no version yet, so it is answered with the
+/// deployed bytes, while every successor a served poll minted already holds the version in
+/// force and is answered with the empty payload an unchanged configuration has.
+fn expected_payload(case: &PollRateCase, index: usize) -> &'static [u8] {
+    if index == 0 {
+        case.content
+    } else {
+        b""
+    }
+}
+
+/// What each token of `chain` says the instant the session was last polled at is, read
+/// out of the session store.
+fn poll_instants(emulator: &Emulator, chain: &[String]) -> Vec<Option<SystemTime>> {
+    let state = emulator.state();
+    let store = state.lock();
+    chain
+        .iter()
+        .map(|token| {
+            store
+                .session(token)
+                .unwrap_or_else(|| panic!("no session is stored under the token {token}"))
+                .last_polled_at
+        })
+        .collect()
 }
 
 /// The whole refusal AppConfigData owes a poll inside its interval: HTTP 400, the
@@ -301,8 +449,8 @@ fn assert_token_usable(emulator: &Emulator, token: &str, name: &str, attempt: &s
     );
 }
 
-/// Put the instant a token was minted at `ago` into the past, as if that much of its
-/// interval had passed.
+/// Put the instant the session was last polled, as the entry `token` resolves to records
+/// it, `ago` into the past — as if that much of the interval had passed.
 ///
 /// The passage of time is the one input no operation takes, and the interval under test
 /// is up to a day long, so the stored instant is moved instead of waited for: the answer
@@ -318,7 +466,7 @@ fn set_poll_instant(emulator: &Emulator, token: &str, ago: Duration) {
         .expect("the session was persisted under its token");
     assert!(
         session.last_polled_at.is_some(),
-        "the poll that minted this token must have recorded its instant"
+        "the poll this token's chain has served must have recorded the session's instant"
     );
     session.last_polled_at = Some(SystemTime::now() - ago);
 }
