@@ -65,3 +65,75 @@ Cause 2:
    Expected: refused whole — HTTP 400, ValidationException, message "1 validation error detected: Value '[<each of the 11 entries rendered as PutEventsRequestEntry(...)>]' at 'entries' failed to satisfy constraint: Member must have length less than or equal to 10"; no entry published.
 4. PutEvents with exactly 10 such entries.
    Expected: FailedEntryCount 0, 10 distinct non-empty EventIds, all 10 delivered to the queue, and none of the 11 markers from step 3 ever arriving (including during a later hold window).
+
+## Resolution
+
+Both causes are DECLINED: neither scenario diverges. The hypothesis both of them rest on —
+"the same custom-bus delivery path makes no observable progress, so every receive window on
+the custom bus's target and on its dead-letter queue is spent empty" — is disproved by
+driving each scenario, step for step, against the emulator a customer STARTS (the built
+binary, its own TLS port, every call signed), with the receives made the way the two checks
+make them: `MaxNumberOfMessages` 10, `MessageAttributeNames` `All`, and
+`WaitTimeSeconds` 5.
+
+Cause 1. A custom bus's rule, its policy-less SQS target and the dead-letter queue the
+target's `DeadLetterConfig` names, with the dead-letter grant scoped by `ArnEquals` on
+`aws:SourceArn` to the rule's own ARN: `PutTargets` answers `FailedEntryCount` 0;
+`DescribeRule` reports `DISABLED` then `ENABLED`; the event published inside the disabled
+window reaches neither queue, then or afterwards; and the event published after `EnableRule`
+is on the dead-letter queue by the time `PutEvents` answers — the FIRST long poll hands it
+over, carrying `RULE_ARN` = the rule's ARN, `TARGET_ARN` = the refused target and the
+`ERROR_CODE`/`ERROR_MESSAGE` of the refusal Amazon SQS answered (the class and sentence
+`20261123T070333Z-events-3-net-new-causes-an-unauthorized-sqs.md` records: `NO_RESOURCE` and
+the `AWS.SimpleQueueService.NonExistentQueue` sentence — not an ARN-bearing 403, which was
+that issue's defect and is gone).
+
+Cause 2. On the same wiring with a granting target: a request of 11 entries is refused whole
+with HTTP 400 `ValidationException` whose message is, byte for byte, `1 validation error
+detected: Value '[PutEventsRequestEntry(time=null, source=…, resources=null, detailType=…,
+eventGroupId=null, detail=…, eventBusName=…, traceHeader=null, kmsKeyIdentifier=null,
+internalMetadata=null), …]' at 'entries' failed to satisfy constraint: Member must have
+length less than or equal to 10`, with each entry's values echoed from the request and
+nothing published; a request of exactly 10 is accepted (`FailedEntryCount` 0, ten distinct
+non-empty `EventId`s) and all ten reach the target.
+
+Nothing in either scenario is slow: measured on the started emulator, each `PutEvents`
+answered in 9–14 ms, the refusal in 7 ms, and the dead letter and the delivery were both
+handed over by the first look 4 ms after the publication that made them; a long poll over an
+empty queue answers after exactly the wait the request named (no message is delayed by a
+wait, and an expired wait still answers with no `Messages`), a parked long poll holds no
+other call up (a concurrent `PutEvents` answered in 43 ms, and 16 parked twenty-second polls
+left one at 16 ms), and the publication's cost does not grow with state other checks leave
+behind (after 40 further buses, rules and queue targets and 4,000 undrained deliveries, a
+publication still answered in 9 ms).
+
+WHY THE TWO CHECKS NEVER REACH A VERDICT, and why no emulator behaviour can make them: each
+one measures an ABSENCE, and its window is as long as the harness's whole budget — this
+issue's own description of the first check says so ("the scenario's own first phase is a 60 s
+silent drain"), and the replay cap is 60.0 s. The drain the check is killed inside
+(`_receive`/`_drain`, polling with `WaitTimeSeconds` 5) ends EARLY only when a message
+arrives, so the window runs to its end exactly when the emulator behaves correctly: when a
+disabled rule withholds the event, and when a request refused whole publishes none of its
+entries. The recorded history of the first check shows the same thing from the other side —
+while the emulator wrongly dead-lettered inside the disabled window, that drain yielded at
+once and the check got as far as its attribute assertions (the `AssertionError` keys on
+`events.disabled-rule-…` in `20261107T205257Z-events-4-net-new-causes-an-oauth-connection.md`
+and `20261029T182228Z-events-eventbridge-does-not-authorize-sqs-targets-against-the.md`);
+every run in which it withholds correctly reports this timeout instead. Changing what the
+dead letter SAYS cannot move it either: answering the withheld send with the permission class
+and the 403 `AccessDenied` sentence instead left the replay verdict byte-identical, which
+places the cut before any attribute is read.
+
+So the only thing that would make either check reach a verdict is the emulator producing what
+the check asserts must not exist — a dead letter for an event published while the rule was
+disabled, or one of the eleven entries of a refused request. That is not a fix, so both causes
+stay declined and the contract is held in place by tests instead.
+
+Pinned live by `core/router/tests/all/events_custom_bus_delivery_for_a_long_polling_consumer.rs`
+(the two rules, over rows spanning the consumer's wait form, how many events a disabled window
+swallows, and the entry count a request carries — inside the bound and past it) and
+`core/router/tests/all/zz_events_long_poll_probe.rs` (the wait-form contract both rules are read
+through), beside the in-process suites that already held them:
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/rule_state_gates_evaluation_and_dead_lettering.rs`,
+`.../tests/all/put_events_entry_count_limit.rs` and
+`core/router/tests/all/events_put_events_entry_bound_delivery.rs`.
