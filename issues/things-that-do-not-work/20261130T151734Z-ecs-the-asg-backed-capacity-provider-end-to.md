@@ -1,0 +1,50 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ecs.e2e-capacity-provider-driven-scaling-flow
+Issue-Shape-Id: com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113
+Issue-Key: ecs.e2e-capacity-provider-driven-scaling-flow|_poll_until#59|Timeout|time.sleep(interval_s)
+Issue-Commit: 531393fa30459a8cf0b72b683672ad2ef1bf97ef
+
+# ecs: the ASG-backed capacity-provider end-to-end scaling flow produces no verdict — the check is killed at its 60 s deadline instead of registering a container instance and reaching runningCount 1 (1 cause)
+
+> _Note: this issue was identified against the code base at commit `531393fa30459a8cf0b72b683672ad2ef1bf97ef`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ListContainerInstances
+
+## Description
+ONE net-new root cause. It must be closed before this issue is submitted.
+
+Relation to already-open issues: open issues 20261122T042537Z-ecs-5-net-new-causes-capacity-provider-base.md (base/weight placement, circuit-breaker rollback, task-protection expiry, ENI attachment state change), 20261126T050759Z-ecs-2-net-new-causes-describeservices-never-reports.md (service events, in-use capacity-provider removal refusal) and 20261127T105620Z-ecs-4-net-new-causes-ec2-container-instances.md (EC2 container-instance placement failures) touch neighbouring ECS behaviour, and the suite reports this check neither ALREADY FILED nor OWNED by any of them — none carries its replay key, so a fixer closing them would never re-replay this flow.
+
+=== Cause 1 of 1: the ASG-driven container-instance registration / capacity-provider placement flow never settles, so the check gets no verdict at all (killed at 60.0 s) ===
+Failing check: ecs.e2e-capacity-provider-driven-scaling-flow (1 check).
+
+AWS: Smithy (ecs, awsJson1_1, com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113). The flow the check drives is modelled end to end: PutClusterCapacityProviders input {cluster required, capacityProviders required, defaultCapacityProviderStrategy required} -> output {cluster}, errors ClientException/ClusterNotFound/InvalidParameter/ResourceInUse/UpdateInProgress (400), ServerException (500), AccessDenied (403); ListContainerInstances input {cluster, filter, status: ContainerInstanceStatus enum, maxResults, nextToken} -> output {containerInstanceArns, nextToken}, same error set, @readonly and @paginated; DescribeContainerInstances input {cluster, containerInstances required, include} -> output {containerInstances, failures}. AWS's behavior for the sequence the check performs — CreateCluster, EC2 CreateLaunchTemplate, autoscaling CreateAutoScalingGroup (min 0 / max 2 / desired 0), ecs CreateCapacityProvider with autoScalingGroupProvider.managedScaling DISABLED, PutClusterCapacityProviders, autoscaling UpdateAutoScalingGroup DesiredCapacity=1 — is that the launched instance's ECS agent self-registers, so ListContainerInstances(cluster, status='ACTIVE') returns at least one ARN (the check allows up to 480 s for this), a capacity-provider-strategy service then reaches runningCount 1 (up to 300 s), DescribeContainerInstances reports runningTasksCount >= 1, and scaling the service to 0 and tearing down (service INACTIVE, ASG to 0, capacity provider deleted, cluster INACTIVE and absent from ListClusters) all settle. Each individual response in that sequence is recorded behavior only for its timing; the sequence itself is what the check asserts.
+Emulator: the check produces NO verdict — the replay reports only `Error: Check timed out after 60.0s`, with no assertion ever reached and no response captured. The flow is therefore stuck in one of its bounded polls (the first and longest of which is the ACTIVE container-instance poll after the ASG is scaled to DesiredCapacity=1) or in a call that never returns; AWS completes the same sequence and the check passes. Hypothesis: the emulator never turns an ASG-launched instance into a registered ECS container instance for an ASG-backed capacity provider, so `ListContainerInstances(status='ACTIVE')` stays empty forever and every later step (service placement, runningTasksCount, scale-to-zero, teardown) is unreachable; the replay output does not say which call it died in, only that no verdict was produced.
+Why: a client relying on AWS's behavior cannot use an ASG-backed capacity provider at all — capacity never joins the cluster, a capacityProviderStrategy service never places a task, and the documented scale-up/scale-to-zero lifecycle cannot be exercised. Worse, the condition is a hang rather than a refusal: callers and waiters block to their own deadlines with no error code to branch on, instead of getting a response.
+Fix: the ECS capacity-provider / container-instance state machine and the ASG-to-ECS registration path behind it (the component that materialises container instances for an autoScalingGroupProvider and the placement path that consumes them), plus whatever call in that sequence fails to answer within the harness's deadline; ListContainerInstances/DescribeContainerInstances must report the registered instance and the service must reach runningCount 1 on it.
+Traces: ecs.e2e-capacity-provider-driven-scaling-flow.
+
+## Evidence
+From one replay of simparity-behavioral-aws-v1 against the emulator built from this checkout: 745/914 passed (81.5%), 119 mismatched, 50 errored, 0 skipped, bootstrap_signal false. ecs answers (465/528 of its checks pass), so this is not a bootstrap gap. The check is reported neither ALREADY FILED (no unimplemented scaffold stub) nor OWNED by any open issue.
+
+[mismatch] ecs.e2e-capacity-provider-driven-scaling-flow
+  Error: Check timed out after 60.0s
+
+  No assertion message and no emulator response accompany the verdict: the check was killed before any of its asserts ran, so the divergence is the absence of a verdict, not a wrong value. The check's own waits are all longer than the deadline it was killed at (480 s for the ACTIVE container-instance poll, 300 s for runningCount==1, 420 s for the scale-to-zero poll), so the kill lands inside the first wait that does not settle promptly.
+
+  Expected (AWS), for the sequence in the check body: after autoscaling.UpdateAutoScalingGroup(DesiredCapacity=1) on an ASG referenced by an ecs capacity provider whose managedScaling is DISABLED, ecs.ListContainerInstances(cluster=<cluster>, status='ACTIVE') returns >= 1 containerInstanceArn; ecs.CreateService(..., capacityProviderStrategy=[{capacityProvider:<cp>, weight:1, base:0}], desiredCount=1) then reaches describe_services()[0].runningCount == 1; DescribeContainerInstances reports runningTasksCount >= 1; UpdateService(desiredCount=0) drives runningCount back to 0; DeleteService then DescribeServices reports INACTIVE; after the ASG goes to 0 ListContainerInstances is empty; DescribeClusters reports runningTasksCount 0, activeServicesCount 0, registeredContainerInstancesCount 0, attachmentsStatus UPDATE_COMPLETE; DeleteCluster answers status INACTIVE/DEPROVISIONING and a later DescribeClusters reads INACTIVE and ListClusters no longer lists it.
+  Actual (emulator): the check is killed at 60.0 s with none of the above observed and no response recorded.
+
+Model grounding — smithy_query on services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json: ListContainerInstances {input cluster/filter/nextToken/maxResults/status, output containerInstanceArns+nextToken, @readonly, @paginated, errors AccessDenied(403)/Client(400)/ClusterNotFound(400)/InvalidParameter(400)/Server(500)}; DescribeContainerInstances {input cluster/containerInstances required/include, output containerInstances+failures}; PutClusterCapacityProviders {input cluster/capacityProviders/defaultCapacityProviderStrategy all required, output cluster, errors incl. ResourceInUse(400)/UpdateInProgress(400)}. No timing is modelled, so the settle-or-refuse requirement is recorded behavior only.
+
+## Steps to Reproduce
+1. git_clone the repo, build and boot the emulator from the checkout, then replay simparity-behavioral-aws-v1.
+2. Reproduce by hand against the emulator: ecs.CreateCluster(clusterName='cp-<unique>'); ec2.CreateLaunchTemplate with an ECS-optimized AMI, an instance profile and UserData writing ECS_CLUSTER=<cluster> to /etc/ecs/ecs.config; autoscaling.CreateAutoScalingGroup(MinSize=0, MaxSize=2, DesiredCapacity=0, LaunchTemplate=<that template>); ecs.CreateCapacityProvider(name='cp-<unique>', autoScalingGroupProvider={autoScalingGroupArn:<asg arn>, managedScaling:{status:'DISABLED'}, managedTerminationProtection:'DISABLED'}); ecs.PutClusterCapacityProviders(cluster=<cluster>, capacityProviders=[<cp>], defaultCapacityProviderStrategy=[{capacityProvider:<cp>, weight:1, base:0}]); autoscaling.UpdateAutoScalingGroup(AutoScalingGroupName=<asg>, DesiredCapacity=1, MinSize=0).
+   Expected: within a few minutes ecs.ListContainerInstances(cluster=<cluster>, status='ACTIVE') returns >= 1 ARN.
+   Observed in the replay: no verdict within the 60 s deadline — poll ListContainerInstances and confirm whether it ever becomes non-empty, and whether any call in the sequence fails to answer.
+3. Continue the flow: RegisterTaskDefinition (one busybox container, memory 64), CreateService with capacityProviderStrategy and desiredCount=1, and poll DescribeServices for runningCount==1 and DescribeContainerInstances for runningTasksCount>=1; then UpdateService(desiredCount=0), DeleteService(force=True), scale the ASG to 0, detach and delete the capacity provider, and DeleteCluster.
+   Expected: every stage settles as described in the evidence; Observed: unverified, the check never got that far.
+4. Re-replay ecs.e2e-capacity-provider-driven-scaling-flow and confirm it passes within its deadline. Because the check has never produced a verdict, the stages after container-instance registration may then reveal further divergences; those are separate findings, not this issue.
