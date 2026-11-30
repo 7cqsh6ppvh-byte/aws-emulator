@@ -220,7 +220,6 @@ async fn ec2_state(emulator: &Emulator, ec2_instance_id: &str) -> Option<String>
 async fn settled_cluster(emulator: &Emulator, case: &str, cluster_id: &str) -> Vec<String> {
     let deadline = Instant::now() + WAIT_DEADLINE;
     loop {
-        let listed = listed_instances(emulator, cluster_id).await;
         let state = emr(
             &emulator.router,
             "DescribeCluster",
@@ -231,27 +230,33 @@ async fn settled_cluster(emulator: &Emulator, case: &str, cluster_id: &str) -> V
             .unwrap_or_default()
             .to_string();
         if state.starts_with("TERMINATED") {
-            assert!(
-                !listed.is_empty(),
-                "case {case:?}: the cluster must hold records for the instances it ran on, \
-                 got none"
-            );
-            for (ec2_instance_id, instance_state) in &listed {
-                assert_eq!(
-                    instance_state, EMR_TERMINATED,
-                    "case {case:?}: ListInstances must report {ec2_instance_id} as \
-                     {EMR_TERMINATED} once the cluster has stopped, got {instance_state:?}"
-                );
+            // The records are read AFTER the cluster has reported itself terminal, and looked
+            // at again while any of them is still catching up: a reading taken BEFORE that
+            // answer can only be older than it, and the move each record owes is one the
+            // clock makes due rather than one this call waits a fixed time for.
+            let listed = listed_instances(emulator, cluster_id).await;
+            let settled = !listed.is_empty()
+                && listed
+                    .iter()
+                    .all(|(_, instance_state)| instance_state == EMR_TERMINATED);
+            if settled {
+                return listed
+                    .into_iter()
+                    .map(|(ec2_instance_id, _)| ec2_instance_id)
+                    .collect();
             }
-            return listed
-                .into_iter()
-                .map(|(ec2_instance_id, _)| ec2_instance_id)
-                .collect();
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the cluster must hold records for the instances it ran on and \
+                 report every one of them as {EMR_TERMINATED} once it has stopped, got \
+                 {listed:?}"
+            );
+        } else {
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the cluster must reach a terminal state, got {state:?}"
+            );
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the cluster must reach a terminal state, got {state:?}"
-        );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }

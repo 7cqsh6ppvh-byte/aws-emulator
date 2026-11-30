@@ -17,13 +17,15 @@
 //! ## The wording of the refusals here
 //!
 //! The model declares no error shape for this operation (ec2Query reports a fault through the
-//! generic envelope) and the wire corpus records only the SUCCESS of a release, so the only
-//! refusals whose sentence is AWS's own are the ones every resource of this crate shares: the
-//! malformed-id and not-found templates. The one refusal this operation words for itself — a
-//! `Cidr` that is not the range the allocation named by `IpamPoolAllocationId` holds — is
-//! therefore this crate's statement of the modelled rule rather than reproduced EC2 text: its
-//! CODE is the class EC2 answers a parameter that does not resolve with, and every value in it
-//! comes from the request and from the stored allocation.
+//! generic envelope), so the refusals come from what EC2 answers on the wire. A release names
+//! its allocation by the PAIR `IpamPoolAllocationId` plus `Cidr`, and the recorded wire
+//! refuses a pair that resolves to no allocation of the pool — a release of an allocation
+//! already released, for instance — with `InvalidParameterCombination` and the sentence
+//! [`crate::state::no_ipam_pool_allocation_found`] words, whose values come from the request.
+//! That one refusal covers an id the pool holds nothing under just as it covers a range that
+//! is not the one the id's allocation holds: neither pair names an allocation. The remaining
+//! refusals are the ones every resource of this crate shares — the malformed-id and the
+//! malformed-value templates, and the pool's own not-found.
 //!
 //! ## Reaching this service's state
 //!
@@ -198,31 +200,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "The ID of the allocation" (`$IpamPoolAllocationId`), resolved IN that pool through
-        // the store's one lookup of an allocation: an id the pool holds no allocation for is a
-        // dangling reference rather than a release that quietly did nothing.
-        let held = store
-            .ipam_pool_allocation(pool_id, allocation_id)
-            .ok_or_else(|| {
-                state::id_not_found(
-                    state::INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND,
-                    state::IPAM_POOL_ALLOCATION_ID_KIND,
-                    allocation_id,
-                )
-            })?;
-        let held_cidr = held.view.cidr.clone().unwrap_or_default();
-
-        // The two have to name ONE allocation: a `Cidr` that is not the range the allocation
-        // holds names a different assignment than the id does, so the request says two things
-        // and neither is acted on. The sentence is this crate's statement of that rule (see
-        // the module docs on the wording of the refusals here), built from the request's own
-        // value and the stored range.
-        if held_cidr != canonical_cidr {
-            return Err(state::invalid_parameter_value(format!(
-                "Invalid value '{cidr}' for cidr. The allocation '{allocation_id}' holds the \
-                 CIDR '{held_cidr}'",
-                cidr = crate::ops::delete_coip_cidr::echoed_cidr(requested_cidr),
-            )));
+        // "The ID of the allocation" (`$IpamPoolAllocationId`) and "the CIDR of the allocation
+        // you want to release" (`$Cidr`) name ONE allocation TOGETHER, resolved IN that pool
+        // through the store's one lookup of the pair: an id the pool holds nothing under —
+        // released already, never minted, or minted out of another pool — and a range that is
+        // not the one that id's allocation holds are the same fact about the request, so both
+        // earn the one refusal EC2 answers a pair that resolves to no allocation with, rather
+        // than a release that quietly did nothing.
+        if store
+            .ipam_pool_allocation_of_cidr(pool_id, allocation_id, &canonical_cidr)
+            .is_none()
+        {
+            return Err(state::no_ipam_pool_allocation_found(
+                allocation_id,
+                requested_cidr,
+            ));
         }
 
         // The range stops being assigned here: the record goes through the store's one

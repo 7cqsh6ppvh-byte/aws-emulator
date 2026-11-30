@@ -25,8 +25,8 @@
 
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS,
-    INVALID_IPAM_POOL_ALLOCATION_ID_MALFORMED, INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND,
-    INVALID_IPAM_POOL_ID_MALFORMED, INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_PARAMETER_VALUE,
+    INVALID_IPAM_POOL_ALLOCATION_ID_MALFORMED, INVALID_IPAM_POOL_ID_MALFORMED,
+    INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_PARAMETER_COMBINATION, INVALID_PARAMETER_VALUE,
     IPAM_POOL_ALLOCATION_ID_DIGITS, IPAM_POOL_ALLOCATION_ID_PREFIX,
     IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM,
     IPAM_POOL_ALLOCATION_RESOURCE_TYPE_IPAM_POOL, IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC,
@@ -582,13 +582,13 @@ async fn a_release_naming_nothing_the_pool_holds_is_refused_and_changes_nothing(
         RefusalRow {
             case: "an allocation the pool does not hold",
             replace: &[("IpamPoolAllocationId", "ipam-pool-alloc-0123456789abcdef0")],
-            code: INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND,
+            code: INVALID_PARAMETER_COMBINATION,
             status: REFUSAL_STATUS,
         },
         RefusalRow {
             case: "a range the allocation does not hold",
             replace: &[("Cidr", "10.123.8.0/24")],
-            code: INVALID_PARAMETER_VALUE,
+            code: INVALID_PARAMETER_COMBINATION,
             status: REFUSAL_STATUS,
         },
         RefusalRow {
@@ -662,10 +662,10 @@ async fn a_release_naming_nothing_the_pool_holds_is_refused_and_changes_nothing(
          {message:?}"
     );
 
-    // The one sentence this operation words for itself is not AWS's recorded text (see the
-    // handler's module docs), so what is pinned here is what the rule requires of it: it names
-    // the value the REQUEST gave and the range the STORED allocation holds, so neither is
-    // written into the message. The rows differ along which of the two the request got wrong.
+    // A pair that resolves to no allocation is refused in EC2's own sentence for that answer,
+    // built from the two values the REQUEST named. The rows differ along how the pair fails to
+    // resolve: the range is another one of the pool's space, or the same other range written
+    // with host bits set.
     for (row_case, requested) in [
         ("a range the allocation does not hold", "10.123.8.0/24"),
         ("a range spelled with host bits set", "10.123.8.17/24"),
@@ -681,13 +681,14 @@ async fn a_release_naming_nothing_the_pool_holds_is_refused_and_changes_nothing(
         )
         .await;
         let message = error_message(&body);
-        for named in [requested, allocation.id.as_str(), allocation.cidr.as_str()] {
-            assert!(
-                message.contains(named),
-                "case {case:?}/{row_case:?}: the sentence must name {named:?} — the request's \
-                 own value, the allocation and the range it holds — got {message:?}"
-            );
-        }
+        let expected = format!(
+            "No allocation found with ID {id} and CIDR {requested}.",
+            id = allocation.id,
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}/{row_case:?}: expected {expected:?}, got {message:?}"
+        );
     }
     let (_status, body) = call(
         &router,
@@ -712,8 +713,8 @@ async fn a_release_naming_nothing_the_pool_holds_is_refused_and_changes_nothing(
     );
 
     // And an allocation THIS pool holds is none of the other pool's: a release that names it
-    // through the other pool is refused the way an unknown id is, so one pool can never give
-    // back another's space.
+    // through the other pool resolves to no allocation OF that pool, so one pool can never
+    // give back another's space.
     let (status, body) = call(
         &router,
         RELEASE,
@@ -731,9 +732,9 @@ async fn a_release_naming_nothing_the_pool_holds_is_refused_and_changes_nothing(
     );
     let answered = error_code(&body);
     assert_eq!(
-        answered, INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND,
+        answered, INVALID_PARAMETER_COMBINATION,
         "case {case:?}: an allocation of another pool is not this pool's to release: expected \
-         {INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND:?}, got {answered:?} in {body}"
+         {INVALID_PARAMETER_COMBINATION:?}, got {answered:?} in {body}"
     );
     let still = held(case, &router, &pool_id).await;
     assert_eq!(

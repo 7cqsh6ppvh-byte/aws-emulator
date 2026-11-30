@@ -93,6 +93,24 @@ pub fn require_well_formed_ipam_pool_allocation_id<E>(id: &str) -> Result<(), Sc
     ))
 }
 
+/// Refuse a release whose `IpamPoolAllocationId` and `Cidr` name no allocation of the pool
+/// TOGETHER: HTTP 400 `InvalidParameterCombination`, in the sentence EC2 answers that
+/// combination with.
+///
+/// A release names its allocation by the PAIR — "the ID of the allocation"
+/// (`ReleaseIpamPoolAllocationRequest$IpamPoolAllocationId`) and "the CIDR of the allocation
+/// you want to release" (`$Cidr`) — so an id the pool holds nothing under and a range that is
+/// not the one that id's allocation holds are the same fact about the request: the combination
+/// resolves to no allocation. Both values come from the request, each echoed through the one
+/// bound this crate echoes a value of its kind to.
+pub fn no_ipam_pool_allocation_found<E>(allocation_id: &str, cidr: &str) -> Scaffolded<E> {
+    invalid_parameter_combination(format!(
+        "No allocation found with ID {id} and CIDR {cidr}.",
+        id = echoed_resource_id(allocation_id),
+        cidr = crate::ops::delete_coip_cidr::echoed_cidr(cidr),
+    ))
+}
+
 /// The `ResourceType` member an IPAM pool allocation is tagged under
 /// (`smithy_query(query="shape",shape="ResourceType")`), which is the only type an
 /// `AllocateIpamPoolCidr` `TagSpecifications` entry may name.
@@ -192,6 +210,23 @@ impl ComAmazonawsEc2Amazonec2State {
         self.ipam_pool_allocations
             .get(allocation_id)
             .filter(|record| record.ipam_pool_id == pool_id)
+    }
+
+    /// The allocation the pool `pool_id` holds under the id `allocation_id` AND the range
+    /// `cidr`, or `None` when no one allocation of the pool carries both.
+    ///
+    /// A release names its allocation by that pair ([`no_ipam_pool_allocation_found`]), so the
+    /// pair is resolved in ONE lookup: `cidr` is a canonical block
+    /// ([`canonical_cidr_block`]), which is the spelling a stored allocation holds its range
+    /// in, so a range written with host bits set still names the range it is part of.
+    pub fn ipam_pool_allocation_of_cidr(
+        &self,
+        pool_id: &str,
+        allocation_id: &str,
+        cidr: &str,
+    ) -> Option<&IpamPoolAllocationRecord> {
+        self.ipam_pool_allocation(pool_id, allocation_id)
+            .filter(|record| record.view.cidr.as_deref() == Some(cidr))
     }
 
     /// The allocation stored under `allocation_id`, whatever pool it came out of, or `None`
