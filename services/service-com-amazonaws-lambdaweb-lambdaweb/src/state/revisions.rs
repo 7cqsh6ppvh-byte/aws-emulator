@@ -38,6 +38,14 @@ pub fn resolve_revision_id(value: &str) -> &str {
 /// naming it by `identifier` — the value the request addressed it by, verbatim — and
 /// naming the function it was looked for under.
 ///
+/// `function_name` is the name the STORE holds that function under — never the identifier
+/// a request addressed it by, which `functionName` lets a caller write as the name or as
+/// the ARN. A sub-resource refusal reports the sub-resource the request named and the
+/// function the lookup resolved, so the sentence does not change with the addressing
+/// form; echoing the caller's identifier back is the choice of the FUNCTION-absent
+/// sentence alone ([`super::function_not_found_message`]), which has no resolved record
+/// to name.
+///
 /// The model fixes the status (404), the code and `message` being `@required`, but not
 /// the text, so the sentence is the service's recorded behaviour. One function serves
 /// every branch that reports an absent revision, so the wording cannot drift between the

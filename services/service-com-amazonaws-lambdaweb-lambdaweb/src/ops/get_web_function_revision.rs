@@ -210,9 +210,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(revision) = function.revisions.get(revision_id) else {
             return Err(GetWebFunctionRevisionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
+                    // The function is named by the name the STORE holds it under, not by
+                    // the identifier this request addressed it by: the sub-resource
+                    // refusal reports what the request named (the revision) and what the
+                    // lookup resolved (the function), so the one sentence
+                    // `crate::state::revision_not_found_message` words does not change
+                    // with the addressing form.
                     message: crate::state::revision_not_found_message(
                         &input.revision_id,
-                        &input.function_name,
+                        &function.function_name,
                     ),
                     resource_id: None,
                     resource_type: None,
