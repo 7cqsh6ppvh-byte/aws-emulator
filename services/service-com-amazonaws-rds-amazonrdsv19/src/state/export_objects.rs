@@ -431,9 +431,9 @@ pub fn export_info_document(
 /// one entry per TARGET it covered under `perTableStatus` — for a table that was written, the
 /// table it came from, the status it ended in, the size it wrote, the part files it was
 /// written to and the source-to-exported type mapping of each of its columns; for a database
-/// the export covered that held no table, that database and the reason nothing was written
-/// for it ([`SKIP_REASON_DATABASE_IS_EMPTY`]) — which is the content the user guide describes
-/// for it.
+/// the export covered that held no table, that database and the WARNING naming the reason
+/// nothing was written for it ([`SKIP_REASON_DATABASE_IS_EMPTY`]) — which is the content the
+/// user guide describes for it.
 ///
 /// It is an OBJECT and not a bare list: the file describes the export whose tables it lists,
 /// so the export's own identity and destination are in it beside them, and a client reads one
@@ -486,17 +486,15 @@ pub fn tables_info_document(
         })
         .collect();
     // And one entry per database the export covered that held no table: the target is the
-    // database itself, nothing was written for it, and the entry says why — so a client that
-    // reads this file to discover what the export covered is told about the database rather
-    // than left to infer its absence.
+    // database itself, and the entry carries the WARNING that says why nothing was written for
+    // it — so a client that reads this file to discover what the export covered is told about
+    // the database rather than left to infer its absence.
     entries.extend(source.empty_databases.iter().map(|database| {
         ::serde_json::json!({
             "target": database,
-            "database": database,
-            "status": EXPORT_TARGET_STATUS_SKIPPED,
-            "skipReason": SKIP_REASON_DATABASE_IS_EMPTY,
-            "sizeGB": 0,
-            "files": Vec::<String>::new(),
+            "warningMessage": {
+                "skippedDatabase": [{ "reason": SKIP_REASON_DATABASE_IS_EMPTY }],
+            },
         })
     }));
     ::serde_json::json!({
@@ -512,15 +510,15 @@ pub fn tables_info_document(
     .to_string()
 }
 
-/// The `status` an entry of `perTableStatus` carries for a target the export wrote NOTHING
-/// for: `SKIPPED`, beside the `COMPLETE` of a target it wrote.
-pub const EXPORT_TARGET_STATUS_SKIPPED: &str = "SKIPPED";
-
-/// The `skipReason` of such an entry for a DATABASE that held no table to write:
-/// `DATABASE_IS_EMPTY`.
+/// The `reason` of the `warningMessage.skippedDatabase` entry a covered DATABASE that held no
+/// table to write carries: `DATABASE_IS_EMPTY`.
 ///
-/// A fixed identifier, not a sentence: it names the reason the export wrote nothing for that
-/// database, which is what a client branches on.
+/// The warning is NESTED — `warningMessage` holds a `skippedDatabase` LIST of
+/// `{"reason": …}` objects — because one entry can report several skips and the reason is a
+/// member of the skip rather than of the target, and a target nothing was written for carries
+/// no status, size or file list of its own: the warning IS what the entry says. A fixed
+/// identifier, not a sentence: it names the reason the export wrote nothing for that database,
+/// which is what a client branches on.
 pub const SKIP_REASON_DATABASE_IS_EMPTY: &str = "DATABASE_IS_EMPTY";
 
 /// `SizeGB`-style whole gigabytes of `bytes`, which is the unit both the export's own JSON

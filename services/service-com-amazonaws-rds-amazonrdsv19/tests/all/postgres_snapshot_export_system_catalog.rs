@@ -14,13 +14,8 @@
 //!    part of the storage a snapshot carries and no export writes one.
 //! 2. **The export's own JSON file reports one `perTableStatus` entry per target it covered**:
 //!    a table it wrote is `COMPLETE`, and a database it covered that held no table of its own
-//!    is `SKIPPED` with the reason nothing was written for it, `DATABASE_IS_EMPTY`. So a
-//!    client that reads that file to discover what the export covered is told about an empty
-//!    database rather than left to infer its absence, and a source with no table at all still
-//!    reports what it covered.
-//! 2. **The export's own JSON file reports one `perTableStatus` entry per target it covered**:
-//!    a table it wrote is `COMPLETE`, and a database it covered that held no table of its own
-//!    is `SKIPPED` with the reason nothing was written for it, `DATABASE_IS_EMPTY`. So a
+//!    carries the nested warning naming the reason nothing was written for it —
+//!    `warningMessage.skippedDatabase[*].reason` of `DATABASE_IS_EMPTY`. So a
 //!    client that reads that file to discover what the export covered is told about an empty
 //!    database rather than left to infer its absence, and a source with no table at all still
 //!    reports what it covered.
@@ -132,14 +127,14 @@ const ROWS: &[Row] = &[
 
 /// Everything one export needs beside its source: the destination bucket, the role that may
 /// write it and the key it is encrypted under.
-struct Destination {
-    bucket: String,
-    role_arn: String,
-    key_id: String,
+pub(crate) struct Destination {
+    pub(crate) bucket: String,
+    pub(crate) role_arn: String,
+    pub(crate) key_id: String,
 }
 
 /// Create that destination, through each owning service's own operations.
-async fn destination(router: &MultiServiceRouter, slug: &str) -> Destination {
+pub(crate) async fn destination(router: &MultiServiceRouter, slug: &str) -> Destination {
     let bucket = format!("{slug}-bucket");
     create_bucket(router, &bucket, REGION).await;
     let key_id = kms(router)
@@ -167,7 +162,11 @@ async fn destination(router: &MultiServiceRouter, slug: &str) -> Destination {
 
 /// Take a DB snapshot of `instance` and wait for the snapshot to be the `available` one an
 /// export may read, by polling the report rather than by waiting out a span.
-async fn available_snapshot(router: &MultiServiceRouter, instance: &str, snapshot: &str) -> String {
+pub(crate) async fn available_snapshot(
+    router: &MultiServiceRouter,
+    instance: &str,
+    snapshot: &str,
+) -> String {
     expect_ok(
         snapshot,
         call(
@@ -192,7 +191,7 @@ async fn available_snapshot(router: &MultiServiceRouter, instance: &str, snapsho
 }
 
 /// The keys the destination bucket holds, through Amazon S3's own listing.
-async fn listed_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
+pub(crate) async fn listed_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
     s3(router)
         .list_objects_v2()
         .bucket(bucket)
@@ -206,7 +205,7 @@ async fn listed_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
 }
 
 /// The bytes Amazon S3 holds under one key.
-async fn object_bytes(router: &MultiServiceRouter, bucket: &str, key: &str) -> Vec<u8> {
+pub(crate) async fn object_bytes(router: &MultiServiceRouter, bucket: &str, key: &str) -> Vec<u8> {
     s3(router)
         .get_object()
         .bucket(bucket)
@@ -286,8 +285,9 @@ async fn seed(row: &Row, address: &str, port: u16) {
 }
 
 /// Rule: the export's own file reports one entry per target it covered — `COMPLETE` for a
-/// table it wrote, `SKIPPED` with `DATABASE_IS_EMPTY` for a database it covered that held no
-/// table — so a source that held nothing to write still says what it covered.
+/// table it wrote, and the nested `warningMessage.skippedDatabase` reason `DATABASE_IS_EMPTY`
+/// for a database it covered that held no table — so a source that held nothing to write still
+/// says what it covered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_export_reports_every_database_it_covered_including_the_empty_ones() {
     for row in ROWS {
@@ -380,27 +380,34 @@ async fn the_export_reports_every_database_it_covered_including_the_empty_ones()
             );
         }
 
-        // The databases it covered that held nothing: one SKIPPED entry each, carrying the
-        // reason nothing was written for them — and no entry for a database the export was
-        // not asked for.
+        // The databases it covered that held nothing: one entry each, carrying the nested
+        // warning that names the reason nothing was written for them, read the way a client
+        // reads it — `warningMessage.skippedDatabase[*].reason` — and no entry for a database
+        // the export was not asked for.
         let skipped: Vec<(String, String)> = entries
             .iter()
-            .filter(|entry| {
-                entry.get("status").and_then(Value::as_str) == Some(st::EXPORT_TARGET_STATUS_SKIPPED)
-            })
-            .map(|entry| {
-                (
-                    entry
-                        .get("target")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    entry
-                        .get("skipReason")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                )
+            .flat_map(|entry| {
+                entry
+                    .get("warningMessage")
+                    .and_then(|warning| warning.get("skippedDatabase"))
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|skip| {
+                        (
+                            entry
+                                .get("target")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            skip.get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
         let wanted: Vec<(String, String)> = row

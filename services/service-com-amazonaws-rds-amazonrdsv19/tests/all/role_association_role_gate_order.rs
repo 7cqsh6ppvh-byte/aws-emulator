@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ORDER an IAM role association is accepted in: the role before the feature.
+//! The ORDER an IAM role association is accepted in: the feature before the role.
 //!
-//! The rule this suite pins: **`AddRoleToDBInstance` and `AddRoleToDBCluster` decide the ROLE
-//! first — a `RoleArn` that names no role this account's IAM holds, or one whose trust policy
-//! does not let `rds.amazonaws.com` assume it, is refused with `InvalidParameterValue` and the
-//! one fixed sentence Amazon RDS words a role integration it cannot perform in — and only a
-//! role the service can take on is then held to the `SupportedFeatureNames` its engine
-//! version publishes.** So a request carrying BOTH defects is refused for the role, and
-//! neither refusal records an association.
+//! The rule this suite pins: **`AddRoleToDBInstance` and `AddRoleToDBCluster` decide the
+//! `FeatureName` first — a value outside the `SupportedFeatureNames` the addressed resource's
+//! engine version publishes is refused with `InvalidParameterValue` and the sentence naming
+//! that value and the engine, whatever role the request carried — and only a feature the
+//! engine really has is then held to the ROLE: a `RoleArn` that names no role this account's
+//! IAM holds, or one whose trust policy does not let `rds.amazonaws.com` assume it, is refused
+//! with the one fixed sentence Amazon RDS words a role integration it cannot perform in.** So
+//! a request carrying BOTH defects is refused for the feature name, and neither refusal
+//! records an association.
+//!
+//! WHY that order: whether the engine has the feature at all is the ENGINE's answer alone, so
+//! it does not change while a freshly created role becomes resolvable — the caller has to
+//! change the request. The role sentence is the one a caller waits out, so a terminal defect
+//! wearing it would leave a caller retrying a verdict that cannot change.
 //!
 //! WHICH sentence the unpublished `FeatureName` itself carries is one sentence for both: it
 //! names the value the request carried and the ENGINE it was rejected for — the engine is what
@@ -148,10 +155,11 @@ const KINDS: &[Kind] = &[
     },
 ];
 
-/// Every row, for both resource kinds: the refusal names the ROLE wherever the role is
-/// unusable, the feature only where the role is not, and no refusal records an association.
+/// Every row, for both resource kinds: the refusal names the FEATURE wherever the feature name
+/// is one the engine does not publish, the role only where the feature name is one it does, and
+/// no refusal records an association.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_role_the_service_cannot_assume_is_refused_before_the_feature_name() {
+async fn an_unpublished_feature_name_is_refused_before_the_role() {
     for kind in KINDS {
         for row in ROWS {
             let case = format!("{}, {}", kind.kind, row.case);
@@ -193,16 +201,15 @@ async fn a_role_the_service_cannot_assume_is_refused_before_the_feature_name() {
             .to_vec();
             let answered = call(&router, kind.associate, &request).await;
 
-            // The sentence each defect carries: the ROLE's wherever the role is unusable —
-            // including the row that carries both defects, which is what pins the order — and
-            // the FEATURE's only where the role itself is one the service can take on.
+            // The sentence each defect carries: the FEATURE's wherever the feature name is one
+            // the engine does not publish — including the row that carries both defects, which
+            // is what pins the order — and the ROLE's only where the feature name is one the
+            // engine really has.
             let expected_sentence = match row.defect {
-                Defect::NoSuchRole
-                | Defect::MistrustedRole
-                | Defect::NoSuchRoleAndUnpublishedFeature => {
+                Defect::NoSuchRole | Defect::MistrustedRole => {
                     Some(st::ROLE_NOT_TRUSTED_MESSAGE.to_string())
                 }
-                Defect::UnpublishedFeature => {
+                Defect::UnpublishedFeature | Defect::NoSuchRoleAndUnpublishedFeature => {
                     Some(feature_refusal(kind.engine_description, feature_name))
                 }
                 Defect::None => None,

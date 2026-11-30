@@ -231,11 +231,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // THE ROLE comes before the feature: the association lets the engine ACT under the
-        // role, so a value that names no role Amazon RDS can take on cannot be associated
-        // for any feature, and it is refused for the role rather than for the feature name
-        // ([`crate::state::ROLE_NOT_TRUSTED_MESSAGE`] records the one sentence both
-        // conditions carry).
+        // `FeatureName` names "the feature for the DB cluster that the IAM role is to be
+        // associated with. For information about supported feature names, see
+        // DBEngineVersion": a value outside the `SupportedFeatureNames` of the engine
+        // version this cluster runs names no feature of it, which is the Query API's
+        // `InvalidParameterValue`. The member is optional, and a request that names no
+        // feature associates the role with the cluster itself, which no catalogue entry
+        // gates.
+        //
+        // THE FEATURE comes before the role: whether the engine has the feature at all is
+        // the ENGINE's answer alone, so it does not depend on the role and does not change
+        // while the role becomes resolvable — the caller has to change the request. The role
+        // refusal below is the one a caller waits out, so a request whose feature name the
+        // engine does not publish is refused for the feature whatever its role is, and a
+        // caller retrying the role sentence is never left waiting for a verdict that cannot
+        // change ([`crate::state::ROLE_NOT_TRUSTED_MESSAGE`]).
+        //
+        // The SENTENCE names the value and the ENGINE it was rejected for
+        // ([`crate::state::unsupported_feature_name_message`], the one wording of this defect
+        // for a DB cluster as for a DB instance): the engine is what decides whether the
+        // feature exists, so a caller is told which value is wrong and whose list to read,
+        // under the description that engine is published with. The ROLE's own defect — a role
+        // this service cannot take on — is
+        // the other half of the integration and carries that integration's own sentence
+        // below. The check is the one every call that records an association on a cluster
+        // makes ([`crate::state::check_cluster_role_feature_name`], which the create and
+        // restore paths run over the whole `AssociatedRoles` list they carry), so the feature
+        // names a cluster can act for do not depend on which call recorded the association.
+        crate::state::check_cluster_role_feature_name(
+            &engine,
+            engine_version.as_deref(),
+            input.feature_name.as_deref(),
+        )
+        .map_err(AddRoleToDBClusterError::invalid_parameter_value)?;
+
+        // THE ROLE, for a feature the engine really has: the association lets the engine ACT
+        // under the role, so a value that names no role Amazon RDS can take on records no
+        // association either ([`crate::state::ROLE_NOT_TRUSTED_MESSAGE`] records the one
+        // sentence both conditions carry).
         if ::service_common::iam_role::role_is_unassumable(
             ctx,
             &region,
@@ -248,32 +281,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ROLE_NOT_TRUSTED_MESSAGE,
             ));
         }
-
-        // `FeatureName` names "the feature for the DB cluster that the IAM role is to be
-        // associated with. For information about supported feature names, see
-        // DBEngineVersion": a value outside the `SupportedFeatureNames` of the engine
-        // version this cluster runs names no feature of it, which is the Query API's
-        // `InvalidParameterValue`. The member is optional, and a request that names no
-        // feature associates the role with the cluster itself, which no catalogue entry
-        // gates.
-        //
-        // The SENTENCE names the value and the ENGINE it was rejected for
-        // ([`crate::state::unsupported_feature_name_message`], the one wording of this defect
-        // for a DB cluster as for a DB instance): the engine is what decides whether the
-        // feature exists, so a caller is told which value is wrong and whose list to read,
-        // under the description that engine is published with. The ROLE's own defect — a role
-        // this service cannot take on — is
-        // the other half of the integration and carries that integration's own sentence
-        // above. The check is the one every call that records an association on a cluster
-        // makes ([`crate::state::check_cluster_role_feature_name`], which the create and
-        // restore paths run over the whole `AssociatedRoles` list they carry), so the feature
-        // names a cluster can act for do not depend on which call recorded the association.
-        crate::state::check_cluster_role_feature_name(
-            &engine,
-            engine_version.as_deref(),
-            input.feature_name.as_deref(),
-        )
-        .map_err(AddRoleToDBClusterError::invalid_parameter_value)?;
 
         let mut store = state.lock();
         // Resolved again under the new guard: the lock was released for the IAM lookup, so a

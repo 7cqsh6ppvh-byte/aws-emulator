@@ -576,15 +576,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service hosts no engine for, exactly as `CreateDBCluster` leaves it.
         let _ = (&input.tag_specifications, &input.rds_custom_cluster_configuration);
 
-        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
-        // exactly as the one `AddRoleToDBCluster` records does, so a role whose trust policy
-        // does not let this service assume it is the same `InvalidParameterValue` whichever
-        // call records it. Asked before the store's guard is taken, because the answer is
-        // IAM's.
-        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
-            .await
-            .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
-
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
         // 501 is the honest answer, never a fabricated cluster.
@@ -752,7 +743,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // what this restore keeps — exactly as `AddRoleToDBCluster` holds the one
             // association it makes: the entry is the same association, so a feature name that
             // engine does not publish is the same `InvalidParameterValue` whichever call
-            // records it.
+            // records it — and the FEATURE is answered before the role, the order that call
+            // takes the two halves of an integration in: the engine alone decides whether the
+            // feature exists, so that answer does not depend on the role.
             crate::state::check_cluster_role_feature_names(
                 &source.engine,
                 resolved_version.map(|entry| entry.engine_version),
@@ -912,6 +905,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             db_subnet_group_name,
             default_ca_certificate,
         } = resolved;
+
+        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
+        // exactly as the one `AddRoleToDBCluster` records does, so a role whose trust policy
+        // does not let this service assume it is the same `InvalidParameterValue` whichever
+        // call records it. Asked once the store's guard is released, because the answer is
+        // IAM's — and after the feature names above, so an entry naming a feature the engine
+        // does not publish is refused for that value whatever its role is.
+        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
+            .await
+            .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
 
         // `KmsKeyId`: "the Amazon Web Services KMS key identifier to use when restoring an
         // encrypted DB cluster from an encrypted DB cluster", so the restored cluster is
