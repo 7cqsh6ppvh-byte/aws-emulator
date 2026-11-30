@@ -4322,6 +4322,22 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
         )
     }
 
+    /// `Size`: "The pricing rules count that's currently associated with this pricing
+    /// plan" — in `billing_period`, the period the read is scoped to.
+    ///
+    /// ONE rule answers every reader, the associations in force in that period through
+    /// [`Self::associated_pricing_rule_arns`], so the count cannot disagree with the
+    /// listing that reports the very rules it counts: a plan associated with no rule
+    /// counts 0, rather than the model's unenforced `@range(min: 1)` floor, and so does
+    /// a period that held no such plan at all — it has no rules of this plan's to count.
+    /// This is the plan-side counterpart of the rule side's
+    /// [`Self::associated_pricing_plan_count`].
+    pub fn associated_pricing_rule_count(&self, plan_arn: &str, billing_period: &str) -> i64 {
+        self.associated_pricing_rule_arns(plan_arn, billing_period)
+            .map(|arns| i64::try_from(arns.len()).unwrap_or(i64::MAX))
+            .unwrap_or_default()
+    }
+
     /// The rules a request's `PricingRuleArns` names, as FULL rule ARNs — or the
     /// modelled refusal the list earns.
     ///

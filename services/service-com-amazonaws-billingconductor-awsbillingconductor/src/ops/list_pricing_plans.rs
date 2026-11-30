@@ -123,7 +123,8 @@ impl From<ListPricingPlansErrorModeled> for ListPricingPlansError {
 /// pricing rules count that's currently associated with this pricing plan list element".
 /// A plan associated with no rule counts 0, which is what it holds, rather than the
 /// model's unenforced `@range(min: 1)` floor; that is the same answer `UpdatePricingPlan`
-/// gives.
+/// gives, because both read the count from the one state method that derives it
+/// ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associated_pricing_rule_count`]).
 fn element(
     plan: &crate::state::PricingPlanRecord,
     version: &crate::state::PricingPlanVersion,
@@ -249,10 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pricing_plans: Vec<PricingPlanListElement> = page
             .iter()
             .map(|(plan, version)| {
-                let size = state
-                    .associated_pricing_rule_arns(&plan.arn, &billing_period)
-                    .map(|arns| i64::try_from(arns.len()).unwrap_or(i64::MAX))
-                    .unwrap_or_default();
+                let size = state.associated_pricing_rule_count(&plan.arn, &billing_period);
                 element(plan, version, size)
             })
             .collect();

@@ -256,16 +256,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // `Size`: "The pricing rules count that's currently associated with this pricing
-        // plan list." Derived from the association the same state method every other
-        // reader of it uses, so the count cannot drift from the rules it counts — a plan
-        // that is associated with no rule counts 0, which is what this plan holds rather
-        // than the model's unenforced `@range(min: 1)` floor.
+        // plan list." Derived by the ONE state method every reader of that count calls
+        // ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associated_pricing_rule_count`]),
+        // so the count cannot drift from the rules it counts, nor from the number the
+        // listing reports for the same plan and period.
         // An association is in force from the billing period it was made in onward, so
         // the count an update reports is the one for the period this call is made in.
-        let size = state
-            .associated_pricing_rule_arns(&plan_arn, &crate::state::current_billing_period())
-            .map(|arns| i64::try_from(arns.len()).unwrap_or(i64::MAX))
-            .unwrap_or_default();
+        let size =
+            state.associated_pricing_rule_count(&plan_arn, &crate::state::current_billing_period());
         let output = render(&updated, size);
         if changed {
             // A read of a pricing plan is scoped to a billing period, so the write is
