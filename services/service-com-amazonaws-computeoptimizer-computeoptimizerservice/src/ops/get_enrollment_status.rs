@@ -2,8 +2,9 @@
 
 //! @op GetEnrollmentStatus
 //!
-//! IMPLEMENTED: reports the stored enrollment record without changing it, and counts the
-//! organization's opted-in member accounts over the member accounts themselves. Before any
+//! IMPLEMENTED: reports the stored enrollment record without changing it, and both what it
+//! confirms about the organization's member accounts and the count of those opted in over the
+//! member accounts themselves. Before any
 //! `UpdateEnrollmentStatus` call that record is the documented default: `Inactive`, with
 //! no member accounts enrolled and no last-updated timestamp.
 //!
@@ -180,11 +181,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // counted over the member accounts themselves, so this count and the rows
         // `GetEnrollmentStatusesForOrganization` reports cannot disagree.
         let number_of_member_accounts_opted_in = guard.member_accounts_opted_in(now);
+        // "Confirms the enrollment status of member accounts of the organization": a statement
+        // about those accounts, so it is read off their records too
+        // (`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::member_accounts_enrolled`)
+        // rather than off what any one `UpdateEnrollmentStatus` call asked for — which is why
+        // this body can never confirm that no member account is enrolled while counting some
+        // of them as opted in.
+        let member_accounts_enrolled = guard.member_accounts_enrolled();
         drop(guard);
         Ok(GetEnrollmentStatusOutput {
             status: Some(enrollment.status),
             status_reason: enrollment.status_reason,
-            member_accounts_enrolled: enrollment.member_accounts_enrolled,
+            member_accounts_enrolled,
             last_updated_timestamp: enrollment.last_updated_timestamp,
             // A COUNT is reported whatever it is: zero member accounts opted in is `0`,
             // not an absent member, so a client reading the count unconditionally can

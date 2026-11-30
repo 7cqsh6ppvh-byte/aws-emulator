@@ -3,12 +3,13 @@
 //! @op UpdateEnrollmentStatus
 //!
 //! IMPLEMENTED: writes the account's enrollment record in this service's store — the
-//! status, whether member accounts are included, the reason, and when it was written —
-//! and answers with the status and reason it stored, which `GetEnrollmentStatus` reports.
+//! status, the reason, and when it was written — and answers with the status and reason it
+//! stored, which `GetEnrollmentStatus` reports.
 //! A call that includes member accounts writes that same status to every member account the
 //! organization holds, which `GetEnrollmentStatusesForOrganization` reports — and is refused
 //! when the caller manages no organization, because it then asks to enroll member accounts
-//! that do not exist.
+//! that do not exist. `includeMemberAccounts` is ACTED on rather than stored: what
+//! `GetEnrollmentStatus` confirms about the member accounts is derived from their own records.
 //!
 //! ## Shape of an operation
 //!
@@ -230,7 +231,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_secs();
         let enrollment = &mut guard.enrollment;
         enrollment.status = input.status.clone();
-        enrollment.member_accounts_enrolled = input.include_member_accounts;
         enrollment.status_reason = Some(crate::state::enrollment_status_reason(&input.status));
         enrollment.last_updated_timestamp = Some(::aws_smithy_types::DateTime::from_secs_f64(now));
         let status = enrollment.status.clone();
@@ -240,8 +240,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account the organization holds as well; a call that does not leaves their
         // enrollment exactly as it was. Their enrollment takes a moment to reach them, which
         // is the `Pending` each row reports until then
-        // (`crate::state::MEMBER_ENROLLMENT_DELAY`), and the opted-in count
-        // `GetEnrollmentStatus` reports is counted over those same records.
+        // (`crate::state::MEMBER_ENROLLMENT_DELAY`), and both the opted-in count and the
+        // `memberAccountsEnrolled` `GetEnrollmentStatus` confirms are read off those same
+        // records — so the member is ACTED on here and nowhere stored as a flag of its own,
+        // and a later call that does not include the member accounts can neither un-enroll
+        // them nor report them as not enrolled while they are.
         if input.include_member_accounts {
             guard.organization_members.enroll_all(&status, now);
         }

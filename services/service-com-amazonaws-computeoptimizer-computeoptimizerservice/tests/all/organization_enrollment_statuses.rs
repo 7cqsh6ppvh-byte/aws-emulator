@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::get_enrollment_statuses_for_organization::NOT_A_MANAGEMENT_ACCOUNT_MESSAGE;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::STATUS_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    enrollment_status_reason, service_state, MemberAccountEnrollment,
+    enrollment_status_reason, now_secs, service_state, MemberAccountEnrollment,
     ENROLLMENT_STATUSES_MAX_PAGE_SIZE, MAX_PAGE_SIZE, MEMBER_ENROLLMENT_DELAY,
     MEMBER_ENROLLMENT_PENDING_REASON,
 };
@@ -160,10 +160,40 @@ async fn update_enrollment(router: &MultiServiceRouter, status: &str, include_me
     );
 }
 
-/// Wait out the span a member account's enrollment takes to reach it
-/// ([`MEMBER_ENROLLMENT_DELAY`]); the extra margin covers scheduler jitter.
-async fn settle() {
-    tokio::time::sleep(MEMBER_ENROLLMENT_DELAY + Duration::from_millis(100)).await;
+/// How often a wait below looks again at the condition it is waiting for.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How long such a wait keeps looking before it fails the test. Generous next to the span it
+/// waits out ([`MEMBER_ENROLLMENT_DELAY`]), so a slow or loaded host reaches the condition well
+/// inside it.
+const POLL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Whether the enrollment written for any member account is still reaching it at this instant
+/// (`MemberAccountEnrollment::is_pending_at`).
+fn an_enrollment_is_still_reaching_a_member(engine: &Arc<engine::InMemoryEngine>) -> bool {
+    let state = service_state(&**engine).expect("the engine bears this service's state");
+    let guard = state.lock();
+    let now = now_secs();
+    let mut members = guard.organization_members.iter_in_order();
+    members.any(|member| member.is_pending_at(now))
+}
+
+/// Wait until the enrollment written for every member account has finished reaching it — the
+/// span the clock makes due ([`MEMBER_ENROLLMENT_DELAY`]) — by looking again until that holds,
+/// rather than by waiting a fixed time: what the test waits for is then the CONDITION, however
+/// fast or loaded the host is.
+async fn settle(engine: &Arc<engine::InMemoryEngine>) {
+    let polls = POLL_DEADLINE.as_millis() / POLL_INTERVAL.as_millis();
+    for _ in 0..polls {
+        if !an_enrollment_is_still_reaching_a_member(engine) {
+            return;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!(
+        "no member account's enrollment settled within {POLL_DEADLINE:?}, far past the \
+         {MEMBER_ENROLLMENT_DELAY:?} it takes to reach one"
+    );
 }
 
 /// The account's own enrollment, as `GetEnrollmentStatus` reports it.
@@ -228,8 +258,9 @@ async fn a_standalone_account_is_refused_the_organization_s_statuses() {
         "a standalone account has no member account opted in, got {enrollment}"
     );
 
+    // Nothing is in flight to wait for here: a standalone account holds no member account
+    // whose enrollment could still be reaching it.
     update_enrollment(&router, "Active", false).await;
-    settle().await;
     let enrollment = get_enrollment(&router).await;
     assert_eq!(
         enrollment["status"],
@@ -500,7 +531,9 @@ async fn enrolling_the_organization_moves_every_member_account_it_includes() {
                 snapshot(&engine).contains("200000000001"),
                 "case {case:?}: the member accounts are still stored"
             );
-            settle().await;
+            // No member account has an enrollment in flight, which is exactly why none of
+            // them moves later either.
+            settle(&engine).await;
             let after = get_org(&router, &case, json!({})).await;
             assert_eq!(
                 after, before,
@@ -545,7 +578,7 @@ async fn enrolling_the_organization_moves_every_member_account_it_includes() {
 
         // Once it has reached them, every member account reports the status the call asked
         // for, with the reason that status carries.
-        settle().await;
+        settle(&engine).await;
         let after = get_org(&router, &case, json!({})).await;
         assert_eq!(
             reported_ids(&after),
@@ -577,11 +610,14 @@ async fn enrolling_the_organization_moves_every_member_account_it_includes() {
             "case {case:?}: expected {expected_opted_in} opted-in member accounts, got \
              {enrollment}"
         );
+        // And what the account's record CONFIRMS about its member accounts is read off those
+        // same records: an organization whose member accounts this call enrolled confirms
+        // them, one whose member accounts it opted out confirms none.
         assert_eq!(
             enrollment["memberAccountsEnrolled"],
-            json!(true),
-            "case {case:?}: the account's record confirms member accounts were included, got \
-             {enrollment}"
+            json!(settled_status == "Active"),
+            "case {case:?}: expected memberAccountsEnrolled {}, got {enrollment}",
+            settled_status == "Active"
         );
         assert_ne!(
             snapshot(&engine),
@@ -722,6 +758,196 @@ async fn the_opted_in_count_agrees_with_the_reported_rows() {
             json!(reported),
             "case {case:?}: expected the {reported} Active rows to be the counted ones, got \
              {enrollment}"
+        );
+    }
+}
+
+/// One member account per entry of `statuses`, with its enrollment already settled at that
+/// status: an organization of the shape a row of the tables below needs. The ids are this
+/// fixture's own, so they cannot be mistaken for [`corpus`]'s.
+fn organization_of(statuses: &[&str]) -> Vec<MemberAccountEnrollment> {
+    statuses
+        .iter()
+        .enumerate()
+        .map(|(index, status)| recorded(&format!("3000000000{:02}", index + 1), status))
+        .collect()
+}
+
+/// One row of the table
+/// [`what_is_confirmed_about_the_member_accounts_is_read_off_their_records`] drives.
+struct Confirmation {
+    /// What this row is.
+    case: &'static str,
+    /// The statuses the organization's member accounts are recorded at before any call, one
+    /// per account — the organization AWS Organizations plus an earlier enrollment left.
+    recorded: &'static [&'static str],
+    /// The `UpdateEnrollmentStatus` calls then made over it, in order: the status each asks
+    /// for, and whether it includes the member accounts.
+    calls: &'static [(&'static str, bool)],
+    /// What the read must then confirm about the member accounts.
+    confirmed: bool,
+    /// And how many of them it must count as opted in.
+    opted_in: i64,
+}
+
+/// What `GetEnrollmentStatus` "[c]onfirms ... of member accounts of the organization" is read
+/// off THOSE accounts' records, never echoed from the last request: `memberAccountsEnrolled` is
+/// true exactly when the organization holds a member account enrolled in the service.
+///
+/// So a call that does not include the member accounts leaves what is confirmed about them
+/// exactly where their records leave it — it neither claims them nor disclaims them — and one
+/// body can never confirm that none of them is enrolled while counting some of them as opted
+/// in, nor while `GetEnrollmentStatusesForOrganization` reports them `Active`.
+#[tokio::test]
+async fn what_is_confirmed_about_the_member_accounts_is_read_off_their_records() {
+    // The rows differ along WHAT THE STORE HOLDS — organizations whose member accounts are
+    // enrolled, opted out, in a server-assigned status, and no organization at all — crossed
+    // with the SEQUENCE of enrollment calls made over it, including the pairs a single call
+    // cannot reach: an enrollment that includes the member accounts followed by one that does
+    // not, in both directions.
+    let cases = &[
+        Confirmation {
+            case: "no organization at all",
+            recorded: &[],
+            calls: &[("Active", false)],
+            confirmed: false,
+            opted_in: 0,
+        },
+        Confirmation {
+            case: "no enrollment call over enrolled member accounts",
+            recorded: &["Active", "Inactive"],
+            calls: &[],
+            confirmed: true,
+            opted_in: 1,
+        },
+        Confirmation {
+            case: "no enrollment call over member accounts none of which is enrolled",
+            recorded: &["Inactive", "Failed", "Pending"],
+            calls: &[],
+            confirmed: false,
+            opted_in: 0,
+        },
+        Confirmation {
+            case: "an opt-out that does not include the enrolled member accounts",
+            recorded: &["Active", "Active"],
+            calls: &[("Inactive", false)],
+            confirmed: true,
+            opted_in: 2,
+        },
+        Confirmation {
+            case: "an enrollment including the member accounts, then one that does not",
+            recorded: &["Inactive", "Inactive"],
+            calls: &[("Active", true), ("Active", false)],
+            confirmed: true,
+            opted_in: 2,
+        },
+        Confirmation {
+            case: "an enrollment including the member accounts, then an opt-out that does not",
+            recorded: &["Active", "Inactive"],
+            calls: &[("Active", true), ("Inactive", false)],
+            confirmed: true,
+            opted_in: 2,
+        },
+        Confirmation {
+            case: "an opt-out including the member accounts",
+            recorded: &["Active", "Active"],
+            calls: &[("Inactive", true)],
+            confirmed: false,
+            opted_in: 0,
+        },
+        Confirmation {
+            case: "an opt-out including the member accounts, then an opt-in that does not",
+            recorded: &["Active"],
+            calls: &[("Inactive", true), ("Active", false)],
+            confirmed: false,
+            opted_in: 0,
+        },
+    ];
+
+    for row in cases {
+        let case = row.case;
+        let (router, engine) = emulator_with_engine();
+        let members = organization_of(row.recorded);
+        record(&engine, &members);
+        for (status, include_members) in row.calls {
+            update_enrollment(&router, status, *include_members).await;
+        }
+        settle(&engine).await;
+
+        let confirmed = row.confirmed;
+        let opted_in = row.opted_in;
+        let enrollment = get_enrollment(&router).await;
+        assert_eq!(
+            enrollment["memberAccountsEnrolled"],
+            json!(confirmed),
+            "case {case:?}: expected memberAccountsEnrolled {confirmed}, got {enrollment}"
+        );
+        assert_eq!(
+            enrollment["numberOfMemberAccountsOptedIn"],
+            json!(opted_in),
+            "case {case:?}: expected {opted_in} opted-in member accounts, got {enrollment}"
+        );
+        // The two members of that one body are read off one set of records, so they cannot
+        // contradict each other whatever the row asked for.
+        assert!(
+            confirmed || enrollment["numberOfMemberAccountsOptedIn"] == json!(0),
+            "case {case:?}: a body that confirms no member account is enrolled counts none as \
+             opted in, got {enrollment}"
+        );
+        if members.is_empty() {
+            continue;
+        }
+        // And so are the rows the organization's own reader reports.
+        let rows = get_org(&router, case, json!({})).await;
+        let active = reported_statuses(&rows)
+            .into_iter()
+            .filter(|status| status == "Active")
+            .count();
+        assert_eq!(
+            i64::try_from(active).unwrap_or(i64::MAX),
+            opted_in,
+            "case {case:?}: the Active rows are the counted ones, got {rows}"
+        );
+        assert!(
+            confirmed || active == 0,
+            "case {case:?}: a body that confirms no member account is enrolled leaves no row \
+             Active, got {rows}"
+        );
+    }
+}
+
+/// The enrollment a call writes for the member accounts takes a moment to reach them, and what
+/// the account's record confirms about them follows the enrollment WRITTEN for them rather than
+/// the instant it lands: the confirmation is the same on both sides of that span, so what a
+/// client reads does not depend on how fast the call was answered.
+#[tokio::test]
+async fn what_is_confirmed_holds_while_the_enrollment_is_still_reaching_the_members() {
+    for (status, confirmed, opted_in) in [("Active", true, 2), ("Inactive", false, 0)] {
+        let case = format!("status={status} includeMemberAccounts=true");
+        let (router, engine) = emulator_with_engine();
+        record(&engine, &organization_of(&["Inactive", "Active"]));
+
+        update_enrollment(&router, status, true).await;
+        let during = get_enrollment(&router).await;
+        assert_eq!(
+            during["memberAccountsEnrolled"],
+            json!(confirmed),
+            "case {case:?}: expected memberAccountsEnrolled {confirmed} straight after the \
+             call, got {during}"
+        );
+
+        settle(&engine).await;
+        let after = get_enrollment(&router).await;
+        assert_eq!(
+            after["memberAccountsEnrolled"],
+            json!(confirmed),
+            "case {case:?}: expected memberAccountsEnrolled {confirmed} once the enrollment \
+             has reached them, got {after}"
+        );
+        assert_eq!(
+            after["numberOfMemberAccountsOptedIn"],
+            json!(opted_in),
+            "case {case:?}: expected {opted_in} opted-in member accounts, got {after}"
         );
     }
 }

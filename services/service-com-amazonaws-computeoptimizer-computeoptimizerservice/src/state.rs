@@ -285,18 +285,19 @@ pub struct Enrollment {
     pub status: String,
     /// Why the account is in that status.
     pub status_reason: Option<String>,
-    /// Whether the last enrollment call included the organization's member accounts.
-    pub member_accounts_enrolled: bool,
     /// When the enrollment record was last written; `None` until the first write.
     pub last_updated_timestamp: Option<DateTime>,
 }
+
+// Whether the organization's MEMBER accounts are enrolled is NOT held here: it is a
+// statement about those accounts, so it is derived from their own records
+// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::member_accounts_enrolled`]).
 
 impl Default for Enrollment {
     fn default() -> Self {
         Self {
             status: STATUS_INACTIVE.to_string(),
             status_reason: None,
-            member_accounts_enrolled: false,
             last_updated_timestamp: None,
         }
     }
@@ -478,6 +479,18 @@ impl MemberAccountEnrollment {
     /// `GetEnrollmentStatus$numberOfMemberAccountsOptedIn` counts.
     pub fn is_opted_in_at(&self, now: f64) -> bool {
         self.status_at(now) == STATUS_ACTIVE
+    }
+
+    /// Whether this member account is ENROLLED in the service: the enrollment written for it
+    /// opted it in, whether or not that enrollment has finished reaching it
+    /// ([`MEMBER_ENROLLMENT_DELAY`], the span over which the row reports the transient
+    /// [`STATUS_PENDING`]). What `GetEnrollmentStatus$memberAccountsEnrolled` confirms over the
+    /// organization ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::member_accounts_enrolled`]),
+    /// which is therefore already true of an account being enrolled right now, while
+    /// [`Self::is_opted_in_at`] — the count — becomes true only once that enrollment has
+    /// reached it.
+    pub fn is_enrolled(&self) -> bool {
+        self.status == STATUS_ACTIVE
     }
 
     /// The member account as `GetEnrollmentStatusesForOrganization` reports it at `now`.
@@ -4166,6 +4179,28 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             .iter_in_order()
             .map(|member| member.to_status(now))
             .collect()
+    }
+
+    /// Whether the organization's member accounts are enrolled in Compute Optimizer — what
+    /// `GetEnrollmentStatus$memberAccountsEnrolled` "[c]onfirms the enrollment status of member
+    /// accounts of the organization".
+    ///
+    /// A statement about the MEMBER ACCOUNTS, so it is DERIVED from their own records
+    /// ([`MemberAccountEnrollment::is_enrolled`]) rather than echoed from whatever the last
+    /// request asked for: true exactly when the organization holds a member account enrolled in
+    /// the service, including one whose enrollment is still reaching it
+    /// ([`MEMBER_ENROLLMENT_DELAY`]). An account that manages no organization holds no member
+    /// account and so confirms none ([`Self::manages_an_organization`]).
+    ///
+    /// Derived from the SAME records as the opted-in count
+    /// ([`Self::member_accounts_opted_in`]) and the rows
+    /// `GetEnrollmentStatusesForOrganization` reports, so no two of the three can disagree:
+    /// nothing confirms that no member account is enrolled while counting some of them as
+    /// opted in.
+    pub fn member_accounts_enrolled(&self) -> bool {
+        self.organization_members
+            .iter_in_order()
+            .any(|member| member.is_enrolled())
     }
 
     /// How many organization member accounts are opted in at `now` — the count
