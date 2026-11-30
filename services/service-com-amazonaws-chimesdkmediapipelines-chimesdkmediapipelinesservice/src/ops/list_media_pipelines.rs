@@ -3,7 +3,8 @@
 //! @op ListMediaPipelines
 //! Reports every created-and-not-deleted media pipeline of any kind as a summary,
 //! in creation order, one page at a time, over the SAME store the per-kind create
-//! operations write to. Capture pipelines are the kind wired so far.
+//! operations write to. Capture, insights and concatenation pipelines are the kinds
+//! wired so far.
 //!
 //! ## Shape of an operation
 //!

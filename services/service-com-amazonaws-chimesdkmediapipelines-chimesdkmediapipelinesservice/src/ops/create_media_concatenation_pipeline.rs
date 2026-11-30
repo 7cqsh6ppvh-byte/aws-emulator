@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMediaConcatenationPipeline
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMediaConcatenationPipeline`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMediaConcatenationPipeline::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints and persists a media concatenation pipeline once the object store has resolved the
+//! policy on the bucket its sink names and the store holds the capture pipeline its source
+//! names; every later read renders from the record this operation stored. See
+//! [`CreateMediaConcatenationPipeline::handle`].
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +155,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMediaConcatenationPipeline` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMediaConcatenationPipelineErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMediaConcatenationPipeline"))
+        // Modelled constraints are refused BEFORE this handler runs, and `service.rs` words
+        // that refusal as the request boundary's own 400: `Sources` and `Sinks` are each
+        // `@length(min: 1, max: 1)` with every member of them required, so reaching here
+        // means the request carries exactly one source and one sink, each complete, and the
+        // sink's `Destination` satisfies the ARN pattern the model puts on it. The two
+        // members are read without indexing all the same, so a request can reach no panic
+        // here even if that boundary ever stopped refusing an empty list.
+        let region = crate::state::request_region(ctx.parts());
+        let (Some(sink), Some(source)) = (input.sinks.first(), input.sources.first()) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "Sinks and Sources must each carry one member.",
+            ));
+        };
+        let destination = sink.s3_bucket_sink_configuration.destination.clone();
+        let source_pipeline_arn = source
+            .media_capture_pipeline_source_configuration
+            .media_pipeline_arn
+            .clone();
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateMediaConcatenationPipelineErrorModeled::ServiceFailureException(
+                    crate::state::service_failure("The media pipeline store is unavailable."),
+                )
+                .into(),
+            );
+        };
+        // The tags given at create time go in the family's shared, ARN-keyed tag directory,
+        // which is where the tagging operations read them from; resolved before anything is
+        // written so a create cannot half-succeed.
+        let Some(tag_directory) = crate::state::chime_tags(&*self.engine) else {
+            return Err(
+                CreateMediaConcatenationPipelineErrorModeled::ServiceFailureException(
+                    crate::state::service_failure("The Chime tag directory is unavailable."),
+                )
+                .into(),
+            );
+        };
+
+        // Idempotent replay, answered BEFORE anything is resolved: the same
+        // `ClientRequestToken` names the pipeline the first create minted, which is the one
+        // answer a retry asks for whatever has changed around it since. The guard is dropped
+        // again before the hop below, which must not be made while holding it.
+        if let Some(token) = input.client_request_token.as_deref() {
+            let now = ::std::time::SystemTime::now();
+            let mut store = state.lock();
+            store.settle_clock(now);
+            if let Some(existing) = store.concatenation_pipeline_for_request_token(token) {
+                return Ok(CreateMediaConcatenationPipelineOutput {
+                    media_concatenation_pipeline: Some(existing.as_modeled()),
+                });
+            }
+        }
+
+        // A concatenation pipeline writes what it concatenates INTO the bucket the sink
+        // names, so the real service resolves that bucket's policy before it mints
+        // anything: a destination the object store says carries no policy is one nothing can
+        // be written to, and the create is refused as the modelled `BadRequestException`
+        // carrying what the store answered. Asked with no store guard held, and before
+        // anything is written, so a refused create persists nothing.
+        let answered =
+            crate::state::sink_bucket::sink_bucket_policy(ctx, &region, &destination).await;
+        if let crate::state::sink_bucket::SinkBucketPolicy::Absent(said) = answered {
+            return Err(
+                CreateMediaConcatenationPipelineErrorModeled::BadRequestException(
+                    crate::state::bad_request(said),
+                )
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle_clock(now);
+
+        // The SOURCE a concatenation reads is a media capture pipeline of this account: the
+        // member's modelled `@pattern` only says the value is ARN-shaped, so an ARN naming no
+        // capture pipeline this store holds — one never created, or one since deleted — names
+        // nothing to concatenate and the create is refused. Resolved against the store under
+        // the same guard the record is written with, so a source cannot be deleted between
+        // the check and the write.
+        let names_capture_pipeline = ::service_common::arn::resource_id_of_type(
+            &source_pipeline_arn,
+            crate::state::MEDIA_PIPELINE_RESOURCE_TYPE,
+        )
+        .is_some_and(|id| store.capture_pipeline(id).is_some());
+        if !names_capture_pipeline {
+            return Err(
+                CreateMediaConcatenationPipelineErrorModeled::BadRequestException(
+                    crate::state::bad_request(crate::state::capture_pipeline_absent_message(
+                        &source_pipeline_arn,
+                    )),
+                )
+                .into(),
+            );
+        }
+
+        let media_pipeline_id = store.mint_media_pipeline_id();
+        let created = crate::state::timestamp(now);
+        // Bound once and used both for the record and for the tag directory's key, so a
+        // create-time tag can never be written under a different ARN than the one the
+        // pipeline carries — nor be dropped for want of one.
+        let media_pipeline_arn = crate::state::media_pipeline_arn(&region, &media_pipeline_id);
+        let pipeline = crate::state::ConcatenationPipeline {
+            // Replaced by the store, which owns the creation sequence.
+            seq: 0,
+            media_pipeline_arn: media_pipeline_arn.clone(),
+            media_pipeline_id,
+            sources: input.sources,
+            sinks: input.sinks,
+            // `Initializing` is a non-terminal `MediaPipelineStatus`, so the service itself
+            // owes the move to `InProgress`; a reader materialises it once it falls due.
+            status: crate::state::STATUS_INITIALIZING.to_string(),
+            created_timestamp: created,
+            updated_timestamp: created,
+            in_progress_due_at: Some(now + crate::state::INITIALIZING_TO_IN_PROGRESS),
+        };
+
+        let stored =
+            match store.insert_concatenation_pipeline(pipeline, input.client_request_token) {
+                Ok(stored) => stored.as_modeled(),
+                // The store is full. This is the quota the real service enforces, and the
+                // modelled error it declares for it — not a 500 and not a panic.
+                Err(crate::state::ConcatenationPipelineLimitReached) => {
+                    return Err(
+                    CreateMediaConcatenationPipelineErrorModeled::ResourceLimitExceededException(
+                        crate::state::resource_limit_exceeded(format!(
+                            "The maximum number of media concatenation pipelines ({}) already \
+                             exists. Delete a pipeline before creating another.",
+                            crate::state::MAX_CONCATENATION_PIPELINES
+                        )),
+                    )
+                    .into(),
+                );
+                }
+            };
+
+        // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty. The
+        // pairs go to the family's shared directory, which is the one place any tagging call
+        // reads them from.
+        let tags: Vec<(String, String)> = input
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tag| (tag.key, tag.value))
+            .collect();
+        if !tags.is_empty() {
+            tag_directory
+                .lock()
+                .tag_within(&media_pipeline_arn, tags, crate::state::MAX_TAGS_PER_RESOURCE);
+        }
+
+        Ok(CreateMediaConcatenationPipelineOutput {
+            media_concatenation_pipeline: Some(stored),
+        })
     }
 }

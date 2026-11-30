@@ -2,9 +2,9 @@
 
 //! @op GetMediaPipeline
 //! Reports the persisted media pipeline with the requested id, whatever kind it
-//! is: only the `MediaPipeline` member matching that kind is populated. Capture
-//! pipelines are the kind wired so far; the others still answer 501 at their own
-//! create operations, so no id of theirs can be in the store.
+//! is: only the `MediaPipeline` member matching that kind is populated. Capture,
+//! insights and concatenation pipelines are the kinds wired so far; the others still
+//! answer 501 at their own create operations, so no id of theirs can be in the store.
 //!
 //! ## Shape of an operation
 //!
@@ -183,6 +183,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     media_live_connector_pipeline: None,
                     media_concatenation_pipeline: None,
                     media_insights_pipeline: Some(pipeline.as_modeled()),
+                    media_stream_pipeline: None,
+                }),
+            });
+        }
+        if let Some(pipeline) = store.concatenation_pipeline(&input.media_pipeline_id) {
+            return Ok(GetMediaPipelineOutput {
+                media_pipeline: Some(MediaPipeline {
+                    media_capture_pipeline: None,
+                    media_live_connector_pipeline: None,
+                    media_concatenation_pipeline: Some(pipeline.as_modeled()),
+                    media_insights_pipeline: None,
                     media_stream_pipeline: None,
                 }),
             });

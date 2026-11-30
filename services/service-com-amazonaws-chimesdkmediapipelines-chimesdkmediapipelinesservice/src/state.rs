@@ -3,11 +3,12 @@
 //! Engine state for the com-amazonaws-chimesdkmediapipelines-chimesdkmediapipelinesservice service.
 //!
 //! The media-pipeline resources this service mints live here, in ONE store behind
-//! the engine's per-service lock. `MediaCapturePipeline`, `MediaInsightsPipeline`, the
-//! media insights pipeline CONFIGURATIONS and the Kinesis Video Stream POOLS are the kinds
-//! wired so far; the sibling kinds (concatenation, live-connector and stream pipelines)
-//! get their own collections beside [`CapturePipeline`], [`InsightsPipeline`],
-//! [`InsightsConfiguration`] and [`StreamPool`] as their operations are implemented, and
+//! the engine's per-service lock. `MediaCapturePipeline`, `MediaConcatenationPipeline`,
+//! `MediaInsightsPipeline`, the media insights pipeline CONFIGURATIONS and the Kinesis Video
+//! Stream POOLS are the kinds wired so far; the sibling kinds (live-connector and stream
+//! pipelines) get their own collections beside [`CapturePipeline`],
+//! [`ConcatenationPipeline`], [`InsightsPipeline`], [`InsightsConfiguration`] and
+//! [`StreamPool`] as their operations are implemented, and
 //! `GetMediaPipeline`/`ListMediaPipelines` read over all of them.
 //!
 //! The speaker search TASKS a media insights pipeline runs live here too, beside
@@ -30,17 +31,24 @@ use std::time::{Duration, SystemTime};
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
-    BadRequestException, ChimeSdkMeetingConfiguration, ConflictException, ForbiddenException,
+    BadRequestException, ChimeSdkMeetingConfiguration, ConcatenationSink, ConcatenationSource,
+    ConflictException, ForbiddenException,
     KinesisVideoStreamConfiguration, KinesisVideoStreamPoolConfiguration,
     KinesisVideoStreamPoolSummary, KinesisVideoStreamRecordingSourceRuntimeConfiguration,
     KinesisVideoStreamSourceRuntimeConfiguration, KinesisVideoStreamSourceTaskConfiguration,
-    MediaCapturePipeline, MediaCapturePipelineSummary, MediaInsightsPipeline,
+    MediaCapturePipeline, MediaCapturePipelineSummary, MediaConcatenationPipeline,
+    MediaInsightsPipeline,
     MediaInsightsPipelineConfiguration, MediaInsightsPipelineConfigurationElement,
     MediaInsightsPipelineConfigurationSummary, MediaPipelineSummary, NotFoundException,
     RealTimeAlertConfiguration,
     ResourceLimitExceededException, S3RecordingSinkRuntimeConfiguration, ServiceFailureException,
     SpeakerSearchTask, SseAwsKeyManagementParams,
 };
+
+/// The SINK BUCKET resolution `CreateMediaConcatenationPipeline` makes before it mints a
+/// pipeline: whether this emulator's Amazon S3 holds a policy on the bucket the sink names.
+/// It reaches another service, so it lives beside the store rather than in it.
+pub mod sink_bucket;
 
 /// The `MediaPipelineStatus` value a freshly created pipeline carries.
 /// From `smithy_query(query="shape", shape="MediaPipelineStatus")`:
@@ -237,6 +245,11 @@ pub const MAX_STREAM_POOLS: usize = 1_000;
 /// gives, and the modelled `ResourceLimitExceededException` (HTTP 400) when it is reached.
 pub const MAX_INSIGHTS_PIPELINES: usize = 1_000;
 
+/// The most media concatenation pipelines this store holds at once: the bound for the
+/// collection `CreateMediaConcatenationPipeline` grows, for the reason [`MAX_STREAM_POOLS`]
+/// gives, and the modelled `ResourceLimitExceededException` (HTTP 400) when it is reached.
+pub const MAX_CONCATENATION_PIPELINES: usize = 1_000;
+
 /// How long after `CreateMediaPipelineKinesisVideoStreamPool` — and after an update that
 /// changes one — a pool's `CREATING`/`UPDATING -> ACTIVE` transition falls due.
 ///
@@ -413,6 +426,17 @@ pub const STREAM_POOL_KIND: &str = "Media Pipeline Kinesis Video Stream Pool";
 /// [`name_in_use_message`].
 pub const INSIGHTS_CONFIGURATION_KIND: &str = "Media Insights Pipeline Configuration";
 
+/// The `message` a create is refused with when the media capture pipeline a concatenation
+/// SOURCE names is not one this account holds; `identifier` is the value the request carried
+/// for it.
+///
+/// The model states no text for it, so this is RECORDED behaviour: fixed text around the
+/// identifier the caller submitted — `Media capture pipeline ` before it and ` does not
+/// exist` after it — so a caller reads back WHICH source could not be resolved.
+pub fn capture_pipeline_absent_message(identifier: &str) -> String {
+    format!("Media capture pipeline {identifier} does not exist")
+}
+
 /// The modelled 400 `ResourceLimitExceededException`, carrying `message`.
 pub fn resource_limit_exceeded(message: impl Into<String>) -> ResourceLimitExceededException {
     ResourceLimitExceededException {
@@ -461,6 +485,11 @@ pub struct InvalidPageToken;
 /// grow. A create reports it as the modelled `ResourceLimitExceededException`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapturePipelineLimitReached;
+
+/// The store already holds [`MAX_CONCATENATION_PIPELINES`] concatenation pipelines, so it
+/// refused to grow. A create reports it as the modelled `ResourceLimitExceededException`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConcatenationPipelineLimitReached;
 
 /// Why the store refused to persist a media insights pipeline configuration. A
 /// create reports each as the modelled error named here.
@@ -684,6 +713,63 @@ impl CapturePipeline {
         MediaCapturePipelineSummary {
             media_pipeline_id: Some(self.media_pipeline_id.clone()),
             media_pipeline_arn: Some(self.media_pipeline_arn.clone()),
+        }
+    }
+
+    /// This pipeline as `ListMediaPipelines` summarises it.
+    pub fn as_pipeline_summary(&self) -> MediaPipelineSummary {
+        MediaPipelineSummary {
+            media_pipeline_id: Some(self.media_pipeline_id.clone()),
+            media_pipeline_arn: Some(self.media_pipeline_arn.clone()),
+        }
+    }
+}
+
+/// One persisted media concatenation pipeline: everything
+/// `CreateMediaConcatenationPipeline` minted or stored, which is what every later read
+/// renders from.
+///
+/// The `Sources` and `Sinks` are kept exactly as the caller submitted them — they are the
+/// caller's configuration, which the service stores and reports back rather than something
+/// it derives. The model bounds each list at one member, so a record carries one source and
+/// one sink.
+#[derive(Debug, Clone)]
+pub struct ConcatenationPipeline {
+    /// Creation sequence, assigned by
+    /// [`ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState::insert_concatenation_pipeline`].
+    /// Monotonic and never reused, so it is a stable pagination cursor.
+    pub seq: u64,
+    pub media_pipeline_id: String,
+    pub media_pipeline_arn: String,
+    pub sources: Vec<ConcatenationSource>,
+    pub sinks: Vec<ConcatenationSink>,
+    pub status: String,
+    pub created_timestamp: DateTime,
+    pub updated_timestamp: DateTime,
+    /// When the `Initializing -> InProgress` transition the clock owes falls due, or `None`
+    /// once it has been materialised. Stored as an instant rather than slept for, so the
+    /// transition is owed whether or not anybody calls.
+    pub in_progress_due_at: Option<SystemTime>,
+}
+
+impl ConcatenationPipeline {
+    /// Whether `identifier` names this pipeline: its own id or its ARN, the two forms every
+    /// media pipeline of this service is addressed by.
+    pub fn is_named_by(&self, identifier: &str) -> bool {
+        self.media_pipeline_id == identifier || self.media_pipeline_arn == identifier
+    }
+
+    /// This pipeline as the modelled `MediaConcatenationPipeline` the create and every later
+    /// read return.
+    pub fn as_modeled(&self) -> MediaConcatenationPipeline {
+        MediaConcatenationPipeline {
+            media_pipeline_id: Some(self.media_pipeline_id.clone()),
+            media_pipeline_arn: Some(self.media_pipeline_arn.clone()),
+            sources: Some(self.sources.clone()),
+            sinks: Some(self.sinks.clone()),
+            status: Some(self.status.clone()),
+            created_timestamp: Some(self.created_timestamp),
+            updated_timestamp: Some(self.updated_timestamp),
         }
     }
 
@@ -958,6 +1044,12 @@ pub struct ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState 
     /// `ClientRequestToken -> the pipeline ID`, so a replayed create answers with the
     /// pipeline the first one minted instead of minting a second.
     insights_pipeline_tokens: HashMap<String, String>,
+    /// Every created-and-not-deleted media concatenation pipeline, in creation order.
+    concatenation_pipelines: Vec<ConcatenationPipeline>,
+    /// `ClientRequestToken -> the pipeline ID`, so a replayed create answers with the
+    /// pipeline the first one minted instead of minting a second. Bounded exactly as
+    /// [`Self::request_tokens`] is.
+    concatenation_pipeline_tokens: HashMap<String, String>,
     /// The next creation sequence to hand out.
     next_seq: u64,
     /// Every started speaker search task, in start order.
@@ -1045,6 +1137,17 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
             task.status = TASK_STATUS_IN_PROGRESS.to_string();
             task.updated_timestamp = timestamp(due);
             task.in_progress_due_at = None;
+        }
+        for pipeline in &mut self.concatenation_pipelines {
+            let Some(due) = pipeline.in_progress_due_at else {
+                continue;
+            };
+            if now < due {
+                continue;
+            }
+            pipeline.status = STATUS_IN_PROGRESS.to_string();
+            pipeline.updated_timestamp = timestamp(due);
+            pipeline.in_progress_due_at = None;
         }
         for pool in &mut self.stream_pools {
             let Some(due) = pool.active_due_at else {
@@ -1148,6 +1251,11 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
             .map(|pipeline| (pipeline.seq, pipeline.as_pipeline_summary()))
             .chain(
                 self.insights_pipelines
+                    .iter()
+                    .map(|pipeline| (pipeline.seq, pipeline.as_pipeline_summary())),
+            )
+            .chain(
+                self.concatenation_pipelines
                     .iter()
                     .map(|pipeline| (pipeline.seq, pipeline.as_pipeline_summary())),
             )
@@ -1290,6 +1398,51 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
     pub fn insights_pipeline_for_request_token(&self, token: &str) -> Option<&InsightsPipeline> {
         let id = self.insights_pipeline_tokens.get(token)?;
         self.insights_pipeline(id)
+    }
+
+    /// Persist `pipeline` (and, when the create carried one, the `ClientRequestToken` that
+    /// minted it), assign its creation sequence, and hand back the STORED record so a create
+    /// renders its response from the store.
+    ///
+    /// THE STORE'S BOUND: refuses before growing either collection once the store already
+    /// holds [`MAX_CONCATENATION_PIPELINES`] pipelines. Both growth sites are here, behind
+    /// this one check, so the cap dominates them.
+    pub fn insert_concatenation_pipeline(
+        &mut self,
+        mut pipeline: ConcatenationPipeline,
+        request_token: Option<String>,
+    ) -> Result<&ConcatenationPipeline, ConcatenationPipelineLimitReached> {
+        if self.concatenation_pipelines.len() >= MAX_CONCATENATION_PIPELINES {
+            return Err(ConcatenationPipelineLimitReached);
+        }
+        pipeline.seq = self.next_seq;
+        self.next_seq += 1;
+        if let Some(token) = request_token {
+            self.concatenation_pipeline_tokens
+                .insert(token, pipeline.media_pipeline_id.clone());
+        }
+        self.concatenation_pipelines.push(pipeline);
+        Ok(self
+            .concatenation_pipelines
+            .last()
+            .expect("a pipeline was just pushed"))
+    }
+
+    /// The media concatenation pipeline `identifier` names — its own id or its ARN — or
+    /// `None` when none was created under it.
+    pub fn concatenation_pipeline(&self, identifier: &str) -> Option<&ConcatenationPipeline> {
+        self.concatenation_pipelines
+            .iter()
+            .find(|pipeline| pipeline.is_named_by(identifier))
+    }
+
+    /// The pipeline a previous create minted under `token`, for the idempotent replay.
+    pub fn concatenation_pipeline_for_request_token(
+        &self,
+        token: &str,
+    ) -> Option<&ConcatenationPipeline> {
+        let id = self.concatenation_pipeline_tokens.get(token)?;
+        self.concatenation_pipeline(id)
     }
 
     /// Pause or resume the media insights pipeline `identifier` names.
@@ -1556,7 +1709,9 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
             Some(MEDIA_PIPELINE_RESOURCE_TYPE) => Some(
                 ::service_common::arn::resource_id_of_type(arn, MEDIA_PIPELINE_RESOURCE_TYPE)
                     .is_some_and(|id| {
-                        self.capture_pipeline(id).is_some() || self.insights_pipeline(id).is_some()
+                        self.capture_pipeline(id).is_some()
+                            || self.insights_pipeline(id).is_some()
+                            || self.concatenation_pipeline(id).is_some()
                     }),
             ),
             Some(KINESIS_VIDEO_STREAM_POOL_RESOURCE_TYPE) => {
