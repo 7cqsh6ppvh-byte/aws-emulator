@@ -341,12 +341,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A customer managed policy can be attached to a user, group or role —
             // that is what makes the ARN usable as a role's permissions boundary.
             is_attachable: true,
-            // The description the request carried, held in the one reading a record keeps a
-            // description by (`crate::state::held_description`): the text as it was written,
-            // the empty string included, and no description at all for a create that carried
-            // no member — which is the only case a reader of the policy, this response
-            // included, omits the member for.
-            description: crate::state::held_description(input.description),
+            // The description the request carried, held in the reading a record keeps an
+            // IMMUTABLE description by (`crate::state::held_policy_description`): "the policy
+            // description is immutable. After a value is assigned, it cannot be changed"
+            // (`$Description`), so a create that carried no description member — or carried
+            // one with no text in it — leaves the policy undescribed, and the member every
+            // reader of the policy publishes, this response included, is the one signal that a
+            // description was set ("this element is included in the response to the GetPolicy
+            // operation", `Policy$Description`).
+            description: crate::state::held_policy_description(input.description),
             create_date: Some(created),
             update_date: Some(created),
             // An empty `Tags` list is HELD as none, the one spelling a record keeps for

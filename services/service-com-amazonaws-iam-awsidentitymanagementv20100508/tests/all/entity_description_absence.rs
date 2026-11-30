@@ -6,15 +6,20 @@
 //! members carrying one are optional with a published length whose floor is zero
 //! (`Policy$Description` targets `policyDescriptionType` and `Role$Description`
 //! `roleDescriptionType`, both `@length(min 0)`) — a floor of zero makes the empty string a
-//! legal VALUE of the member rather than a way of supplying none, so a request supplying the
-//! empty string describes the entity by that empty text and every read of the entity reports
-//! the member as empty. Only a request carrying no member at all leaves the entity
-//! undescribed, and only then does a read omit the member.
+//! legal VALUE of the member for an entity whose description can be REPLACED, so a request
+//! supplying the empty string describes a role by that empty text and every read of the role
+//! reports the member as empty. A MANAGED POLICY's description is immutable instead ("the
+//! policy description is immutable. After a value is assigned, it cannot be changed",
+//! `CreatePolicy$Description`), so no later write can clear it and empty text is no assignment
+//! at all: a policy created with no description, and one created with no text in it, are both
+//! undescribed and every reader of the policy omits the member.
 //!
 //! Why the wire form matters: in the awsQuery/XML protocol an absent member and one
 //! serialized as `<Description></Description>` decode differently, so a client that reads a
-//! description back after CLEARING it — writing the empty string is what clears one — sees
-//! the empty text it wrote rather than a missing member to unwrap.
+//! role's description back after CLEARING it — writing the empty string is what clears one —
+//! sees the empty text it wrote rather than a missing member to unwrap, while a client reading
+//! a policy branches on whether the member is there at all to tell a description that was set
+//! from one that never was.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the entity
 //! kind (managed policy, role), what the request supplied for the member (no member, the
@@ -39,11 +44,15 @@ const POLICY_DOCUMENT: &str =
 const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
 
 /// One description a request may supply: the case, what the request carries for the member
-/// (`None` being a request carrying no member at all), and what every read must then report.
+/// (`None` being a request carrying no member at all), what every read of a ROLE must then
+/// report, and what every reader of a MANAGED POLICY must report — which differ only for the
+/// empty string, the one value that is text a replaceable description holds and no assignment
+/// of an immutable one.
 struct Described {
     case: &'static str,
     supplied: Option<&'static str>,
     reported: Option<&'static str>,
+    reported_by_a_policy: Option<&'static str>,
 }
 
 /// Rows spanning what a request supplies for the member: no member at all, the empty string,
@@ -53,26 +62,31 @@ const DESCRIBED: &[Described] = &[
         case: "no Description member at all",
         supplied: None,
         reported: None,
+        reported_by_a_policy: None,
     },
     Described {
         case: "the empty description",
         supplied: Some(""),
         reported: Some(""),
+        reported_by_a_policy: None,
     },
     Described {
         case: "a single character",
         supplied: Some("x"),
         reported: Some("x"),
+        reported_by_a_policy: Some("x"),
     },
     Described {
         case: "a sentence",
         supplied: Some("Grants access to production objects."),
         reported: Some("Grants access to production objects."),
+        reported_by_a_policy: Some("Grants access to production objects."),
     },
     Described {
         case: "a description of blank characters, which is text",
         supplied: Some(" "),
         reported: Some(" "),
+        reported_by_a_policy: Some(" "),
     },
 ];
 
@@ -92,8 +106,8 @@ async fn served(
 }
 
 /// RULE for a managed policy: the create's own response and every reader of the record it
-/// persisted report the description the request supplied, and omit the member only where the
-/// request carried none.
+/// persisted report the text the request assigned, and omit the member where the request
+/// assigned none — which the empty string is.
 #[tokio::test]
 async fn a_policy_reports_the_description_the_request_supplied() {
     for row in DESCRIBED {
@@ -110,10 +124,10 @@ async fn a_policy_reports_the_description_the_request_supplied() {
         let created = served(&router, row.case, "CreatePolicy", &params).await;
         assert_eq!(
             optional(&created, "Description").as_deref(),
-            row.reported,
+            row.reported_by_a_policy,
             "case {:?}: expected CreatePolicy to report {:?}, got {created}",
             row.case,
-            row.reported
+            row.reported_by_a_policy
         );
         let arn = element(&created, "Arn");
 
@@ -131,10 +145,10 @@ async fn a_policy_reports_the_description_the_request_supplied() {
             let body = served(&router, row.case, reader, &params).await;
             assert_eq!(
                 optional(&body, "Description").as_deref(),
-                row.reported,
+                row.reported_by_a_policy,
                 "case {:?}: expected {reader} to report {:?}, got {body}",
                 row.case,
-                row.reported
+                row.reported_by_a_policy
             );
         }
     }

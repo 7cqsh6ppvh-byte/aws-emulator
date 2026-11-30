@@ -743,10 +743,13 @@ pub async fn evaluate_page(
             // action. This is not a specific customer-provided resource ARN. To find the
             // decision for a specific resource, use `ResourceSpecificResults`"
             // (`EvaluationResult$EvalResourceName`), which is where each of those resources
-            // is named with its own decision; and a request that named none is about
-            // "* (all resources)", which is what it reports.
+            // is named with its own decision; and a request that named none — or named the
+            // wildcard alone — asks about every resource the action can be performed on,
+            // which is the COLLECTION it is performed over where the action reads one
+            // (`super::action_resource_types::simulated_collection`), and `*` where there is
+            // no ARN for the result to name.
             eval_resource_name: Some(match (simulates_named_resources, resources) {
-                (false, _) => ANY_RESOURCE.to_string(),
+                (false, _) => super::action_resource_types::simulated_collection(action),
                 (true, [resource]) => resource.clone(),
                 (true, _) => super::action_resource_types::resource_arn_template(action),
             }),

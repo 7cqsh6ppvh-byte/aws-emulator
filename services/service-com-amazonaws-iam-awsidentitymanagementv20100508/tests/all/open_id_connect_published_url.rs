@@ -132,8 +132,27 @@ async fn a_read_reports_the_registered_issuer() {
         );
 
         // Two reads, because what a provider reports must not move under a caller that read
-        // it twice.
-        for attempt in 1..=2 {
+        // it twice — and a third after a WRITE on the provider that is not about its URL, so
+        // a registration whose client IDs change still reports the issuer it was registered
+        // with.
+        for attempt in 1..=3 {
+            if attempt == 3 {
+                let (status, added) = call(
+                    &router,
+                    "AddClientIDToOpenIDConnectProvider",
+                    &[
+                        ("OpenIDConnectProviderArn", arn.as_str()),
+                        ("ClientID", "sts.amazonaws.com"),
+                    ],
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {:?}: AddClientIDToOpenIDConnectProvider must succeed, got {status}: \
+                     {added}",
+                    row.case
+                );
+            }
             let (status, body) = call(
                 &router,
                 "GetOpenIDConnectProvider",

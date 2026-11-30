@@ -935,7 +935,10 @@ async fn an_action_is_decided_only_on_the_resources_it_can_be_performed_on() {
     // decision, the resource type its result is about): the task definition is a resource of
     // the task run alone and the role one of the role handover alone, while the grant covers
     // every resource — so what differs between the two results is which of the two named
-    // resources the action can be performed on.
+    // resources the action can be performed on. A resource type of IAM is named by this
+    // account's own ARN of that type, where another service's is named by the ARN format that
+    // service publishes.
+    let passed_role = format!("arn:aws:iam::{}:role/", account_id());
     let expected: [(&str, [&str; 2], &str, &str); 2] = [
         (
             "ecs:RunTask",
@@ -947,7 +950,7 @@ async fn an_action_is_decided_only_on_the_resources_it_can_be_performed_on() {
             "iam:PassRole",
             [IMPLICIT_DENY, ALLOWED],
             ALLOWED,
-            "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}",
+            passed_role.as_str(),
         ),
     ];
     for (at, (action, per_resource_decisions, decision, about)) in expected.iter().enumerate() {

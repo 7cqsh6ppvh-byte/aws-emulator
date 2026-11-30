@@ -6,15 +6,19 @@
 //! RULE: the members that carry a description are published with a length whose floor is zero
 //! (`Role$Description` targets `roleDescriptionType` and `Policy$Description`
 //! `policyDescriptionType`, both `@length(min 0)`), so the empty string is a legal VALUE of
-//! the member rather than a way of supplying none: a request that supplies it describes the
-//! entity by that empty text, and every reader of the entity reports the member PRESENT and
-//! empty. Only a request carrying no member at all leaves the entity undescribed, and only
-//! then does a read omit the member.
+//! the member for an entity whose description can be REPLACED: a request that supplies it
+//! describes a role by that empty text, and every reader of the role reports the member
+//! PRESENT and empty. A MANAGED POLICY's description is immutable ("the policy description is
+//! immutable. After a value is assigned, it cannot be changed", `CreatePolicy$Description`),
+//! so empty text is no assignment at all and every reader of the policy omits the member — the
+//! same answer a policy created with no member at all gets.
 //!
 //! Why the wire form matters: in the awsQuery/XML protocol an absent member and one
 //! serialized as `<Description></Description>` decode differently, so a client that CLEARS a
-//! description — writing the empty string is what clears one — and reads it back gets the
-//! empty text it wrote rather than a missing member its SDK unwraps.
+//! role's description — writing the empty string is what clears one — and reads it back gets
+//! the empty text it wrote rather than a missing member its SDK unwraps, while a client
+//! reading a policy branches on the member's presence to tell a description that was set from
+//! one that never was.
 //!
 //! The suites are TABLES whose rows differ along what the rule generalises over: which
 //! operation wrote the description (the two creates and the two role updates), what the
@@ -41,11 +45,15 @@ const POLICY_DOCUMENT: &str =
 const INITIAL: &str = "the description the create carried";
 
 /// One description a request may supply: what it carries for the member (`None` being a
-/// request carrying no member at all) and what every read must then report.
+/// request carrying no member at all), what every read of a ROLE must then report, and what
+/// every reader of a MANAGED POLICY must report — which differ only for the empty string, the
+/// one value that is text a replaceable description holds and no assignment of an immutable
+/// one.
 struct Supplied {
     case: &'static str,
     supplied: Option<&'static str>,
     reported: Option<&'static str>,
+    reported_by_a_policy: Option<&'static str>,
 }
 
 /// Rows spanning what a request supplies for the member, from no member at all to text.
@@ -54,26 +62,31 @@ const SUPPLIED: &[Supplied] = &[
         case: "no Description member at all",
         supplied: None,
         reported: None,
+        reported_by_a_policy: None,
     },
     Supplied {
         case: "the empty string, which clears a description",
         supplied: Some(""),
         reported: Some(""),
+        reported_by_a_policy: None,
     },
     Supplied {
         case: "a single blank character, which is text",
         supplied: Some(" "),
         reported: Some(" "),
+        reported_by_a_policy: Some(" "),
     },
     Supplied {
         case: "a single character",
         supplied: Some("x"),
         reported: Some("x"),
+        reported_by_a_policy: Some("x"),
     },
     Supplied {
         case: "a sentence",
         supplied: Some("Grants access to the production tables."),
         reported: Some("Grants access to the production tables."),
+        reported_by_a_policy: Some("Grants access to the production tables."),
     },
 ];
 
@@ -165,8 +178,9 @@ async fn a_replacement_is_reported_back_including_the_empty_string() {
 }
 
 /// RULE at the CREATE of each entity kind that carries a description: the create's own
-/// response and the entity's own reader report what the request supplied, and omit the member
-/// only where the request carried none.
+/// response and the entity's own reader report what the request supplied — and omit the member
+/// where the request described the entity by nothing, which is a request carrying no member
+/// for either kind and the empty string for a policy, whose description cannot be replaced.
 #[tokio::test]
 async fn a_create_reports_the_description_it_was_given() {
     for row in SUPPLIED {
@@ -194,7 +208,7 @@ async fn a_create_reports_the_description_it_was_given() {
             policy_params.push(("Description", supplied));
         }
         let created = served(&router, row.case, "CreatePolicy", &policy_params).await;
-        assert_reports(row.case, "CreatePolicy", &created, row.reported);
+        assert_reports(row.case, "CreatePolicy", &created, row.reported_by_a_policy);
         let arn = element(&created, "Arn");
         let read = served(
             &router,
@@ -203,6 +217,6 @@ async fn a_create_reports_the_description_it_was_given() {
             &[("PolicyArn", arn.as_str())],
         )
         .await;
-        assert_reports(row.case, "GetPolicy", &read, row.reported);
+        assert_reports(row.case, "GetPolicy", &read, row.reported_by_a_policy);
     }
 }

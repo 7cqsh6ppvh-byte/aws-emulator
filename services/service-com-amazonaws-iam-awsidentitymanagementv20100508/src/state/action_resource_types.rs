@@ -26,7 +26,9 @@
 //! another service is likewise a request that action could not have been made as
 //! ([`names_a_resource_of_the_action`]), and the TYPE the action is performed on is what the
 //! action's own result names the resource it was simulated against by
-//! ([`resource_arn_template`]).
+//! ([`resource_arn_template`]). An account-wide reader, which is performed over the whole
+//! COLLECTION of one type rather than on a resource of it, is simulated against that
+//! collection ([`simulated_collection`]).
 //!
 //! One concern, held in one place: the catalogs, the lookups over them
 //! ([`takes_a_named_resource`], [`resource_service`]) and the pair-level question the
@@ -106,11 +108,25 @@ fn arn_service(resource: &str) -> Option<&str> {
 /// customer-provided resource ARN" (`EvaluationResult$EvalResourceName`).
 ///
 /// So the value is a fact about the ACTION and the service whose resources it acts on
-/// ([`resource_service`]) rather than about any resource a request named: it is the ARN
-/// format that service publishes its resources under ([`SERVICE_ARN_TEMPLATES`], and
-/// otherwise the general form of an ARN), and the wildcard for an action no ARN format is
-/// defined for — one published with no resource type at all
-/// ([`ACTIONS_WITHOUT_RESOURCE_TYPES`]) or named in a spelling that is no action.
+/// ([`resource_service`]) rather than about any resource a request named, and the wildcard
+/// belongs to an action no ARN format is defined for — one published with no resource type at
+/// all ([`ACTIONS_WITHOUT_RESOURCE_TYPES`]) or named in a spelling that is no action.
+///
+/// For an action performed on a resource of IAM — the service this crate emulates, so the one
+/// whose resource types and ARN form it holds ([`IAM_ACTION_RESOURCE_TYPES`]) — the template
+/// is that resource type's own ARN as this account mints one ([`super::user_arn`] and the
+/// builders beside it): the type, the separator its resources are named after, and no
+/// resource name, since the result is about the TYPE rather than about one resource of it.
+/// For an action of another service it is the ARN format that service publishes its resources
+/// under ([`SERVICE_ARN_TEMPLATES`], and otherwise the general form of an ARN), whose
+/// variable segments stay as the publication writes them: this crate names no resource type
+/// of another service.
+///
+/// What a result reports where the simulation named NO resource of its own is a different
+/// question, answered by [`simulated_collection`]: there the action was simulated against no
+/// resource at all rather than against several, so what the result names is the collection it
+/// was simulated over — recorded behaviour answers the two differently, and the two readings
+/// are therefore kept apart rather than folded into one.
 #[must_use]
 pub fn resource_arn_template(action: &str) -> String {
     let wildcard = || super::simulated_decisions::ANY_RESOURCE.to_string();
@@ -121,6 +137,11 @@ pub fn resource_arn_template(action: &str) -> String {
         return wildcard();
     };
     let service = service.to_ascii_lowercase();
+    if service == IAM_NAMESPACE {
+        if let Some(resource_type) = iam_resource_type(action) {
+            return iam_resource_type_arn(resource_type);
+        }
+    }
     match SERVICE_ARN_TEMPLATES
         .iter()
         .find(|(published, _)| *published == service)
@@ -132,18 +153,308 @@ pub fn resource_arn_template(action: &str) -> String {
     }
 }
 
+/// What the result of `action` is ABOUT where the simulation names no resource of its own —
+/// a request that supplied no `ResourceArns`, or only the wildcard, so "the resource in a
+/// simulation is `*`" (`EvaluationResult$MissingContextValues`) and the action was simulated
+/// over EVERY resource it can be performed on.
+///
+/// An action performed over the whole COLLECTION of one resource type is simulated against
+/// exactly that collection, and a collection has an ARN of its own: the type's ARN up to the
+/// separator its resources are named after, with no resource name
+/// ([`IAM_COLLECTION_RESOURCE_TYPES`] for the collections of this service). It is the ARN a
+/// statement covering every resource of the type is written on — `arn:aws:iam::<account>:user/`
+/// and its path forms scope an account-wide user listing the way a concrete user ARN scopes a
+/// read of one user — so it is the resource such a simulation is about, and
+/// `EvaluationResult$EvalResourceName` names it.
+///
+/// For every other action the wildcard: an action performed on ONE resource of a type was
+/// simulated against no resource the request named and none the account holds, so there is no
+/// ARN for the result to name and "`*` if no ARN format is defined for the action"
+/// (`EvaluationResult$EvalResourceName`) is what it reports. That is the answer for an action
+/// of another service too, whose collections this crate does not name.
+///
+/// So this is NOT [`resource_arn_template`] asked again: that one answers what the resource
+/// TYPE of an action is named by, which a request naming several resources of it reports, and
+/// it is defined for the actions performed on one resource too. The split is recorded
+/// behaviour's: one request naming no resource at all reports the collection for the action
+/// that reads one and the wildcard for the action performed on a single resource of a type, so
+/// the type's own name is not what a resourceless simulation of such an action reports.
+///
+/// Every segment of the ARN is this emulator's own (`engine::emulator_arn`, the builder every
+/// ARN of this crate is minted by), so nothing of a particular resource or a particular run
+/// goes into it.
+#[must_use]
+pub fn simulated_collection(action: &str) -> String {
+    match iam_collection_resource_type(action) {
+        Some(resource_type) => iam_resource_type_arn(resource_type),
+        None => super::simulated_decisions::ANY_RESOURCE.to_string(),
+    }
+}
+
+/// The ARN of the resource type `resource_type` of this account: every segment an ARN of one
+/// of its resources carries, up to the separator the resource's own name follows.
+///
+/// The ONE place a resource TYPE of this service is named by an ARN, so a simulation reporting
+/// the type a result is about and the ARNs this crate mints for the resources of that type
+/// ([`super::user_arn`] and the builders beside it) cannot disagree about either the account
+/// or the spelling of the type.
+fn iam_resource_type_arn(resource_type: &str) -> String {
+    ::engine::emulator_arn(
+        IAM_NAMESPACE,
+        // IAM is global to its partition, so the region segment of one of its resources is
+        // empty, exactly as it is in every ARN this crate mints.
+        "",
+        &format!("{resource_type}/"),
+    )
+}
+
+/// The IAM resource type whose whole collection `action` is performed over, or `None` for an
+/// action [`IAM_COLLECTION_RESOURCE_TYPES`] holds no row for.
+///
+/// Action names are not distinguished by case in the policy language, so the comparison is
+/// case-folded, the way every other lookup over an action in this module is.
+#[must_use]
+fn iam_collection_resource_type(action: &str) -> Option<&'static str> {
+    IAM_COLLECTION_RESOURCE_TYPES
+        .iter()
+        .find(|(published, _)| published.eq_ignore_ascii_case(action))
+        .map(|(_, resource_type)| *resource_type)
+}
+
+/// The resource type whose whole collection each action of this service is performed over,
+/// ascending by action: the account-wide readers, one per resource type this account holds a
+/// collection of, each paired with the type its ARNs are minted under.
+///
+/// SOURCE: this service's own operations and the resource types this crate mints the ARNs of
+/// (`user`, `group`, `role`, `policy`, `instance-profile`, `mfa`, `oidc-provider`,
+/// `saml-provider`, `server-certificate` — [`super::user_arn`], [`super::role_arn`] and the
+/// builders beside them), with the action spelled as the Service Authorization Reference
+/// spells it ([`super::authorization::actions`]). An account-wide reader is performed over
+/// every resource of ONE type and is named by that type's collection; a reader of one
+/// resource's own contents (a user's access keys, a role's inline policies) is performed on
+/// that one resource instead, and a reader spanning several types at once
+/// (`iam:GetAccountAuthorizationDetails`) is performed over no single collection, so neither
+/// is a row here.
+///
+/// Ascending, so a new row is filed at its place rather than appended and a duplicate cannot
+/// hide in the list (asserted below).
+///
+/// A row's action is performed over a collection rather than on one resource of a type, so no
+/// action is a row here and in [`IAM_ACTION_RESOURCE_TYPES`] both (asserted below). Whether it
+/// is also one of the actions [`ACTIONS_WITHOUT_RESOURCE_TYPES`] records is a SEPARATE
+/// question, which that catalog answers for the pair-level reading beside this one: it is an
+/// excerpt that resolves a gap permissively, so an account-wide reader it holds no row for is
+/// still decided from the documents in force against a named resource. Reporting what a
+/// resourceless simulation is ABOUT does not depend on that reading.
+const IAM_COLLECTION_RESOURCE_TYPES: &[(&str, &str)] = &[
+    ("iam:ListGroups", "group"),
+    ("iam:ListInstanceProfiles", "instance-profile"),
+    ("iam:ListOpenIDConnectProviders", "oidc-provider"),
+    ("iam:ListPolicies", "policy"),
+    ("iam:ListRoles", "role"),
+    ("iam:ListSAMLProviders", "saml-provider"),
+    ("iam:ListServerCertificates", "server-certificate"),
+    ("iam:ListUsers", "user"),
+    ("iam:ListVirtualMFADevices", "mfa"),
+];
+
+/// The namespace IAM's own actions and resources are published under, which is the service
+/// segment of every ARN this crate mints.
+const IAM_NAMESPACE: &str = "iam";
+
+/// The IAM resource type `action` is performed on, or `None` for an action
+/// [`IAM_ACTION_RESOURCE_TYPES`] holds no row for.
+///
+/// Action names are not distinguished by case in the policy language, so the comparison is
+/// case-folded, the way every other lookup over an action in this module is.
+#[must_use]
+fn iam_resource_type(action: &str) -> Option<&'static str> {
+    IAM_ACTION_RESOURCE_TYPES
+        .iter()
+        .find(|(published, _)| published.eq_ignore_ascii_case(action))
+        .map(|(_, resource_type)| *resource_type)
+}
+
+/// The IAM resource type each action performed on an IAM resource acts on, ascending by
+/// action.
+///
+/// SOURCE: the Service Authorization Reference's resource-type column for each action
+/// ("Actions, resources, and condition keys for Identity And Access Management"), the same
+/// publication [`ACTIONS_WITHOUT_RESOURCE_TYPES`] and [`ACTIONS_ON_ANOTHER_SERVICE`] are read
+/// from, and the resource types are the ones this crate mints the ARNs of
+/// (`user`, `role`, `group`, `policy`, `instance-profile`, `mfa`, `oidc-provider`,
+/// `saml-provider`, `server-certificate`). An action whose row names a resource type of IAM
+/// is held here whichever service's namespace it is published under, which is why the token
+/// service's session mints are rows: each of them is performed on the ROLE it mints a session
+/// of ([`ACTIONS_ON_ANOTHER_SERVICE`]).
+///
+/// It is an EXCERPT, as the catalogs above it are: an action no row names is one whose
+/// resource type this crate cannot write the ARN of, and [`resource_arn_template`] answers it
+/// with the service's published ARN format instead. An action published with NO resource type
+/// belongs in [`ACTIONS_WITHOUT_RESOURCE_TYPES`] rather than here, which is what makes the
+/// wildcard its answer, and the COLLECTION one of those is performed over is named by
+/// [`IAM_COLLECTION_RESOURCE_TYPES`].
+///
+/// Ascending, so a new row is filed at its place rather than appended and a duplicate cannot
+/// hide in the list (asserted below).
+const IAM_ACTION_RESOURCE_TYPES: &[(&str, &str)] = &[
+    ("iam:AddClientIDToOpenIDConnectProvider", "oidc-provider"),
+    ("iam:AddRoleToInstanceProfile", "instance-profile"),
+    ("iam:AddUserToGroup", "group"),
+    ("iam:AttachGroupPolicy", "group"),
+    ("iam:AttachRolePolicy", "role"),
+    ("iam:AttachUserPolicy", "user"),
+    ("iam:ChangePassword", "user"),
+    ("iam:CreateAccessKey", "user"),
+    ("iam:CreateGroup", "group"),
+    ("iam:CreateInstanceProfile", "instance-profile"),
+    ("iam:CreateLoginProfile", "user"),
+    ("iam:CreateOpenIDConnectProvider", "oidc-provider"),
+    ("iam:CreatePolicy", "policy"),
+    ("iam:CreatePolicyVersion", "policy"),
+    ("iam:CreateRole", "role"),
+    ("iam:CreateSAMLProvider", "saml-provider"),
+    ("iam:CreateServiceLinkedRole", "role"),
+    ("iam:CreateServiceSpecificCredential", "user"),
+    ("iam:CreateUser", "user"),
+    ("iam:CreateVirtualMFADevice", "mfa"),
+    ("iam:DeactivateMFADevice", "user"),
+    ("iam:DeleteAccessKey", "user"),
+    ("iam:DeleteGroup", "group"),
+    ("iam:DeleteGroupPolicy", "group"),
+    ("iam:DeleteInstanceProfile", "instance-profile"),
+    ("iam:DeleteLoginProfile", "user"),
+    ("iam:DeleteOpenIDConnectProvider", "oidc-provider"),
+    ("iam:DeletePolicy", "policy"),
+    ("iam:DeletePolicyVersion", "policy"),
+    ("iam:DeleteRole", "role"),
+    ("iam:DeleteRolePermissionsBoundary", "role"),
+    ("iam:DeleteRolePolicy", "role"),
+    ("iam:DeleteSAMLProvider", "saml-provider"),
+    ("iam:DeleteSSHPublicKey", "user"),
+    ("iam:DeleteServerCertificate", "server-certificate"),
+    ("iam:DeleteServiceLinkedRole", "role"),
+    ("iam:DeleteServiceSpecificCredential", "user"),
+    ("iam:DeleteSigningCertificate", "user"),
+    ("iam:DeleteUser", "user"),
+    ("iam:DeleteUserPermissionsBoundary", "user"),
+    ("iam:DeleteUserPolicy", "user"),
+    ("iam:DeleteVirtualMFADevice", "mfa"),
+    ("iam:DetachGroupPolicy", "group"),
+    ("iam:DetachRolePolicy", "role"),
+    ("iam:DetachUserPolicy", "user"),
+    ("iam:EnableMFADevice", "user"),
+    ("iam:GetAccessKeyLastUsed", "user"),
+    ("iam:GetGroup", "group"),
+    ("iam:GetGroupPolicy", "group"),
+    ("iam:GetInstanceProfile", "instance-profile"),
+    ("iam:GetLoginProfile", "user"),
+    ("iam:GetMFADevice", "mfa"),
+    ("iam:GetOpenIDConnectProvider", "oidc-provider"),
+    ("iam:GetPolicy", "policy"),
+    ("iam:GetPolicyVersion", "policy"),
+    ("iam:GetRole", "role"),
+    ("iam:GetRolePolicy", "role"),
+    ("iam:GetSAMLProvider", "saml-provider"),
+    ("iam:GetSSHPublicKey", "user"),
+    ("iam:GetServerCertificate", "server-certificate"),
+    ("iam:GetServiceLinkedRoleDeletionStatus", "role"),
+    ("iam:GetUser", "user"),
+    ("iam:GetUserPolicy", "user"),
+    ("iam:ListAccessKeys", "user"),
+    ("iam:ListAttachedGroupPolicies", "group"),
+    ("iam:ListAttachedRolePolicies", "role"),
+    ("iam:ListAttachedUserPolicies", "user"),
+    ("iam:ListEntitiesForPolicy", "policy"),
+    ("iam:ListGroupPolicies", "group"),
+    ("iam:ListGroupsForUser", "user"),
+    ("iam:ListInstanceProfileTags", "instance-profile"),
+    ("iam:ListInstanceProfilesForRole", "role"),
+    ("iam:ListMFADeviceTags", "mfa"),
+    ("iam:ListMFADevices", "user"),
+    ("iam:ListOpenIDConnectProviderTags", "oidc-provider"),
+    ("iam:ListPolicyTags", "policy"),
+    ("iam:ListPolicyVersions", "policy"),
+    ("iam:ListRolePolicies", "role"),
+    ("iam:ListRoleTags", "role"),
+    ("iam:ListSAMLProviderTags", "saml-provider"),
+    ("iam:ListSSHPublicKeys", "user"),
+    ("iam:ListServerCertificateTags", "server-certificate"),
+    ("iam:ListServiceSpecificCredentials", "user"),
+    ("iam:ListSigningCertificates", "user"),
+    ("iam:ListUserPolicies", "user"),
+    ("iam:ListUserTags", "user"),
+    ("iam:PassRole", "role"),
+    ("iam:PutGroupPolicy", "group"),
+    ("iam:PutRolePermissionsBoundary", "role"),
+    ("iam:PutRolePolicy", "role"),
+    ("iam:PutUserPermissionsBoundary", "user"),
+    ("iam:PutUserPolicy", "user"),
+    (
+        "iam:RemoveClientIDFromOpenIDConnectProvider",
+        "oidc-provider",
+    ),
+    ("iam:RemoveRoleFromInstanceProfile", "instance-profile"),
+    ("iam:RemoveUserFromGroup", "group"),
+    ("iam:ResetServiceSpecificCredential", "user"),
+    ("iam:ResyncMFADevice", "user"),
+    ("iam:SetDefaultPolicyVersion", "policy"),
+    ("iam:TagInstanceProfile", "instance-profile"),
+    ("iam:TagMFADevice", "mfa"),
+    ("iam:TagOpenIDConnectProvider", "oidc-provider"),
+    ("iam:TagPolicy", "policy"),
+    ("iam:TagRole", "role"),
+    ("iam:TagSAMLProvider", "saml-provider"),
+    ("iam:TagServerCertificate", "server-certificate"),
+    ("iam:TagUser", "user"),
+    ("iam:UntagInstanceProfile", "instance-profile"),
+    ("iam:UntagMFADevice", "mfa"),
+    ("iam:UntagOpenIDConnectProvider", "oidc-provider"),
+    ("iam:UntagPolicy", "policy"),
+    ("iam:UntagRole", "role"),
+    ("iam:UntagSAMLProvider", "saml-provider"),
+    ("iam:UntagServerCertificate", "server-certificate"),
+    ("iam:UntagUser", "user"),
+    ("iam:UpdateAccessKey", "user"),
+    ("iam:UpdateAssumeRolePolicy", "role"),
+    ("iam:UpdateGroup", "group"),
+    ("iam:UpdateLoginProfile", "user"),
+    (
+        "iam:UpdateOpenIDConnectProviderThumbprint",
+        "oidc-provider",
+    ),
+    ("iam:UpdateRole", "role"),
+    ("iam:UpdateRoleDescription", "role"),
+    ("iam:UpdateSAMLProvider", "saml-provider"),
+    ("iam:UpdateSSHPublicKey", "user"),
+    ("iam:UpdateServerCertificate", "server-certificate"),
+    ("iam:UpdateServiceSpecificCredential", "user"),
+    ("iam:UpdateSigningCertificate", "user"),
+    ("iam:UpdateUser", "user"),
+    ("iam:UploadSSHPublicKey", "user"),
+    ("iam:UploadServerCertificate", "server-certificate"),
+    ("iam:UploadSigningCertificate", "user"),
+    ("sts:AssumeRole", "role"),
+    ("sts:AssumeRoleWithSAML", "role"),
+    ("sts:AssumeRoleWithWebIdentity", "role"),
+    ("sts:SetSourceIdentity", "role"),
+    ("sts:TagSession", "role"),
+];
+
 /// The services whose published ARN format is NOT the general one every segment of an ARN is
 /// filled in, ascending by namespace.
 ///
 /// SOURCE: the ARN format each service publishes in the Service Authorization Reference
-/// ("Resource types defined by …"), the same publication the catalog below is an excerpt of.
-/// A service global to a partition carries no region, and one whose resources are not owned
-/// by an account carries neither region nor account — which is why the general form cannot
-/// stand for them. Every other service's resources are named
-/// `arn:aws:<service>:<region>:<account>:<type>/<path>`, which [`resource_arn_template`]
-/// writes as the template directly.
+/// ("Resource types defined by …"), the same publication the catalogs above are excerpts of.
+/// A service whose resources are not owned by an account carries neither region nor account —
+/// which is why the general form cannot stand for it. Every other service's resources are
+/// named `arn:aws:<service>:<region>:<account>:<type>/<path>`, which [`resource_arn_template`]
+/// writes as the template directly; the resources of IAM — the service this crate emulates —
+/// are named from [`IAM_ACTION_RESOURCE_TYPES`] instead of from a template.
 const SERVICE_ARN_TEMPLATES: &[(&str, &str)] = &[
     // IAM is global to its partition, so its resources carry an owning account and no region.
+    // Reached for an action of IAM whose resource type [`IAM_ACTION_RESOURCE_TYPES`] holds no
+    // row for, since a type this crate cannot name is one whose ARN it cannot write.
     ("iam", "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}"),
     // An S3 bucket's name is global, so neither the region nor the owning account is written
     // into the ARN of a bucket or of an object in one — the example
@@ -287,10 +598,56 @@ mod tests {
                 pair[1].0
             );
         }
+        for pair in IAM_ACTION_RESOURCE_TYPES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "the resource-type catalog must ascend strictly: {:?} is not before {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        for pair in IAM_COLLECTION_RESOURCE_TYPES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "the collection catalog must ascend strictly: {:?} is not before {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        // No action is performed both on ONE resource of a type and over the whole collection
+        // of one: the two catalogs answer different questions about the same action, and a row
+        // in both would make the answer the order the lookups happen to run in. An action
+        // published with no resource type at all is a third reading, which
+        // `ACTIONS_WITHOUT_RESOURCE_TYPES` holds and resolves permissively where it has no row.
+        for (action, _) in IAM_ACTION_RESOURCE_TYPES {
+            assert!(
+                takes_a_named_resource(action),
+                "an action with a resource type must not also be published with none, got \
+                 {action:?}"
+            );
+            assert!(
+                iam_collection_resource_type(action).is_none(),
+                "an action performed on one resource is performed over no collection, got \
+                 {action:?}"
+            );
+        }
+        for (action, _) in IAM_COLLECTION_RESOURCE_TYPES {
+            assert!(
+                iam_resource_type(action).is_none(),
+                "an action performed over a collection is performed on no single resource of \
+                 the type, got {action:?}"
+            );
+        }
         let actions = ACTIONS_WITHOUT_RESOURCE_TYPES
             .iter()
             .copied()
-            .chain(ACTIONS_ON_ANOTHER_SERVICE.iter().map(|(action, _)| *action));
+            .chain(ACTIONS_ON_ANOTHER_SERVICE.iter().map(|(action, _)| *action))
+            .chain(IAM_ACTION_RESOURCE_TYPES.iter().map(|(action, _)| *action))
+            .chain(
+                IAM_COLLECTION_RESOURCE_TYPES
+                    .iter()
+                    .map(|(action, _)| *action),
+            );
         for action in actions {
             let named = action
                 .split_once(':')
@@ -426,51 +783,78 @@ mod tests {
         }
     }
 
-    /// RULE: the ARN template of an action is the ARN format the service it acts on publishes
-    /// its resources under, and the wildcard for an action no ARN format is defined for.
+    /// RULE: the ARN template of an action is the ARN of the resource type it acts on — this
+    /// account's own ARN of that type for a resource of IAM, the published format for another
+    /// service's — and the wildcard for an action no ARN format is defined for.
     #[test]
     fn an_actions_template_is_the_arn_format_of_the_service_it_acts_on() {
         let any = super::super::simulated_decisions::ANY_RESOURCE;
+        let account = ::engine::emulator_account_id();
         // The rows differ along what the rule generalises over: whether the service is
-        // regional, global to its partition or global outright, whether the action acts on
-        // another service's resources, whether it is published with a resource type at all,
-        // and the casing the action is written in.
-        let rows: &[(&str, &str, &str)] = &[
+        // regional, global to its partition or global outright, which resource type of IAM the
+        // action acts on, whether the action acts on another service's resources, whether it
+        // is published with a resource type at all, and the casing the action is written in.
+        let rows: &[(&str, &str, String)] = &[
             (
                 "a task run, on a regional service's resources",
                 "ecs:RunTask",
-                "arn:aws:ecs:${Region}:${Account}:${ResourceType}/${ResourcePath}",
+                "arn:aws:ecs:${Region}:${Account}:${ResourceType}/${ResourcePath}".to_string(),
             ),
             (
                 "a log write, on another regional service's resources",
                 "logs:PutLogEvents",
-                "arn:aws:logs:${Region}:${Account}:${ResourceType}/${ResourcePath}",
+                "arn:aws:logs:${Region}:${Account}:${ResourceType}/${ResourcePath}".to_string(),
             ),
             (
-                "a role handover, on a service global to its partition",
+                "a role handover, on the role resource of a service global to its partition",
                 "iam:PassRole",
-                "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}",
+                format!("arn:aws:iam::{account}:role/"),
+            ),
+            (
+                "a user read, on the user resource of the same service",
+                "iam:GetUser",
+                format!("arn:aws:iam::{account}:user/"),
+            ),
+            (
+                "a provider read, on a resource type named with a dash",
+                "iam:GetOpenIDConnectProvider",
+                format!("arn:aws:iam::{account}:oidc-provider/"),
             ),
             (
                 "an object read, on a service whose names are global",
                 "s3:GetObject",
-                "arn:aws:s3:::${BucketName}/${KeyName}",
+                "arn:aws:s3:::${BucketName}/${KeyName}".to_string(),
             ),
             (
-                "a session mint, on the service whose resources it acts on",
+                "a session mint, on the role resource it acts on",
                 "sts:AssumeRole",
-                "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}",
+                format!("arn:aws:iam::{account}:role/"),
             ),
             (
                 "an action published with no resource type",
                 "ec2:DescribeInstances",
-                any,
+                any.to_string(),
             ),
-            ("a value that is no action", "ListUsers", any),
             (
-                "an action in another casing",
-                "ECS:runtask",
-                "arn:aws:ecs:${Region}:${Account}:${ResourceType}/${ResourcePath}",
+                "an account-wide reader, which is performed over a collection",
+                "iam:ListUsers",
+                any.to_string(),
+            ),
+            ("a value that is no action", "ListUsers", any.to_string()),
+            (
+                "an object read in another casing",
+                "S3:getobject",
+                "arn:aws:s3:::${BucketName}/${KeyName}".to_string(),
+            ),
+            (
+                "an IAM action in another casing",
+                "IAM:getrole",
+                format!("arn:aws:iam::{account}:role/"),
+            ),
+            (
+                "an IAM action no resource-type row names",
+                "iam:GetAccountEmailAddress",
+                "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}".to_string(),
             ),
         ];
 
@@ -480,6 +864,78 @@ mod tests {
                 template, *expected,
                 "case {case:?}: expected the template {expected:?} for {action}, got \
                  {template:?}"
+            );
+        }
+    }
+
+    /// RULE: a simulation that names no resource of its own is about the COLLECTION the action
+    /// is performed over — that resource type's own ARN, with no resource name — and about the
+    /// wildcard for every action performed over no collection.
+    #[test]
+    fn a_simulation_naming_no_resource_is_about_the_collection_the_action_reads() {
+        let any = super::super::simulated_decisions::ANY_RESOURCE;
+        let account = ::engine::emulator_account_id();
+        // The rows differ along what the rule generalises over: whether the action is an
+        // account-wide reader of a collection, which resource type that collection holds (a
+        // type spelled as one word, one spelled with a dash, one spelled as an initialism),
+        // whether the action reads ONE resource's own contents instead, whether it reads
+        // several types at once, the service it belongs to, and the casing it is written in.
+        let rows: &[(&str, &str, String)] = &[
+            (
+                "the account's users",
+                "iam:ListUsers",
+                format!("arn:aws:iam::{account}:user/"),
+            ),
+            (
+                "the account's roles",
+                "iam:ListRoles",
+                format!("arn:aws:iam::{account}:role/"),
+            ),
+            (
+                "the account's managed policies",
+                "iam:ListPolicies",
+                format!("arn:aws:iam::{account}:policy/"),
+            ),
+            (
+                "a collection whose type is spelled with a dash",
+                "iam:ListInstanceProfiles",
+                format!("arn:aws:iam::{account}:instance-profile/"),
+            ),
+            (
+                "a collection whose readers name the type by an initialism",
+                "iam:ListVirtualMFADevices",
+                format!("arn:aws:iam::{account}:mfa/"),
+            ),
+            (
+                "an account-wide reader in another casing",
+                "IAM:listgroups",
+                format!("arn:aws:iam::{account}:group/"),
+            ),
+            (
+                "a reader of one user's own access keys",
+                "iam:ListAccessKeys",
+                any.to_string(),
+            ),
+            ("a read of one user", "iam:GetUser", any.to_string()),
+            (
+                "a reader of several types at once",
+                "iam:GetAccountAuthorizationDetails",
+                any.to_string(),
+            ),
+            (
+                "an account-wide reader of another service",
+                "s3:ListAllMyBuckets",
+                any.to_string(),
+            ),
+            ("a value that is no action", "ListUsers", any.to_string()),
+        ];
+
+        for (case, action, expected) in rows {
+            let about = simulated_collection(action);
+            assert_eq!(
+                about, *expected,
+                "case {case:?}: expected {action} to be simulated against {expected:?}, got \
+                 {about:?}"
             );
         }
     }
