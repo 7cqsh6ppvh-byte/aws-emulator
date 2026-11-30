@@ -1064,6 +1064,15 @@ pub struct StoredZone {
     /// reports what was set. Which zones report it at all follows from the zone
     /// itself ([`StoredZone::public_dns_fallback_status`]).
     pub public_dns_fallback_enabled: bool,
+    /// Whether deletion protection is turned on for this zone — the state the
+    /// single-zone read reports beside the zone itself (see
+    /// [`crate::service::deletion_protection`]).
+    ///
+    /// A zone is created with it off, and this API version (2013-04-01) carries no
+    /// operation that turns it on, so every zone this store holds reports it off; it is
+    /// held on the zone rather than answered as a constant by the read, so the day an
+    /// operation can set it, the read already reports what was set.
+    pub deletion_protection_enabled: bool,
     /// The tier this zone is in — the state a hosted-zone projection reports as
     /// `HostedZoneTier` inside `Config`.
     ///

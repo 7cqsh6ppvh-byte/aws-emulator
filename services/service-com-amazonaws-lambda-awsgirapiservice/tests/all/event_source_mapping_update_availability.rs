@@ -10,9 +10,9 @@
 //! event source mapping in the CREATING state, or you tried to delete an event source
 //! mapping currently UPDATING", `smithy_query(query="shape",
 //! shape="ResourceInUseException")`) — so in EVERY other state it reaches the mapping applies
-//! the members the request states, persists them and answers 202; and a mapping created with
-//! polling paused stands no poller up at all, so it is in a settled state from its create's
-//! own answer and takes an update with no wait whatsoever.
+//! the members the request states, persists them and answers 202; a mapping created with
+//! polling paused leaves that window for the paused state its setting asks for and takes an
+//! update from then on.
 //!
 //! The scaling configuration is the member these rows state, because its own documentation
 //! gives both a value and the ABSENCE of one a meaning: `ScalingConfig$MaximumConcurrency`
@@ -39,7 +39,7 @@
 //! window out, while [`crate::event_source_mapping_reconfiguration`] drives runs of updates
 //! over a mapping that was created POLLING and then settled. What is pinned only here is the
 //! scope of the refusal — the whole fixed sentence, and every other state the model
-//! enumerates answering 202 — and a mapping created PAUSED, which waits out nothing at all.
+//! enumerates answering 202 — and a run of updates over a mapping created PAUSED.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -49,8 +49,8 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsg
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    call, create_function, create_mapping, create_request, created_state, get_mapping,
-    refusal_message, router_on, Answer, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING,
+    await_mapping_state, call, create_function, create_mapping, create_request, created_state,
+    get_mapping, refusal_message, router_on, Answer, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING,
     STATE_DISABLED, STATE_ENABLED,
 };
 
@@ -409,11 +409,11 @@ fn paused_cases() -> Vec<PausedCase> {
     ]
 }
 
-/// RULE: a create that asks for polling to be PAUSED stands no poller up — "when false,
-/// Lambda pauses polling and invocation" — so the mapping is in a settled state from the
-/// create's own answer and every update of it is accepted straight away, with no window to
-/// wait out; and the value each update states is what every later reader reports, the empty
-/// scaling configuration removing the member altogether.
+/// RULE: a create that asks for polling to be PAUSED is accepted rather than applied, so the
+/// mapping it answers is being stood up and the clock settles it into the paused state its
+/// setting asks for — "when false, Lambda pauses polling and invocation" — from which every
+/// update of it is accepted; and the value each update states is what every later reader
+/// reports, the empty scaling configuration removing the member altogether.
 #[tokio::test]
 async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
     for case in paused_cases() {
@@ -431,14 +431,13 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             &create_request(case.function, Some(QUEUE_SOURCE), &extras),
         )
         .await;
-        // A paused create answers the state its own setting asks for, which is terminal:
-        // there is nothing for the clock to settle and so nothing for this row to wait out.
-        // The expectation is read off the REQUEST through the one statement of that rule
-        // these suites share ([`created_state`]), not off the answer being checked.
-        let answered_state = created_state(&extras);
+        // A create answers the transitional state whatever polling it asked for, read off
+        // the one statement of that rule these suites share ([`created_state`]) rather than
+        // off the answer being checked.
+        let answered_state = created_state();
         assert_eq!(
-            answered_state, STATE_DISABLED,
-            "case {label:?}: a create stating Enabled=false asks for {STATE_DISABLED}"
+            answered_state, STATE_CREATING,
+            "case {label:?}: a create answers {STATE_CREATING}"
         );
         assert_eq!(
             (created.status, created.string("State")),
@@ -448,9 +447,13 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             created.text()
         );
         let uuid = uuid_of(label, &created);
+        // The move out of that window is owed by the CLOCK: nothing sleeps for it, the run
+        // waits for the paused state the mapping's setting asks for by looking again until
+        // the mapping reports it ([`await_mapping_state`]).
+        await_mapping_state(&router, label, &uuid, STATE_DISABLED).await;
 
-        // Each update follows the create with nothing in between: no settle is owed, so each
-        // one must be accepted on the spot, and EVERY step's answer is asserted — the answer
+        // Each update follows the settled mapping, so each one must be accepted on the spot,
+        // and EVERY step's answer is asserted — the answer
         // is read back out of what was stored, so a step whose value never landed fails here.
         assert!(
             !case.steps.is_empty(),

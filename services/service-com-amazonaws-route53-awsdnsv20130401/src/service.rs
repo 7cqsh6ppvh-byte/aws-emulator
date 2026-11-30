@@ -54,6 +54,10 @@
 
 pub mod envelope;
 
+/// The deletion-protection posture the single-zone read reports beside the zone, which is
+/// a property of that document rather than a member of any shape the model declares.
+pub mod deletion_protection;
+
 /// The request-schema check every request this service serves passes through
 /// before it is read: an element whose accepted values the schema enumerates is
 /// held to that set.
@@ -180,9 +184,10 @@ fn unresolvable_regions(violations: &[Violation]) -> Option<Vec<String>> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: envelope::Route53Definition<Eng>,
-    /// Finishes the error envelope of every response this service answers. Held here
-    /// because [`Service::override_operation`] hands back a borrow of it.
-    envelope: envelope::ErrorEnvelope,
+    /// Finishes the error envelope of every response this service answers, and the
+    /// single-zone read's own document. Held here because
+    /// [`Service::override_operation`] hands back a borrow of it.
+    envelope: envelope::ErrorEnvelope<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -199,8 +204,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         crate::state::authoritative_dns::register_as_the_authoritative_dns(&*engine);
         Self {
-            entry: envelope::Route53Definition::new(engine),
-            envelope: envelope::ErrorEnvelope,
+            entry: envelope::Route53Definition::new(Arc::clone(&engine)),
+            envelope: envelope::ErrorEnvelope::new(engine),
         }
     }
 }

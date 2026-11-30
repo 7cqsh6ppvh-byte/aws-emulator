@@ -270,13 +270,13 @@ async fn every_hosted_zone_read_reports_config_with_the_private_flag() {
              got {:?} after {:?}; body {}",
             row.case, read_config, created_config, read.body
         );
-        // The refreshed model declares no `HostedZoneDeletionProtectionEnabled` member on
-        // `GetHostedZoneResponse` at all, so the read reports no such element: the zone's
-        // Config and the delegation set beside it are the whole of what it projects.
+        // The single-zone read carries the zone's deletion-protection posture beside its
+        // Config, whatever Config the zone holds: nothing in this API version turns the
+        // protection on, so every zone a create answers reports it off.
         assert_eq!(
             read.first("HostedZoneDeletionProtectionEnabled"),
-            None,
-            "case {:?}: GetHostedZone reports no member the model does not declare, \
+            Some("false"),
+            "case {:?}: GetHostedZone reports the zone's deletion-protection posture, \
              got {:?}; body {}",
             row.case,
             read.first("HostedZoneDeletionProtectionEnabled"),

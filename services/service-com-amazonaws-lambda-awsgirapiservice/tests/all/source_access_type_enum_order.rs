@@ -29,8 +29,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::event_source_mappings::{
-    await_mapping_state, call, create_function, create_mapping, create_request, get_mapping,
-    list_mappings, refusal_message, router_on, Answer, MAPPINGS_URI, MSK_SOURCE, STATE_DISABLED,
+    await_mapping_state, call, create_function, create_mapping, create_request, created_state,
+    get_mapping, list_mappings, refusal_message, router_on, Answer, MAPPINGS_URI, MSK_SOURCE,
+    STATE_DISABLED,
 };
 
 /// The modelled error a value outside an enumerated type's set is refused with.
@@ -266,9 +267,9 @@ async fn an_update_states_the_same_set_in_the_same_order_and_changes_nothing() {
     let function = "source-access-type-update";
     create_function(&router, function).await;
 
-    // A create asked for with polling PAUSED stands no poller up, so it answers the terminal
-    // paused state it asked for; the update below is taken straight after, since the mapping
-    // is in no create window at all — still waited for by LOOKING for that state.
+    // A create is accepted rather than applied, so it answers the transitional state and
+    // the clock settles the mapping into the paused state its setting asked for; the update
+    // below follows that settle — waited for by LOOKING for the state, never by sleeping.
     let held = &["SASL_SCRAM_512_AUTH", "CLIENT_CERTIFICATE_TLS_AUTH"];
     let created = create_mapping(
         &router,
@@ -292,8 +293,9 @@ async fn an_update_states_the_same_set_in_the_same_order_and_changes_nothing() {
     );
     assert_eq!(
         created.string("State"),
-        Some(STATE_DISABLED.to_string()),
-        "a create asked to be paused answers {STATE_DISABLED}, got {}",
+        Some(created_state().to_string()),
+        "a create answers {}, got {}",
+        created_state(),
         created.text()
     );
     let uuid = created

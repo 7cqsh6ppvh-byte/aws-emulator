@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! End-to-end tests for the window every `CreateEventSourceMapping` opens, whatever polling
+//! the request asked for.
+//!
+//! THE RULE: the create is ACCEPTED rather than applied — it answers 202 — so the mapping it
+//! answers is the one being STOOD UP: `State` is the transitional `Creating`, and the CLOCK
+//! then settles it into the state its `Enabled` setting asks for ("When true, the event
+//! source mapping is active. When false, Lambda pauses polling and invocation. Default:
+//! True", `smithy_query(query="doc", shape="CreateEventSourceMappingRequest",
+//! member="Enabled")`). The CONSEQUENCE pinned here is the availability of the mapping inside
+//! that window: it is the model's own example of `ResourceInUseException` ("you tried to
+//! update an event source mapping in the CREATING state",
+//! `smithy_query(query="shape", shape="ResourceInUseException")`), so an update that arrives
+//! before the mapping has settled is refused — for a mapping asked to be PAUSED exactly as
+//! for one asked to POLL — and is taken once it reports the state it asked for.
+//!
+//! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
+//! `true`, `false`) crossed with the event source the mapping polls (a queue and both shard
+//! sources, whose pollers differ), and therefore along which terminal state the clock owes.
+//!
+//! Every row drives real HTTP requests through the router, over the ONE mapping harness this
+//! test binary has ([`crate::event_source_mappings`]), and reads the mapping back through
+//! `GetEventSourceMapping`, so a state that was answered but never stored fails here. Nothing
+//! waits for a span of wall clock: the transition each row owes is waited for by looking again
+//! until the mapping REPORTS it ([`crate::event_source_mappings::await_mapping_state`]).
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::event_source_mappings::{
+    await_mapping_state, call, create_function, create_mapping, create_request, created_state,
+    get_mapping, refusal_message, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI,
+    QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+};
+
+/// The modelled error a mapping that is not available to take a change answers with.
+const RESOURCE_IN_USE: &str = "ResourceInUseException";
+
+/// One row: the mapping to create, and the terminal state its polling setting asks for.
+struct Row {
+    case: &'static str,
+    function: &'static str,
+    event_source: &'static str,
+    /// What the create states beside the function and the event source.
+    extras: Value,
+    /// The `State` the clock owes this mapping.
+    settles_into: &'static str,
+}
+
+fn rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "a queue mapping stating no polling setting",
+            function: "esm-window-any-queue-default",
+            event_source: QUEUE_SOURCE,
+            extras: json!({}),
+            settles_into: STATE_ENABLED,
+        },
+        Row {
+            case: "a queue mapping asked to be paused",
+            function: "esm-window-any-queue-paused",
+            event_source: QUEUE_SOURCE,
+            extras: json!({ "Enabled": false }),
+            settles_into: STATE_DISABLED,
+        },
+        Row {
+            case: "a kinesis mapping asked to poll",
+            function: "esm-window-any-kinesis-active",
+            event_source: KINESIS_SOURCE,
+            extras: json!({ "Enabled": true, "StartingPosition": "LATEST" }),
+            settles_into: STATE_ENABLED,
+        },
+        Row {
+            case: "a dynamodb stream mapping asked to be paused",
+            function: "esm-window-any-dynamodb-paused",
+            event_source: DYNAMODB_SOURCE,
+            extras: json!({ "Enabled": false, "StartingPosition": "TRIM_HORIZON" }),
+            settles_into: STATE_DISABLED,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn every_create_opens_the_same_window_whatever_polling_it_asked_for() {
+    for row in rows() {
+        let case = row.case;
+        // One store per row, so the update that must be refused arrives inside this
+        // mapping's own window and nothing else has run the clock down for it.
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+        create_function(&router, row.function).await;
+
+        let created = create_mapping(
+            &router,
+            &create_request(row.function, Some(row.event_source), &row.extras),
+        )
+        .await;
+        assert_eq!(
+            created.status,
+            202,
+            "case {case:?}: the create must answer 202 Accepted, got {} {}",
+            created.status,
+            created.text()
+        );
+        // Read off the one statement of the rule these suites share, not off the answer
+        // being checked.
+        assert_eq!(
+            created.string("State"),
+            Some(created_state().to_string()),
+            "case {case:?}: expected the create to answer State {}, got {}",
+            created_state(),
+            created.text()
+        );
+        assert_eq!(
+            created_state(),
+            STATE_CREATING,
+            "case {case:?}: the state a create answers is the transitional one"
+        );
+        let uuid = created.string("UUID").unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the create answers a UUID, got {}",
+                created.text()
+            )
+        });
+
+        // Inside the window the create opened, the mapping is not available to be changed.
+        let too_early = call(
+            &router,
+            "PUT",
+            &format!("{MAPPINGS_URI}/{uuid}"),
+            &json!({ "BatchSize": 4 }),
+        )
+        .await;
+        assert_eq!(
+            (too_early.status, too_early.error_code().as_str()),
+            (400, RESOURCE_IN_USE),
+            "case {case:?}: an update inside the create's own window is refused, got {} {}",
+            too_early.status,
+            too_early.text()
+        );
+        assert!(
+            refusal_message(&too_early).is_some_and(|stated| !stated.is_empty()),
+            "case {case:?}: the refusal states why, got {}",
+            too_early.text()
+        );
+
+        // And once the clock has settled the mapping into the state its own setting asked
+        // for, the same update is taken.
+        await_mapping_state(&router, case, &uuid, row.settles_into).await;
+        let accepted = call(
+            &router,
+            "PUT",
+            &format!("{MAPPINGS_URI}/{uuid}"),
+            &json!({ "BatchSize": 4 }),
+        )
+        .await;
+        assert_eq!(
+            accepted.status,
+            202,
+            "case {case:?}: a settled mapping takes the update, got {} {}",
+            accepted.status,
+            accepted.text()
+        );
+        let read = get_mapping(&router, &uuid).await;
+        assert_eq!(
+            (read.status, read.json().get("BatchSize").cloned()),
+            (200, Some(json!(4))),
+            "case {case:?}: the accepted change came out of the store, got {} {}",
+            read.status,
+            read.text()
+        );
+    }
+}

@@ -86,10 +86,20 @@ fn request_id_insertion(resp: &RtResponse) -> Option<String> {
 /// A response that is not a restXml error envelope, or one that already names the
 /// request, is handed back untouched — so this is applied to EVERY response without
 /// having to know which ones are errors.
-pub fn with_request_id(mut resp: RtResponse) -> RtResponse {
-    let Some(body) = request_id_insertion(&resp) else {
-        return resp;
-    };
+pub fn with_request_id(resp: RtResponse) -> RtResponse {
+    match request_id_insertion(&resp) {
+        Some(body) => with_body(resp, body),
+        None => resp,
+    }
+}
+
+/// `resp` carrying `body` instead of the document the renderer wrote, with the framing it
+/// states brought along.
+///
+/// The one place a response's document is replaced, shared by every seam of this service
+/// that finishes a document the renderer could not write on its own (see
+/// [`super::deletion_protection`]).
+pub fn with_body(mut resp: RtResponse, body: String) -> RtResponse {
     let length = body.len();
     *resp.body_mut() = SdkBody::from(body);
     // Only a response that already states its length gets the new one: a renderer that
@@ -192,12 +202,23 @@ fn modelled_operation<'s>(
 /// operation unchanged, then finishes the response's error envelope (see the module
 /// docs).
 ///
-/// Stateless and engine-free: the operation it runs is looked up on the service the
-/// router hands it, so this holds nothing per request and nothing per engine.
-#[derive(Debug, Default)]
-pub struct ErrorEnvelope;
+/// The operation it runs is looked up on the service the router hands it, so this holds
+/// nothing per request. It DOES hold the shared engine, because one of the documents it
+/// finishes is a SUCCESS document whose added element is read off this service's store
+/// ([`super::deletion_protection`]), and the framework hands an operation no engine.
+#[derive(Debug)]
+pub struct ErrorEnvelope<Eng> {
+    engine: ::std::sync::Arc<Eng>,
+}
 
-impl ErasedOperation for ErrorEnvelope {
+impl<Eng> ErrorEnvelope<Eng> {
+    /// Build the seam from the shared engine the router mounts this service on.
+    pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
+        Self { engine }
+    }
+}
+
+impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -225,9 +246,14 @@ impl ErasedOperation for ErrorEnvelope {
             // reports its own id at: the seam that words a refusal
             // (`Service::override_refusal`) is handed no request, and the type is a
             // property of this one. Every other request is run untouched.
-            with_request_id(
+            // The success document of the single-zone read carries the zone's
+            // deletion-protection posture, which the serializer cannot write (see
+            // `deletion_protection`); every other response passes through untouched.
+            with_request_id(crate::service::deletion_protection::reported(
+                &self.engine,
+                req,
                 crate::service::tag_resource_id::serving(req, op.run(svc, req, ctx)).await,
-            )
+            ))
         })
     }
 }

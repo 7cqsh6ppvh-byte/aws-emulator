@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CreateEventSourceMapping` answers follows the POLLING the request asked for, and
-//! nothing else.
+//! What `CreateEventSourceMapping` answers does NOT follow the polling the request asked
+//! for.
 //!
-//! THE RULE: a create of a mapping that is to POLL is accepted rather than applied — it answers
-//! 202 — so the mapping it answers is the one being STOOD UP: `State` is the transitional
-//! `Creating`, and the CLOCK then settles it into the `Enabled` its setting asks for ("When
-//! true, the event source mapping is active"). A create asked for with polling PAUSED stands no
-//! poller up at all ("When false, Lambda pauses polling and invocation. Default: True"), so
-//! there is nothing to settle and the create answers the terminal `Disabled` it asked for. A
-//! client that creates a mapping and polls it therefore watches an ACTIVE one leave the
-//! transitional state, while a PAUSED one is in its terminal state from the create's answer on.
+//! THE RULE: a create is accepted rather than applied — it answers 202 — so the mapping it
+//! answers is the one being STOOD UP whatever the request asked for: `State` is the
+//! transitional `Creating`, and the CLOCK then settles it into the state its `Enabled`
+//! setting asks for — `Enabled` where polling was asked for ("when true, the event source
+//! mapping is active") and `Disabled` where it was asked to be paused ("when false, Lambda
+//! pauses polling and invocation. Default: True"). A client that creates a mapping and polls
+//! it therefore watches it leave the transitional state for the one it asked for, whichever
+//! that is.
 //!
 //! Where the suites beside this one assert the rule row by row, this one asserts the
-//! invariant over the SETS: the creates that asked to poll answered exactly one state, the
-//! creates that asked to be paused answered exactly one state, the two are different, and the
-//! paused one is the terminal state — so a create's answer is keyed on the polling it was
-//! asked for and on nothing else. Every mapping still ends in the state its own request asked
+//! invariant over the SETS: every create answered the SAME single state, the creates that
+//! asked to poll and the creates that asked to be paused answered that one state alike, and
+//! it is neither of the terminal states they settle into — so a create's answer is keyed on
+//! nothing the request carries. Every mapping still ends in the state its own request asked
 //! for, read back through `GetEventSourceMapping`.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use crate::event_source_mappings::{
     await_mapping_state, create_function, create_mapping, create_request, created_state,
     get_mapping, router_on, settled_state, KINESIS_SOURCE, QUEUE_SOURCE, STATE_CREATING,
-    STATE_DISABLED,
+    STATE_DISABLED, STATE_ENABLED,
 };
 
 /// One row: the function and event source to map, and what the request states beside them.
@@ -89,7 +89,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn the_state_a_create_answers_follows_the_polling_it_was_asked_for() {
+async fn the_state_a_create_answers_is_keyed_on_nothing_the_request_carries() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
@@ -117,12 +117,13 @@ async fn the_state_a_create_answers_follows_the_polling_it_was_asked_for() {
                 answer.text()
             )
         });
-        // The rule, row by row, read off the REQUEST rather than off the answer.
+        // The rule, row by row, read off the one statement of it these suites share rather
+        // than off the answer being checked.
         assert_eq!(
             state,
-            created_state(&row.extras),
+            created_state(),
             "case {case:?}: expected the create to answer State {}, got {state:?}",
-            created_state(&row.extras)
+            created_state()
         );
         if asks_to_be_paused(&row.extras) {
             paused_states.insert(state);
@@ -138,24 +139,24 @@ async fn the_state_a_create_answers_follows_the_polling_it_was_asked_for() {
         created.push((case, uuid, settled_state(&row.extras)));
     }
 
-    // The invariant: ONE state for every create that asked to poll — the transitional one —
-    // and ONE for every create that asked to be paused — the terminal `Disabled` — so the
-    // answer is keyed on the polling asked for and on nothing else.
-    assert_eq!(
-        polling_states
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        vec![STATE_CREATING],
-        "case a create that asked to poll: expected the one transitional state, got \
-         {polling_states:?}"
-    );
-    assert_eq!(
-        paused_states.iter().map(String::as_str).collect::<Vec<_>>(),
-        vec![STATE_DISABLED],
-        "case a create that asked to be paused: expected the one terminal state, got \
-         {paused_states:?}"
-    );
+    // The invariant: ONE state for every create, whichever polling it asked for — the
+    // transitional one — and it is neither of the terminal states the mappings settle into,
+    // so the answer is keyed on nothing the request carries.
+    for (asked, answered) in [("to poll", &polling_states), ("to be paused", &paused_states)] {
+        assert_eq!(
+            answered.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec![STATE_CREATING],
+            "case a create that asked {asked}: expected the one transitional state, got \
+             {answered:?}"
+        );
+    }
+    for terminal in [STATE_ENABLED, STATE_DISABLED] {
+        assert!(
+            !polling_states.contains(terminal) && !paused_states.contains(terminal),
+            "case the terminal state {terminal}: no create answers it, got {polling_states:?} \
+             and {paused_states:?}"
+        );
+    }
 
     // And every mapping still ends in the state its own request asked for, out of the store.
     for (case, uuid, settles_into) in created {

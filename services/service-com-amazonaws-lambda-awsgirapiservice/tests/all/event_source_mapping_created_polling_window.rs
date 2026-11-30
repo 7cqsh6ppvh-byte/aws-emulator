@@ -134,9 +134,9 @@ async fn a_create_answers_the_transitional_state_and_the_clock_brings_the_termin
             created.status,
             created.text()
         );
-        // The expectation is read off the REQUEST, through the one statement of the rule
-        // these suites share, rather than off the answer being checked.
-        let expected = created_state(&row.extras);
+        // The expectation is read off the one statement of the rule these suites share,
+        // rather than off the answer being checked.
+        let expected = created_state();
         assert_eq!(
             settled_state(&row.extras),
             row.settles_into,
@@ -229,9 +229,9 @@ async fn a_mapping_created_paused_settles_into_disabled_in_every_reader() {
             create_mapping(&router, &create_request(function, Some(source), &extras)).await;
         assert_eq!(
             (answered.status, answered.string("State")),
-            (202, Some(STATE_DISABLED.to_string())),
-            "case {case:?}: a create asked to be paused is accepted and answers \
-             {STATE_DISABLED}, got {} {}",
+            (202, Some(created_state().to_string())),
+            "case {case:?}: a create asked to be paused is accepted and answers {}, got {} {}",
+            created_state(),
             answered.status,
             answered.text()
         );

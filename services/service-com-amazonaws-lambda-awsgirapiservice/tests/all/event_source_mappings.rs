@@ -74,23 +74,20 @@ pub(crate) const STATE_ENABLED: &str = "Enabled";
 /// See [`STATE_CREATING`].
 pub(crate) const STATE_DISABLED: &str = "Disabled";
 
-/// The `State` the create of a mapping asked for with `extras` must answer.
+/// The `State` the create of a mapping must answer, whatever it asked for.
 ///
-/// A create of a mapping that is to POLL is accepted rather than applied (202), so the mapping
-/// it answers is the one being stood up: it reports the transitional [`STATE_CREATING`], and
-/// the clock then settles it into [`STATE_ENABLED`] — "when true, the event source mapping is
-/// active". A create asked for with polling PAUSED stands no poller up — "when false, Lambda
-/// pauses polling and invocation. Default: True" — so it answers the [`STATE_DISABLED`] it
-/// asked for, which is also what it [`settled_state`] is.
+/// A create is accepted rather than applied (202), so the mapping it answers is the one
+/// being stood up, whatever polling was asked for: it reports the transitional
+/// [`STATE_CREATING`], and the clock then settles it into the state its `Enabled` setting
+/// asks for — [`STATE_ENABLED`] where polling was asked for ("when true, the event source
+/// mapping is active") and [`STATE_DISABLED`] where it was asked to be paused ("when false,
+/// Lambda pauses polling and invocation. Default: True"); see [`settled_state`].
 ///
-/// Stated here from the REQUEST, independently of the store's own resolution of the same
-/// rule, so these assertions check the emulator rather than restate it. `pub(crate)` so
-/// every suite that creates a mapping reads the rule from this one place.
-pub(crate) fn created_state(extras: &Value) -> &'static str {
-    match extras.get("Enabled").and_then(Value::as_bool) {
-        Some(false) => STATE_DISABLED,
-        _ => STATE_CREATING,
-    }
+/// Stated here independently of the store's own resolution of the same rule, so these
+/// assertions check the emulator rather than restate it. `pub(crate)` so every suite that
+/// creates a mapping reads the rule from this one place.
+pub(crate) fn created_state() -> &'static str {
+    STATE_CREATING
 }
 
 /// The terminal `State` the mapping a create asked for with `extras` settles into once the
@@ -1614,7 +1611,7 @@ async fn a_created_event_source_mapping_is_persisted_and_reported() {
         // A create is accepted rather than applied, so the mapping it answers is the one
         // being stood up: it starts in the transitional state ([`created_state`]) and the
         // state its polling setting asks for is the clock's to bring.
-        let created_state = created_state(&case.request_extras);
+        let created_state = created_state();
         // Which of the two sentences the change is worded with, and whether the mapping
         // reports a processing result before its poller has attempted anything, is the
         // source's own.
@@ -1742,7 +1739,7 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
         .await;
         // Whatever polling it asked for, a create answers the transitional state and the
         // terminal state is the clock's to bring ([`created_state`], [`settled_state`]).
-        let created_state = created_state(extras);
+        let created_state = created_state();
         assert_eq!(
             settled_state(extras),
             *expected,
@@ -1760,7 +1757,6 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
             label,
             created.string("UUID").expect("the create answers a UUID"),
             *expected,
-            created_state,
             created
                 .json()
                 .get("LastModified")
@@ -1775,7 +1771,7 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
     // the emulator's behalf, it waits for the STATE the transition brings — looking again
     // until it holds or this crate's own budget for clock-owed work passes
     // ([`await_mapping_state`]).
-    for (label, uuid, expected, created_state, created_at) in uuids {
+    for (label, uuid, expected, created_at) in uuids {
         await_mapping_state(&router, label, &uuid, expected).await;
         let mut settled_at = None;
         for read in 1..=2 {
@@ -1791,32 +1787,22 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
             // "The date that the event source mapping was last updated or that its state
             // changed": the transition IS a state change, so the instant moves with it —
             // to when the clock owed it, which is why two reads report the same instant.
+            // Every row transitions, because a create answers the transitional state
+            // whatever polling it asked for ([`created_state`]).
             let reported = fetched.json().get("LastModified").and_then(Value::as_f64);
-            if created_state == expected {
-                // Nothing transitioned: the mapping was already in this state when it was
-                // created, so the instant it reports is still the creation's.
-                assert_eq!(
-                    reported,
-                    Some(created_at),
-                    "case {label:?} read {read}: a mapping created {expected} owes no \
-                     transition, so LastModified stays at {created_at}, got {reported:?}"
-                );
-            } else {
-                // The transition IS a state change, so the date moves to the instant the
-                // clock owed it at — which is a FRACTION of a second after the create
-                // (`EVENT_SOURCE_MAPPING_SETTLE_DELAY`), while the member is reported at
-                // whole-second resolution (see
-                // `crate::event_source_mapping_instant_and_attempt`). So the date the
-                // transition stamps is the creation's own second or the one after it, and
-                // never any other.
-                assert!(
-                    reported.is_some_and(|modified| modified == created_at
-                        || modified == created_at + 1.0),
-                    "case {label:?} read {read}: LastModified must move with the state change \
-                     to the second the clock owed it in, {created_at} or the next, got \
-                     {reported:?}"
-                );
-            }
+            // The transition's own instant is a FRACTION of a second after the create
+            // (`EVENT_SOURCE_MAPPING_SETTLE_DELAY`), while the member is reported at
+            // whole-second resolution (see
+            // `crate::event_source_mapping_instant_and_attempt`). So the date the
+            // transition stamps is the creation's own second or the one after it, and
+            // never any other.
+            assert!(
+                reported
+                    .is_some_and(|modified| modified == created_at || modified == created_at + 1.0),
+                "case {label:?} read {read}: LastModified must move with the state change \
+                 to the second the clock owed it in, {created_at} or the next, got \
+                 {reported:?}"
+            );
             if let Some(before) = settled_at {
                 assert_eq!(
                     reported,

@@ -917,29 +917,25 @@ impl LocationSlot {
             .max(0)
     }
 
-    /// The ELASTIC capacity this location holds: capacity the service "can allocate
+    /// The ELASTIC capacity this location was configured with through the member
+    /// `LocationState::OnDemandCapacity` reports: capacity the service "can allocate
     /// in response to stream requests, and then de-allocate when the session has
-    /// terminated" (`LocationState::OnDemandCapacity`).
+    /// terminated".
     ///
-    /// One capacity, named by two members: `OnDemandCapacity` is "deprecated in
-    /// favor of explicit MaximumCapacity values" (`@deprecated` on
-    /// `LocationConfiguration::OnDemandCapacity`) and `MaximumCapacity` is "the
-    /// maximum capacity that the service can allocate for you ... capacity is
-    /// released back to the service when idle" — the same allocate-on-request,
-    /// release-when-idle capacity, which is why a configuration may not name both
-    /// ("this parameter cannot be used with `MaximumCapacity` ... in the same
-    /// location configuration"). So a location reports one elastic capacity
-    /// whichever member its configuration named it through, and a configuration
-    /// that named neither holds the service's default of zero ("Default is 0 when
-    /// creating a stream group or adding a location").
+    /// `LocationState` reports that member and `MaximumCapacity` SEPARATELY, so each
+    /// is the location's own setting of that name: a location configured through the
+    /// `MaximumCapacity` that deprecates this member ("this field is deprecated. Use
+    /// `MaximumCapacity` instead", `@deprecated` on
+    /// `LocationConfiguration::OnDemandCapacity`) has no on-demand capacity of its own
+    /// to report — a configuration may not name both ("this parameter cannot be used
+    /// with `MaximumCapacity` ... in the same location configuration") — and holds the
+    /// service's default of zero for it ("Default is 0 when creating a stream group or
+    /// adding a location"), which is a reading of the location rather than an unknown.
     ///
     /// Always-on capacity is NOT part of it: that capacity "is allocated to you and
     /// is never released back to the service", i.e. the opposite of elastic.
     pub fn elastic_capacity(&self) -> i32 {
-        self.maximum_capacity
-            .or(self.on_demand_capacity)
-            .unwrap_or(0)
-            .max(0)
+        self.on_demand_capacity.unwrap_or(0).max(0)
     }
 
     /// The stream capacity the service has PROVISIONED for this location while
@@ -1193,11 +1189,12 @@ impl StreamGroup {
     /// that you most recently requested for a stream group" — and the always-on
     /// capacity it holds, so a location configured through any one of the capacity
     /// settings reports the capacity that configuration asked for rather than a
-    /// zero. `OnDemandCapacity` reports the ELASTIC capacity it holds
-    /// ([`LocationSlot::elastic_capacity`]) — the capacity the service allocates in
-    /// response to stream requests — which is the capacity the `MaximumCapacity`
-    /// that deprecates that member names, so a location configured through either
-    /// of the two reports it as its on-demand capacity.
+    /// zero. `OnDemandCapacity` and `MaximumCapacity` are reported SEPARATELY, each
+    /// the location's own setting of that name ([`LocationSlot::elastic_capacity`]):
+    /// the two name the same elastic capacity on the CONFIGURATION, where one
+    /// deprecates the other and a configuration may not carry both, so a location
+    /// configured through either reports the one it was configured through and the
+    /// service's default of zero for the other.
     ///
     /// `AllocatedCapacity` is what the service has actually provisioned here
     /// ([`LocationSlot::allocated_capacity`]), and `IdleCapacity` is "the amount

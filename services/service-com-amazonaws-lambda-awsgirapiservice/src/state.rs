@@ -2972,7 +2972,7 @@ pub use async_delivery::*;
 pub mod async_completion_delivery;
 pub use async_completion_delivery::{deliver_completion, Completion, Ending};
 pub use event_source_mapping::{
-    created_event_source_mapping_state, default_batch_size, default_batching_window_seconds,
+    default_batch_size, default_batching_window_seconds,
     event_source_is_mappable_by_this_account, event_source_mapping_arn,
     event_source_mapping_transition_reason, event_source_vendor, is_kafka_source, is_shard_source,
     is_stream_source, metrics_config_refusal, mint_event_source_mapping_uuid, names_event_source,

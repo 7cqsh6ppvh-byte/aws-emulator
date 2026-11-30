@@ -569,6 +569,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`CreateHostedZone$EnablePublicDNSFallback`): the posture the create asks for,
             // and off for a request that asks for nothing.
             public_dns_fallback_enabled: input.enable_public_dns_fallback.unwrap_or(false),
+            // `CreateHostedZone` carries no deletion-protection input, so a zone is
+            // created with the protection off.
+            deletion_protection_enabled: false,
             // `CreateHostedZone` names no tier, so a zone is created in the one every new
             // zone is in: "If you don't specify a tier when you create a hosted zone,
             // Route 53 uses STANDARD" (`HostedZoneConfig$HostedZoneTier`).

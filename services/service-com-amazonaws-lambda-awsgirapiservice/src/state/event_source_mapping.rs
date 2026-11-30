@@ -28,6 +28,17 @@ use super::{metrics, ARN_NAMESPACE};
 /// `EventSourceMappingConfiguration$State` documentation: "The state of the event source
 /// mapping. It can be one of the following: Creating, Enabling, Enabled, Disabling,
 /// Disabled, Updating, or Deleting."
+/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in.
+///
+/// The create is ACCEPTED rather than applied — it answers 202 — so the mapping it answers
+/// is the one being STOOD UP, whatever polling the request asked for: it reports the
+/// transitional `Creating` from the create's own answer until the clock settles it
+/// ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled` setting asks
+/// for — [`EVENT_SOURCE_MAPPING_STATE_ENABLED`] where polling was asked for ("when true,
+/// the event source mapping is active") and [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] where
+/// it was asked to be paused ("when false, Lambda pauses polling and invocation"). A client
+/// that creates a mapping and polls it therefore watches it leave `Creating`, which is the
+/// lifecycle `State` enumerates, for the state it asked for.
 pub const EVENT_SOURCE_MAPPING_STATE_CREATING: &str = "Creating";
 /// See [`EVENT_SOURCE_MAPPING_STATE_CREATING`].
 pub const EVENT_SOURCE_MAPPING_STATE_ENABLED: &str = "Enabled";
@@ -59,30 +70,6 @@ pub const EVENT_SOURCE_MAPPING_STATE_ENABLING: &str = "Enabling";
 /// See [`EVENT_SOURCE_MAPPING_STATE_ENABLING`]: the same, for the accepted update that
 /// turns polling OFF — the PAUSE, which is in force once the mapping reports `Disabled`.
 pub const EVENT_SOURCE_MAPPING_STATE_DISABLING: &str = "Disabling";
-
-/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in, for a create
-/// that asked for polling as `enabled` says.
-///
-/// A create of a mapping that is to POLL is ACCEPTED rather than applied — it answers 202 —
-/// so such a mapping is being STOOD UP: it reports `Creating` from the create's own answer
-/// until the clock settles it ([`EventSourceMappingRecord::materialize`]) into
-/// [`EVENT_SOURCE_MAPPING_STATE_ENABLED`], the state its `Enabled` setting asks for — "when
-/// true, the event source mapping is active". A client that polls the mapping after creating
-/// it therefore watches it leave `Creating`, which is the lifecycle `State` enumerates.
-///
-/// A create that asks for polling to be PAUSED stands no poller up at all — "when false,
-/// Lambda pauses polling and invocation" — so there is nothing for the clock to settle and
-/// the mapping is in the state its setting asks for from the create's own answer:
-/// [`EVENT_SOURCE_MAPPING_STATE_DISABLED`], which is a terminal state and not a transitional
-/// one ([`EventSourceMappingRecord::is_settling`]).
-#[must_use]
-pub fn created_event_source_mapping_state(enabled: bool) -> &'static str {
-    if enabled {
-        EVENT_SOURCE_MAPPING_STATE_CREATING
-    } else {
-        EVENT_SOURCE_MAPPING_STATE_DISABLED
-    }
-}
 
 /// `StateTransitionReason`: "Indicates whether a user or Lambda made the last change to
 /// the event source mapping." A mapping this store holds only ever changes because a

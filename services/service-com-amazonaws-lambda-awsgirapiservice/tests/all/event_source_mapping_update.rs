@@ -235,32 +235,32 @@ async fn an_update_replaces_the_members_it_states_and_settles_by_the_clock() {
             .unwrap_or_else(|| panic!("case {label:?}: the create answers an ARN"));
 
         // The mapping is not available while it is still being created, which is the
-        // model's own example of `ResourceInUseException`. That window belongs to the
-        // poller stand-up a create ASKS for, so a mapping asked to be active is answered in
-        // it and a mapping asked for with polling paused is answered in the terminal state
-        // it asked for and has no such window at all.
-        let created_as = created_state(&case.create_extras);
+        // model's own example of `ResourceInUseException`. Every create opens that window,
+        // whatever polling it asked for.
+        let created_as = created_state();
         assert_eq!(
             created.string("State"),
             Some(created_as.to_string()),
             "case {label:?}: the create must answer {created_as}, got {}",
             created.text()
         );
-        if created_as == STATE_CREATING {
-            let too_early = update_mapping(&router, &uuid, &case.update).await;
-            assert_eq!(
-                too_early.status,
-                400,
-                "case {label:?}: an update inside the create window is refused, got {} {}",
-                too_early.status,
-                too_early.text()
-            );
-            assert!(
-                too_early.error_code().contains("ResourceInUseException"),
-                "case {label:?}: expected ResourceInUseException, got {}",
-                too_early.error_code()
-            );
-        }
+        assert_eq!(
+            created_as, STATE_CREATING,
+            "case {label:?}: a create answers the transitional state"
+        );
+        let too_early = update_mapping(&router, &uuid, &case.update).await;
+        assert_eq!(
+            too_early.status,
+            400,
+            "case {label:?}: an update inside the create window is refused, got {} {}",
+            too_early.status,
+            too_early.text()
+        );
+        assert!(
+            too_early.error_code().contains("ResourceInUseException"),
+            "case {label:?}: expected ResourceInUseException, got {}",
+            too_early.error_code()
+        );
 
         // The settle out of the create window is owed by the CLOCK, so this waits for the
         // mapping to REPORT the state its create asked for rather than for a span of its own.

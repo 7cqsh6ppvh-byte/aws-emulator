@@ -409,7 +409,7 @@ async fn every_accepted_create_is_transitional_and_settles_into_its_polling_sett
         // A create is accepted rather than applied, so it answers the transitional state
         // whatever polling the row asked for; the state that setting asks for is the
         // clock's to bring.
-        let created_state = created_state(&row.extras);
+        let created_state = created_state();
         assert_eq!(
             (
                 answered.string("State"),
