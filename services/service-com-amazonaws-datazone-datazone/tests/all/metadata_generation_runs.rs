@@ -86,7 +86,13 @@ fn at(body: &Value, path: &[&str]) -> Value {
 
 /// Create an asset of type `type_identifier` owned by `project`, answering the whole
 /// response so a case can read its id and revision back off it.
-async fn asset(dz: &Emulator, domain: &str, project: &str, name: &str, type_identifier: &str) -> Value {
+pub(crate) async fn asset(
+    dz: &Emulator,
+    domain: &str,
+    project: &str,
+    name: &str,
+    type_identifier: &str,
+) -> Value {
     let created = dz
         .call(
             "POST",
@@ -111,7 +117,7 @@ async fn asset(dz: &Emulator, domain: &str, project: &str, name: &str, type_iden
 }
 
 /// Start a metadata generation run with `body`, as a client does.
-async fn start(dz: &Emulator, domain: &str, body: Value) -> Answer {
+pub(crate) async fn start(dz: &Emulator, domain: &str, body: Value) -> Answer {
     dz.call(
         "POST",
         &format!("/v2/domains/{domain}/metadata-generation-runs"),
@@ -131,7 +137,7 @@ async fn get(dz: &Emulator, domain: &str, run: &str) -> Answer {
 }
 
 /// Cancel one run.
-async fn cancel(dz: &Emulator, domain: &str, run: &str) -> Answer {
+pub(crate) async fn cancel(dz: &Emulator, domain: &str, run: &str) -> Answer {
     dz.call(
         "POST",
         &format!("/v2/domains/{domain}/metadata-generation-runs/{run}/cancel"),
@@ -141,7 +147,7 @@ async fn cancel(dz: &Emulator, domain: &str, run: &str) -> Answer {
 }
 
 /// List the domain's runs with `query` appended to the listing's URI.
-async fn list(dz: &Emulator, domain: &str, query: &str) -> Answer {
+pub(crate) async fn list(dz: &Emulator, domain: &str, query: &str) -> Answer {
     dz.call(
         "GET",
         &format!("/v2/domains/{domain}/metadata-generation-runs{query}"),
@@ -151,7 +157,7 @@ async fn list(dz: &Emulator, domain: &str, query: &str) -> Answer {
 }
 
 /// The `id` of every row of a listing, in the order the listing reported them.
-fn listed_ids(body: &Value) -> Vec<String> {
+pub(crate) fn listed_ids(body: &Value) -> Vec<String> {
     body.get("items")
         .and_then(Value::as_array)
         .map(|items| {
