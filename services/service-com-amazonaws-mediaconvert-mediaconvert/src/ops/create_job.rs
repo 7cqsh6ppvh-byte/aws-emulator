@@ -136,6 +136,12 @@ use super::types::*;
 // foot of this module states only how THIS operation's errors are built.
 use crate::state::TagRefusalError;
 
+// Which modelled error a settings-graph refusal is — the 404 of a reference that resolves
+// to nothing, or the 400 of a graph that describes no transcode — lives once in this
+// trait's `of_settings_problem`, for every door handed such a graph; the impl at the foot
+// of this module states only how THIS operation's errors are built.
+use crate::state::SettingsProblemError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -651,6 +657,23 @@ impl TagRefusalError for CreateJobErrorModeled {
     }
 }
 
+/// How this operation's modelled errors state a settings-graph refusal. Which refusal is
+/// which error belongs to [`crate::state::SettingsProblemError::of_settings_problem`], so
+/// the three doors handed such a graph answer alike.
+impl SettingsProblemError for CreateJobErrorModeled {
+    fn bad_request(message: String) -> Self {
+        Self::BadRequestException(BadRequestException {
+            message: Some(message),
+        })
+    }
+
+    fn not_found(message: String) -> Self {
+        Self::NotFoundException(NotFoundException {
+            message: Some(message),
+        })
+    }
+}
+
 /// How this submission is refused by the request together with this service's OWN store,
 /// or `None` when nothing local refuses it.
 ///
@@ -713,14 +736,12 @@ fn locally_refused(
     // settings either by naming a preset the account holds or by carrying container
     // settings of its own, so a preset that was never created, or was deleted after the
     // template naming it was written, refuses the submission instead of being stored on a
-    // job no reader can resolve.
+    // job no reader can resolve — as the missing RESOURCE it is (the modelled 404 naming
+    // the member of the graph that failed to resolve), which is the one classification
+    // every door onto a settings graph shares (`SettingsProblemError`).
     store
         .job_settings_problem(settings)
-        .map(|problem| {
-            CreateJobErrorModeled::BadRequestException(BadRequestException {
-                message: Some(problem.message()),
-            })
-        })
+        .map(CreateJobErrorModeled::of_settings_problem)
 }
 
 /// How a submission is refused when the account's input policy disallows an input the job

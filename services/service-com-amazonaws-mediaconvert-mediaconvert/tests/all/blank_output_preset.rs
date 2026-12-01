@@ -34,6 +34,9 @@ use serde_json::{json, Value};
 use super::blank_resource_name::{blanks, refusal_message};
 use super::job_lifecycle::{Emulator, Reply, ROLE};
 use super::output_preset_reference::{job_settings, output, stored_jobs, template_settings};
+// A reference that carries characters but resolves to nothing addresses a missing
+// resource, whose expectation belongs to the suite about that rule.
+use super::unresolved_preset_reference::assert_unresolved;
 
 /// The job template every `UpdateJobTemplate` row is applied to.
 const UPDATED_TEMPLATE: &str = "blank-preset-target";
@@ -217,8 +220,9 @@ const PADDED_PRESET: &str = "  padded preset  ";
 enum Expect {
     /// The reference resolves: the request is accepted and the value is stored as sent.
     Accepted,
-    /// The reference names no preset this account holds: the modelled lookup refusal
-    /// naming the member's path and the value stated.
+    /// The reference names no preset this account holds, so it addresses a missing
+    /// resource: the modelled 404 naming the member's wire path
+    /// (`tests/all/unresolved_preset_reference.rs` is the suite for that rule).
     NotFound,
     /// The output states its encoder settings twice, which `Output$Preset` forbids.
     BothStated,
@@ -297,7 +301,18 @@ async fn a_preset_reference_that_carries_characters_is_resolved_as_sent() {
                     "case {case:?}: expected the stored preset {preset:?}, got {stored:?}"
                 );
             }
-            Expect::NotFound | Expect::BothStated => {
+            Expect::NotFound => {
+                // A reference carrying characters that resolves to nothing is the missing
+                // resource, never the blank refusal.
+                assert_unresolved(case, (0, 0), &reply);
+                let missing = emulator.get_job_template(&name).await;
+                assert_eq!(
+                    missing.status, 404,
+                    "case {case:?}: a refused create must store nothing, got {} with body {}",
+                    missing.status, missing.body
+                );
+            }
+            Expect::BothStated => {
                 assert_eq!(
                     reply.status, 400,
                     "case {case:?}: expected HTTP 400, got {} with body {}",
@@ -309,13 +324,9 @@ async fn a_preset_reference_that_carries_characters_is_resolved_as_sent() {
                     "case {case:?}: a reference carrying characters is not the blank \
                      refusal, got message {message:?}"
                 );
-                let expected_fragment = match expect {
-                    Expect::NotFound => member.clone(),
-                    _ => "but not both".to_string(),
-                };
                 assert!(
-                    message.contains(expected_fragment.as_str()),
-                    "case {case:?}: the refusal must name {expected_fragment:?}, got message \
+                    message.contains("but not both"),
+                    "case {case:?}: the refusal must name the contradiction, got message \
                      {message:?}"
                 );
                 let missing = emulator.get_job_template(&name).await;

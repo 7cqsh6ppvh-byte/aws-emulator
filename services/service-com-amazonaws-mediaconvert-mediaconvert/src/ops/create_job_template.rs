@@ -104,6 +104,11 @@ use super::types::*;
 // foot of this module states only how THIS operation's errors are built.
 use crate::state::TagRefusalError;
 
+// Which modelled error a settings-graph refusal is — the 404 of a reference that resolves
+// to nothing, or the 400 of a graph no job can be built from — lives once in this trait's
+// `of_job_template_settings_problem`, for every door handed such a graph.
+use crate::state::SettingsProblemError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -293,18 +298,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The graph itself takes the test every stored template's graph takes, on this
         // door as on `UpdateJobTemplate`: a template is "all the transcode settings ...
         // that will be applied to jobs created from it", so one jobs cannot be built from
-        // is the modelled 400 rather than a stored record — including a graph whose output
-        // names a preset this account does not hold, which is resolved against the same
-        // guarded store the queue reference above was. Refused before the store is
-        // reached, so nothing is persisted — including for a name already in use, whose
+        // is the modelled 400 rather than a stored record — while a graph whose output names
+        // a preset this account does not hold states a reference that resolves to nothing,
+        // which is the missing RESOURCE the 404 reports, named by the member of the graph
+        // that failed to resolve. The reference is resolved against the same guarded store
+        // the queue reference above was, and the classification is the one every door onto a
+        // settings graph shares (`SettingsProblemError`). Refused before the store is
+        // written, so nothing is persisted — including for a name already in use, whose
         // idempotent return is an answer to a request this one is not.
         if let Some(problem) = state.job_template_settings_problem(&input.settings) {
-            return Err(CreateJobTemplateErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(problem.message()),
-                },
-            )
-            .into());
+            return Err(
+                CreateJobTemplateErrorModeled::of_job_template_settings_problem(problem).into(),
+            );
         }
 
         // "A name you create for each job template. Each name must be unique within your
@@ -397,6 +402,24 @@ impl TagRefusalError for CreateJobTemplateErrorModeled {
 
     fn quota_exceeded(message: String) -> Self {
         Self::ServiceQuotaExceededException(ServiceQuotaExceededException {
+            message: Some(message),
+        })
+    }
+}
+
+/// How this operation's modelled errors state a settings-graph refusal. Which refusal is
+/// which error belongs to
+/// [`crate::state::SettingsProblemError::of_job_template_settings_problem`], so the three
+/// doors handed such a graph answer alike.
+impl SettingsProblemError for CreateJobTemplateErrorModeled {
+    fn bad_request(message: String) -> Self {
+        Self::BadRequestException(BadRequestException {
+            message: Some(message),
+        })
+    }
+
+    fn not_found(message: String) -> Self {
+        Self::NotFoundException(NotFoundException {
             message: Some(message),
         })
     }

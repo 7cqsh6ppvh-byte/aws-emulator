@@ -1945,11 +1945,20 @@ async fn a_submitted_job_leaves_submitted_once_the_clock_makes_it_due() {
         listed.body
     );
 
+    // Cancelling a job that has already finished has nothing to do, so it answers the
+    // operation's own success and leaves the job as it finished — the rule
+    // `tests/all/cancel_of_a_finished_job.rs` is the suite for.
     let cancelled = emulator.cancel_job(&id).await;
     assert_eq!(
-        cancelled.status, 409,
-        "a job that has left SUBMITTED can no longer be cancelled, got {} with body {}",
+        cancelled.status, 202,
+        "cancelling a job that has already finished must be accepted, got {} with body {}",
         cancelled.status, cancelled.body
+    );
+    assert_eq!(
+        emulator.get_job(&id).await.at("/job"),
+        settled.at("/job"),
+        "the accepted cancel of a finished job must change nothing, got {}",
+        settled.body
     );
 }
 

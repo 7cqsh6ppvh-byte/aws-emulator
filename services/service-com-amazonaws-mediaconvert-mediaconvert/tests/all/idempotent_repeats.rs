@@ -8,10 +8,9 @@
 //! unchanged, and a delete or a cancel whose target is already in the state it asks for
 //! answers its empty 202 — so a provisioning or teardown path that runs twice is never
 //! handed a 4xx. Only a target the request can never reach stays refused: a name a
-//! BUILT-IN resource holds (which no `Create*` minted, and which no caller may delete),
-//! a queue that still owes work, and a job that left `SUBMITTED` for a status other than
-//! `CANCELED`. The READ paths are untouched: a `Get*` of a resource that is not stored is
-//! still the modelled 404.
+//! BUILT-IN resource holds (which no `Create*` minted, and which no caller may delete)
+//! and a queue that still owes work. The READ paths are untouched: a `Get*` of a resource
+//! that is not stored is still the modelled 404.
 //!
 //! Every case drives the real restJson1 wire path through the router (the harness is the
 //! one `job_lifecycle` builds), so what is asserted is the bytes a client would see. Two
@@ -729,11 +728,11 @@ async fn cancelling_an_already_canceled_job_is_a_no_op_success() {
     }
 }
 
-/// The repeat is a success only where the job is already in the state the cancel asks
-/// for: a job that left `SUBMITTED` for a status other than `CANCELED` still conflicts,
-/// and an id nothing stored is still the modelled 404.
+/// A cancel whose target has already FINISHED is a no-op success too: the job ended in a
+/// status of its own, so there is no run left to stop and the call changes nothing. Only an
+/// id nothing stored stays refused, with the modelled 404.
 #[tokio::test]
-async fn cancelling_a_job_that_cannot_be_canceled_is_still_refused() {
+async fn cancelling_a_job_that_has_already_finished_is_a_no_op_success() {
     // A settle span short enough that the job leaves SUBMITTED during the case.
     let emulator = Emulator::with_settle_span(SHORT_SETTLE);
     let created = emulator
@@ -753,7 +752,7 @@ async fn cancelling_a_job_that_cannot_be_canceled_is_still_refused() {
     // looks again until the store the handlers write to says the run is over (or a
     // generous deadline passes), so no case here depends on how fast the machine is.
     emulator
-        .await_run("a job that left SUBMITTED cannot be cancelled", &id)
+        .await_run("a job that finished on its own is still cancellable", &id)
         .await;
     let settled = emulator.get_job(&id).await;
     assert_eq!(
@@ -762,20 +761,27 @@ async fn cancelling_a_job_that_cannot_be_canceled_is_still_refused() {
         "the job must have left SUBMITTED, got {}",
         settled.body
     );
+    let finished_job = settled.at("/job").clone();
 
     for attempt in 1..=2 {
-        let refused = emulator.cancel_job(&id).await;
+        let accepted = emulator.cancel_job(&id).await;
         assert_eq!(
-            refused.status, 409,
-            "case attempt {attempt}: a job that is not CANCELED and not SUBMITTED must \
-             conflict, got {} with body {}",
-            refused.status, refused.body
+            accepted.status, 202,
+            "case attempt {attempt}: cancelling a finished job must succeed, got {} with \
+             body {}",
+            accepted.status, accepted.body
         );
         assert_eq!(
-            refused.error_type.as_deref(),
-            Some("ConflictException"),
-            "case attempt {attempt}: expected ConflictException, got {:?}",
-            refused.error_type
+            accepted.error_type, None,
+            "case attempt {attempt}: expected no error, got {:?}",
+            accepted.error_type
+        );
+        assert_eq!(
+            emulator.get_job(&id).await.at("/job"),
+            &finished_job,
+            "case attempt {attempt}: the cancel must leave the finished job untouched, got \
+             {}",
+            settled.body
         );
     }
 

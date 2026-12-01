@@ -6,9 +6,12 @@
 //! The one rule every case below is a row of: an output states its encoder settings
 //! EXACTLY once — either by naming a preset the account holds (the built-in catalogue or one
 //! it created) or by carrying container settings of its own that name the container — so an
-//! output that states both, states neither, or names a preset the account does not hold is
-//! refused with `BadRequestException` (400) naming the output's position, and nothing is
-//! stored or changed.
+//! output that states both, or states neither, is refused with `BadRequestException` (400)
+//! naming the output's position, and nothing is stored or changed. An output that names a
+//! preset the account does NOT hold is the other half of the rule: the graph is well formed
+//! and the resource it references is missing, which is the modelled `NotFoundException`
+//! (404) every unresolved reference in this service answers with — the expectation
+//! `tests/all/unresolved_preset_reference.rs` states, and the suite this one shares it with.
 //!
 //! The members and their documented purpose come from the model: `Output$Preset` is "Use
 //! Preset to specify a preset for your transcoding settings. Provide the system or custom
@@ -25,6 +28,9 @@
 use serde_json::{json, Value};
 
 use super::job_lifecycle::{Emulator, Reply, ROLE};
+// The expectation for an output whose `Preset` resolves to nothing lives with the suite
+// about that rule, so both suites assert the same answer.
+use super::unresolved_preset_reference::assert_unresolved;
 
 /// The source file every row's graph reads, so no row differs in its input.
 const INPUT_URI: &str = "s3://example-bucket/in/a.mp4";
@@ -114,7 +120,8 @@ pub(crate) async fn stored_jobs(emulator: &Emulator) -> usize {
     listed.at("/jobs").as_array().map_or(usize::MAX, Vec::len)
 }
 
-/// Assert a reply is the modelled refusal, and that its message names what was wrong.
+/// Assert a reply is the modelled refusal of the GRAPH, and that its message names what
+/// was wrong.
 fn assert_refusal(case: &str, reply: &Reply, expects: &[String]) {
     assert_eq!(
         reply.status, 400,
@@ -142,8 +149,13 @@ struct Row {
     case: String,
     /// The outputs of each output group the graph carries.
     groups: Vec<Vec<Value>>,
-    /// Fragments the refusal's message must contain. EMPTY means the row is accepted.
+    /// Fragments the GRAPH refusal's message must contain. EMPTY means the row is accepted,
+    /// unless `unresolved` says the row's reference resolves to nothing.
     expects: Vec<String>,
+    /// The `(group, output)` position of the output whose `Preset` resolves to nothing,
+    /// when that is what refuses the row: a missing RESOURCE rather than a malformed graph,
+    /// so it is the 404 [`assert_unresolved`] states.
+    unresolved: Option<(usize, usize)>,
 }
 
 impl Row {
@@ -152,6 +164,7 @@ impl Row {
             case: case.to_string(),
             groups,
             expects: Vec::new(),
+            unresolved: None,
         }
     }
 
@@ -160,11 +173,22 @@ impl Row {
             case: case.to_string(),
             groups,
             expects: expects.iter().map(|text| (*text).to_string()).collect(),
+            unresolved: None,
+        }
+    }
+
+    /// A row whose output at `at` names a preset the account does not hold.
+    fn unresolved(case: &str, groups: Vec<Vec<Value>>, at: (usize, usize)) -> Self {
+        Self {
+            case: case.to_string(),
+            groups,
+            expects: Vec::new(),
+            unresolved: Some(at),
         }
     }
 
     fn is_accepted(&self) -> bool {
-        self.expects.is_empty()
+        self.expects.is_empty() && self.unresolved.is_none()
     }
 }
 
@@ -205,36 +229,36 @@ fn rows(custom: &str, system: &str) -> Vec<Row> {
                 output(None, Some("M3U8")),
             ]],
         ),
-        Row::refused(
+        Row::unresolved(
             "a preset name nothing holds",
             vec![vec![output(Some("no-such-preset-xyz"), None)]],
-            &["OutputGroups[0].Outputs[0].Preset", "no-such-preset-xyz"],
+            (0, 0),
         ),
-        Row::refused(
+        Row::unresolved(
             "a preset that was deleted",
             vec![vec![output(Some(DELETED_PRESET), None)]],
-            &["OutputGroups[0].Outputs[0].Preset", DELETED_PRESET],
+            (0, 0),
         ),
-        Row::refused(
+        Row::unresolved(
             "a preset name differing from a stored one only in case",
             vec![vec![output(Some(&custom.to_uppercase()), None)]],
-            &["OutputGroups[0].Outputs[0].Preset"],
+            (0, 0),
         ),
-        Row::refused(
+        Row::unresolved(
             "the SECOND output of a group names a preset nothing holds",
             vec![vec![
                 output(None, Some("MP4")),
                 output(Some("no-such-preset-xyz"), None),
             ]],
-            &["OutputGroups[0].Outputs[1].Preset"],
+            (0, 1),
         ),
-        Row::refused(
+        Row::unresolved(
             "the output of the SECOND group names a preset nothing holds",
             vec![
                 vec![output(None, Some("MP4"))],
                 vec![output(Some("no-such-preset-xyz"), None)],
             ],
-            &["OutputGroups[1].Outputs[0].Preset"],
+            (1, 0),
         ),
         Row::refused(
             "both a preset and container settings",
@@ -359,6 +383,7 @@ async fn an_output_states_its_encoder_settings_once_and_its_preset_must_resolve(
             case,
             groups,
             expects,
+            unresolved,
         } = row;
 
         // What the addressed template carries BEFORE the update, so a refused update can be
@@ -427,7 +452,11 @@ async fn an_output_states_its_encoder_settings_once_and_its_preset_must_resolve(
                 ("CreateJobTemplate", &template),
                 ("UpdateJobTemplate", &updated),
             ] {
-                assert_refusal(&format!("{operation}: {case}"), reply, expects);
+                let case = format!("{operation}: {case}");
+                match *unresolved {
+                    Some(at) => assert_unresolved(&case, at, reply),
+                    None => assert_refusal(&case, reply, expects),
+                }
             }
             // A refused update leaves the addressed template exactly as it was.
             let after = emulator.get_job_template(UPDATED_TEMPLATE).await;
@@ -524,13 +553,10 @@ async fn an_inherited_output_resolves_its_preset_at_submit_time() {
             "settings": { "inputs": [{ "fileInput": INPUT_URI }] }
         }))
         .await;
-    assert_refusal(
+    assert_unresolved(
         "preset deleted after the template was written",
+        (0, 0),
         &refused,
-        &[
-            "OutputGroups[0].Outputs[0].Preset".to_string(),
-            preset.to_string(),
-        ],
     );
 
     let stored = stored_jobs(&emulator).await;

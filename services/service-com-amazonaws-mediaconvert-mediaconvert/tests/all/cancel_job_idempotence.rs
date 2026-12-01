@@ -6,16 +6,16 @@
 //! The rule under test: `CancelJob` is RETRY-SAFE on the state it produces. A call that
 //! asks for a job to be `CANCELED` when the job is already `CANCELED` has nothing to do,
 //! so it succeeds again with the operation's own success status and changes nothing about
-//! the job — while a job in a terminal status the cancellation can no longer reach
-//! conflicts with the request (`ConflictException`, 409) and a job this account does not
-//! hold is `NotFoundException` (404).
+//! the job, while a job this account does not hold is `NotFoundException` (404). A job that
+//! finished in a status of its own is the sibling suite
+//! `tests/all/cancel_of_a_finished_job.rs`: nothing is left to cancel there either.
 //!
 //! Each case drives the real restJson1 wire path through the router (the harness is the
 //! one `job_lifecycle` builds), so what is asserted is the bytes a client would see.
 
 use serde_json::json;
 
-use super::job_lifecycle::{settings, Emulator, PAST_THE_SETTLE, ROLE, SHORT_SETTLE};
+use super::job_lifecycle::{settings, Emulator, ROLE};
 
 /// Re-cancelling a `CANCELED` job succeeds every time and leaves the job exactly as the
 /// first call left it.
@@ -110,13 +110,16 @@ async fn re_cancelling_a_canceled_job_is_an_idempotent_success() {
     }
 }
 
-/// A job in a terminal status the cancellation can no longer reach still conflicts, so
-/// the idempotent repeat is the `CANCELED` state and not every terminal state.
+/// A job this account does not hold is the modelled 404, however many times the cancel is
+/// sent: the idempotent success is for a job the store HOLDS in the state the call asks
+/// for, never for an id that resolves to nothing.
+///
+/// The rows are ids of the form the service mints that no job here was given; a value that
+/// could not be a job id at all is refused by the form check instead
+/// (`tests/all/request_parameter_refusals.rs`).
 #[tokio::test]
-async fn cancelling_a_job_in_another_terminal_status_still_conflicts() {
-    // A settle span this suite can wait past, so the job reaches its own terminal status
-    // rather than being cancelled into one.
-    let emulator = Emulator::with_settle_span(SHORT_SETTLE);
+async fn cancelling_a_job_this_account_does_not_hold_is_the_modelled_404() {
+    let emulator = Emulator::new();
     let job = emulator
         .create_job(json!({
             "role": ROLE,
@@ -128,40 +131,29 @@ async fn cancelling_a_job_in_another_terminal_status_still_conflicts() {
         "the fixture job must be created, got {} with body {}",
         job.status, job.body
     );
-    let id = job.string("/job/id");
+    let held = job.string("/job/id");
 
-    // The due instant is stored, not slept for by a handler; this suite waits past it.
-    tokio::time::sleep(PAST_THE_SETTLE).await;
-    let settled = emulator.get_job(&id).await;
-    let status = settled.string("/job/status");
-    assert_ne!(
-        status, "CANCELED",
-        "the job must reach a terminal status of its own, got {}",
-        settled.body
-    );
-    assert_ne!(
-        status, "SUBMITTED",
-        "the job must have left SUBMITTED, got {}",
-        settled.body
-    );
-
-    for attempt in 1..=2 {
-        let reply = emulator.cancel_job(&id).await;
-        assert_eq!(
-            reply.status, 409,
-            "attempt #{attempt}: a job in {status} must conflict, got {} with body {}",
-            reply.status, reply.body
-        );
-        assert_eq!(
-            reply.error_type.as_deref(),
-            Some("ConflictException"),
-            "attempt #{attempt}: expected ConflictException, got {:?}",
-            reply.error_type
-        );
+    for missing in ["1700000000000-zzzzzz", "1699999999999-a_0Zz9"] {
+        for attempt in 1..=2 {
+            let refused = emulator.cancel_job(missing).await;
+            assert_eq!(
+                refused.status, 404,
+                "case {missing:?} attempt #{attempt}: expected HTTP 404, got {} with body {}",
+                refused.status, refused.body
+            );
+            assert_eq!(
+                refused.error_type.as_deref(),
+                Some("NotFoundException"),
+                "case {missing:?} attempt #{attempt}: expected NotFoundException, got {:?}",
+                refused.error_type
+            );
+        }
     }
+
+    // And the job the account DOES hold was not touched by any of them.
     assert_eq!(
-        emulator.get_job(&id).await.string("/job/status"),
-        status,
-        "a refused cancellation must leave the job's status alone"
+        emulator.get_job(&held).await.string("/job/status"),
+        "SUBMITTED",
+        "a refusal of another id must leave the stored job alone"
     );
 }

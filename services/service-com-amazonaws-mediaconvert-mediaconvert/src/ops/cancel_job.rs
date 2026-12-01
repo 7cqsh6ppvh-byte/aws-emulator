@@ -206,29 +206,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::drive_job_clock(ctx, &self.engine, &region);
 
         match outcome {
-            // A job that was ALREADY `CANCELED` is in the state the request asks for, so
-            // the repeat answers the same empty 202 and leaves the job exactly as it was:
-            // cancelling twice is a no-op success, not a conflict.
+            // A job that had ALREADY finished — whatever status it ended in — is past
+            // cancelling: there is no run left to stop, so the call answers the same empty
+            // 202 the cancellation of a live job answers and leaves the job exactly as it
+            // finished. Cancelling a finished job is a no-op success, not a conflict, which
+            // is what a teardown path that cancels a job it no longer wants — without first
+            // reading that job's status — relies on.
             crate::state::CancelOutcome::Canceled
-            | crate::state::CancelOutcome::AlreadyCanceled => Ok(CancelJobOutput {}),
+            | crate::state::CancelOutcome::AlreadyTerminal => Ok(CancelJobOutput {}),
             crate::state::CancelOutcome::NotFound => {
                 Err(CancelJobErrorModeled::NotFoundException(NotFoundException {
                     // The refusal names the request member the lookup read, `Id`.
                     message: Some(crate::state::not_found_message("id")),
-                })
-                .into())
-            }
-            // "Permanently cancel a job. Once you have canceled a job, you can't start it
-            // again." A job that has left SUBMITTED for a status other than CANCELED — one
-            // that already COMPLETE or in ERROR — cannot be cancelled: there is no
-            // cancellation left to perform, and the stored status conflicts with the
-            // request.
-            crate::state::CancelOutcome::NotCancelable(status) => {
-                Err(CancelJobErrorModeled::ConflictException(ConflictException {
-                    message: Some(format!(
-                        "Job {} has status {status} and can no longer be canceled.",
-                        input.id
-                    )),
                 })
                 .into())
             }

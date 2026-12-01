@@ -257,6 +257,18 @@ pub const JOB_STATUS_COMPLETE: &str = "COMPLETE";
 /// See [`JOB_STATUS_SUBMITTED`].
 pub const JOB_STATUS_ERROR: &str = "ERROR";
 
+/// Whether `status` is one a job never leaves again.
+///
+/// `JobStatus`: "A job's status can be SUBMITTED, PROGRESSING, COMPLETE, CANCELED, or
+/// ERROR." The first two are the statuses a job is still on its way through — waiting in
+/// its queue's backlog and running — and the clock owes a job in either of them its next
+/// step; the other three are where a job ENDS, with nothing further owed and no step left
+/// to take. ONE predicate, so no door that acts on a job's lifecycle can disagree with
+/// another about which jobs have finished.
+pub fn job_status_is_terminal(status: &str) -> bool {
+    !matches!(status, JOB_STATUS_SUBMITTED | JOB_STATUS_PROGRESSING)
+}
+
 /// `JobsQueryStatus` values (`smithy_query(query="shape",shape="JobsQueryStatus")`): the
 /// status `GetJobsQueryResults` reports for a query `StartJobsQuery` started. Its doc:
 /// "A job query's status can be SUBMITTED, PROGRESSING, COMPLETE, or ERROR."
@@ -690,11 +702,11 @@ pub fn blank_member_problem(member: &str, value: Option<&str>) -> Option<String>
 /// the reference from (`name` for a queue, `id` for a job, `queue` for a job's queue) —
 /// so the wording is built from the request, exactly as the other member-naming refusals
 /// in this crate are. It is the message of the `NotFoundException` a request that
-/// ADDRESSES a missing resource gets, and the same sentence names the member inside the
-/// settings-graph refusal ([`SettingsProblem::PresetNotFound`]), where the dangling
-/// reference is one member of a graph the service was asked to validate rather than the
-/// resource the request addressed: one sentence for a reference that resolves to nothing,
-/// whichever modelled error carries it.
+/// ADDRESSES a missing resource gets, and the same sentence names the member inside a
+/// settings graph the service was asked to validate
+/// ([`SettingsProblem::PresetNotFound`]), where the member is the WIRE PATH the request
+/// wrote the reference at ([`output_preset_path`]): one sentence, and one modelled error,
+/// for a reference that resolves to nothing, wherever in the request it was made.
 ///
 /// Its scope is EVERY reference this service resolves, whatever the member carries: a
 /// name, an id, or the ARN the tagging and certificate doors address their resource by
@@ -1298,6 +1310,13 @@ pub fn invalid_job_engine_version_message() -> String {
 /// to run. MediaConvert validates the settings graph when it is handed one — the error
 /// envelope's `settingsValidationErrorsJsonBlob` member exists to report exactly that —
 /// and refuses such a request with `BadRequestException` (400) rather than storing it.
+///
+/// A preset the account does not hold is the one variant that is not a statement about the
+/// GRAPH: the graph is well formed and names a resource, and what the request addressed is
+/// missing, so it takes the answer every other unresolved reference in this service takes —
+/// `NotFoundException` (404), named by the member the reference was made in. Which variant
+/// is which error is [`SettingsProblemError`]'s, over
+/// [`SettingsProblem::unresolved_reference`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsProblem {
     /// Nothing supplies an input, so the graph names no source.
@@ -1337,15 +1356,29 @@ pub enum SettingsProblem {
         output: usize,
     },
     /// The output at this position names a preset this account does not hold, so nothing
-    /// supplies its encoding settings.
+    /// supplies its encoding settings. A REFERENCE that resolves to nothing
+    /// ([`Self::unresolved_reference`]), unlike every other variant here, which states
+    /// something about the graph itself.
     PresetNotFound {
         /// The group's index in `OutputGroups`, as the request stated it.
         group: usize,
         /// The output's index in that group's `Outputs`.
         output: usize,
-        /// The preset name the output stated, as the request sent it.
-        preset: String,
     },
+}
+
+/// The wire path of ONE output's `Preset`, as the request's own JSON spells it: the
+/// settings member of the request, then each list's member name with the index the request
+/// stated, down to the member that carries the reference.
+///
+/// Every door that validates a settings graph carries it in the same member (`settings` in
+/// `CreateJob`, `CreateJobTemplate` and `UpdateJobTemplate`), and the member names are the
+/// model's own (`JobSettings$OutputGroups` -> `outputGroups`, `OutputGroup$Outputs` ->
+/// `outputs`, `Output$Preset` -> `preset`), which is the spelling the request wrote and a
+/// client reads a path back out of — the spelling [`not_found_message`] names every other
+/// member by.
+pub fn output_preset_path(group: usize, output: usize) -> String {
+    format!("settings.outputGroups[{group}].outputs[{output}].preset")
 }
 
 impl SettingsProblem {
@@ -1387,17 +1420,80 @@ impl SettingsProblem {
             Self::BlankPreset { group, output } => blank_member_message(&format!(
                 "OutputGroups[{group}].Outputs[{output}].Preset"
             )),
-            Self::PresetNotFound {
-                group,
-                output,
-                preset,
-            } => format!(
-                "{} Provide the system or custom preset name: this account holds no preset \
-                 named {preset}.",
-                not_found_message(&format!(
-                    "OutputGroups[{group}].Outputs[{output}].Preset"
-                ))
-            ),
+            // A reference that resolves to nothing gets the crate's ONE not-found sentence
+            // and nothing else ([`not_found_message`]): the member it names is the wire path
+            // the request wrote the reference at, and the sentence states no preset name, no
+            // account and no count — the value the caller sent is one request's and no part
+            // of the rule.
+            Self::PresetNotFound { group, output } => {
+                not_found_message(&output_preset_path(group, output))
+            }
+        }
+    }
+
+    /// The wire path of the member whose REFERENCE resolved to nothing, or `None` when what
+    /// is wrong with the graph is the graph itself.
+    ///
+    /// The two are different refusals: a graph that describes no transcode is a problem in
+    /// the REQUEST (the modelled `BadRequestException`, 400), while a member naming a
+    /// resource that does not exist addresses a MISSING RESOURCE — the modelled
+    /// `NotFoundException` (404) every other unresolved reference in this service answers
+    /// with, named by the member it arrived in. [`SettingsProblemError`] is where that one
+    /// classification lives, so no door onto a settings graph can answer the same dangling
+    /// reference with a different status.
+    pub fn unresolved_reference(&self) -> Option<String> {
+        match self {
+            Self::PresetNotFound { group, output } => Some(output_preset_path(*group, *output)),
+            Self::NoInputs
+            | Self::NoOutputGroups
+            | Self::NoOutputs { .. }
+            | Self::NoContainer { .. }
+            | Self::BothPresetAndContainer { .. }
+            | Self::BlankPreset { .. } => None,
+        }
+    }
+}
+
+/// What a settings-graph refusal needs of ONE operation's modelled error enum: how that
+/// operation states the two errors such a refusal maps onto.
+///
+/// As [`TagRefusalError`] does for a record's tag set, this keeps the CLASSIFICATION in one
+/// place for the three doors handed a settings graph — `CreateJob`, `CreateJobTemplate` and
+/// `UpdateJobTemplate` — so none of them can answer the same graph with a different status.
+pub trait SettingsProblemError: Sized {
+    /// This operation's modelled `BadRequestException` (HTTP 400), stating `message`.
+    fn bad_request(message: String) -> Self;
+
+    /// This operation's modelled `NotFoundException` (HTTP 404), stating `message`.
+    fn not_found(message: String) -> Self;
+
+    /// The modelled error a door answers `problem` with, stated ONCE for every door: a
+    /// member of the graph whose reference resolves to nothing addresses a missing resource
+    /// ([`SettingsProblem::unresolved_reference`] -> `NotFoundException`, HTTP 404), and
+    /// anything else about the graph is a problem in the request (`BadRequestException`,
+    /// HTTP 400). The sentence each carries is the problem's own
+    /// ([`SettingsProblem::message`]).
+    fn of_settings_problem(problem: SettingsProblem) -> Self {
+        let unresolved = problem.unresolved_reference().is_some();
+        let message = problem.message();
+        if unresolved {
+            Self::not_found(message)
+        } else {
+            Self::bad_request(message)
+        }
+    }
+
+    /// [`Self::of_settings_problem`] for the graph a JOB TEMPLATE stores, which carries the
+    /// same output walk under one refusal of its own ([`JobTemplateSettingsProblem`]): the
+    /// classification is the same, so a preset a template's output names and a preset a
+    /// job's output names cannot be answered differently.
+    fn of_job_template_settings_problem(problem: JobTemplateSettingsProblem) -> Self {
+        let unresolved = problem.unresolved_reference().is_some();
+        let message = problem.message();
+        if unresolved {
+            Self::not_found(message)
+        } else {
+            Self::bad_request(message)
         }
     }
 }
@@ -1475,10 +1571,9 @@ impl ComAmazonawsMediaconvertMediaconvertState {
         if container {
             return Some(SettingsProblem::BothPresetAndContainer { group, output });
         }
-        (!self.presets.contains_key(preset)).then(|| SettingsProblem::PresetNotFound {
+        (!self.presets.contains_key(preset)).then_some(SettingsProblem::PresetNotFound {
             group,
             output,
-            preset: preset.to_string(),
         })
     }
 }
@@ -1672,7 +1767,9 @@ pub const MAX_JOB_TEMPLATE_INPUTS: usize = 1;
 /// still describes a transcode.
 ///
 /// Either way the request states a graph the service cannot save, which is the modelled
-/// `BadRequestException` (400) rather than a stored template.
+/// `BadRequestException` (400) rather than a stored template — except for the one output
+/// fault that is a reference resolving to nothing rather than a statement about the graph,
+/// which is the 404 [`SettingsProblem`] describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobTemplateSettingsProblem {
     /// More inputs than a job template can hold, with the count the request carried.
@@ -1694,9 +1791,24 @@ impl JobTemplateSettingsProblem {
                  that references the template.",
                 invalid_value_sentence("settings")
             ),
-            Self::Outputs(problem) => {
-                format!("{} {}", invalid_value_sentence("settings"), problem.message())
-            }
+            Self::Outputs(problem) => match problem.unresolved_reference() {
+                // A member of the graph whose reference resolves to nothing is not a graph
+                // the service cannot save: it is the missing resource the problem's own
+                // sentence states, so it is not wrapped in the invalid-value prose the
+                // graph's own faults carry.
+                Some(_) => problem.message(),
+                None => format!("{} {}", invalid_value_sentence("settings"), problem.message()),
+            },
+        }
+    }
+
+    /// The wire path of the member whose REFERENCE resolved to nothing, or `None` when what
+    /// is wrong is the graph itself — [`SettingsProblem::unresolved_reference`] for the
+    /// graph a job template stores, through the one output walk both graphs take.
+    pub fn unresolved_reference(&self) -> Option<String> {
+        match self {
+            Self::TooManyInputs(_) => None,
+            Self::Outputs(problem) => problem.unresolved_reference(),
         }
     }
 }
@@ -3597,16 +3709,15 @@ impl PolicyRecord {
 /// What the store did when asked to cancel a job.
 #[derive(Debug)]
 pub enum CancelOutcome {
-    /// The job was `SUBMITTED` and is now `CANCELED`.
+    /// The job had not finished — it was waiting in its queue or running — and is now
+    /// `CANCELED`.
     Canceled,
-    /// The job was ALREADY `CANCELED`, so the request asked for the state it is in and
-    /// nothing was changed: the repeat is a no-op success, not a conflict.
-    AlreadyCanceled,
+    /// The job had ALREADY finished ([`job_status_is_terminal`]), so there was no run left
+    /// to stop and NOTHING was changed: not its status, not its finish time, not the
+    /// failure a failed job recorded. The call is a no-op success, not a conflict.
+    AlreadyTerminal,
     /// No job is stored under that id.
     NotFound,
-    /// The job has left `SUBMITTED` for a status other than `CANCELED`, carrying the
-    /// status it is in now.
-    NotCancelable(String),
 }
 
 /// What the store did when asked to create a resource share for a job.
@@ -4253,13 +4364,15 @@ impl ComAmazonawsMediaconvertMediaconvertState {
     /// Cancel a stored job: "Permanently cancel a job. Once you have canceled a job, you
     /// can't start it again."
     ///
-    /// A job can be cancelled while it is still WAITING in its queue and while it is
-    /// RUNNING — the two statuses a job has not finished in — with one exception that is not
-    /// a transition at all: a job ALREADY in the terminal `CANCELED` status is the state the
-    /// request asks for, so the call succeeds again and changes nothing. That makes
-    /// `CancelJob` retry-safe, which is what a client re-sending it after a timeout, or a
-    /// teardown path that runs twice, relies on. A job that has finished — in any other
-    /// terminal status — is past cancelling and conflicts.
+    /// The cancellation applies to a job that has NOT finished — one still waiting in its
+    /// queue or one running — which it moves to the terminal `CANCELED` status. A job that
+    /// has already finished ([`job_status_is_terminal`]) has no run left to stop, so the
+    /// call has nothing to do: it reports the no-op success rather than refusing, and leaves
+    /// the job exactly as it finished — its status, its finish time, and the failure a
+    /// failed job recorded, all untouched. That makes `CancelJob` retry-safe on whatever a
+    /// job ended as, which is what a client re-sending it after a timeout, or a teardown
+    /// path that cancels a job it no longer wants without first reading that job's status,
+    /// relies on.
     ///
     /// Whether the cancellation is PUBLISHED follows the one rule this service's event
     /// stream has (`job_events`): a job that had begun processing moves into `CANCELED` from
@@ -4270,17 +4383,13 @@ impl ComAmazonawsMediaconvertMediaconvertState {
         let Some(job) = self.jobs.get_mut(id) else {
             return CancelOutcome::NotFound;
         };
-        // A job already `CANCELED` is in the state the request asks for, so the repeat
-        // changes nothing at all — not its status, not its finish time — and reports the
-        // success the first cancel reported. Idempotent, so a teardown path that runs
-        // twice does not have to tell "already cancelled" from a real failure.
-        if job.status == JOB_STATUS_CANCELED {
-            return CancelOutcome::AlreadyCanceled;
+        // A job that has finished — in `CANCELED`, `COMPLETE` or `ERROR` — is past
+        // cancelling: there is no run to stop and nothing to move it off the status it ended
+        // in, so the call changes nothing at all and reports the no-op success.
+        if job_status_is_terminal(&job.status) {
+            return CancelOutcome::AlreadyTerminal;
         }
         let was_running = job.status == JOB_STATUS_PROGRESSING;
-        if job.status != JOB_STATUS_SUBMITTED && !was_running {
-            return CancelOutcome::NotCancelable(job.status.clone());
-        }
         job.status = JOB_STATUS_CANCELED.to_string();
         job.timing.finish_time = Some(now);
         if was_running {

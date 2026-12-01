@@ -235,8 +235,11 @@ fn rows() -> Vec<Row> {
                 )
             }),
             policy: None,
-            status: 400,
-            error_type: "BadRequestException",
+            // A reference that resolves to nothing addresses a missing resource, which is
+            // the modelled 404 — see `tests/all/unresolved_preset_reference.rs`. It is
+            // still decided from this store alone, so it costs no input read.
+            status: 404,
+            error_type: "NotFoundException",
             reads: vec![],
         },
         Row {

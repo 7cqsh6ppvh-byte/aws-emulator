@@ -93,6 +93,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Which modelled error a settings-graph refusal is — the 404 of a reference that resolves
+// to nothing, or the 400 of a graph no job can be built from — lives once in this trait's
+// `of_job_template_settings_problem`, for every door handed such a graph.
+use crate::state::SettingsProblemError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -297,14 +302,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // Refused BEFORE any member is applied, so a request carrying a graph the service
         // cannot save leaves the stored template exactly as it was — including the members
-        // it named beside `Settings` and its `LastUpdated`.
+        // it named beside `Settings` and its `LastUpdated`. A graph whose output names a
+        // preset this account does not hold states a reference that resolves to nothing,
+        // which is the missing RESOURCE the 404 reports rather than a malformed graph: one
+        // classification for every door handed such a graph (`SettingsProblemError`).
         if let Some(problem) = settings_problem {
-            return Err(UpdateJobTemplateErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(problem.message()),
-                },
-            )
-            .into());
+            return Err(
+                UpdateJobTemplateErrorModeled::of_job_template_settings_problem(problem).into(),
+            );
         }
 
         // Each member is "the new <member> for the job template, if you are changing it":
@@ -345,6 +350,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(UpdateJobTemplateOutput {
             job_template: Some(template.view(&region)),
+        })
+    }
+}
+
+/// How this operation's modelled errors state a settings-graph refusal. Which refusal is
+/// which error belongs to
+/// [`crate::state::SettingsProblemError::of_job_template_settings_problem`], so the three
+/// doors handed such a graph answer alike.
+impl SettingsProblemError for UpdateJobTemplateErrorModeled {
+    fn bad_request(message: String) -> Self {
+        Self::BadRequestException(BadRequestException {
+            message: Some(message),
+        })
+    }
+
+    fn not_found(message: String) -> Self {
+        Self::NotFoundException(NotFoundException {
+            message: Some(message),
         })
     }
 }
