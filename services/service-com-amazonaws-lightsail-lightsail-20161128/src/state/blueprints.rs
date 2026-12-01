@@ -185,9 +185,18 @@ pub struct BlueprintSpec {
     /// answer reports for an older listing), while an image AWS publishes a
     /// product page of its own for — its own operating systems — links that page.
     ///
-    /// The HOST and the path are the published ones. The path is the recorded one
-    /// on the rows a recorded answer names it for, and CHOSEN on the rest, since
-    /// AWS publishes no index of its listings.
+    /// The HOST and the path are the published ones, and the path is the ENTRY's
+    /// own: the page a recorded answer reports for that image, whichever form it
+    /// takes — a `prodview-<id>` product view, the `<product-code>` an older
+    /// listing is published under, or a page of the AWS product site. It is never
+    /// a neighbour's page and never one shaped like a listing id to fill the
+    /// column: a well-formed link to ANOTHER product's listing sends a caller to
+    /// the wrong product and the wrong agreement, which an absent optional member
+    /// does not.
+    ///
+    /// A row a recorded answer has not named a page for yet carries a listing path
+    /// of this catalog's own — the one value in this column that is not published
+    /// data, and what a recording of that row replaces.
     pub product_page: &'static str,
     /// Where AWS publishes the end-user licence agreement for this image, which
     /// [`BlueprintSpec::license_url`] builds `Blueprint$licenseUrl` from.
@@ -213,7 +222,9 @@ pub struct BlueprintSpec {
     /// Every agreement path this catalog names is therefore a recorded one; an
     /// image whose terms AWS publishes on its listing names no path at all, since
     /// the link is built from that image's own
-    /// [`BlueprintSpec::product_page`].
+    /// [`BlueprintSpec::product_page`]. An image a recorded answer reports the
+    /// document form for without naming the document carries
+    /// [`BlueprintLicense::NotPublished`] until a recording names it.
     pub license: BlueprintLicense,
 }
 
@@ -230,8 +241,11 @@ pub struct BlueprintSpec {
 /// launching this image, never to another image's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlueprintLicense {
-    /// AWS publishes no agreement for the image, so the optional member is
-    /// reported absent.
+    /// The agreement this catalog can name for the image is none: either AWS
+    /// publishes none, or the form it publishes is a document whose path this
+    /// catalog does not hold. Either way the optional member is reported ABSENT,
+    /// which is the only honest answer — a link built from another form, or from
+    /// a page that is not a listing, would name terms that are not this image's.
     NotPublished,
     /// The `<product>/<agreement>.txt` document AWS serves under
     /// [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`], named by the path it is served
@@ -623,8 +637,12 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       application is already qualified against the 22.04 package set and its \
                       language runtimes.",
         version: "22.04",
+        // A recorded answer reports this release's own listing, and its terms as
+        // that listing PAGE rather than as the usage section the releases around
+        // it carry: which part of a listing carries an image's terms is published
+        // per image.
         product_page: "marketplace/pp/prodview-goqtn6wuqa2sc",
-        license: BlueprintLicense::ListingUsageTerms,
+        license: BlueprintLicense::Listing,
     },
     BlueprintSpec {
         blueprint_id: "ubuntu_20_04",
@@ -686,7 +704,9 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       applications pinned to its package set and library versions, and is \
                       maintained with long-term security updates by the Debian project.",
         version: "11",
-        product_page: "marketplace/pp/prodview-m2wvqz7ktbxd5",
+        // A recorded answer reports this release's own listing, with its terms on
+        // that listing's usage section.
+        product_page: "marketplace/pp/prodview-sxzreyutwngxy",
         license: BlueprintLicense::ListingUsageTerms,
     },
     BlueprintSpec {
@@ -716,8 +736,11 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       It is a drop-in base for RPM-based enterprise workloads, with security \
                       and maintenance updates from the AlmaLinux OS Foundation.",
         version: "9",
-        product_page: "marketplace/pp/prodview-vz3mqkt8wbxd6",
-        license: BlueprintLicense::ListingUsageTerms,
+        // A recorded answer reports this image on a listing AWS publishes at its
+        // Marketplace PRODUCT CODE rather than at a `prodview-` product view, and
+        // its terms as that listing page itself.
+        product_page: "marketplace/pp/B01N4R3GJI",
+        license: BlueprintLicense::Listing,
     },
     BlueprintSpec {
         blueprint_id: "centos_stream_9",
@@ -730,7 +753,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       just ahead of Red Hat Enterprise Linux 9, for developers who build and \
                       test RPM-based software against the next minor release.",
         version: "9",
-        product_page: "marketplace/pp/prodview-q8wmzkt2vbxd4",
+        // A recorded answer reports this image's own listing.
+        product_page: "marketplace/pp/prodview-ykmb6re2rcouy",
         license: BlueprintLicense::ListingUsageTerms,
     },
     BlueprintSpec {
@@ -745,7 +769,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Choose it for network services and storage workloads that rely on the \
                       FreeBSD stack.",
         version: "14",
-        product_page: "marketplace/pp/prodview-t5zqmkw9vbxd7",
+        // A recorded answer reports this image's own listing.
+        product_page: "marketplace/pp/prodview-k66o7o642dfve",
         license: BlueprintLicense::ListingUsageTerms,
     },
     BlueprintSpec {
@@ -760,8 +785,18 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       package manager, for administrators who want an enterprise-derived base \
                       under community maintenance.",
         version: "15",
-        product_page: "marketplace/pp/prodview-z9qmkt3wvbxd8",
-        license: BlueprintLicense::ListingUsageTerms,
+        // A recorded answer reports this image described on a page of the AWS
+        // product site rather than on a Marketplace listing — so the page is
+        // NOT a listing, and the licence forms built from a listing cannot apply
+        // to it.
+        product_page: "lightsail/features/#topic-0",
+        // The recorded answer reports this image's terms as an agreement document
+        // on the licence host, but names no path for it, and a document path is
+        // the one thing about an agreement that cannot be derived from the row.
+        // The member is optional, so it is reported ABSENT until a recording names
+        // the document — never as the usage section of a page that is not a
+        // listing.
+        license: BlueprintLicense::NotPublished,
     },
     // Application stacks.
     BlueprintSpec {

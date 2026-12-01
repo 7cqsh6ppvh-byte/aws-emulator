@@ -213,8 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let bundle = crate::state::bundle_spec(&input.bundle_id).ok_or_else(|| {
             invalid(format!(
-                "bundleId '{}' names no Lightsail bundle: its leading size token must be \
-                 one of [{}]",
+                "bundleId '{}' names no Lightsail bundle: it must name one of the published \
+                 plan sizes [{}]",
                 input.bundle_id,
                 crate::state::bundle_sizes()
             ))

@@ -61,10 +61,11 @@ const EXPECTED_LICENCES: &[(&str, Licence)] = &[
     ("windows_server_2022_sql_2019_express", Licence::Document),
 ];
 
-/// The form of the licence `entry` reports, or `None` where it is neither published form — a
-/// document on AWS's licence host, or the entry's OWN listing, whole or at its usage section.
+/// The form of the licence `entry` reports, or `None` where it reports no `licenseUrl` at all —
+/// an image this catalog can name no agreement for — or where the value is neither published form
+/// — a document on AWS's licence host, or the entry's OWN listing, whole or at its usage section.
 fn licence_of(entry: &Value) -> Option<Licence> {
-    let license_url = text(entry, "licenseUrl");
+    let license_url = entry["licenseUrl"].as_str()?;
     if license_url.starts_with(LICENSE_AGREEMENT_PREFIX) {
         return Some(Licence::Document);
     }

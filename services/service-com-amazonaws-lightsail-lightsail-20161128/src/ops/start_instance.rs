@@ -199,26 +199,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )));
                     }
                     // `auto` asks for "the newer-generation equivalent of that
-                    // bundle": the same size in the same column of the plan
-                    // table, at the generation this service's catalog serves.
-                    // An instance already on that generation is already its own
+                    // bundle": the same size in the same column of the same plan
+                    // FAMILY, at the generation that family is sold at. An
+                    // instance already on that generation is already its own
                     // equivalent, so `auto` leaves its plan where it is.
                     let bundle_id = if requested == BUNDLE_ID_AUTO {
-                        let size = crate::state::bundle_spec(&instance.bundle_id)
+                        crate::state::current_generation_bundle_id(&instance.bundle_id)
                             .ok_or_else(|| unpriced_bundle(&instance.bundle_id))?
-                            .size;
-                        crate::state::column_bundle_id(
-                            size,
-                            crate::state::bundle_column(&instance.bundle_id),
-                            crate::state::BUNDLE_GENERATION,
-                        )
                     } else {
                         requested.clone()
                     };
                     let bundle = crate::state::bundle_spec(&bundle_id).ok_or_else(|| {
                         invalid(format!(
                             "attributeUpdates.bundleId '{bundle_id}' names no Lightsail bundle: \
-                             its leading size token must be one of [{}]",
+                             it must name one of the published plan sizes [{}]",
                             crate::state::bundle_sizes()
                         ))
                     })?;

@@ -148,6 +148,21 @@ pub(crate) fn text(entry: &Value, member: &str) -> String {
         .to_string()
 }
 
+/// The plan FAMILY a bundle id names: the family's own token where its ids carry
+/// one, and "" for the family whose ids open with the size itself.
+///
+/// SOURCE: the bundle ids a recorded `GetBundles` answer reports — the
+/// memory-optimized plans open with their family's token (`m_large_1_0`), the
+/// general-purpose plans with the size (`large_3_0`). Written out here rather than
+/// read off the crate, so this suite pins the id form.
+fn bundle_family_of(bundle_id: &str) -> String {
+    ["m"]
+        .into_iter()
+        .find(|token| bundle_id.starts_with(&format!("{token}_")))
+        .unwrap_or("")
+        .to_string()
+}
+
 // ---------------------------------------------------------------------------
 // GetBlueprints — the catalog's own text, and the links this service serves
 // ---------------------------------------------------------------------------
@@ -348,13 +363,18 @@ async fn every_published_image_links_to_the_pages_this_service_serves() {
             "case {case}: a page is the entry's own, so no two entries share one, got \
              {product_url:?}"
         );
-        let license_url = text(blueprint, "licenseUrl");
-        assert!(
-            is_agreement_published_for(blueprint, &license_url),
-            "case {case}: licenseUrl must be the agreement AWS publishes for this image — a \
-             document under {LICENSE_AGREEMENT_PREFIX}… or this image's own listing, whole or \
-             with {LISTING_USAGE_TERMS_FRAGMENT} — got {license_url:?}"
-        );
+        // An image this catalog can name no agreement for reports no `licenseUrl`:
+        // the member is optional, and a link to another image's terms, or one built
+        // from a page that is not a listing, would name terms that are not this
+        // image's.
+        if let Some(license_url) = blueprint["licenseUrl"].as_str() {
+            assert!(
+                is_agreement_published_for(blueprint, license_url),
+                "case {case}: licenseUrl must be the agreement AWS publishes for this image — a \
+                 document under {LICENSE_AGREEMENT_PREFIX}… or this image's own listing, whole or \
+                 with {LISTING_USAGE_TERMS_FRAGMENT} — got {license_url:?}"
+            );
+        }
     }
 }
 
@@ -937,8 +957,11 @@ async fn every_published_plan_is_priced_by_its_own_platforms_column_of_the_plan_
     }
 
     // Catalog-wide, over whatever the catalog holds: every plan carries a price,
-    // and within a platform a plan of more power costs more than one of less.
-    let mut priced: Vec<(String, String, i64, f64)> = Vec::new();
+    // and within a plan FAMILY and platform a plan of more power costs more than
+    // one of less. The comparison is per family because a family is priced on its
+    // own hardware profile: a memory-optimized plan of less power carries more RAM
+    // than a general-purpose plan of more, and costs accordingly.
+    let mut priced: Vec<(String, String, String, i64, f64)> = Vec::new();
     for bundle in &bundles {
         let case = text(bundle, "bundleId");
         let price = bundle["price"]
@@ -955,27 +978,32 @@ async fn every_published_plan_is_priced_by_its_own_platforms_column_of_the_plan_
             price > 0.0,
             "case {case}: a published plan has a monthly price, got {price}"
         );
-        priced.push((case, platform, power, price));
+        priced.push((case.clone(), bundle_family_of(&case), platform, power, price));
     }
-    for platform in [LINUX_UNIX, WINDOWS] {
-        let mut of_platform: Vec<&(String, String, i64, f64)> = priced
-            .iter()
-            .filter(|(_, reported, _, _)| reported == platform)
-            .collect();
-        of_platform.sort_by_key(|(_, _, power, _)| *power);
-        for pair in of_platform.windows(2) {
-            let (cheaper, dearer) = (pair[0], pair[1]);
-            if cheaper.2 == dearer.2 {
-                continue;
+    let families: BTreeSet<String> = priced.iter().map(|(_, family, ..)| family.clone()).collect();
+    for family in &families {
+        for platform in [LINUX_UNIX, WINDOWS] {
+            let mut of_platform: Vec<&(String, String, String, i64, f64)> = priced
+                .iter()
+                .filter(|(_, reported_family, reported, _, _)| {
+                    reported_family == family && reported == platform
+                })
+                .collect();
+            of_platform.sort_by_key(|(_, _, _, power, _)| *power);
+            for pair in of_platform.windows(2) {
+                let (cheaper, dearer) = (pair[0], pair[1]);
+                if cheaper.3 == dearer.3 {
+                    continue;
+                }
+                assert!(
+                    dearer.4 > cheaper.4,
+                    "case {} vs {}: a plan of more power costs more on {platform}, got {} and {}",
+                    cheaper.0,
+                    dearer.0,
+                    cheaper.4,
+                    dearer.4
+                );
             }
-            assert!(
-                dearer.3 > cheaper.3,
-                "case {} vs {}: a plan of more power costs more on {platform}, got {} and {}",
-                cheaper.0,
-                dearer.0,
-                cheaper.3,
-                dearer.3
-            );
         }
     }
 
@@ -985,11 +1013,11 @@ async fn every_published_plan_is_priced_by_its_own_platforms_column_of_the_plan_
     // one and the same figure.
     let by_id: BTreeMap<&String, f64> = priced
         .iter()
-        .map(|(id, _, _, price)| (id, *price))
+        .map(|(id, _, _, _, price)| (id, *price))
         .collect();
     let mut ratios: BTreeSet<String> = BTreeSet::new();
     let mut pairs = 0usize;
-    for (id, _, _, windows_price) in &priced {
+    for (id, _, _, _, windows_price) in &priced {
         let Some(size) = id.strip_suffix("_win_3_0") else {
             continue;
         };
@@ -1622,7 +1650,11 @@ async fn every_published_image_links_to_the_listing_and_agreement_published_for_
         .collect();
     for blueprint in &catalog {
         let case = text(blueprint, "blueprintId");
-        let license_url = text(blueprint, "licenseUrl");
+        // An image this catalog can name no agreement for reports no `licenseUrl`,
+        // so there is no link to follow.
+        let Some(license_url) = blueprint["licenseUrl"].as_str() else {
+            continue;
+        };
         let Some(listing) = license_url.strip_suffix(LISTING_USAGE_TERMS_FRAGMENT) else {
             continue;
         };

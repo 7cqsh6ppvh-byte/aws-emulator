@@ -169,6 +169,16 @@ fn id_of(size: &str, token: Option<&str>) -> String {
     }
 }
 
+/// The rows the catalog publishes AFTER this table's family: the
+/// memory-optimized family, whose own columns and figures the sibling suite
+/// `bundle_plan_families.rs` pins. Only the ids are needed here, so that the row
+/// set this suite asserts is the general-purpose family's and not the whole
+/// catalog's.
+///
+/// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports,
+/// in the order it reports them — after the general-purpose family's columns.
+const MEMORY_OPTIMIZED_IDS: &[&str] = &["m_large_1_0", "m_xlarge_1_0"];
+
 /// Every bundle the paged walk reports, in page order.
 async fn catalog(emulator: &Emulator, include_inactive: bool) -> Vec<Value> {
     let mut reported: Vec<Value> = Vec::new();
@@ -235,8 +245,8 @@ fn is_price(price: f64, expected: f64) -> bool {
 
 /// RULE: every published size is reported exactly once in every published column,
 /// each column's rows in the catalog's size order, the columns in the published
-/// order — so the whole row set and its order are pinned, not just the columns of
-/// a row.
+/// order, and the families in the published order — so the whole row set and its
+/// order are pinned, not just the columns of a row.
 #[tokio::test]
 async fn every_published_size_is_reported_once_in_every_published_column() {
     let emulator = Emulator::new();
@@ -250,6 +260,7 @@ async fn every_published_size_is_reported_once_in_every_published_column() {
         let want: Vec<String> = COLUMNS
             .iter()
             .flat_map(|(token, _, _)| PLANS.iter().map(move |plan| id_of(plan.size, *token)))
+            .chain(MEMORY_OPTIMIZED_IDS.iter().map(|id| (*id).to_string()))
             .collect();
         assert_eq!(
             got, want,

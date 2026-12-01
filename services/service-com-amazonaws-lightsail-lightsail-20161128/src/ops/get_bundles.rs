@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetBundles
-//! Reports this service's published instance-plan catalog: every plan size
-//! [`crate::state::BUNDLE_SPECS`] holds, on each platform it is served for, that is
-//! still active — plus the inactive (retired) ones when the caller asks for them —
-//! one page at a time.
+//! Reports this service's published instance-plan catalog: every plan size of every
+//! plan FAMILY [`crate::state::BUNDLE_FAMILIES`] holds, on each platform and with
+//! each addressing it is served for, that is still active — plus the inactive
+//! (retired) ones when the caller asks for them — one page at a time.
 //!
 //! A bundle is service-wide published data, not a per-caller record: it is the same
 //! for every caller, and no operation in this service creates, changes or retires

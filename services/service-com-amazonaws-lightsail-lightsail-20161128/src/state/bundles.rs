@@ -124,7 +124,9 @@ pub struct WindowsPlan {
     pub ipv6_only_price_usd_per_month: f32,
 }
 
-/// Every instance plan size this service serves, smallest first.
+/// Every size of the GENERAL-PURPOSE instance plan family, smallest first — one
+/// of the families [`BUNDLE_FAMILIES`] publishes, whose ids open with the size
+/// itself.
 ///
 /// SOURCE: the Lightsail instance-plan table (the "Instances" plans of the
 /// Lightsail pricing page, which `GetBundles` answers from), at the generation
@@ -375,35 +377,211 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
 ];
 
-/// The bundle `bundle_id` names, or `None` when its leading size token is not one
-/// this service serves.
-pub fn bundle_spec(bundle_id: &str) -> Option<BundleSpec> {
-    let size = bundle_id.split('_').next()?;
-    BUNDLE_SPECS
-        .iter()
-        .find(|spec| spec.size == size)
-        .copied()
+/// The sizes of the MEMORY-OPTIMIZED instance plan family this service publishes,
+/// smallest first.
+///
+/// SOURCE: the recorded `GetBundles` answer, which reports this family after the
+/// general-purpose one. Every figure below is a recorded one: the `m_large_1_0`
+/// row is reported in full — 2 vCPUs, 16 GB of RAM, a 160 GB SSD, 5,120 GB of
+/// monthly transfer, power 3,000, $74 a month, one public IPv4 address,
+/// `LINUX_UNIX`, active — and the `m_xlarge_1_0` row's 4 vCPUs, 32 GB of RAM, 320
+/// GB SSD, power 4,000, 6,144 GB of transfer and $144 are reported too.
+///
+/// The family starts at the `large` size: the recorded answer reports no smaller
+/// memory-optimized plan. The plan table prices this family only in its
+/// Linux/Unix column — `windows` and `ipv6_only_price_usd_per_month` are `None`
+/// on both rows, so no Windows or IPv6-only plan of this family is published
+/// ([`BundleSpec::is_published_in`]) rather than one priced like a column the
+/// table does not sell.
+///
+/// A recorded answer serves FURTHER sizes of this family above `xlarge`
+/// (`m_2xlarge_1_0` and up), naming them by id only: their vCPU counts, RAM, SSD
+/// sizes, monthly transfer, power and monthly prices are named nowhere this crate
+/// can read. They are not published here, because a row whose figures are
+/// extrapolated from these two would announce hardware and a price no catalog
+/// publishes, and `CreateInstances` would then size an instance by it. They wait
+/// for a recording that reports their contents.
+pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
+    BundleSpec {
+        size: "large",
+        cpu_count: 2,
+        ram_size_in_gb: 16.0,
+        disk_size_in_gb: 160,
+        transfer_gb_per_month: 5_120,
+        power: 3_000,
+        price_usd_per_month: 74.0,
+        windows: None,
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+    BundleSpec {
+        size: "xlarge",
+        cpu_count: 4,
+        ram_size_in_gb: 32.0,
+        disk_size_in_gb: 320,
+        transfer_gb_per_month: 6_144,
+        power: 4_000,
+        price_usd_per_month: 144.0,
+        windows: None,
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+];
+
+/// One published FAMILY of instance plans: a line of the plan table sold under
+/// its own id token, at its own generation, with its own hardware profile.
+///
+/// The plan catalog is published family by family — the general-purpose sizes and
+/// the memory-optimized ones — and a size appears in each family that sells it,
+/// with that family's hardware and price rather than its namesake's in another
+/// family. So the family is what an id names first, and `GetBundles` reports
+/// every family the catalog publishes: reporting one of them would hide published
+/// plans a caller may create an instance on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BundleFamily {
+    /// The token every bundle id of this family OPENS with, before the size
+    /// (`m_large_1_0`), and empty for the family whose ids open with the size
+    /// itself (`large_3_0`).
+    pub id_prefix: &'static str,
+    /// The `<major>_<minor>` generation tail this family's ids carry: a family is
+    /// sold at one generation at a time, and two families need not be sold at the
+    /// same one — the recorded answer reports the general-purpose plans at
+    /// [`BUNDLE_GENERATION`] and the memory-optimized ones at
+    /// [`MEMORY_OPTIMIZED_BUNDLE_GENERATION`].
+    pub generation: &'static str,
+    /// The sizes this family publishes, smallest first.
+    pub sizes: &'static [BundleSpec],
 }
 
-/// The bundle sizes [`bundle_spec`] accepts, for a refusal that has to tell the
-/// caller what to send instead.
-pub fn bundle_sizes() -> String {
-    BUNDLE_SPECS
+impl BundleFamily {
+    /// The id the plan of `size` carries in `column` in this family.
+    pub fn bundle_id(&self, size: &str, column: BundleColumn) -> String {
+        tokened_bundle_id(self.id_prefix, size, column.id_token(), self.generation)
+    }
+
+    /// `bundle_id` with this family's own token removed, or `None` when the id
+    /// does not open with it: the family is what an id names first.
+    fn without_prefix<'a>(&self, bundle_id: &'a str) -> Option<&'a str> {
+        if self.id_prefix.is_empty() {
+            return Some(bundle_id);
+        }
+        bundle_id
+            .strip_prefix(self.id_prefix)?
+            .strip_prefix('_')
+    }
+
+    /// The plan of this family `bundle_id` names — resolved by the size token
+    /// that follows the family's own — or `None` when the id names no plan of
+    /// this family.
+    pub fn spec(&self, bundle_id: &str) -> Option<BundleSpec> {
+        let size = self.without_prefix(bundle_id)?.split('_').next()?;
+        self.sizes
+            .iter()
+            .find(|spec| spec.size == size)
+            .copied()
+    }
+
+    /// The bundles a `GetBundles` call reports out of this family: see
+    /// [`bundle_rows`].
+    pub fn bundles(&self, include_inactive: bool) -> Vec<Bundle> {
+        bundle_rows(self.id_prefix, self.generation, self.sizes, include_inactive)
+    }
+}
+
+/// The instance-plan families this service publishes, in the order a page reports
+/// them: the general-purpose plans first, then the memory-optimized ones, which is
+/// the order the recorded `GetBundles` answer reports the catalog in.
+pub const BUNDLE_FAMILIES: &[BundleFamily] = &[
+    BundleFamily {
+        // The general-purpose family's ids open with the size itself
+        // (`large_3_0`), so it carries no family token.
+        id_prefix: "",
+        generation: BUNDLE_GENERATION,
+        sizes: BUNDLE_SPECS,
+    },
+    BundleFamily {
+        id_prefix: MEMORY_OPTIMIZED_BUNDLE_PREFIX,
+        generation: MEMORY_OPTIMIZED_BUNDLE_GENERATION,
+        sizes: MEMORY_OPTIMIZED_BUNDLE_SPECS,
+    },
+];
+
+/// The family and the plan `bundle_id` names, or `None` when it names no plan
+/// this service publishes.
+///
+/// A bundle id opens with its family's token where its family has one, so the
+/// family is resolved first and the size against THAT family's sizes: the
+/// `large` plan of one family is not the `large` plan of another.
+pub fn bundle_plan(bundle_id: &str) -> Option<(BundleFamily, BundleSpec)> {
+    BUNDLE_FAMILIES
         .iter()
-        .map(|spec| spec.size)
+        .find_map(|family| family.spec(bundle_id).map(|spec| (*family, spec)))
+}
+
+/// The bundle `bundle_id` names, or `None` when it names no plan of any family
+/// this service publishes ([`bundle_plan`]).
+pub fn bundle_spec(bundle_id: &str) -> Option<BundleSpec> {
+    bundle_plan(bundle_id).map(|(_, spec)| spec)
+}
+
+/// The id the plan `bundle_id` names carries at the generation its own family is
+/// sold at — "the newer-generation equivalent of that bundle", which
+/// `InstanceAttributeUpdates$bundleId` documents `auto` as asking for — or `None`
+/// when the id names no published plan.
+///
+/// The equivalent is the same size in the same column of the same FAMILY: a
+/// memory-optimized plan's equivalent is a memory-optimized plan, never the
+/// same-named general-purpose one, whose hardware is not this plan's.
+pub fn current_generation_bundle_id(bundle_id: &str) -> Option<String> {
+    let (family, spec) = bundle_plan(bundle_id)?;
+    Some(family.bundle_id(spec.size, bundle_column(bundle_id)))
+}
+
+/// The plan sizes a bundle id may name, as its family's ids carry them
+/// (`large`, `m_large`) — for a refusal that has to tell the caller what to send
+/// instead.
+pub fn bundle_sizes() -> String {
+    BUNDLE_FAMILIES
+        .iter()
+        .flat_map(|family| {
+            family.sizes.iter().map(move |spec| {
+                if family.id_prefix.is_empty() {
+                    spec.size.to_string()
+                } else {
+                    format!("{}_{}", family.id_prefix, spec.size)
+                }
+            })
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// The generation token the bundle ids this service publishes carry — the
+/// The generation token the bundle ids of the GENERAL-PURPOSE family carry — the
 /// `<major>_<minor>` tail of a bundle id, as the modelled `Bundle$bundleId`
 /// documentation's `micro_x_x` shows.
 ///
 /// A plan size is served at one generation at a time, so the generation is a
-/// property of the CATALOG rather than of a size. An instance created on another
-/// generation of a size this service serves still resolves its hardware, because
-/// [`bundle_spec`] resolves a bundle id by its leading size token.
+/// property of the family rather than of a size
+/// ([`BundleFamily::generation`]). An instance created on another generation of a
+/// size this service serves still resolves its hardware, because
+/// [`bundle_plan`] resolves a bundle id by its family token and size token, not
+/// by its generation.
 pub const BUNDLE_GENERATION: &str = "3_0";
+
+/// The token every bundle id of the MEMORY-OPTIMIZED family opens with
+/// ([`BundleFamily::id_prefix`]), which is what distinguishes a plan of that
+/// family from the general-purpose plan of the same size (`m_large_1_0` against
+/// `large_3_0`).
+///
+/// SOURCE: the recorded `GetBundles` answer's memory-optimized bundle ids.
+pub const MEMORY_OPTIMIZED_BUNDLE_PREFIX: &str = "m";
+
+/// The generation the memory-optimized family's ids carry: a family is sold at
+/// one generation at a time, and the recorded answer reports this family at its
+/// first while the general-purpose family is at [`BUNDLE_GENERATION`].
+pub const MEMORY_OPTIMIZED_BUNDLE_GENERATION: &str = "1_0";
 
 /// The token a Windows bundle id carries between its size and its generation
 /// (`micro_win_2_0`), which is what distinguishes the Windows plan of a size from
@@ -509,31 +687,60 @@ fn dual_stack_column(platform: &str) -> BundleColumn {
 ///
 /// CHOSEN: Lightsail publishes no page size for this operation, only that the
 /// response carries a `nextPageToken` when more bundles remain. It is above the
-/// published catalog's size, so the whole catalog is answered in one page — as
-/// AWS answers it — and the paging walk still holds for a catalog that outgrows
-/// it.
-pub const BUNDLE_PAGE_SIZE: usize = 50;
+/// published catalog's size — every family of it together — so the whole catalog
+/// is answered in one page, as a recorded answer reports it (over a hundred plans
+/// in one page, with no `nextPageToken`), and the paging walk still holds for a
+/// catalog that outgrows it.
+pub const BUNDLE_PAGE_SIZE: usize = 200;
 
 /// The id a plan of `size` carries at `generation` in a column whose id token is
-/// `token`: the size token, the column's token where it has one, then the
-/// generation.
-fn tokened_bundle_id(size: &str, token: Option<&str>, generation: &str) -> String {
-    match token {
-        Some(token) => format!("{size}_{token}_{generation}"),
-        None => format!("{size}_{generation}"),
+/// `token`, in the family whose token is `prefix`: the family's token where it has
+/// one, the size token, the column's token where it has one, then the generation.
+fn tokened_bundle_id(prefix: &str, size: &str, token: Option<&str>, generation: &str) -> String {
+    let mut id = String::new();
+    if !prefix.is_empty() {
+        id.push_str(prefix);
+        id.push('_');
     }
+    id.push_str(size);
+    if let Some(token) = token {
+        id.push('_');
+        id.push_str(token);
+    }
+    id.push('_');
+    id.push_str(generation);
+    id
 }
 
-/// The id the dual-stack plan of `size` carries on `platform` at `generation`:
-/// the size token, the platform token of a Windows plan, then the generation
-/// ([`BUNDLE_WINDOWS_TOKEN`], [`BUNDLE_GENERATION`]).
+/// The id the dual-stack plan of `size` carries on `platform` at `generation` in
+/// the family whose ids carry no family token: the size token, the platform token
+/// of a Windows plan, then the generation ([`BUNDLE_WINDOWS_TOKEN`],
+/// [`BUNDLE_GENERATION`]). A family with a token of its own builds its ids with
+/// [`BundleFamily::bundle_id`].
 pub fn bundle_id(size: &str, platform: &str, generation: &str) -> String {
-    tokened_bundle_id(size, dual_stack_column(platform).id_token(), generation)
+    tokened_bundle_id("", size, dual_stack_column(platform).id_token(), generation)
 }
 
-/// The id the plan of `size` carries in `column` at `generation`.
+/// The id the plan of `size` carries in `column` at `generation`, in the family
+/// whose ids carry no family token. See [`bundle_id`].
 pub fn column_bundle_id(size: &str, column: BundleColumn, generation: &str) -> String {
-    tokened_bundle_id(size, column.id_token(), generation)
+    tokened_bundle_id("", size, column.id_token(), generation)
+}
+
+/// `bundle_id` from its SIZE token on: the id with the token of the family it
+/// names removed, where that family's ids carry one.
+///
+/// What reads the tokens a column writes between a size and a generation, so a
+/// family token can never be mistaken for one of them.
+fn bundle_id_after_family(bundle_id: &str) -> &str {
+    BUNDLE_FAMILIES
+        .iter()
+        .filter(|family| !family.id_prefix.is_empty())
+        .find_map(|family| {
+            family.spec(bundle_id)?;
+            family.without_prefix(bundle_id)
+        })
+        .unwrap_or(bundle_id)
 }
 
 /// The platform `bundle_id` names: Windows for exactly the ids carrying the
@@ -545,8 +752,8 @@ pub fn column_bundle_id(size: &str, column: BundleColumn, generation: &str) -> S
 /// plan table publishes ([`BundleSpec::disk_size_in_gb_on`]), so whatever
 /// resolves a bundle id to its plan asks this which column to read.
 pub fn bundle_platform(bundle_id: &str) -> &'static str {
-    let mut tokens = bundle_id.split('_');
-    // The leading token is the size ([`bundle_spec`] resolves the plan by it);
+    let mut tokens = bundle_id_after_family(bundle_id).split('_');
+    // The leading token is the size ([`bundle_plan`] resolves the plan by it);
     // the platform token, where the id carries one, is the next.
     let _size = tokens.next();
     if tokens.next() == Some(BUNDLE_WINDOWS_TOKEN) {
@@ -567,7 +774,9 @@ pub fn bundle_platform(bundle_id: &str) -> &'static str {
 /// newer-generation equivalent of that bundle").
 pub fn bundle_column(bundle_id: &str) -> BundleColumn {
     let platform = bundle_platform(bundle_id);
-    let ipv6_only = bundle_id.split('_').any(|token| token == BUNDLE_IPV6_ONLY_TOKEN);
+    let ipv6_only = bundle_id_after_family(bundle_id)
+        .split('_')
+        .any(|token| token == BUNDLE_IPV6_ONLY_TOKEN);
     match (platform == PLATFORM_WINDOWS, ipv6_only) {
         (true, true) => BundleColumn::WindowsIpv6Only,
         (true, false) => BundleColumn::Windows,
@@ -671,12 +880,23 @@ impl BundleSpec {
         self.is_published_in(dual_stack_column(platform))
     }
 
-    /// This plan in `column` as the modelled `Bundle`, and `None` where the table
-    /// publishes no plan of this size in that column.
-    pub fn view(&self, column: BundleColumn) -> Option<Bundle> {
+    /// This plan in `column` as the modelled `Bundle`, with the id it carries in
+    /// the family whose token is `family_prefix` at `generation`, and `None` where
+    /// the table publishes no plan of this size in that column.
+    pub fn view_in(
+        &self,
+        family_prefix: &str,
+        generation: &str,
+        column: BundleColumn,
+    ) -> Option<Bundle> {
         let price = self.price_in(column)?;
         Some(Bundle {
-            bundle_id: Some(column_bundle_id(self.size, column, BUNDLE_GENERATION)),
+            bundle_id: Some(tokened_bundle_id(
+                family_prefix,
+                self.size,
+                column.id_token(),
+                generation,
+            )),
             instance_type: Some(self.size.to_string()),
             name: Some(bundle_size_name(self.size)),
             price: Some(price),
@@ -698,6 +918,13 @@ impl BundleSpec {
             public_ipv4_address_count: Some(column.public_ipv4_address_count()),
         })
     }
+
+    /// This plan in `column` as the modelled `Bundle`, with the id it carries in
+    /// the family whose ids carry no family token, at the generation that family
+    /// is sold at. See [`BundleSpec::view_in`].
+    pub fn view(&self, column: BundleColumn) -> Option<Bundle> {
+        self.view_in("", BUNDLE_GENERATION, column)
+    }
 }
 
 /// The Lightsail for Research instance plans this service publishes.
@@ -715,24 +942,34 @@ impl BundleSpec {
 /// report a plan no Research blueprint runs on.
 pub const LFR_BUNDLE_SPECS: &[BundleSpec] = &[];
 
-/// The catalog a `GetBundles` request naming `app_category` reports from: the
-/// Lightsail for Research plans when it names a category, the instance plans when
-/// it names none.
+/// The plan families a `GetBundles` request naming `app_category` reports from:
+/// the Lightsail for Research plans when it names a category, the instance plan
+/// families ([`BUNDLE_FAMILIES`]) when it names none.
 ///
 /// The VALUE is not re-checked here: `appCategory` targets the modelled
 /// `AppCategory` enum, whose value set the centralized constraint walk enforces
 /// before any handler runs, so every category that reaches this function is one
 /// the model admits.
-pub fn bundle_catalog(app_category: Option<&str>) -> &'static [BundleSpec] {
+pub fn bundle_catalog(app_category: Option<&str>) -> &'static [BundleFamily] {
     match app_category {
-        Some(_) => LFR_BUNDLE_SPECS,
-        None => BUNDLE_SPECS,
+        Some(_) => LFR_BUNDLE_FAMILIES,
+        None => BUNDLE_FAMILIES,
     }
 }
 
-/// The bundles a `GetBundles` call reports out of `specs`: every active plan of
-/// every size in each column of [`BUNDLE_COLUMNS`], plus the inactive (retired)
-/// ones when `include_inactive` is set.
+/// The one Lightsail for Research plan family: the Research catalog
+/// ([`LFR_BUNDLE_SPECS`]), which holds no plan, so a request naming the category
+/// reports none.
+pub const LFR_BUNDLE_FAMILIES: &[BundleFamily] = &[BundleFamily {
+    id_prefix: "",
+    generation: BUNDLE_GENERATION,
+    sizes: LFR_BUNDLE_SPECS,
+}];
+
+/// The bundles a `GetBundles` call reports out of `specs`, in the family whose
+/// token is `family_prefix` at `generation`: every active plan of every size in
+/// each column of [`BUNDLE_COLUMNS`], plus the inactive (retired) ones when
+/// `include_inactive` is set.
 ///
 /// Every member of a reported bundle is the entry's own — the request selects the
 /// catalog and the slice, and nothing it carries is reported back as plan data.
@@ -747,23 +984,41 @@ pub fn bundle_catalog(app_category: Option<&str>) -> &'static [BundleSpec] {
 ///
 /// A size is reported in a column only where the plan table publishes it there
 /// ([`BundleSpec::price_in`]), so a column that prices only some of the sizes
-/// carries only those.
-pub fn bundles_from(specs: &[BundleSpec], include_inactive: bool) -> Vec<Bundle> {
+/// carries only those — and a family the table prices in one column only is
+/// reported in that column alone.
+pub fn bundle_rows(
+    family_prefix: &str,
+    generation: &str,
+    specs: &[BundleSpec],
+    include_inactive: bool,
+) -> Vec<Bundle> {
     BUNDLE_COLUMNS
         .iter()
         .flat_map(|column| {
             specs
                 .iter()
                 .filter(|spec| include_inactive || spec.is_active)
-                .filter_map(|spec| spec.view(*column))
+                .filter_map(|spec| spec.view_in(family_prefix, generation, *column))
         })
         .collect()
 }
 
-/// The bundles a `GetBundles` call reports: [`bundles_from`] over the catalog
-/// [`bundle_catalog`] selects.
+/// The bundles a `GetBundles` call reports out of `specs` in the family whose ids
+/// carry no family token, at the generation that family is sold at: see
+/// [`bundle_rows`].
+pub fn bundles_from(specs: &[BundleSpec], include_inactive: bool) -> Vec<Bundle> {
+    bundle_rows("", BUNDLE_GENERATION, specs, include_inactive)
+}
+
+/// The bundles a `GetBundles` call reports: every family of the catalog
+/// [`bundle_catalog`] selects, each family's rows in its own order
+/// ([`BundleFamily::bundles`]) — the whole published plan catalog, not one family
+/// of it.
 pub fn bundles(include_inactive: bool, app_category: Option<&str>) -> Vec<Bundle> {
-    bundles_from(bundle_catalog(app_category), include_inactive)
+    bundle_catalog(app_category)
+        .iter()
+        .flat_map(|family| family.bundles(include_inactive))
+        .collect()
 }
 
 /// One page of `reported`, by the same token walk every published catalog of this

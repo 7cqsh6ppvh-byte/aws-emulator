@@ -11,9 +11,11 @@
 //! requests rather than one recorded call:
 //!
 //! * every reported bundle's members are its catalog entry's: the id is
-//!   `<size>_<generation>` for a dual-stack Linux/Unix plan, `<size>_win_<generation>`
-//!   for the Windows plan of the same size and `<size>[_win]_ipv6_<generation>` for
-//!   its IPv6-only plan, `instanceType` is that size token, `name` is the size token
+//!   `[<family>_]<size>_<generation>` for a dual-stack Linux/Unix plan,
+//!   `<size>_win_<generation>` for the Windows plan of the same size and
+//!   `<size>[_win]_ipv6_<generation>` for its IPv6-only plan, with the token of the
+//!   plan family before the size where its family carries one (`m_large_1_0`),
+//!   `instanceType` is that size token, `name` is the size token
 //!   title-cased (`micro` -> `Micro`, as `Bundle$name`'s own example shows),
 //!   `supportedPlatforms` is the single platform the id names, `publicIpv4AddressCount`
 //!   is the one address a dual-stack plan includes and none for an IPv6-only plan, and
@@ -208,19 +210,50 @@ const EXPECTED: &[Expected] = &[
 // The rule's own derivations, restated here rather than read off the crate
 // ---------------------------------------------------------------------------
 
+/// The family token a bundle id opens with, where its plan family publishes one
+/// (`m_large_1_0`), and "" for the general-purpose family whose ids open with the
+/// size itself (`large_3_0`).
+///
+/// SOURCE: the bundle ids a recorded `GetBundles` answer reports — the
+/// memory-optimized plans carry their family's token before the size. Written out
+/// here rather than read off the crate, so this suite pins the id form.
+const FAMILY_TOKENS: &[&str] = &["m"];
+
+/// The family token `bundle_id` opens with, or "".
+fn want_family(bundle_id: &str) -> &'static str {
+    FAMILY_TOKENS
+        .iter()
+        .copied()
+        .find(|token| bundle_id.starts_with(&format!("{token}_")))
+        .unwrap_or("")
+}
+
+/// `bundle_id` from its size token on: the id without the token of the family it
+/// names, where its family carries one.
+fn after_family(bundle_id: &str) -> &str {
+    let family = want_family(bundle_id);
+    if family.is_empty() {
+        return bundle_id;
+    }
+    bundle_id
+        .strip_prefix(family)
+        .and_then(|rest| rest.strip_prefix('_'))
+        .unwrap_or(bundle_id)
+}
+
 /// The platform a bundle id names: Windows for exactly the ids carrying the `win`
 /// token between size and generation (`micro_win_2_0`).
 fn want_platform(bundle_id: &str) -> &'static str {
-    if bundle_id.split('_').any(|token| token == "win") {
+    if after_family(bundle_id).split('_').any(|token| token == "win") {
         WINDOWS
     } else {
         LINUX_UNIX
     }
 }
 
-/// The size token a bundle id names: its leading token.
+/// The size token a bundle id names: its leading token after its family's.
 fn want_instance_type(bundle_id: &str) -> &str {
-    bundle_id.split('_').next().unwrap_or_default()
+    after_family(bundle_id).split('_').next().unwrap_or_default()
 }
 
 /// Whether `price` is `expected` dollars, to the cent.
@@ -294,9 +327,10 @@ fn ids(bundles: &[Value]) -> Vec<String> {
 }
 
 /// The ids the published catalog reports, in its own order, filtered the way
-/// `includeInactive` filters: each plan size on each platform.
+/// `includeInactive` filters: each plan size of each published family, in each
+/// column that family is published in.
 fn published_ids(include_inactive: bool) -> Vec<String> {
-    state::bundles_from(state::BUNDLE_SPECS, include_inactive)
+    state::bundles(include_inactive, None)
         .into_iter()
         .map(|bundle| bundle.bundle_id.unwrap_or_default())
         .collect()
@@ -319,23 +353,25 @@ async fn every_reported_bundle_reports_its_own_plan() {
     for bundle in &bundles {
         let case = member(bundle, "bundleId");
 
-        // `<size>[_win][_ipv6]_<major>_<minor>`: the id form the modelled
-        // `Bundle$bundleId` documentation's `micro_x_x` shows, with the tokens the
-        // Windows and IPv6-only plans of a size carry.
+        // `[<family>_]<size>[_win][_ipv6]_<major>_<minor>`: the id form the
+        // modelled `Bundle$bundleId` documentation's `micro_x_x` shows, with the
+        // token of the plan family where its family carries one and the tokens
+        // the Windows and IPv6-only plans of a size carry.
         let tokens: Vec<&str> = case.split('_').collect();
         let platform = want_platform(&case);
-        let expected_tokens = if case.contains("_win_ipv6_") {
+        let after = after_family(&case);
+        let expected_tokens = if after.contains("_win_ipv6_") {
             5
-        } else if case.contains("_win_") || case.contains("_ipv6_") {
+        } else if after.contains("_win_") || after.contains("_ipv6_") {
             4
         } else {
             3
-        };
+        } + usize::from(!want_family(&case).is_empty());
         assert_eq!(
             tokens.len(),
             expected_tokens,
-            "case {case:?}: expected a <size>[_win][_ipv6]_<major>_<minor> bundle id, got \
-             {tokens:?}"
+            "case {case:?}: expected a [<family>_]<size>[_win][_ipv6]_<major>_<minor> bundle id, \
+             got {tokens:?}"
         );
         for version in &tokens[tokens.len() - 2..] {
             assert!(
@@ -399,7 +435,7 @@ async fn every_reported_bundle_reports_its_own_plan() {
             ipv4 == Some(0) || ipv4 == Some(1),
             "case {case:?}: publicIpv4AddressCount is either 0 or 1, got {ipv4:?}"
         );
-        let want_ipv4 = if case.contains("_ipv6_") { 0 } else { 1 };
+        let want_ipv4 = if after_family(&case).contains("_ipv6_") { 0 } else { 1 };
         assert_eq!(
             ipv4,
             Some(want_ipv4),
@@ -862,11 +898,11 @@ async fn a_request_naming_an_app_category_reports_the_research_catalog() {
     // the two catalogs the selection answers from are disjoint.
     let standard: Vec<&str> = state::bundle_catalog(None)
         .iter()
-        .map(|spec| spec.size)
+        .flat_map(|family| family.sizes.iter().map(|spec| spec.size))
         .collect();
     let research: Vec<&str> = state::bundle_catalog(Some("LfR"))
         .iter()
-        .map(|spec| spec.size)
+        .flat_map(|family| family.sizes.iter().map(|spec| spec.size))
         .collect();
     for size in &research {
         assert!(

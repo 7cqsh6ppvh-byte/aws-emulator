@@ -8,8 +8,9 @@
 //! for an operating system of its own — and in `licenseUrl` the agreement published for THAT
 //! image in the form AWS serves it: that SAME listing, whole or at its usage section, or that
 //! image's own agreement document on AWS's licence host. So a row never carries a neighbour's
-//! listing id, and never a neighbour's licence form; and the catalog text a row reports is the
-//! copy published for that image, with its own release named in it.
+//! listing id, and never a neighbour's licence form; a row this catalog can name no agreement for
+//! reports no `licenseUrl` at all rather than one built from another form; and the catalog text a
+//! row reports is the copy published for that image, with its own release named in it.
 //!
 //! The cases are tables spanning what the rule generalises over — every licence form, both
 //! `type` values, both platforms, an image offered through a Marketplace listing and one AWS
@@ -42,6 +43,11 @@ enum Agreement {
     /// The image's OWN listing itself, which the row's `licenseUrl` names as that page: which
     /// part of a listing carries an image's terms is published per image.
     Listing,
+    /// No agreement this catalog can name: a recorded answer reports this image's terms as a
+    /// document of their own but names no path for it, and the page published for the image is
+    /// not a listing to read them off. The member is optional, so the row reports NO `licenseUrl`
+    /// rather than a link to terms that are not this image's.
+    NotPublished,
 }
 
 /// One published image, the AWS page it is linked to and the agreement published for it.
@@ -105,11 +111,13 @@ const PAIRS: &[Pair] = &[
         page: Some("https://aws.amazon.com/marketplace/pp/prodview-s4zvkzmlirbga"),
         agreement: Agreement::ListingUsageTerms,
     },
-    // The Marketplace-listed Linux/Unix releases the recording names the listing of.
+    // The Marketplace-listed Linux/Unix releases the recording names the listing of. Two of them
+    // publish the terms as the listing PAGE and one as that page's usage section, so the form is
+    // the image's own and not the family's or the neighbour's.
     Pair {
         blueprint_id: "ubuntu_22_04",
         page: Some("https://aws.amazon.com/marketplace/pp/prodview-goqtn6wuqa2sc"),
-        agreement: Agreement::ListingUsageTerms,
+        agreement: Agreement::Listing,
     },
     Pair {
         blueprint_id: "ubuntu_20_04",
@@ -121,13 +129,37 @@ const PAIRS: &[Pair] = &[
         page: Some("https://aws.amazon.com/marketplace/pp/prodview-kweb77e4ra73a"),
         agreement: Agreement::Listing,
     },
-    // Rows no per-row table names: another operating-system family, two application stacks, and a
-    // retired entry. Each has to carry a listing of its own and the terms on it.
     Pair {
-        blueprint_id: "opensuse_15",
-        page: None,
+        blueprint_id: "debian_11",
+        page: Some("https://aws.amazon.com/marketplace/pp/prodview-sxzreyutwngxy"),
         agreement: Agreement::ListingUsageTerms,
     },
+    // A listing AWS publishes at its Marketplace PRODUCT CODE rather than at a `prodview-`
+    // product view, with the terms on that page.
+    Pair {
+        blueprint_id: "almalinux_9",
+        page: Some("https://aws.amazon.com/marketplace/pp/B01N4R3GJI"),
+        agreement: Agreement::Listing,
+    },
+    Pair {
+        blueprint_id: "centos_stream_9",
+        page: Some("https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy"),
+        agreement: Agreement::ListingUsageTerms,
+    },
+    Pair {
+        blueprint_id: "freebsd_14",
+        page: Some("https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve"),
+        agreement: Agreement::ListingUsageTerms,
+    },
+    // An image described on a page of the AWS product site rather than on a Marketplace listing:
+    // the page is not a listing, so neither listing form can carry its terms.
+    Pair {
+        blueprint_id: "opensuse_15",
+        page: Some("https://aws.amazon.com/lightsail/features/#topic-0"),
+        agreement: Agreement::NotPublished,
+    },
+    // Rows no per-row table names: two application stacks and a retired entry. Each has to carry
+    // a listing of its own and the terms on it.
     Pair {
         blueprint_id: "nginx",
         page: None,
@@ -184,8 +216,20 @@ async fn the_page_and_the_agreement_a_published_image_reports_are_that_image_s_p
             ),
         }
 
-        let license_url = text(&reported, "licenseUrl");
+        let reported_license = reported["licenseUrl"].as_str().map(str::to_string);
+        if matches!(want.agreement, Agreement::NotPublished) {
+            assert_eq!(
+                reported_license, None,
+                "case {case}: expected NO licenseUrl where this catalog can name no agreement for \
+                 the image, got {reported_license:?}"
+            );
+            continue;
+        }
+        let license_url = reported_license.unwrap_or_else(|| {
+            panic!("case {case}: expected the agreement published for this image, got {reported:?}")
+        });
         match want.agreement {
+            Agreement::NotPublished => unreachable!("handled above"),
             Agreement::ListingUsageTerms => assert_eq!(
                 license_url,
                 format!("{product_url}{LISTING_USAGE_TERMS_FRAGMENT}"),
@@ -251,7 +295,11 @@ async fn no_published_image_carries_another_image_s_listing_or_agreement() {
             );
         }
 
-        let license_url = text(blueprint, "licenseUrl");
+        // An image this catalog can name no agreement for reports no `licenseUrl` at all: the
+        // member is optional, and a link to another image's terms would be worse than none.
+        let Some(license_url) = blueprint["licenseUrl"].as_str().map(str::to_string) else {
+            continue;
+        };
         if license_url == product_url {
             // The terms are this row's listing page itself: the pair agrees.
             continue;

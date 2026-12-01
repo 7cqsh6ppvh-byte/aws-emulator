@@ -94,3 +94,43 @@ No cause involves an HTTP status or error-code difference: all three are 200 -> 
 3. Cause 2: replay fixture `lightsail-catalog-and-operations-lifecycle`, step `task#4` — or call `POST /ls/api/2016-11-28/GetBlueprints` with the same request the fixture records. Read `blueprints[9].licenseUrl` (it carries a `#pdp-usage` fragment AWS does not), and `blueprints[12..16].productUrl` (they name `prodview-…` ids other than the ones AWS publishes, including one entry whose AWS productUrl is not a Marketplace listing at all).
 4. Cause 3: replay fixture `lightsail-catalog-get-blueprints`, step `task#1` — or call `POST /ls/api/2016-11-28/GetBlueprints` with an empty body `{}`. The list ends before the entries AWS reports at indices 33-38 while reporting no `nextPageToken`, and `blueprints[2]` (`windows_server_2019`) carries the family-wide Windows Server EULA path instead of that release's own agreement document.
 5. In each case the status is 200 and the shape is valid, so the divergence is only visible by comparing the catalog contents against the recorded answer.
+
+## Resolution
+
+Cause 1 — the plan catalog published only ONE plan family. `GetBundles` reported the
+general-purpose sizes expanded over the published columns and nothing else, because the catalog
+modelled only `size x column`. The plan catalog is now published FAMILY by family
+(`BundleFamily`, `BUNDLE_FAMILIES` in `src/state/bundles.rs`): a family carries the token its ids
+open with, the generation it is sold at and its own size table, a bundle id is resolved by family
+token first and then by size (`bundle_plan`), and `GetBundles` reports every family the catalog
+publishes. The memory-optimized family is published with it, at the sizes a recorded answer
+reports the FIGURES of (`m_large_1_0` and `m_xlarge_1_0`) and no other, and it resolves everywhere
+a bundle id resolves, so `CreateInstances`, `CreateInstancesFromSnapshot` and `StartInstance`'s
+`auto` ("the newer-generation equivalent") all take it and keep it in its own family. Replay: the
+`GetBundles` divergence moved from `$.bundles[44]` to `$.bundles[46]`, so both published rows now
+match the recording field for field.
+
+Cause 2 — the per-entry URL columns. Every row a recorded answer names a page or a licence form
+for now carries that published value: `ubuntu_22_04`'s licence is its listing PAGE (not the
+listing's usage section), `debian_11`, `centos_stream_9` and `freebsd_14` carry their own listing
+ids, `almalinux_9` carries the listing AWS publishes at a Marketplace product code with the terms
+on that page, and `opensuse_15` carries the AWS product-site page published for it — with no
+`licenseUrl` at all, since the recorded form for it is an agreement document whose path no
+readable source names and a page that is not a listing cannot carry listing terms. Replay: the
+`GetBlueprints` `productUrl`/`licenseUrl` divergence moved from `$.blueprints[12]` to
+`$.blueprints[17]`, so rows 12-16 now match the recording on both members.
+
+Cause 3 — the Windows Server licence claim is NOT a defect against the recording: replaying
+`lightsail-catalog-get-blueprints#task#1` against this checkout reports no divergence at
+`$.blueprints[2]` or `$.blueprints[3]`, so the one agreement document this catalog publishes for
+the Windows Server releases is what the recorded answer reports for them, and splitting it per
+release would introduce a divergence rather than close one.
+
+STILL OPEN, with nothing invented for it: the six blueprint rows a recorded answer serves after
+`plesk_ubuntu_18_0_35`, the catalog prose of rows 10-16, the Marketplace listing ids of the
+application stacks (rows 17-32), and the memory-optimized plan sizes above `m_xlarge_1_0`, which a
+recorded answer names by id only. Their ids, names, groups, versions, descriptions, listing paths,
+agreement documents, hardware and prices are named nowhere in this report, in the replay
+detail or in this repository, and the emulator has no egress to read AWS's catalogs; writing them
+from guesswork would publish exactly the locally authored catalog data this issue family is
+about. They wait for a recording that reports their contents.

@@ -431,6 +431,14 @@ fn is_price(reported: Option<f64>, expected: f64) -> bool {
     reported.is_some_and(|price| (price - expected).abs() < 0.005)
 }
 
+/// The rows the catalog publishes after this table's family, and the platform they
+/// are sold on: the memory-optimized family, published in the Linux/Unix column
+/// only, whose figures the sibling suite `bundle_plan_families.rs` pins.
+///
+/// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports,
+/// in the order it reports them — after every column of the family above.
+const LATER_FAMILY_IDS: &[&str] = &["m_large_1_0", "m_xlarge_1_0"];
+
 #[tokio::test]
 async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_ones() {
     let emulator = Emulator::new();
@@ -446,9 +454,10 @@ async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_on
         .collect();
 
     // The blocks do not interleave, and each carries the published sizes in the
-    // catalog's own order: the dual-stack Linux/Unix plans first, then the
-    // Windows plans of the sizes the plan table publishes a Windows price for,
-    // then the IPv6-only plans of each platform in the same order.
+    // catalog's own order: within a family, the dual-stack Linux/Unix plans first,
+    // then the Windows plans of the sizes the plan table publishes a Windows price
+    // for, then the IPv6-only plans of each platform in the same order — and the
+    // families in the order the catalog publishes them, this one first.
     let want_ids: Vec<String> = PLANS
         .iter()
         .map(|plan| format!("{}_3_0", plan.size))
@@ -465,6 +474,7 @@ async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_on
                 .filter(|plan| plan.windows.is_some())
                 .map(|plan| format!("{}_win_ipv6_3_0", plan.size)),
         )
+        .chain(LATER_FAMILY_IDS.iter().map(|id| (*id).to_string()))
         .collect();
     assert_eq!(
         ids, want_ids,
@@ -490,6 +500,7 @@ async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_on
                 .filter(|plan| plan.windows.is_some())
                 .map(|_| WINDOWS.to_string()),
         )
+        .chain(LATER_FAMILY_IDS.iter().map(|_| LINUX_UNIX.to_string()))
         .collect();
     assert_eq!(
         platforms, want_platforms,
