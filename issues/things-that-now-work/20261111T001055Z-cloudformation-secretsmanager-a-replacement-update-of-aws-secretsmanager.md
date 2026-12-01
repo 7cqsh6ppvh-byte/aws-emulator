@@ -59,6 +59,35 @@ The stack itself did reach UPDATE_COMPLETE and did mint a new physical id distin
 
 Model evidence: smithy_query(shape='ResourceStatus') on services/service-com-amazonaws-cloudformation-cloudformation/smithy-model/com-amazonaws-cloudformation-cloudformation.json lists DELETE_SKIPPED, UPDATE_IN_PROGRESS and UPDATE_COMPLETE among ResourceStatus values; smithy_query(shape='StackEvent') shows ResourceStatus and ResourceStatusReason as members of every event, i.e. both diverging fields are modeled and client-visible.
 
+## Resolution
+
+Both causes were closed in the SHARED stack-update engine, by the fix for the sibling report
+20261110T232635Z-cloudformation-ssm-a-replacement-update-reports-create-delete-resource-events.md,
+exactly as this report's note predicted: the engine decides the replacement vocabulary and the
+old physical resource's disposition for every resource type, so nothing in the
+`AWS::SecretsManager::Secret` handler had to change.
+
+* Cause 1 — the create that REPLACES a resource the stack already holds is reported in the UPDATE
+  family, opened by the fixed replacement reason:
+  `services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioning.rs`
+  (the replacement decision and `Reporting::of`), with the sentence itself the single constant
+  `RESOURCE_REPLACEMENT_IN_PROGRESS` in `src/state/resource_status_reasons.rs`.
+* Cause 2 — what the stack stops recording is split into the REPLACEMENT walk, which reads
+  `UpdateReplacePolicy` (`Policies::Replaced` / `policy_of` in the same file), and the removals
+  walk, which reads `DeletionPolicy`; `Retain` asks the owning service nothing, releases the
+  record from stack ownership and records `DELETE_SKIPPED` once
+  (`src/state/provisioning/teardown_walk.rs`), run in the update's cleanup phase by
+  `src/state/provisioning/replacement_cleanup.rs`.
+
+The rule is pinned for this resource type by the cross-service suite
+`core/router/tests/all/cloudformation_secret_replacement_vocabulary_and_retention.rs`, a table over
+the `UpdateReplacePolicy` the declaration carries (`Retain`, `Delete`, none) and over whether an
+in-place update ran first: it asserts the `UPDATE_IN_PROGRESS` reason sentence before an
+`UPDATE_COMPLETE` naming the new ARN with no `CREATE_*` event, the single `DELETE_SKIPPED` on the
+old ARN under `Retain` against `DELETE_COMPLETE` otherwise, and the retained secret still serving
+its description, material and `AWSCURRENT` version through Secrets Manager's own wire — the stack's
+later deletion included.
+
 ## Steps to Reproduce
 1. CreateStack with a template containing one resource:
      Secret:
