@@ -24,6 +24,13 @@
 //! and the sessions a repeated call records are bounded by the registry that holds them (the
 //! mint makes room in it before any credential material is created).
 //!
+//! An operation that documents a NARROWER credential than the queue role itself vends one
+//! through the same mint, passing the session policy that narrows it
+//! ([`vend_scoped_role_session`]): a session policy is the one mechanism AWS caps a vended
+//! session's permissions with, and it is recorded on the session the token service holds, so
+//! the service that later serves a call made with the credential reads the cap off the
+//! session rather than from anything this service tells it.
+//!
 //! LOCK ORDER: this reaches the token service's and IAM's stores, so it is called with THIS
 //! service's own store guard given up.
 
@@ -41,6 +48,69 @@ use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_s
 /// instant is recorded on the session and reported as the credential's `expiration`.
 pub const QUEUE_ROLE_SESSION_SECONDS: i32 = 3600;
 
+/// The policy language version every document this module writes declares, which is the
+/// current one IAM publishes ("2012-10-17 … the current version of the policy language",
+/// IAM User Guide, *IAM JSON policy elements: Version*).
+const POLICY_VERSION: &str = "2012-10-17";
+
+/// The action patterns a READ-ONLY scope admits: the verbs an AWS action name begins with
+/// when it only reads.
+///
+/// IAM publishes no cross-service "read-only" wildcard, so a cap that has to hold for every
+/// service the queue role can reach is written over the action NAME — the verb an AWS API
+/// name starts with, which is what IAM's own read and list access levels are read off. A
+/// pattern matches the whole `service:Action` spelling
+/// ([`::service_common::iam_authorization`] decides a statement's `Action` element that way),
+/// so `*:Get*` admits `logs:GetLogEvents` and nothing admits `logs:PutLogEvents`.
+const READ_ONLY_ACTION_PATTERNS: &[&str] = &[
+    "*:Get*",
+    "*:List*",
+    "*:Describe*",
+    "*:BatchGet*",
+    "*:Head*",
+    "*:Lookup*",
+    "*:Search*",
+    "*:Select*",
+    "*:Query*",
+    "*:Filter*",
+    "*:View*",
+];
+
+/// The session policy a read-only vend caps its session with: an `Allow` of the read verbs
+/// alone, on every resource.
+///
+/// A session policy GRANTS nothing — "the resulting session's permissions are the
+/// intersection of the role's identity-based policies and the session policies"
+/// (`AssumeRoleRequest$Policy`, the token service's model) — so this document leaves the
+/// queue role's own reads untouched and caps everything else away, which is what makes the
+/// credential read-only rather than the role itself.
+fn read_only_scope_document() -> String {
+    ::serde_json::json!({
+        "Version": POLICY_VERSION,
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": READ_ONLY_ACTION_PATTERNS,
+            "Resource": "*",
+        }],
+    })
+    .to_string()
+}
+
+/// The scope a read-only vend records on its session: [`read_only_scope_document`] as the
+/// one inline session policy the mint passed.
+pub fn read_only_session_policies() -> sts_store::SessionPolicies {
+    sts_store::SessionPolicies {
+        inline: Some(read_only_scope_document()),
+        managed_arns: Vec::new(),
+        // The credential stands for the queue's role and keeps that role's permissions, which
+        // the inline document above narrows: an empty scope would withhold nothing rather
+        // than grant nothing, which is what this flag tells apart
+        // ([`sts_store::SessionPolicies::none_means_no_permissions`]).
+        none_means_no_permissions: false,
+        ..sts_store::SessionPolicies::default()
+    }
+}
+
 /// Vend a session of `role_arn` named `session_name`, as the credentials a response carries.
 ///
 /// `None` when no session of that role can be recorded at all — a value that names no IAM
@@ -53,6 +123,35 @@ pub fn vend_role_session<Eng: Send + Sync + 'static>(
     now: SystemTime,
     role_arn: &str,
     session_name: &str,
+) -> Option<crate::ops::types::AwsCredentials> {
+    vend_scoped_role_session(
+        engine,
+        store,
+        now,
+        role_arn,
+        session_name,
+        // The role's own policies are what is in force on the credential: this vend passes no
+        // session policy of its own.
+        sts_store::SessionPolicies::default(),
+    )
+}
+
+/// Vend a session of `role_arn` named `session_name` whose permissions `policies` CAP, as the
+/// credentials a response carries.
+///
+/// The one mint behind [`vend_role_session`] and every scoped vend of this service, so a
+/// session a response hands out is recorded the same way whatever scope it carries: an
+/// operation that documents a narrower credential than the queue role itself passes the
+/// document that narrows it, and nothing else about the session changes.
+///
+/// `None` for the same reasons [`vend_role_session`] answers `None`.
+pub fn vend_scoped_role_session<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &CredentialStore,
+    now: SystemTime,
+    role_arn: &str,
+    session_name: &str,
+    policies: sts_store::SessionPolicies,
 ) -> Option<crate::ops::types::AwsCredentials> {
     let role = sts_store::parse_role_arn(role_arn)?;
     // The role's own id when the account's IAM holds the role, and the id STS derives from
@@ -75,7 +174,8 @@ pub fn vend_role_session<Eng: Send + Sync + 'static>(
         now,
         sts_store::NewSession {
             // The credential stands for the queue's role, so the role's own policies are
-            // what is in force on it; this service passes no session policy of its own.
+            // what is in force on it; a scope this vend passed caps them.
+            policies,
             role_arn: Some(role_arn.to_string()),
             ..sts_store::NewSession::new(
                 identity,
@@ -130,6 +230,35 @@ pub fn worker_not_working_on_queue(
         reason: "CONFLICT_EXCEPTION".to_string(),
         resource_id: worker_id.to_string(),
         resource_type: super::RESOURCE_TYPE_WORKER.to_string(),
+        context: None,
+    }
+}
+
+/// The 400 this service answers a request for a queue's role on a queue that carries none.
+///
+/// A queue's role is optional ("the IAM role ARN that workers will use while running jobs for
+/// this queue", `CreateQueueRequest$roleArn`, which the model leaves out of that request's
+/// required members), and a credential these operations vend IS a session of that role, so a
+/// queue created without one has nothing to vend. Where the response's `credentials` member is
+/// `@required` there is no 200 that carries nothing, so the call is refused — and refused for
+/// what cannot be satisfied: the queue the request names EXISTS (so nothing is missing to
+/// report as not found) and the caller's own permissions are not what is lacking (so this is
+/// not a permission refusal), leaving the request itself as the thing this queue's
+/// configuration cannot answer.
+pub fn queue_has_no_role(queue_id: &str) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        // The sentence names the queue the request asked about and the thing it does not
+        // carry, in the term this operation's own documentation uses for it ("gets Amazon Web
+        // Services credentials from the queue role", `smithy_query(query="doc",
+        // shape="AssumeQueueRoleForRead")`). The trailing period is part of it.
+        message: format!("Queue {queue_id} does not have a queue role."),
+        // From `smithy_query(query="shape", shape="ValidationExceptionReason")`:
+        // UNKNOWN_OPERATION, CANNOT_PARSE, FIELD_VALIDATION_FAILED, OTHER. No member of the
+        // request failed validation — every one of them is well formed and names a resource
+        // this service holds — so the reason is the one the model carries for a refusal no
+        // field names, and there is no `fieldList` to report.
+        reason: "OTHER".to_string(),
+        field_list: None,
         context: None,
     }
 }
