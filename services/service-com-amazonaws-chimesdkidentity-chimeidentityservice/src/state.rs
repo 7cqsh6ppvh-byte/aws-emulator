@@ -43,7 +43,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::BuildHasher as _;
-use std::ops::Bound;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ::service_common::page_tokens::PageTokenKey;
@@ -1231,57 +1230,83 @@ pub struct Page<T> {
     pub next_token: Option<String>,
 }
 
-/// Encode a state key as an opaque `NextToken`, scoped to the listing that issued it
+/// Encode a page boundary as an opaque `NextToken`, scoped to the listing that issued it
 /// and authenticated under `token_key`.
 ///
-/// The cursor travels inside the token (there is no page kept on the side to look up),
+/// The boundary travels inside the token (there is no page kept on the side to look up),
 /// so what makes it a token this listing ISSUED is the authenticator
 /// [`::service_common::page_tokens::PageTokenKey::mint`] puts over it: the store's key
 /// is drawn from the system's randomness and never leaves the process, so no caller can
-/// produce the authenticator for a cursor of its own and no listing can be resumed at a
-/// page position it never handed out. Beside the cursor the authenticated bytes carry a
-/// version marker and the listing's `scope`, so a token one listing minted does not
-/// resume another one over the same store's key.
+/// produce the authenticator for a boundary of its own and no listing can be resumed at a
+/// page position it never handed out. Beside the boundary the authenticated bytes carry a
+/// version marker and a stand-in for the listing's `scope`, so a token one listing minted
+/// does not resume another one over the same store's key.
+///
+/// Both authenticated fields are FIXED WIDTH, which is what keeps the length of an issued
+/// token a property of this service rather than of the request that asked for it: a
+/// listing is scoped by request text the model leaves long (a `ChimeArn` is up to 1600
+/// characters) and pages collections keyed by request text just as long, while `NextToken`
+/// is modelled `length(0..2048)` on the member it travels on — so a token carrying either
+/// VERBATIM can exceed the maximum the same API accepts, and names a page that can never
+/// be fetched. The scope travels as its digest
+/// ([`::service_common::page_tokens::scope_digest`], 64 characters whatever the scope
+/// holds) and the boundary as `position`, the number of entries the listing has already
+/// reported.
 ///
 /// Hex-coded rather than base64: the token travels back in a query string
 /// (`?next-token=...`), and hex needs no escaping there, while base64's `+` would
-/// arrive as a space.
-pub fn encode_page_token(token_key: &PageTokenKey, scope: &str, key: &str) -> String {
-    // `\n` separates the fields: a scope is an operation name or an ARN and a key is
-    // an ARN, so neither can contain one.
-    ::hex::encode(token_key.mint(&format!("{TOKEN_VERSION}\n{scope}\n{key}")))
+/// arrive as a space. Two characters per byte over fields of this width leaves the
+/// result far inside the modelled maximum.
+pub fn encode_page_token(token_key: &PageTokenKey, scope: &str, position: usize) -> String {
+    // `\n` separates the fields: the version marker and the scope digest are ASCII
+    // without one, and a position is decimal digits.
+    ::hex::encode(token_key.mint(&format!(
+        "{TOKEN_VERSION}\n{}\n{position}",
+        ::service_common::page_tokens::scope_digest(scope)
+    )))
 }
 
-/// Decode a `NextToken` issued for `scope` back into the state key it resumes after;
-/// `None` when the token is not one this listing issued — a value that is not hex, one
-/// whose authenticator this store's key does not verify (a value a caller assembled,
-/// one another store minted, one changed on the way back), and one this store minted
-/// for a DIFFERENT listing.
-pub fn decode_page_token(token_key: &PageTokenKey, scope: &str, token: &str) -> Option<String> {
+/// Decode a `NextToken` issued for `scope` back into the position in the listing it
+/// resumes after; `None` when the token is not one this listing issued — a value that is
+/// not hex, one whose authenticator this store's key does not verify (a value a caller
+/// assembled, one another store minted, one changed on the way back), and one this store
+/// minted for a DIFFERENT listing.
+pub fn decode_page_token(token_key: &PageTokenKey, scope: &str, token: &str) -> Option<usize> {
     let raw = ::hex::decode(token).ok()?;
     let decoded = token_key.cursor_of(&raw)?;
     let mut fields = decoded.splitn(3, '\n');
-    let (Some(TOKEN_VERSION), Some(token_scope), Some(key)) =
+    let (Some(TOKEN_VERSION), Some(token_scope), Some(position)) =
         (fields.next(), fields.next(), fields.next())
     else {
         return None;
     };
-    (token_scope == scope).then(|| key.to_string())
+    if token_scope != ::service_common::page_tokens::scope_digest(scope) {
+        return None;
+    }
+    position.parse::<usize>().ok()
 }
 
-/// One page of a key-ordered map: the entries after `after`, at most `max_results`
-/// (bounded by [`MAX_PAGE_SIZE`]) of them, each projected to a response shape.
+/// One page of a key-ordered map: the entries after the `after` a previous page of this
+/// listing ended at, at most `max_results` (bounded by [`MAX_PAGE_SIZE`]) of them, each
+/// projected to a response shape.
 ///
-/// The page starts AT the cursor — `BTreeMap::range` seeks to it in O(log n) rather
-/// than re-scanning the consumed prefix — so walking a whole collection costs one
-/// pass in total, not one pass per page. The returned `next_token` is `Some` only
-/// when entries remain, so the final page omits it, which is how a paginating client
-/// knows to stop. `scope` identifies the listing in the token it issues and
-/// `token_key` is the store's key that authenticates it; see [`encode_page_token`].
+/// The walk is the map's key order, which is stable across calls, and the boundary
+/// between two pages is the COUNT of entries already reported rather than the key the
+/// last one carried: a key of these collections is request text the model bounds at 1600
+/// characters while the `NextToken` it would travel on is bounded at 2048, so no
+/// rendering of a key could keep an issued token inside the maximum the next request
+/// walk accepts — see [`encode_page_token`]. A collection the caller changes midway
+/// through its own walk therefore shifts the remaining window by what it inserted or
+/// removed ahead of the boundary, which is all a position can say; the token still names
+/// a page, and no walk of an unchanged collection reports an entry twice or skips one.
+///
+/// The returned `next_token` is `Some` only when entries remain, so the final page omits
+/// it, which is how a paginating client knows to stop. `scope` identifies the listing in
+/// the token it issues and `token_key` is the store's key that authenticates it.
 pub fn paginate<'a, V, T>(
     entries: &'a BTreeMap<String, V>,
     max_results: Option<i32>,
-    after: Option<&str>,
+    after: Option<usize>,
     token_key: &PageTokenKey,
     scope: &str,
     project: impl Fn(&'a V) -> T,
@@ -1295,27 +1320,22 @@ pub fn paginate<'a, V, T>(
         "MaxResults {max_results:?} should have been refused at the boundary"
     );
     let limit = max_results.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
-    let mut items = Vec::new();
-    let mut last_key: Option<&str> = None;
-    let mut truncated = false;
-
-    let start = match after {
-        Some(cursor) => Bound::Excluded(cursor),
-        None => Bound::Unbounded,
-    };
-    for (key, value) in entries.range::<str, _>((start, Bound::Unbounded)) {
-        if items.len() == limit {
-            truncated = true;
-            break;
-        }
-        items.push(project(value));
-        last_key = Some(key.as_str());
-    }
+    // How many entries the listing has already reported, which is where this page
+    // starts. A position past the end (every entry the token was issued over has since
+    // been deleted) reports an empty last page rather than a refusal: it is a boundary
+    // this listing did issue.
+    let reported = after.unwrap_or(0);
+    let items: Vec<T> = entries
+        .values()
+        .skip(reported)
+        .take(limit)
+        .map(&project)
+        .collect();
+    let position = reported.saturating_add(items.len());
 
     Page {
         items,
-        next_token: truncated
-            .then(|| last_key.map(|key| encode_page_token(token_key, scope, key)))
-            .flatten(),
+        next_token: (entries.len() > position)
+            .then(|| encode_page_token(token_key, scope, position)),
     }
 }

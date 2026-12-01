@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = crate::state::paginate(
             &instance.bots,
             input.max_results,
-            after.as_deref(),
+            after,
             &token_key,
             &scope,
             |bot| AppInstanceBotSummary {

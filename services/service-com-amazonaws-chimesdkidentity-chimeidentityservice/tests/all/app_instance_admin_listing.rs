@@ -19,6 +19,10 @@
 //! live instance earns one of TWO refusals — the permanent one for an instance that has
 //! been DELETED, the unknown-ARN one for an ARN that never named an instance — the same
 //! pair every sibling operation scoped by that ARN answers.
+//!
+//! And a third: a continuation token the listing ISSUES is a value that same listing
+//! ACCEPTS, so its length is a property of the service rather than of the request text
+//! the page was taken under.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -606,5 +610,250 @@ async fn listing_the_admins_of_a_deleted_app_instance_is_forbidden() {
                  forbidden refusal the listing gives, got {status} {body:?}"
             );
         }
+    }
+}
+
+/// How long a `NextToken` this service hands out may be, which is also the longest value
+/// the listing ACCEPTS back: source
+/// `smithy_query(query="shape",shape="NextToken")` — `length(min: 0, max: 2048)`, the
+/// bound on the output member and on the `@httpQuery("next-token")` input member alike.
+const NEXT_TOKEN_MAX_CHARACTERS: usize = 2048;
+
+/// The longest ARN this service's listings can be scoped by or ordered on: source
+/// `smithy_query(query="shape",shape="ChimeArn")` — `length(min: 5, max: 1600)`.
+const CHIME_ARN_MAX_CHARACTERS: usize = 1600;
+
+/// The longest `AppInstanceUserId` a create admits, so the longest identity ARN — and so
+/// the longest page key — a served listing can carry: source
+/// `smithy_query(query="shape",shape="UserId")` — `length(min: 1, max: 64)`.
+const USER_ID_MAX_CHARACTERS: usize = 64;
+
+/// RULE: a continuation token a listing ISSUES is a value that same listing ACCEPTS, so
+/// its length is a property of the service and not of the request text the page was taken
+/// under — whatever collection a token names a position in, and however long the scope
+/// that names it, the issued token stays inside `NextToken`'s modelled maximum.
+///
+/// The rows span what the rule generalises over: the SIZE of the scope the token is
+/// minted for, from an operation name alone up past every value the model admits, against
+/// positions spanning an empty walk, a page boundary and the largest a counter reaches.
+#[test]
+fn an_issued_page_token_is_one_width_whatever_request_text_it_was_minted_under() {
+    use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::{
+        decode_page_token, encode_page_token,
+    };
+    use service_common::page_tokens::PageTokenKey;
+
+    // An ARN exactly at `ChimeArn`'s modelled maximum: the prefix an app instance ARN
+    // carries, padded out to the bound.
+    let arn_prefix = "arn:aws:chime:us-east-1:000000000000:app-instance/";
+    let longest_arn = format!(
+        "{arn_prefix}{}",
+        "a".repeat(CHIME_ARN_MAX_CHARACTERS - arn_prefix.len())
+    );
+    assert_eq!(
+        longest_arn.len(),
+        CHIME_ARN_MAX_CHARACTERS,
+        "the longest-ARN row must sit exactly at ChimeArn's modelled maximum"
+    );
+    let minted_arn = format!("{arn_prefix}00000000-0000-4000-8000-000000000000");
+
+    let scopes: Vec<(String, String)> = vec![
+        ("an operation name alone".to_string(), "ListAppInstances".to_string()),
+        (
+            "an operation name and a minted parent ARN".to_string(),
+            format!("ListAppInstanceAdmins:{minted_arn}"),
+        ),
+        (
+            "an operation name and the longest parent ARN the model admits".to_string(),
+            format!("ListAppInstanceAdmins:{longest_arn}"),
+        ),
+        (
+            "a scope far past any value the model admits".to_string(),
+            format!("ListAppInstanceAdmins:{}", "b".repeat(10_000)),
+        ),
+        ("an empty scope".to_string(), String::new()),
+    ];
+    // Positions spanning a walk that reported nothing yet, the first boundary, a full
+    // page at the modelled `MaxResults` maximum, a collection at this store's capacity
+    // bound, and the largest value a count can hold.
+    let positions = [0_usize, 1, 50, 500, usize::MAX];
+
+    let key = PageTokenKey::new();
+    let other_key = PageTokenKey::new();
+    // position -> (the width of its token, the scope that minted that token).
+    let mut widths: BTreeMap<usize, (usize, String)> = BTreeMap::new();
+
+    for (label, scope) in &scopes {
+        for position in positions {
+            let case = format!("{label} at position {position}");
+            let token = encode_page_token(&key, scope, position);
+            let width = token.chars().count();
+            assert!(
+                width <= NEXT_TOKEN_MAX_CHARACTERS,
+                "case {case:?}: the issued token is {width} characters, past NextToken's \
+                 modelled maximum of {NEXT_TOKEN_MAX_CHARACTERS}"
+            );
+            assert_eq!(
+                decode_page_token(&key, scope, &token),
+                Some(position),
+                "case {case:?}: expected the issued token to resume at {position}"
+            );
+            // Still scoped to the listing that issued it, and still only readable under
+            // the key that minted it: the width is what changed, not the authentication.
+            assert_eq!(
+                decode_page_token(&key, &format!("{scope}x"), &token),
+                None,
+                "case {case:?}: expected a token minted for another scope to name no \
+                 position"
+            );
+            assert_eq!(
+                decode_page_token(&other_key, scope, &token),
+                None,
+                "case {case:?}: expected a token minted under another store's key to name \
+                 no position"
+            );
+
+            match widths.get(&position) {
+                Some((first_width, first_scope)) => assert_eq!(
+                    width, *first_width,
+                    "case {case:?}: expected the same token width as the scope of {} \
+                     characters ({first_width}), got {width}",
+                    first_scope.chars().count()
+                ),
+                None => {
+                    widths.insert(position, (width, scope.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// One listing of this service as a caller pages it: everything before the page
+/// parameters, and where a summary carries the key the collection is ordered by.
+struct Paged {
+    label: &'static str,
+    request: String,
+    member: &'static str,
+    key_path: &'static [&'static str],
+}
+
+/// Walk `listing` one entry per page, asserting every page is served and every token it
+/// hands out fits the modelled maximum; the keys in the order the pages reported them.
+async fn walk_one_at_a_time(emulator: &Emulator, listing: &Paged, page_budget: usize) -> Vec<String> {
+    let label = listing.label;
+    let mut keys: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for step in 0..=page_budget {
+        assert!(
+            step < page_budget,
+            "case {label:?}: the listing still offered a NextToken after {step} pages, \
+             walked {keys:?}"
+        );
+        let separator = if listing.request.contains('?') { '&' } else { '?' };
+        let mut request = format!("{}{separator}max-results=1", listing.request);
+        if let Some(token) = &token {
+            request.push_str(&format!("&next-token={}", uri_encode(token)));
+        }
+        let (status, body) = emulator.call("GET", &request, None).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: page {step} answered {status} {body:?}"
+        );
+        for item in body[listing.member].as_array().into_iter().flatten() {
+            let mut value = item;
+            for member in listing.key_path {
+                value = &value[*member];
+            }
+            keys.push(
+                value
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {label:?}: a summary carrying no key: {item:?}")
+                    })
+                    .to_string(),
+            );
+        }
+        match body["NextToken"].as_str() {
+            Some(next) => {
+                let width = next.chars().count();
+                assert!(
+                    width <= NEXT_TOKEN_MAX_CHARACTERS,
+                    "case {label:?}: page {step} issued a NextToken of {width} characters, \
+                     past NextToken's modelled maximum of {NEXT_TOKEN_MAX_CHARACTERS}"
+                );
+                token = Some(next.to_string());
+            }
+            None => break,
+        }
+    }
+    keys
+}
+
+/// RULE: the page a listing's own `NextToken` names can always be fetched — the token
+/// fits the length the same operation accepts for it, so the walk reaches every entry —
+/// however long the identities the collection is keyed by and the parent it is scoped
+/// under.
+///
+/// The rows span the two listings scoped by one `AppInstance` whose keys are
+/// caller-influenced ARNs, over identities carrying the longest `AppInstanceUserId` a
+/// create admits, so each page key is the longest a served listing can report.
+#[tokio::test]
+async fn a_listing_of_the_longest_identities_it_admits_can_be_walked_to_the_end() {
+    let emulator = Emulator::new();
+    let instance = emulator.app_instance("longest-admins", "tok-long").await;
+
+    let mut promoted: BTreeSet<String> = BTreeSet::new();
+    for index in 0..3_usize {
+        // `UserId`'s pattern requires the first and last character to be alphanumeric,
+        // and the index keeps the ids distinct and their order the creation order.
+        let user_id = format!("{}{index:02}", "u".repeat(USER_ID_MAX_CHARACTERS - 2));
+        assert_eq!(
+            user_id.len(),
+            USER_ID_MAX_CHARACTERS,
+            "the identity rows must sit exactly at UserId's modelled maximum"
+        );
+        let user = emulator
+            .user(&instance, &user_id, &format!("tok-long-{index}"))
+            .await;
+        let (status, body) = promote(&emulator, &instance, &user).await;
+        assert_eq!(
+            status, 201,
+            "expected the promotion of {user} to answer 201, got {status} {body:?}"
+        );
+        promoted.insert(user);
+    }
+
+    let encoded = uri_encode(&instance);
+    let listings = [
+        Paged {
+            label: "ListAppInstanceAdmins",
+            request: format!("/app-instances/{encoded}/admins"),
+            member: "AppInstanceAdmins",
+            key_path: &["Admin", "Arn"],
+        },
+        Paged {
+            label: "ListAppInstanceUsers",
+            request: format!("/app-instance-users?app-instance-arn={encoded}"),
+            member: "AppInstanceUsers",
+            key_path: &["AppInstanceUserArn"],
+        },
+    ];
+    for listing in &listings {
+        let label = listing.label;
+        // One page per entry, plus the empty-handed page that ends a walk and one spare.
+        let walked = walk_one_at_a_time(&emulator, listing, promoted.len() + 2).await;
+        assert_eq!(
+            walked.iter().cloned().collect::<BTreeSet<String>>(),
+            promoted,
+            "case {label:?}: expected the pages to carry exactly the created identities, \
+             got {walked:?}"
+        );
+        let mut sorted = walked.clone();
+        sorted.sort();
+        assert_eq!(
+            walked, sorted,
+            "case {label:?}: expected the pages to walk the collection in key order, got \
+             {walked:?}"
+        );
     }
 }

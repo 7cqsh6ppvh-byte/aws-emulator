@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = crate::state::paginate(
             &administrators,
             input.max_results,
-            after.as_deref(),
+            after,
             &token_key,
             &scope,
             |record| AppInstanceAdminSummary {
