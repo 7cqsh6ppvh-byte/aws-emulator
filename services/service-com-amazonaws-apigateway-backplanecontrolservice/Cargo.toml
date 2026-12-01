@@ -215,6 +215,12 @@ rand = "0.9"
 # `hex` for the lowercase hexadecimal the grammar states them in.
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Constant-time byte comparison, for checking the `position` continuation token a caller
+# handed back against the one this store minted for a position without leaking how much of it
+# matched (`state::pages`). The maintained comparison the sibling cognito-idp service uses for
+# the same job, at the same version; `ring`'s own `constant_time::verify_slices_are_equal` is
+# deprecated, which this workspace's `-D warnings` build rejects.
+subtle = "2.6"
 # The `AWS/ApiGateway` series a DEPLOYED STAGE publishes about the requests it answered
 # (`service::invoke::stage_metrics`): CloudWatch reserves the `AWS/` namespaces for the
 # services that own them, so these datapoints never travel over `PutMetricData` — they are

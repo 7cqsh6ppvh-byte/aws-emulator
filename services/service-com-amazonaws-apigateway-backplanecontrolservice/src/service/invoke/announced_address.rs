@@ -14,25 +14,15 @@
 //! (`/_aws/execute-api/{api-id}/{stage}/{resource-path}`, the prefixed path-style addressing
 //! `super::resolve` reads).
 //!
-//! TWO readings, because an artifact states one of two different things — and this data plane
-//! claims BOTH addressings, host-style on the api's own `execute-api` host as well as the
-//! prefixed path-style above, so either address reaches the stage:
-//!
-//! * the address a client of THAT artifact DIALS — the exported 2.0 document's `host` beside
-//!   the stage's `basePath`, and the endpoint `GetSdk` binds its generated client to — is the
-//!   endpoint the request reached ([`announced_invoke_address`]), and the api's own
-//!   `execute-api` host only for a client that addressed one of AWS's own hosts. An address
-//!   of that kind which the caller cannot reach is an artifact that points every client built
-//!   from it away from the emulated API, which is why it follows the request;
-//! * the API's OWN endpoint, which an artifact stating the API's CONTRACT names — the single
-//!   Server Object of an exported 3.0 document — is
-//!   `{api-id}.execute-api.{region}.amazonaws.com` with no path ahead of the stage
-//!   ([`AnnouncedInvokeAddress::execute_api`]), whatever address that export request reached:
-//!   such a document is read by client generators, contract tests and documentation pipelines,
-//!   which take the api id as the host's leading DNS label and re-point the definition by
-//!   substituting the host.
-//!
-//! [`execute_api_host`] states that default host once, for both readings.
+//! ONE reading, for every artifact that states an address: the address a client of the
+//! artifact DIALS — the exported 2.0 document's `host` beside the stage's `basePath`, the ONE
+//! Server Object of an exported 3.0 document, and the endpoint `GetSdk` binds its generated
+//! client to — is the endpoint the request reached ([`announced_invoke_address`]), and the
+//! api's own `execute-api` host ([`execute_api_host`]) only for a client that addressed one of
+//! AWS's own hosts. An address of that kind which the caller cannot reach is an artifact that
+//! points every client built from it away from the emulated API, which is why it follows the
+//! request. This data plane claims BOTH addressings — host-style on the api's own `execute-api`
+//! host as well as the prefixed path-style above — so either address reaches the stage.
 
 use super::{EMULATOR_PATH_NAMESPACE, EXECUTE_API_LABEL};
 
@@ -52,26 +42,6 @@ pub struct AnnouncedInvokeAddress {
 }
 
 impl AnnouncedInvokeAddress {
-    /// The API's OWN default invoke address: `{api-id}.execute-api.{region}.amazonaws.com`
-    /// with the whole path space of that host being this one api's invoke path, so nothing
-    /// names the api ahead of the stage.
-    ///
-    /// This is the address AWS publishes for a stage of an api with the default endpoint
-    /// ([`execute_api_host`]), and the address an artifact that states the API's own CONTRACT
-    /// — an exported OpenAPI/Swagger definition — names: a definition is read by SDK
-    /// generators, contract tests and documentation pipelines, which take the api id as the
-    /// leading DNS label of an `execute-api` host and the stage as the only path, so the
-    /// document carries that form whatever address the export request itself reached. This
-    /// data plane claims the host too (`super::resolve` reads it host-style), so the address
-    /// the document names is one this emulator answers for.
-    #[must_use]
-    pub fn execute_api(api_id: &str, region: &str) -> Self {
-        Self {
-            host: execute_api_host(api_id, region),
-            path_prefix: String::new(),
-        }
-    }
-
     /// The invoke URL of `stage_name`: the host, the api's own prefix and the stage, which is
     /// the URL a generated client calls.
     #[must_use]

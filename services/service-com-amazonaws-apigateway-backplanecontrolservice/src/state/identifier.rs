@@ -42,6 +42,25 @@ pub fn drawn_id(width: usize) -> String {
         .collect()
 }
 
+/// The `width`-character word `bytes` spells in the alphabet above, one character per byte —
+/// so a value this service DERIVED and then puts on the wire is written the way the
+/// identifiers it assigns are written rather than in a second spelling of its own.
+///
+/// For a value computed from bytes the service already holds: the continuation token a
+/// paginated listing hands back ([`super::position_token`]). Never for an id a record is
+/// addressed by — such an id is DRAWN ([`drawn_id`]), because what names a record must not be
+/// a function of anything else.
+///
+/// `width` is bounded by the slice handed in: fewer bytes spell a shorter word, so a caller
+/// that needs the full width hands in at least that many bytes.
+pub fn base36_word(bytes: &[u8], width: usize) -> String {
+    bytes
+        .iter()
+        .take(width)
+        .map(|byte| char::from(ID_ALPHABET[usize::from(*byte) % ID_ALPHABET.len()]))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +81,41 @@ mod tests {
                     id.chars()
                         .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit()),
                     "case {width}: expected lowercase alphanumerics, got {id:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_derived_word_is_the_requested_width_of_lowercase_alphanumerics() {
+        // Rows differ along the bytes handed in — all-zero, all-ones, a run of distinct
+        // values and one shorter than the width asked for — and along the width itself.
+        let ascending: Vec<u8> = (0..32_u8).collect();
+        let cases: &[(&str, &[u8])] = &[
+            ("all zero", &[0_u8; 32]),
+            ("all ones", &[0xff_u8; 32]),
+            ("ascending", ascending.as_slice()),
+            ("fewer bytes than the width", &[1_u8, 2, 3]),
+        ];
+        for (case, bytes) in cases {
+            for width in [0usize, 1, SUB_RESOURCE_ID_LEN, ACCOUNT_RECORD_ID_LEN] {
+                let word = base36_word(bytes, width);
+                assert_eq!(
+                    word.chars().count(),
+                    width.min(bytes.len()),
+                    "case {case:?} at width {width}: expected {} characters, got {word:?}",
+                    width.min(bytes.len())
+                );
+                assert!(
+                    word.chars()
+                        .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit()),
+                    "case {case:?} at width {width}: expected lowercase alphanumerics, got \
+                     {word:?}"
+                );
+                assert_eq!(
+                    word,
+                    base36_word(bytes, width),
+                    "case {case:?} at width {width}: expected the same word twice"
                 );
             }
         }

@@ -4,19 +4,17 @@
 //! `host` of a Swagger 2.0 export, the `servers[].url` of an OpenAPI 3.0 export, and the
 //! endpoint a generated client SDK is bound to.
 //!
-//! Two rules, each where an address is stated:
+//! ONE rule, wherever an artifact states an address:
 //!
 //! > An address an artifact advertises for a client to DIAL — the `host` a Swagger 2.0
-//! > document states beside the stage's `basePath`, and the endpoint a generated client SDK
-//! > is bound to — is an address this emulator itself answers on: the endpoint the request
-//! > reached, and the api's own `execute-api` host for a client that resolves AWS's own
-//! > hosts.
+//! > document states beside the stage's `basePath`, the URL of the ONE Server Object of an
+//! > OpenAPI 3.0 document, and the endpoint a generated client SDK is bound to — is an
+//! > address this emulator itself answers on: the endpoint the request reached, and the api's
+//! > own `execute-api` host for a client that resolves AWS's own hosts.
 //!
-//! > The ONE Server Object of an OpenAPI 3.0 export states the endpoint of the API ITSELF —
-//! > the api id as the leading DNS label of `{api-id}.execute-api.{region}.amazonaws.com`
-//! > and the templated `{basePath}` as the whole path — whatever address the export request
-//! > reached, because that document is the API's published contract and is read by client
-//! > generators, contract tests and documentation pipelines.
+//! An exported definition is the artifact a client generator, a spec importer, a mock server
+//! or an API client is pointed at, so a `servers[].url` naming an address the caller cannot
+//! reach points every client built from it away from the emulated API.
 //!
 //! Both addresses are ones this data plane claims: it answers an invoke host-style on
 //! `{api-id}.execute-api.{region}.amazonaws.com` as well as on the emulator's own endpoint
@@ -54,18 +52,6 @@ const SCHEME: &str = "https";
 /// reaching it is what "the advertised address is served" means.
 const RESOURCE_PATH: &str = "items";
 const SERVED_BODY: &str = r#"{"at":"items"}"#;
-
-/// The Region this crate's wire harness creates a REST API in: the Region the shared
-/// `create_api` request names in its host. An api's own `execute-api` endpoint lives in the
-/// Region the api was CREATED in, so that is the Region an exported 3.0 document states
-/// whatever Region a later request is signed for.
-const API_CREATION_REGION: &str = "us-east-1";
-
-/// The api's OWN default invoke host: the api id as the leading DNS label of
-/// `{api-id}.execute-api.{region}.amazonaws.com`, in [`API_CREATION_REGION`].
-fn api_endpoint_authority(api: &str) -> String {
-    format!("{api}.execute-api.{API_CREATION_REGION}.amazonaws.com")
-}
 
 /// Which host a row's artifacts must advertise.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,23 +143,13 @@ impl Row {
         format!("/{}", self.stage)
     }
 
-    /// The whole invoke URL of the row's stage as a generated client calls it.
+    /// The whole invoke URL of the row's stage as a generated client calls it, and as a reader
+    /// of the exported 3.0 document resolves it once it fills the `{basePath}` variable in.
     fn invoke_url(&self, api: &str) -> String {
         format!(
             "{SCHEME}://{}{}{}",
             self.authority(api),
             self.path_prefix(api),
-            self.base_path()
-        )
-    }
-
-    /// The invoke URL a reader of the exported 3.0 document resolves once it fills the
-    /// `{basePath}` variable in: the API's OWN endpoint and the stage, which this data plane
-    /// claims host-style whichever endpoint the export request reached.
-    fn exported_invoke_url(&self, api: &str) -> String {
-        format!(
-            "{SCHEME}://{}{}",
-            api_endpoint_authority(api),
             self.base_path()
         )
     }
@@ -378,7 +354,7 @@ async fn a_swagger_export_advertises_the_host_the_emulator_serves_the_stage_on()
 }
 
 #[tokio::test]
-async fn an_oas30_export_names_the_apis_own_endpoint_whatever_address_it_was_asked_at() {
+async fn an_oas30_export_advertises_the_address_the_emulator_serves_the_stage_on() {
     for row in rows() {
         let gateway = Gateway::new();
         let api = deployed_api(&row, &gateway).await;
@@ -388,13 +364,18 @@ async fn an_oas30_export_names_the_apis_own_endpoint_whatever_address_it_was_ask
         let url = server["url"].as_str().unwrap_or_default();
         // The `{basePath}` variable stands where the stage goes, and carries the stage name
         // as its default — so the URL a reader resolves is the stage's own invoke URL on the
-        // API's own endpoint, with the api id as the host's leading label and no path ahead
-        // of the variable.
+        // address this emulator serves the api at, with whatever names the api on that
+        // address (the host's leading DNS label, or the reserved data-plane prefix) ahead of
+        // the variable.
         assert_eq!(
             url,
-            format!("{SCHEME}://{}/{{basePath}}", api_endpoint_authority(&api)),
-            "case {:?}: expected the oas30 export to name the API's own endpoint, got \
-             {document}",
+            format!(
+                "{SCHEME}://{}{}/{{basePath}}",
+                row.authority(&api),
+                row.path_prefix(&api)
+            ),
+            "case {:?}: expected the oas30 export to name the address the stage is served \
+             at, got {document}",
             row.case
         );
         assert_eq!(
@@ -408,11 +389,11 @@ async fn an_oas30_export_names_the_apis_own_endpoint_whatever_address_it_was_ask
         let resolved = url.replace("{basePath}", row.stage);
         assert_eq!(
             resolved,
-            row.exported_invoke_url(&api),
-            // The resolved URL is the stage's invoke URL on the api's own `execute-api`
-            // host, so a reader of the document dials the API's published address.
-            "case {:?}: expected the resolved server URL to be the stage's invoke URL on the \
-             API's own endpoint, got {resolved:?}",
+            row.invoke_url(&api),
+            // The resolved URL is the stage's invoke URL at the endpoint the export request
+            // reached, so a reader of the document dials an address this emulator answers on.
+            "case {:?}: expected the resolved server URL to be the stage's invoke URL at the \
+             address the request reached, got {resolved:?}",
             row.case
         );
         let authority = url
@@ -420,22 +401,15 @@ async fn an_oas30_export_names_the_apis_own_endpoint_whatever_address_it_was_ask
             .split('/')
             .next()
             .unwrap_or_default();
-        assert_eq!(
-            authority.split('.').next(),
-            Some(api.as_str()),
-            "case {:?}: expected the api id as the leading DNS label of the oas30 export's \
-             server URL, got {authority:?}",
-            row.case
-        );
-        // The endpoint the document names is one this emulator answers for: this data plane
-        // claims the api's own `execute-api` host, so the resolved URL reaches the deployed
-        // method.
+        assert_exported_authority(&row, &api, authority, "the oas30 export's server URL");
+        // The endpoint the document names is one this emulator answers for: the resolved URL
+        // reaches the deployed method.
         assert_served(
             &row,
             &gateway,
-            &api_endpoint_authority(&api),
+            &row.authority(&api),
             "the oas30 export",
-            &row.base_path(),
+            &format!("{}{}", row.path_prefix(&api), row.base_path()),
         )
         .await;
     }

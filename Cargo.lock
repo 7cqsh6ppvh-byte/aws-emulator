@@ -10835,6 +10835,7 @@ dependencies = [
  "service-com-amazonaws-xray-awsxray",
  "service-common",
  "sha2 0.10.9",
+ "subtle",
  "tokio",
  "tokio-rustls",
  "tracing",

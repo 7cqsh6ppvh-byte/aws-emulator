@@ -10,12 +10,14 @@
 //! * a collection walked by an identifier THIS SERVICE minted for each record — the account's
 //!   api keys, rest apis, usage plans, vpc links and client certificates, an api's resources,
 //!   deployments, authorizers and request validators, a plan's metered keys — hands back a
-//!   continuation TOKEN of this store's ([`minted_page_of`]): the authenticator over the
-//!   position it names, computed under a secret the store draws from the system's randomness
-//!   when it is created ([`::service_common::page_tokens::PageTokenKey`], the workspace's one
-//!   reading of a page token). An identifier this service assigned to a record is not a value
-//!   a caller reads out of a cursor, and a value no store minted names no position at all, so
-//!   it is refused ([`INVALID_POSITION`]) rather than read as some insertion point in the
+//!   continuation TOKEN of this store's ([`minted_page_of`]): a short opaque word of the width
+//!   and the alphabet this control plane writes an identifier in ([`position_token`]), derived
+//!   from the authenticator over the position it names, which is computed under a secret the
+//!   store draws from the system's randomness when it is created
+//!   ([`::service_common::page_tokens::PageTokenKey`], the workspace's one reading of a page
+//!   token). An identifier this service assigned to a record is not a value a caller reads out
+//!   of a cursor, and a value no store minted names no position at all, so it is refused
+//!   ([`INVALID_POSITION`]) rather than read as some insertion point in the
 //!   sequence — whether a caller assembled it, another store minted it (another emulator
 //!   process, a restarted one), or another listing of this service did, including the same
 //!   operation's listing of ANOTHER parent's collection ([`listing_scope`]);
@@ -146,20 +148,30 @@ impl Page {
     }
 }
 
+/// How wide a `position` of this control plane is: the width an identifier of a record of the
+/// ACCOUNT is written at ([`identifier::ACCOUNT_RECORD_ID_LEN`]) — one short word in the same
+/// lowercase-alphanumeric alphabet, which is what every other cursor of this service is (a
+/// model's name, a base path, a documentation location) and what a client carries back in a
+/// query string with nothing to escape.
+const POSITION_CHARS: usize = identifier::ACCOUNT_RECORD_ID_LEN;
+
 /// The `position` a listing in `scope` hands back to carry on AT `cursor`.
 ///
-/// The token is the AUTHENTICATOR over the scoped cursor and nothing else — the position it
-/// names is recovered by [`minted_page_of`] matching it against the sequence being walked,
-/// so the cursor travels in no part of the token and a caller holding one reads no record of
-/// this store out of it. Hexadecimal, the spelling the sibling API Gateway v2 control plane
-/// renders its own continuation tokens in, so the token is one word of text a caller hands
-/// back in a query string with nothing to escape.
+/// The token is derived from the AUTHENTICATOR over the scoped cursor and from nothing else —
+/// the position it names is recovered by [`minted_page_of`] matching it against the sequence
+/// being walked ([`position_names`]), so the cursor travels in no part of the token and a
+/// caller holding one reads no record of this store out of it.
+///
+/// Its SPELLING is this control plane's own: [`POSITION_CHARS`] characters of the
+/// lowercase-alphanumeric alphabet it writes an identifier in ([`identifier::base36_word`]),
+/// so a cursor is one short opaque word of the service's own alphabet — the width and the
+/// character class of the other cursors this service hands back, and not the width of
+/// whatever digest the authenticator behind it is computed with.
 pub fn position_token(key: &PageTokenKey, scope: &str, cursor: &str) -> String {
-    let mut minted = key.mint(&format!("{scope}{SCOPE_SEPARATOR}{cursor}"));
-    // The authenticator alone: `mint` puts it ahead of the cursor, so dropping everything
-    // after it leaves the token carrying no part of the position it names.
-    minted.truncate(AUTHENTICATOR_BYTES);
-    ::hex::encode(&minted)
+    let minted = key.mint(&format!("{scope}{SCOPE_SEPARATOR}{cursor}"));
+    // Taken from the AUTHENTICATOR alone: `mint` puts it ahead of the cursor, so a token
+    // spelled out of its leading bytes carries no part of the position it names.
+    identifier::base36_word(&minted[..AUTHENTICATOR_BYTES], POSITION_CHARS)
 }
 
 /// Whether `token` is the one this store minted for `cursor` in `scope`.
@@ -169,22 +181,19 @@ pub fn position_token(key: &PageTokenKey, scope: &str, cursor: &str) -> String {
 /// another store minted (another emulator process, a restarted one) and one minted for
 /// another listing of this one all name no position at all.
 ///
-/// The authenticator the caller sent back is checked by the shared reading's own verify
-/// ([`PageTokenKey::cursor_of`], which compares in constant time), so a refusal tells the
-/// caller nothing about how close its value was; what is compared here afterwards is the
-/// scoped cursor the verify handed back, which is this store's own text and no secret.
+/// The token this store WOULD hand back for `cursor` is minted again and compared with the
+/// one the caller sent, in constant time, so a refusal tells the caller nothing about how
+/// much of its value matched and a position cannot be narrowed one character at a time. A
+/// caller cannot derive a token of its own either: the secret the authenticator behind it is
+/// computed under is this store's and travels nowhere, and the token's own width leaves a
+/// space of 36^[`POSITION_CHARS`] words to guess at — ample for a cursor that is scoped to one
+/// listing and names a position only while that listing still holds the element.
 pub fn position_names(key: &PageTokenKey, scope: &str, cursor: &str, token: &str) -> bool {
-    let Ok(presented) = ::hex::decode(token) else {
-        return false;
-    };
-    // The verify takes the authenticator FOLLOWED BY the text it was computed over, which
-    // is how `mint` lays a token out: the caller sends the authenticator alone, and the text
-    // is the position this listing is asking about.
-    let scoped = format!("{scope}{SCOPE_SEPARATOR}{cursor}");
-    let mut authenticated = presented;
-    authenticated.extend_from_slice(scoped.as_bytes());
-    key.cursor_of(&authenticated)
-        .is_some_and(|named| named == scoped)
+    let minted = position_token(key, scope, cursor);
+    bool::from(::subtle::ConstantTimeEq::ct_eq(
+        minted.as_bytes(),
+        token.as_bytes(),
+    ))
 }
 
 /// Cut the page a caller asked for out of `ordered`, a stable sequence of cursors, and mint
@@ -224,9 +233,6 @@ pub fn minted_page_of(
             .ok_or_else(|| INVALID_POSITION.to_string())?,
     };
     let mut page = Page::cut(ordered, start, limit);
-    // What the answer reports is the TOKEN for the element the next page begins at, never
-    // that element's own identifier: the sequence this listing walks is the service's, not
-    // something a caller reads off the page it was served.
     page.next_position = page
         .next_position
         .as_deref()
@@ -282,6 +288,62 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A minted position is a short opaque word of the width and the alphabet this control
+    /// plane writes an identifier in, whatever the cursor it names looks like.
+    #[test]
+    fn a_minted_position_is_spelled_like_an_identifier_of_this_control_plane() {
+        let key = PageTokenKey::new();
+        // The scopes a cursor of this service is minted under — an account collection and a
+        // collection inside one parent — crossed with the forms a cursor takes: a minted
+        // account-record id, a sub-resource id, a caller-composed domain name, a base path,
+        // the documented `(none)` base path, the empty cursor and one far longer than any id.
+        let long = "p".repeat(300);
+        let scopes = [
+            listing_scope("GetApiKeys", &[]),
+            listing_scope("GetUsagePlanKeys", &["m54nh4kei0"]),
+        ];
+        for scope in &scopes {
+            for cursor in [
+                "m54nh4kei0",
+                "abc123",
+                "api.example.com",
+                "orders-v2",
+                "(none)",
+                "",
+                long.as_str(),
+            ] {
+                let token = position_token(&key, scope, cursor);
+                assert_eq!(
+                    token.chars().count(),
+                    POSITION_CHARS,
+                    "case {scope:?}/{cursor:?}: expected a position of {POSITION_CHARS} \
+                     characters, got {token:?}"
+                );
+                assert!(
+                    token
+                        .chars()
+                        .all(|digit| digit.is_ascii_lowercase() || digit.is_ascii_digit()),
+                    "case {scope:?}/{cursor:?}: expected a lowercase alphanumeric position, \
+                     got {token:?}"
+                );
+                assert_eq!(
+                    token,
+                    position_token(&key, scope, cursor),
+                    "case {scope:?}/{cursor:?}: expected the same position twice, got {token:?}"
+                );
+            }
+        }
+        // Two different elements of one listing are named by two different positions, so a
+        // walk advances on the token rather than on its shape.
+        let scope = &scopes[0];
+        let first = position_token(&key, scope, "m54nh4kei0");
+        let second = position_token(&key, scope, "m54nh4kei1");
+        assert_ne!(
+            first, second,
+            "two elements of one listing must not share a position, got {first:?}"
+        );
+    }
 
     /// A token names the position it was minted for, and names none under another key,
     /// another listing or another element; and it carries no part of the cursor.
