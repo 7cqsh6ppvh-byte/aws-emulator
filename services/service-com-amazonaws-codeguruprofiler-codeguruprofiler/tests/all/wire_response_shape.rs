@@ -936,3 +936,135 @@ async fn an_analysis_with_nothing_to_report_omits_both_analysis_lists() {
         );
     }
 }
+
+/// The civil second the window under test opens at, as text and as epoch seconds — a whole
+/// second, so the fraction a row carries is the WHOLE fractional field of the rendering.
+const WINDOW_START_SECOND: &str = "2024-01-01T00:00:00";
+const WINDOW_START_SECS: i64 = 1_704_067_200;
+/// The civil second it closes at, an hour later: a window the interval rule accepts.
+const WINDOW_END_SECOND: &str = "2024-01-01T01:00:00";
+const WINDOW_END_SECS: i64 = 1_704_070_800;
+
+/// What the fractional-second field of a rendered date-time must hold, over the millisecond
+/// values the field's WIDTH generalises over: none at all, one that needs every digit, ones
+/// that are a multiple of ten and of a hundred (whose shortest text would be a digit or two
+/// short), the last millisecond of a second, and instants finer than a millisecond, which
+/// the field cannot hold and which are therefore named at the millisecond they fall in.
+///
+/// `(case, the fraction a request carries, the sub-second nanoseconds the same instant
+/// holds, the three digits the answer must carry)`.
+fn millisecond_fractions() -> Vec<(&'static str, &'static str, u32, &'static str)> {
+    vec![
+        ("a whole second, no fraction sent", "", 0, "000"),
+        (
+            // The model's own example: "2020-06-01T13:15:02.001Z represents 1 millisecond
+            // past ..." (`smithy_query(query="doc", shape="Timestamp")`).
+            "the documented one-millisecond example",
+            ".001",
+            1_000_000,
+            "001",
+        ),
+        ("ten milliseconds, one trailing zero", ".010", 10_000_000, "010"),
+        (
+            "a hundred milliseconds, two trailing zeros",
+            ".100",
+            100_000_000,
+            "100",
+        ),
+        ("a multiple of ten", ".140", 140_000_000, "140"),
+        ("half a second", ".500", 500_000_000, "500"),
+        ("no trailing zero at all", ".909", 909_000_000, "909"),
+        (
+            "the last millisecond of the second",
+            ".999",
+            999_000_000,
+            "999",
+        ),
+        (
+            "finer than a millisecond, named at its millisecond",
+            ".1409",
+            140_900_000,
+            "140",
+        ),
+        ("a microsecond instant", ".123456", 123_456_000, "123"),
+    ]
+}
+
+/// RULE 1, held to the TEXT rather than to the instant: a `date-time` member carries a
+/// fixed-width three-digit fractional-second field, so a millisecond value ending in a zero
+/// keeps that zero and a whole second closes `.000Z` — never the shortest text naming the
+/// same instant.
+///
+/// Both halves of the rule are driven per row: the pair a request's own window fills
+/// (`GetRecommendations` reports the requested window back as the analysed span when the
+/// group retains no profile) and the pair a STORED instant fills, read back through
+/// `DescribeProfilingGroup` — two operations and four members, because the rendering belongs
+/// to this service's date-time form rather than to one operation.
+#[tokio::test]
+async fn a_date_time_fraction_is_three_digits_wide_whatever_the_milliseconds_end_in() {
+    for (case, sent, nanos, digits) in millisecond_fractions() {
+        let harness = Harness::new();
+        let name = "fraction-group";
+        assert_eq!(
+            harness.create(name).await.status,
+            201,
+            "case {case:?}: create must answer 201"
+        );
+
+        let answer = harness
+            .send(
+                "GET",
+                &format!(
+                    "/internal/profilingGroups/{name}/recommendations\
+                     ?startTime={WINDOW_START_SECOND}{sent}Z&endTime={WINDOW_END_SECOND}{sent}Z"
+                ),
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case:?}: GetRecommendations must answer 200, got {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        let body = answer.json();
+        for (member, second) in [
+            ("profileStartTime", WINDOW_START_SECOND),
+            ("profileEndTime", WINDOW_END_SECOND),
+        ] {
+            let expected = format!("{second}.{digits}Z");
+            let actual = body.get(member).and_then(Value::as_str);
+            assert_eq!(
+                actual,
+                Some(expected.as_str()),
+                "case {case:?}: {member} must be {expected:?}, got {actual:?}"
+            );
+        }
+
+        harness.stamp_group_times(
+            name,
+            DateTime::from_secs_and_nanos(WINDOW_START_SECS, nanos),
+            DateTime::from_secs_and_nanos(WINDOW_END_SECS, nanos),
+        );
+        let described = harness.describe(name).await;
+        assert_eq!(
+            described.status,
+            200,
+            "case {case:?}: describe must answer 200, got {}",
+            String::from_utf8_lossy(&described.body)
+        );
+        let description = described.json();
+        for (member, second) in [
+            ("createdAt", WINDOW_START_SECOND),
+            ("updatedAt", WINDOW_END_SECOND),
+        ] {
+            let expected = format!("{second}.{digits}Z");
+            let actual = description.get(member).and_then(Value::as_str);
+            assert_eq!(
+                actual,
+                Some(expected.as_str()),
+                "case {case:?}: {member} must be {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
