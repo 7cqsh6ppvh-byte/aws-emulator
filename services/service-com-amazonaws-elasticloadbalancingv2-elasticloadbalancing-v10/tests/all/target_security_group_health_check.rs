@@ -80,6 +80,17 @@ const HEALTHY: (&str, &str) = ("healthy", "");
 /// (`all/internet_facing_placement.rs`) needs the same two services on one engine: one
 /// builder for the crate, so no suite can drift on how they are mounted.
 pub(crate) fn emulator_with_ec2() -> MultiServiceRouter {
+    emulator_with_ec2_engine().0
+}
+
+/// The same two services on one engine, with that ENGINE handed back beside the router: a
+/// suite that places an instant the clock already owes — the way this crate places one rather
+/// than waiting for it — needs the store the two services share
+/// (`crate::alb_lambda_target_health_check::make_checks_due`).
+///
+/// `pub(crate)` for the same reason [`emulator_with_ec2`] is, and that builder is this one
+/// without the handle, so no suite can drift on how the two services are mounted.
+pub(crate) fn emulator_with_ec2_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -88,10 +99,10 @@ pub(crate) fn emulator_with_ec2() -> MultiServiceRouter {
     ));
     router.register_service(
         service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
-            engine,
+            Arc::clone(&engine),
         ),
     );
-    router
+    (router, engine)
 }
 
 /// Send one ec2Query request: the action, the API version and `params`, addressed to EC2's own
