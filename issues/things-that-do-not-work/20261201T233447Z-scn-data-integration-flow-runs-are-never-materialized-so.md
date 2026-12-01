@@ -1,0 +1,59 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: supplychain-data-integration-flow-s3
+Issue-Step: task#11
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: supplychain-data-integration-flow-s3
+Issue-Shape-Id: com.amazonaws.supplychain#GalaxyPublicAPIGateway
+Issue-Key: scn|ListDataIntegrationFlowExecutions|2xx->2xx|$.flowExecutions
+Issue-Commit: 690e227d0357c33408c972e038ec0193f974b9e3
+
+# Data-integration flow runs are never materialized, so ListDataIntegrationFlowExecutions always answers an empty flowExecutions list
+
+> _Note: this issue was identified against the code base at commit `690e227d0357c33408c972e038ec0193f974b9e3`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ListDataIntegrationFlowExecutions
+
+## Description
+ONE (1) net-new divergence cluster on AWS Supply Chain (service token `scn`, sdkId `SupplyChain`, endpointPrefix/sigv4Name `scn`; the bootstrap crate `service-com-amazonaws-supplychain-galaxypublicapigateway` is RESOLVED and the service answered 113 of 114 replayed steps, so this is a fidelity finding, not a bootstrap gap). The HTTP status is already correct (200/200) and so is the response envelope; what diverges is the content of the required `flowExecutions` member, which the emulator can only ever serve as empty.
+
+Cause 1 of 1: a data-integration flow's RUN is never created, so the whole flow-execution plane is dead (fixture `supplychain-data-integration-flow-s3`, step `task#11`, operation ListDataIntegrationFlowExecutions).
+
+AWS: `ListDataIntegrationFlowExecutions` is GET /api-data/data-integration/instance/{instanceId}/data-integration-flows/{flowName}/executions, @readonly, @paginated(items: flowExecutions, inputToken/outputToken: nextToken, pageSize: maxResults), and its output member `flowExecutions` (DataIntegrationFlowExecutionList) is @required. One member of that list is the modelled `DataIntegrationFlowExecution` structure: @required `instanceId`/`flowName`/`executionId` (UUID, @length 36..36, @pattern ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$), plus `status` (enum DataIntegrationFlowExecutionStatus = SUCCEEDED | IN_PROGRESS | FAILED), `sourceInfo` (DataIntegrationFlowExecutionSourceInfo, whose @required `sourceType` is a DataIntegrationFlowSourceType and whose `datasetSource`/`s3Source` detail the end the run read), `message` (documented "The failure message (if any) of failed flow execution"), `startTime`, `endTime` and `outputMetadata`. The model binds NO operation that creates an execution — a run is produced by the service RUNNING the flow — so what a run looks like after creation is recorded behavior only: the recording shows that once a flow whose source is a data-lake dataset exists in an Active instance, the service has already begun a run for it, and the listing answers 200 with exactly one entry whose `status` is IN_PROGRESS, whose `startTime` is set, whose `endTime` and `message` are absent (the run has neither finished nor failed), whose `sourceInfo.sourceType` is DATASET with `datasetSource.datasetIdentifier` equal to the ARN of the dataset the flow reads (arn:aws:scn:<region>:<account>:instance/<instanceId>/namespaces/<namespace>/datasets/<dataset>), whose `outputMetadata` is present with no diagnostic-report URI yet, and whose `executionId` is a service-generated UUID (the recording does not assert the id's value, only that one is served). `nextToken` is absent because the single run fits one page.
+
+Emulator: the same call answers 200 with `flowExecutions: []` — no run at all, for a flow that was just created in the instance addressed by the step. The emptiness is structural rather than a paging or projection slip: the store declares `flow_executions: BTreeMap<FlowExecutionKey, DataIntegrationFlowExecutionRecord>` and offers only READ paths over it (`flow_execution`, `flow_executions_from`) plus the cascade deletes (`remove_flow`, `drop_instance_flow_executions`); nothing anywhere inserts a record, and `CreateDataIntegrationFlow` stores only the `DataIntegrationFlowRecord` (sources/transformation/target/timestamps/managedBy/triggerType/tags) without starting a run. The listing handler itself is correct — it authorizes the instance, holds the flow name to its pattern, 404s an unheld flow, seeks the run span and pages it — it simply has nothing to page. By the same gap `GetDataIntegrationFlowExecution` can only ever answer its 404 ("FlowExecution not found for given flowName: <flowName> and flowExecutionId: <executionId>"), for every run of every flow.
+
+Why: flow executions are the only way a client learns whether its ingestion actually ran. A caller that creates a flow and then polls the listing for an IN_PROGRESS run and waits for SUCCEEDED/FAILED sees an empty list forever and concludes the flow has never run (an empty page is indistinguishable from "no runs yet"), so readiness polls never converge, failure handling keyed on `status == FAILED` plus `message` never fires, and `executionId`-addressed reads of a run that AWS does serve are refused as not-found. Nothing about the divergence is a per-run value: the defect is that the count of runs is zero where AWS's is one.
+
+Fix: the flow lifecycle in this service's state plus the create path — `services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/state.rs` needs a write path that inserts a `DataIntegrationFlowExecutionRecord` (and a clock transition for it, alongside `materialize_due_transitions`, so an IN_PROGRESS run can later settle), and `services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/ops/create_data_integration_flow.rs` must begin that run for a source-change-triggered flow, projecting `sourceInfo` from the flow's stored source (sourceType and the source's dataset identifier / S3 location) so the run the listing pages matches the one `GetDataIntegrationFlowExecution` reports via the existing `to_wire` projection. No change is needed in `list_data_integration_flow_executions.rs` itself.
+
+Traces: supplychain-data-integration-flow-s3#task#11 (the only member of the cluster). The one open scn issue, `20261029T180412Z-scn-refusal-messages-are-emulator-authored-prose-instead.md`, covers only two refusal-MESSAGE divergences (GetInstance ResourceNotFoundException text and CreateDataLakeNamespace ValidationException text) and does not carry this replay key or this root cause; the cluster carried no `stub_path` and no `owned_by`.
+
+## Evidence
+Replay summary: trace_set_id=simparity-wire-aws-v1, emulator_up=true, bootstrap_signal=false, steps_total=114, passed=113, mismatched=1, errored=0, blocked=0, divergence_count=1, score_pct=99.1.
+
+Divergence (divergence_key `service=scn|ListDataIntegrationFlowExecutions|status=200->200|keys=$.flowExecutions`), fixture `supplychain-data-integration-flow-s3`, step `task#11`, expected_status 200 / actual_status 200, verdict mismatch, affected_count 1:
+  $.flowExecutions: value_mismatch
+    expected: a one-element list — [{"executionId": "<shaped-not-asserted>", "instanceId": "<the instance>", "flowName": "<the flow>", "status": "IN_PROGRESS", "startTime": <run start>, "endTime": null, "message": null, "sourceInfo": {"sourceType": "DATASET", "datasetSource": {"datasetIdentifier": "arn:aws:scn:<region>:<account>:instance/<instanceId>/namespaces/<namespace>/datasets/<dataset>"}, "s3Source": null, "connectionSource": null, "sourceName": null}, "outputMetadata": {"diagnosticReportsRootS3URI": null}, "arguments": {"connectionSourceDetails": null, "partitionValues": null, "s3SourceLocations": []}}]
+    actual:   []
+  Requirement read off that expected record: exactly ONE run exists for a freshly created dataset-sourced flow; status IN_PROGRESS; startTime set; endTime and message absent; sourceInfo.sourceType DATASET with datasetSource.datasetIdentifier = the source dataset's ARN; outputMetadata present with no diagnostic-report URI. The concrete instance id, namespace/dataset names, flow name, startTime and executionId in the recording are per-run values filled from the request and the emulator's own state — the recording marks the executionId `<shaped-not-asserted>` — and are NOT part of the requirement.
+
+Model evidence (services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json, via smithy_query):
+- ListDataIntegrationFlowExecutions: GET /api-data/data-integration/instance/{instanceId}/data-integration-flows/{flowName}/executions, code 200, readonly, paginated {items: flowExecutions, inputToken/outputToken: nextToken, pageSize: maxResults}; output {flowExecutions: DataIntegrationFlowExecutionList REQUIRED, nextToken}; errors AccessDenied 403, InternalServer 500, ResourceNotFound 404, Throttling 429, Validation 400.
+- DataIntegrationFlowExecution: members instanceId/flowName/executionId (required), status (enum), sourceInfo, message, startTime, endTime, outputMetadata. DataIntegrationFlowExecutionStatus values: SUCCEEDED, IN_PROGRESS, FAILED. DataIntegrationFlowExecutionSourceInfo: sourceType (required enum), s3Source, datasetSource.
+- GetDataIntegrationFlowExecution: GET .../executions/{executionId}, output {flowExecution REQUIRED}; no modelled operation creates an execution (a run is service-produced).
+
+Code evidence (emulator):
+- services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/state.rs:1329 declares `pub flow_executions: BTreeMap<FlowExecutionKey, DataIntegrationFlowExecutionRecord>`; lines 1717-1755 provide only reads (`flow_execution`, `flow_executions_from`) and deletes (`drop_instance_flow_executions`), and line 1699-1706 (`remove_flow`) cascades removals. No insertion site exists anywhere in the crate; the record's own doc comment (state.rs:1149) states "A flow execution is created by the flow RUNNING, never by a caller" — and nothing in the emulator ever runs a flow.
+- services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/ops/create_data_integration_flow.rs:242-264 inserts only the flow record and returns {instanceId, name}; it starts no run.
+- services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/ops/list_data_integration_flow_executions.rs:277-305 pages `store.flow_executions_from(...)`, which is empty for every flow, and so returns `flowExecutions: []` with no nextToken.
+
+## Steps to Reproduce
+1. git clone the mockforge-aws-emulator repo and boot the emulator built from that checkout.
+2. Replay the simparity-wire-aws-v1 wire corpus (replay_wire_corpus); 1 of 114 steps diverges.
+3. Replay fixture `supplychain-data-integration-flow-s3` step `task#11`: within an Active instance that holds a data-lake namespace and a source dataset, create a data-integration flow over that dataset (PUT /api/data-integration/instance/{instanceId}/data-integration-flows/{name}), then GET /api-data/data-integration/instance/{instanceId}/data-integration-flows/{flowName}/executions.
+4. Observe 200 with body {"flowExecutions": []}. AWS's recording answers 200 with one entry: status IN_PROGRESS, startTime set, endTime/message absent, sourceInfo.sourceType DATASET with datasetSource.datasetIdentifier = the source dataset's ARN, outputMetadata present, and a generated executionId.
+5. Confirm the same gap on the single-run read: take any executionId and GET .../executions/{executionId} — the emulator can only answer 404 ResourceNotFoundException "FlowExecution not found for given flowName: <flowName> and flowExecutionId: <executionId>", because no run record is ever stored.
+6. After the fix, re-replay supplychain-data-integration-flow-s3#task#11 and diff $.flowExecutions: one IN_PROGRESS run must be listed, with the executionId left unasserted.
