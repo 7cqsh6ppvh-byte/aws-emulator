@@ -312,7 +312,11 @@ impl Published {
 /// Create an api whose `routes` all front one `AWS_PROXY` integration over `function_arn`, with
 /// the `stage` the case states, grant the gateway the invocation of that function for this api
 /// alone, and answer the address the api published.
-async fn given_api(
+///
+/// `pub(crate)` beside [`request`] and [`announced_parts`]: every suite that drives an api AT
+/// the address it published stands the api up this way, so none of them can differ in what the
+/// api being dialled is (`http_api_published_endpoint_traffic_metrics`).
+pub(crate) async fn given_api(
     emulator: &MultiServiceRouter,
     case: &str,
     name: &str,

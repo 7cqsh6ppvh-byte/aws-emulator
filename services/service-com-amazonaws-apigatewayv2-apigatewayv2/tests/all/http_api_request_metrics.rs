@@ -55,8 +55,8 @@ const NAMESPACE: &str = "AWS/ApiGateway";
 
 /// The counters and the measurements one answered request is observed in.
 pub(crate) const COUNT: &str = "Count";
-const CLIENT_ERRORS: &str = "4xx";
-const SERVER_ERRORS: &str = "5xx";
+pub(crate) const CLIENT_ERRORS: &str = "4xx";
+pub(crate) const SERVER_ERRORS: &str = "5xx";
 pub(crate) const LATENCY: &str = "Latency";
 const DATA_PROCESSED: &str = "DataProcessed";
 pub(crate) const INTEGRATION_LATENCY: &str = "IntegrationLatency";
@@ -64,8 +64,8 @@ pub(crate) const INTEGRATION_LATENCY: &str = "IntegrationLatency";
 /// The dimensions those series are identified by.
 pub(crate) const API_ID: &str = "ApiId";
 pub(crate) const STAGE: &str = "Stage";
-const METHOD: &str = "Method";
-const RESOURCE: &str = "Resource";
+pub(crate) const METHOD: &str = "Method";
+pub(crate) const RESOURCE: &str = "Resource";
 
 /// A handler that RAISES, so the route's integration produces no response and the gateway
 /// answers the server-error class for it.
