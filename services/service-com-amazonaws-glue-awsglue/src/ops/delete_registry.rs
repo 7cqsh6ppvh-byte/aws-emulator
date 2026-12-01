@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteRegistry
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteRegistry`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteRegistry::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Deletes one schema registry: "delete the entire registry including schema and all of its
+//! versions". The delete is ASYNCHRONOUS — "to get the status of the delete operation, you
+//! can call the GetRegistry API after the asynchronous call" — so the registry it accepts
+//! enters [`crate::state::REGISTRY_STATUS_DELETING`] and the removal of the registry and of
+//! everything it holds falls due a span later
+//! ([`crate::state::REGISTRY_DELETE_SETTLES_AFTER`]). Nothing sleeps for it: the due instant
+//! is stored on the record and whichever later call reads the registries materialises the
+//! removal the clock had already made due.
+//!
+//! From the instant a delete is accepted the registry "deactivate[s] all online operations
+//! for the registry such as the UpdateRegistry, CreateSchema, UpdateSchema, and
+//! RegisterSchemaVersion APIs", which is what
+//! [`crate::state::ComAmazonawsGlueAwsglueState::live_registry`] answers: those operations,
+//! and every read of what the registry holds, find nothing under its name.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +159,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteRegistry` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteRegistryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteRegistry"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models no server fault. An unreachable store is a write that
+            // cannot be made right now, which is what its modelled
+            // `ConcurrentModificationException` describes, rather than a shape the model
+            // does not declare for it.
+            return Err(concurrent_modification(
+                "the Glue schema registry store is unavailable".to_string(),
+            ));
+        };
+        let region = crate::state::request_region(ctx.parts());
+
+        // The registry this delete addresses is resolved first: `RegistryId` may name it by
+        // name or by ARN, and a reference that names neither is a bad parameter rather than
+        // a miss. The ONE resolution every schema-registry operation shares.
+        let reference = match crate::state::registry_reference(&input.registry_id, &region) {
+            Ok(reference) => reference,
+            Err(message) => return Err(invalid_input(message)),
+        };
+        // A registry ARN of another account or another Region names a registry of an estate
+        // this endpoint does not serve, so it names none here whatever this store holds
+        // under that name.
+        let registry_name = match reference {
+            crate::state::Reference::Local(name) => name,
+            crate::state::Reference::Elsewhere(_) => return Err(registry_not_found(&input)),
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Everything the clock already owed the stored registries is materialised first, so a
+        // registry whose own removal had already fallen due is gone rather than deleted a
+        // second time: this delete decides against the registries the store still holds.
+        store.settle_due_registry_removals(now);
+        let Some(registry) = store.registry_mut(&registry_name) else {
+            return Err(registry_not_found(&input));
+        };
+        // A registry a delete has already accepted is draining, so the write this request
+        // asks for is the one already under way: it is refused rather than restarting the
+        // span that delete's removal is owed after.
+        if registry.is_deleting() {
+            return Err(concurrent_modification(
+                crate::state::messages::registry_is_being_deleted(&registry_name),
+            ));
+        }
+
+        // "Delete the entire registry including schema and all of its versions": the whole
+        // subtree leaves the store when the removal falls due. Until then the record stays,
+        // in the status this delete put it in, which is what the `GetRegistry` this
+        // operation's own documentation points a caller at reads.
+        registry.begin_deletion(now);
+        let status = registry.status.clone();
+        ::tracing::info!(
+            operation = "DeleteRegistry",
+            registry = %registry_name,
+            "accepted the delete of a Glue schema registry"
+        );
+
+        Ok(DeleteRegistryOutput {
+            // "The name of the registry being deleted" and "the Amazon Resource Name (ARN) of
+            // the registry being deleted": the record this write landed in, addressed the way
+            // every other schema-registry answer addresses it.
+            registry_name: Some(registry_name.clone()),
+            registry_arn: Some(crate::state::registry_arn(&region, &registry_name)),
+            // "A successful operation will return the Deleting status."
+            status: Some(status),
+        })
     }
+}
+
+/// This operation's modelled refusal for a request member it cannot act on: "The input
+/// provided was not valid."
+fn invalid_input(message: String) -> DeleteRegistryError {
+    DeleteRegistryErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a `RegistryId` that resolves to a registry this
+/// endpoint holds none of — the same wording, stating the same address, every registry miss
+/// answers.
+fn registry_not_found(input: &DeleteRegistryInput) -> DeleteRegistryError {
+    DeleteRegistryErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::registry_miss(&input.registry_id)),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal for a write it cannot make right now: "Two processes
+/// are trying to modify a resource simultaneously."
+fn concurrent_modification(message: String) -> DeleteRegistryError {
+    DeleteRegistryErrorModeled::ConcurrentModificationException(ConcurrentModificationException {
+        message: Some(message),
+    })
+    .into()
 }

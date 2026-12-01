@@ -628,14 +628,21 @@ macro_rules! tag_set_of {
                 .ml_transforms
                 .$get(&resource.name)
                 .map(|transform| $($borrow)* transform.tags),
+            // "Deleting a registry will deactivate all online operations for the registry"
+            // (`DeleteRegistry`), so a registry a delete has accepted carries no tag set for
+            // this surface to read or write either — the same liveness every other reader of
+            // a registry and of what it holds resolves through
+            // ([`ComAmazonawsGlueAwsglueState::live_registry`]).
             TaggedResourceKind::Registry => $store
                 .registries
                 .$get(&resource.name)
+                .filter(|registry| !registry.is_deleting())
                 .map(|registry| $($borrow)* registry.tags),
             TaggedResourceKind::Schema => match resource.schema_names() {
                 Some((registry_name, schema_name)) => $store
                     .registries
                     .$get(registry_name)
+                    .filter(|registry| !registry.is_deleting())
                     .and_then(|registry| registry.schemas.$get(schema_name))
                     .map(|schema| $($borrow)* schema.tags),
                 None => None,
@@ -826,7 +833,13 @@ impl ComAmazonawsGlueAwsglueState {
                 &transform.tags,
             );
         }
-        for registry in self.registries.values() {
+        // A registry a delete has accepted serves no operation of its own, so it is not one of
+        // the resources this projection reports either — nor are the schema sets it holds.
+        for registry in self
+            .registries
+            .values()
+            .filter(|registry| !registry.is_deleting())
+        {
             push_row(
                 &mut found,
                 TaggedResourceKind::Registry,

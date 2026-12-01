@@ -177,8 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(DEFAULT_PAGE_SIZE as usize)
             .clamp(1, MAX_PAGE_SIZE as usize);
 
-        // Reporting only: the stored registries are projected out and nothing is written.
-        let store = state.lock();
+        // Reporting only: the stored registries are projected out and the one write made is
+        // materialising the removals the CLOCK had already made due, so a registry a delete
+        // has finished draining is not listed.
+        let mut store = state.lock();
+        store.settle_due_registry_removals(::std::time::SystemTime::now());
         // The namespace is keyed by registry name and iterated in key order, so one page
         // follows another deterministically. "Registries in the Deleting status will not be
         // included in the results", so one a delete is draining is left out of the set the

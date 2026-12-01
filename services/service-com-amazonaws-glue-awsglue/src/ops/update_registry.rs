@@ -175,13 +175,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // under that name.
         let registry_name = match reference {
             crate::state::Reference::Local(name) => name,
-            crate::state::Reference::Elsewhere(name) => return Err(registry_not_found(&name)),
+            crate::state::Reference::Elsewhere(_) => return Err(registry_not_found(&input)),
         };
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        let Some(registry) = store.registry_mut(&registry_name) else {
-            return Err(registry_not_found(&registry_name));
+        // Everything the clock already owed the stored registries is materialised first, so a
+        // registry the clock has already removed is not updated back into existence.
+        store.settle_due_registry_removals(now);
+        // "Deleting a registry will deactivate all online operations for the registry such as
+        // the UpdateRegistry … APIs", so a registry a delete has accepted names nothing this
+        // update can write to.
+        let Some(registry) = store.live_registry_mut(&registry_name) else {
+            return Err(registry_not_found(&input));
         };
 
         // `Description` is `@required` and its length and pattern are refused at the
@@ -216,10 +222,11 @@ fn invalid_input(message: String) -> UpdateRegistryError {
 }
 
 /// This operation's modelled refusal for a `RegistryId` that resolves to a registry this
-/// endpoint holds none of — the same wording every registry miss answers.
-fn registry_not_found(registry_name: &str) -> UpdateRegistryError {
+/// endpoint holds none of — the same wording, stating the same address, every registry miss
+/// answers.
+fn registry_not_found(input: &UpdateRegistryInput) -> UpdateRegistryError {
     UpdateRegistryErrorModeled::EntityNotFoundException(EntityNotFoundException {
-        message: Some(crate::state::messages::registry_not_found(registry_name)),
+        message: Some(crate::state::registry_miss(&input.registry_id)),
         from_federation_source: None,
     })
     .into()

@@ -43,6 +43,18 @@ pub const REGISTRY_STATUS_AVAILABLE: &str = "AVAILABLE";
 /// value is named here rather than spelled in each reader.
 pub const REGISTRY_STATUS_DELETING: &str = "DELETING";
 
+/// How long a registry a delete has accepted stays [`REGISTRY_STATUS_DELETING`] before the
+/// clock owes its removal — the registry itself and every schema set and version it holds.
+///
+/// CHOSEN, not documented: the delete is asynchronous ("to get the status of the delete
+/// operation, you can call the GetRegistry API after the asynchronous call" —
+/// `DeleteRegistry`) and Glue publishes no duration for it, so this is the emulator's own
+/// span, deliberately not zero: a caller that reads the registry straight after deleting it
+/// still observes it being deleted. The due instant is stored on the record
+/// ([`RegistryEntry::removed_at`]) and compared with the instant of the call that reads it;
+/// nothing sleeps.
+pub const REGISTRY_DELETE_SETTLES_AFTER: Duration = Duration::from_secs(3);
+
 /// `SchemaStatus` for a schema set this store holds. Nothing here is provisioned
 /// asynchronously, so a schema set a create returned is readable at once rather than
 /// passing through `PENDING`.
@@ -403,6 +415,21 @@ pub fn schema_reference(
     }
 }
 
+/// The refusal every operation that resolves a `RegistryId` earns where it resolves to a
+/// registry this endpoint holds none of, stated with the ADDRESS the request asked for
+/// ([`messages::registry_not_found_at`]).
+///
+/// The ONE rendering of that address, so two operations addressing a registry the same way
+/// cannot disagree about how the miss reads. Both members are read off the request, which is
+/// what makes the sentence reproducible: the caller sees the reference it sent, member for
+/// member, whichever of the two it addressed the registry by.
+pub fn registry_miss(registry_id: &RegistryId) -> String {
+    messages::registry_not_found_at(
+        non_empty(registry_id.registry_name.as_deref()),
+        non_empty(registry_id.registry_arn.as_deref()),
+    )
+}
+
 /// The refusal a lookup earns where the `SchemaId` resolves to a schema set this endpoint
 /// holds none of, stated with the ADDRESS the request asked for
 /// ([`messages::schema_not_found_at`]).
@@ -452,7 +479,9 @@ pub struct RegistryEntry {
     /// `CreateRegistry$Description`, absent for a registry created without one and for the
     /// default registry a schema create materialises.
     pub description: Option<String>,
-    /// `RegistryStatus`: [`REGISTRY_STATUS_AVAILABLE`] for every registry this store holds.
+    /// `RegistryStatus`: [`REGISTRY_STATUS_AVAILABLE`] for a registry nothing has deleted,
+    /// and [`REGISTRY_STATUS_DELETING`] for one a delete has accepted and the clock has not
+    /// yet removed.
     pub status: String,
     /// When the registry was created, reported as `CreatedTime`.
     pub created_time: SystemTime,
@@ -464,6 +493,13 @@ pub struct RegistryEntry {
     pub tags: HashMap<String, String>,
     /// The schema sets this registry holds, keyed by `SchemaName`, in name order.
     pub schemas: BTreeMap<String, SchemaEntry>,
+    /// The instant from which this registry is NO LONGER stored at all — neither it nor the
+    /// schema sets and versions it holds: the due instant the delete that accepted it
+    /// recorded ([`Self::begin_deletion`]), or `None` while nothing has deleted it. Until
+    /// that instant the record is still READ, in [`REGISTRY_STATUS_DELETING`], which is what
+    /// "to get the status of the delete operation, you can call the GetRegistry API" reads;
+    /// from it the record is gone.
+    pub removed_at: Option<SystemTime>,
 }
 
 impl RegistryEntry {
@@ -482,6 +518,7 @@ impl RegistryEntry {
             updated_time: now,
             tags: tags.cloned().unwrap_or_default(),
             schemas: BTreeMap::new(),
+            removed_at: None,
         }
     }
 
@@ -496,6 +533,35 @@ impl RegistryEntry {
     /// [`MAX_SCHEMAS_PER_REGISTRY`].
     pub fn can_store_schema(&self) -> bool {
         self.schemas.len() < MAX_SCHEMAS_PER_REGISTRY
+    }
+
+    /// Whether a delete has been accepted for this registry, i.e. it is draining: "deleting a
+    /// registry will deactivate all online operations for the registry" (`DeleteRegistry`),
+    /// so such a record serves no operation but the read of its own status.
+    pub fn is_deleting(&self) -> bool {
+        self.removed_at.is_some()
+    }
+
+    /// Whether this registry's REMOVAL is already due at `at` — a delete accepted it and the
+    /// instant from which this store holds no such registry has been reached, so nothing
+    /// reports it and nothing counts it any more.
+    pub fn removal_due(&self, at: SystemTime) -> bool {
+        self.removed_at.is_some_and(|removed_at| at >= removed_at)
+    }
+
+    /// Accept a delete of this registry at `at`: it enters [`REGISTRY_STATUS_DELETING`], and
+    /// its removal — "the entire registry including schema and all of its versions" — falls
+    /// due [`REGISTRY_DELETE_SETTLES_AFTER`] later.
+    pub fn begin_deletion(&mut self, at: SystemTime) {
+        self.status = REGISTRY_STATUS_DELETING.to_string();
+        // The registry itself has changed, which is what `UpdatedTime` reports.
+        self.updated_time = at;
+        // Saturating, like every other settle span this store records: an instant that cannot
+        // be advanced leaves the removal due at once rather than failing the delete.
+        self.removed_at = Some(
+            at.checked_add(REGISTRY_DELETE_SETTLES_AFTER)
+                .unwrap_or(at),
+        );
     }
 }
 
@@ -632,21 +698,27 @@ impl ComAmazonawsGlueAwsglueState {
     /// A `SchemaVersionId` is minted per version and addresses it on its own
     /// (`GetSchemaVersion$SchemaVersionId`), so the search is over every schema set of
     /// every registry — bounded by [`MAX_STORED_SCHEMAS`] sets of
-    /// [`MAX_VERSIONS_PER_SCHEMA`] versions. The schema set is reported beside the version
-    /// because a read of a version reports its schema's ARN and `DataFormat` too.
+    /// [`MAX_VERSIONS_PER_SCHEMA`] versions. A registry a delete has accepted is passed
+    /// over, like every other read of what such a registry holds
+    /// ([`ComAmazonawsGlueAwsglueState::live_registry`]). The schema set is reported beside
+    /// the version because a read of a version reports its schema's ARN and `DataFormat`
+    /// too.
     pub fn schema_version_by_id(
         &self,
         version_id: &str,
     ) -> Option<(&SchemaEntry, &SchemaVersionEntry)> {
-        self.registries.values().find_map(|registry| {
-            registry.schemas.values().find_map(|schema| {
-                schema
-                    .versions
-                    .iter()
-                    .find(|version| version.version_id == version_id)
-                    .map(|version| (schema, version))
+        self.registries
+            .values()
+            .filter(|registry| !registry.is_deleting())
+            .find_map(|registry| {
+                registry.schemas.values().find_map(|schema| {
+                    schema
+                        .versions
+                        .iter()
+                        .find(|version| version.version_id == version_id)
+                        .map(|version| (schema, version))
+                })
             })
-        })
     }
 }
 

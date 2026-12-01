@@ -180,6 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // Everything the clock already owed the stored registries is materialised first, so a
+        // name whose registry a delete has already finished draining is free again and the
+        // record count this create is bounded by is the one the store really holds.
+        store.settle_due_registry_removals(now);
 
         // Every refusal is decided BEFORE anything is written: a refused create must leave
         // the registry that is already there exactly as it was.

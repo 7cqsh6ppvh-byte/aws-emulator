@@ -263,15 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds under that name.
         let registry_name = match reference {
             crate::state::Reference::Local(name) => name,
-            crate::state::Reference::Elsewhere(name) => {
-                return Err(CreateSchemaErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::registry_not_found(&name)),
-                        from_federation_source: None,
-                    },
-                )
-                .into())
-            }
+            crate::state::Reference::Elsewhere(_) => return Err(registry_not_found(&input)),
         };
 
         // "The schema definition using the `DataFormat` setting for the `SchemaName`": a
@@ -295,10 +287,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // Everything the clock already owed the stored registries is materialised first, so
+        // this create decides against the registries the store still holds.
+        store.settle_due_registry_removals(now);
 
         // Every refusal is decided BEFORE anything is written: a refused create must
         // leave nothing behind, not even the default registry it would have materialised.
         match store.registry(&registry_name) {
+            // "Deleting a registry will deactivate all online operations for the registry
+            // such as … CreateSchema … APIs", so a registry a delete has accepted holds no
+            // schema set this create could be served in — not even the default registry,
+            // which is brought into existence only when no record of that name is held at
+            // all.
+            Some(registry) if registry.is_deleting() => return Err(registry_not_found(&input)),
             Some(registry) => {
                 if registry.schemas.contains_key(&input.schema_name) {
                     return Err(CreateSchemaErrorModeled::AlreadyExistsException(
@@ -332,13 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Only the default registry is created on demand; any other name names a
             // registry `CreateRegistry` has not made.
             None if registry_name != crate::state::DEFAULT_REGISTRY_NAME => {
-                return Err(CreateSchemaErrorModeled::EntityNotFoundException(
-                    EntityNotFoundException {
-                        message: Some(crate::state::messages::registry_not_found(&registry_name)),
-                        from_federation_source: None,
-                    },
-                )
-                .into())
+                return Err(registry_not_found(&input))
             }
             None if !store.can_store_registry() => {
                 return Err(
@@ -462,4 +457,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|version| version.status.clone()),
         })
     }
+}
+
+/// This operation's modelled refusal for a `RegistryId` that resolves to a registry this
+/// endpoint holds none of — the same wording, stating the same address, every registry miss
+/// answers. A create that sent no `RegistryId` at all states an address of no members, which
+/// is what it sent.
+fn registry_not_found(input: &CreateSchemaInput) -> CreateSchemaError {
+    let message = input.registry_id.as_ref().map_or_else(
+        || crate::state::messages::registry_not_found_at(None, None),
+        crate::state::registry_miss,
+    );
+    CreateSchemaErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
 }

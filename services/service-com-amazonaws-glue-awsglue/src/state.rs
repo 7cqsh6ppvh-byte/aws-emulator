@@ -3742,6 +3742,11 @@ impl ComAmazonawsGlueAwsglueState {
     }
 
     /// The stored registry `name`, or `None` when this store holds no such registry.
+    ///
+    /// This is the RECORD, which includes a registry a delete has accepted and the clock has
+    /// not yet removed: the read of its own status is what reports that delete's progress,
+    /// and a create of its name collides with it until the removal falls due. Every operation
+    /// the delete DEACTIVATES resolves the registry through [`Self::live_registry`] instead.
     pub fn registry(&self, name: &str) -> Option<&RegistryEntry> {
         self.registries.get(name)
     }
@@ -3751,11 +3756,46 @@ impl ComAmazonawsGlueAwsglueState {
         self.registries.get_mut(name)
     }
 
-    /// The stored schema set `schema_name` of registry `registry_name`, or `None` when
-    /// either the registry or the schema is absent.
-    pub fn schema(&self, registry_name: &str, schema_name: &str) -> Option<&SchemaEntry> {
+    /// The stored registry `name` that is still LIVE, or `None` when this store holds no such
+    /// registry or holds one a delete has accepted.
+    ///
+    /// "Deleting a registry will deactivate all online operations for the registry such as
+    /// the UpdateRegistry, CreateSchema, UpdateSchema, and RegisterSchemaVersion APIs"
+    /// (`DeleteRegistry`), so from the instant a delete is accepted such a registry names
+    /// nothing to those operations — and nothing to any read of what it holds.
+    pub fn live_registry(&self, name: &str) -> Option<&RegistryEntry> {
         self.registries
-            .get(registry_name)
+            .get(name)
+            .filter(|registry| !registry.is_deleting())
+    }
+
+    /// The stored registry `name` that is still live, mutably — the write side of
+    /// [`Self::live_registry`].
+    pub fn live_registry_mut(&mut self, name: &str) -> Option<&mut RegistryEntry> {
+        self.registries
+            .get_mut(name)
+            .filter(|registry| !registry.is_deleting())
+    }
+
+    /// Materialise the registry removals the CLOCK already owes: a registry whose delete's due
+    /// instant has been reached is gone — it and every schema set and version it held —
+    /// whether or not anybody reads it, so a reader does not DECIDE the removal; it only
+    /// writes down what that instant already decided
+    /// ([`REGISTRY_DELETE_SETTLES_AFTER`]).
+    ///
+    /// `now` is read as the clock, so a caller that passes an instant of its own asks for the
+    /// registries as they stand then.
+    pub fn settle_due_registry_removals(&mut self, now: SystemTime) {
+        self.registries
+            .retain(|_, registry| !registry.removal_due(now));
+    }
+
+    /// The stored schema set `schema_name` of registry `registry_name`, or `None` when
+    /// either the registry or the schema is absent — a registry a delete is draining among
+    /// them, because such a registry serves no read of what it holds
+    /// ([`Self::live_registry`]).
+    pub fn schema(&self, registry_name: &str, schema_name: &str) -> Option<&SchemaEntry> {
+        self.live_registry(registry_name)
             .and_then(|registry| registry.schemas.get(schema_name))
     }
 
@@ -3775,7 +3815,7 @@ impl ComAmazonawsGlueAwsglueState {
         schema_name: &str,
         schema_id: &SchemaId,
     ) -> Result<&SchemaEntry, String> {
-        let Some(registry) = self.registries.get(registry_name) else {
+        let Some(registry) = self.live_registry(registry_name) else {
             return Err(messages::registry_not_found_for_schema(registry_name));
         };
         registry
@@ -3790,8 +3830,7 @@ impl ComAmazonawsGlueAwsglueState {
         registry_name: &str,
         schema_name: &str,
     ) -> Option<&mut SchemaEntry> {
-        self.registries
-            .get_mut(registry_name)
+        self.live_registry_mut(registry_name)
             .and_then(|registry| registry.schemas.get_mut(schema_name))
     }
 

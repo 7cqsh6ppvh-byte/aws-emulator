@@ -1782,12 +1782,46 @@ pub fn malformed_version_id(version_id: &str) -> String {
 /// names no version and no table.
 pub const TABLE_VERSION_IS_LATEST: &str = "VersionId cannot be equal to the latest.";
 
+/// The fixed sentence every registry miss of the schema-registry surface states, before the
+/// address the request looked the registry up by.
+///
+/// RECORDED: the registry surface words its miss in these fixed words and then renders the
+/// reference it resolved by, member for member ([`registry_not_found_at`]) — not as a
+/// sentence naming the registry, which is how the CATALOG words its own misses
+/// ([`database_not_found`]).
+pub const REGISTRY_NOT_FOUND: &str = "Registry is not found.";
+
 /// Any schema-registry operation whose `RegistryId` resolves to a registry this
 /// endpoint holds none of — the parent-registry miss of a schema create, and the miss
-/// of every operation that addresses a registry directly. Built from the resolved
-/// registry name alone, like [`database_not_found`].
-pub fn registry_not_found(name: &str) -> String {
-    format!("Registry {name} not found.")
+/// of every operation that addresses a registry directly.
+///
+/// RECORDED template: the fixed sentence [`REGISTRY_NOT_FOUND`], then the two `RegistryId`
+/// members as the REQUEST sent them, label by label and in this order — so a caller holding
+/// several registries can tell which lookup missed. A member the request did not carry is
+/// spelled `null` ([`crate::state::ABSENT_MEMBER`]); the labels, their order and their
+/// spelling are fixed text. The same shape the schema surface's own miss renders its
+/// reference in ([`schema_not_found_at`]), and the reason the ARN-addressed miss
+/// ([`registry_not_found_for_arn`]) is this template with the name absent rather than a
+/// wording of its own.
+///
+/// Every operation refuses through [`crate::state::registry_miss`], which reads both members
+/// off the request, so one surface's sentence cannot drift from another's.
+pub fn registry_not_found_at(registry_name: Option<&str>, registry_arn: Option<&str>) -> String {
+    format!(
+        "{REGISTRY_NOT_FOUND} RegistryName: {}, RegistryArn: {}",
+        registry_name.unwrap_or(crate::state::ABSENT_MEMBER),
+        registry_arn.unwrap_or(crate::state::ABSENT_MEMBER)
+    )
+}
+
+/// A `DeleteRegistry` addressing a registry whose own delete has already been accepted and
+/// whose removal the clock has not yet made due: the write it asks for is the one already
+/// under way, which is what its modelled `ConcurrentModificationException` describes.
+///
+/// Not recorded: what is pinned is the behaviour — 400 with that modelled error — and the
+/// sentence states the registry the request resolved to and nothing else.
+pub fn registry_is_being_deleted(name: &str) -> String {
+    format!("Registry {name} is already being deleted.")
 }
 
 /// The schema READ (`GetSchema`) for a `SchemaId` whose registry this endpoint holds
@@ -1797,11 +1831,11 @@ pub fn registry_not_found(name: &str) -> String {
 ///
 /// RECORDED template: the fixed text is "Registry is not found. RegistryName: " and the
 /// one variable part is the registry the `SchemaId` resolved to, taken from the request.
-/// It is a THIRD wording for a registry miss — a different sentence from
-/// [`registry_not_found`], which is what an operation addressing a registry by
-/// `RegistryId` answers — which is why the two are not one string.
+/// It renders ONE member because a `SchemaId` carries no registry ARN for the refusal to
+/// report, where an operation addressing a registry by a `RegistryId` renders both of that
+/// wrapper's members ([`registry_not_found_at`]) — which is why the two are not one string.
 pub fn registry_not_found_for_schema(name: &str) -> String {
-    format!("Registry is not found. RegistryName: {name}")
+    format!("{REGISTRY_NOT_FOUND} RegistryName: {name}")
 }
 
 /// The registry surface's miss of a registry addressed by its ARN alone — the tag READ's
@@ -1816,16 +1850,12 @@ pub fn registry_not_found_for_schema(name: &str) -> String {
 /// reference it resolved by, member for member, as it does for a schema reference
 /// ([`crate::state::schema_id_description`]).
 ///
-/// It is a THIRD wording of a registry miss beside [`registry_not_found`], which is what an
-/// operation addressing a registry by its `RegistryName` answers, and
-/// [`registry_not_found_for_schema`], which is what the schema read answers for the registry
-/// its `SchemaId` resolved to: each surface's sentence is recorded on its own, which is why
-/// none of them is borrowed for another.
+/// It is therefore [`registry_not_found_at`] with the name absent, and is built through it so
+/// the tag surface's sentence cannot drift from the registry surface's. The schema read's own
+/// registry miss ([`registry_not_found_for_schema`]) is the one that renders a single member,
+/// because the `SchemaId` it resolved carries no registry ARN.
 pub fn registry_not_found_for_arn(registry_arn: &str) -> String {
-    format!(
-        "Registry is not found. RegistryName: {}, RegistryArn: {registry_arn}",
-        crate::state::ABSENT_MEMBER
-    )
+    registry_not_found_at(None, Some(registry_arn))
 }
 
 /// An operation of the integration API family that addresses ONE record by the ARN of

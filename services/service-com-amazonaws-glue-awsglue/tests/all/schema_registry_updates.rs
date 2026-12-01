@@ -231,6 +231,12 @@ async fn an_update_of_an_absent_registry_is_the_modelled_miss() {
             "elsewhere",
         ),
     ] {
+        // The miss states the address the request SENT, member for member, so the expectation
+        // is read off the row's own `RegistryId` rather than from the name it resolves to.
+        let expected = messages::registry_not_found_at(
+            registry_id.get("RegistryName").and_then(Value::as_str),
+            registry_id.get("RegistryArn").and_then(Value::as_str),
+        );
         let (status, body) = call(
             &router,
             "UpdateRegistry",
@@ -247,8 +253,9 @@ async fn an_update_of_an_absent_registry_is_the_modelled_miss() {
         );
         assert_eq!(
             error_message(&body),
-            messages::registry_not_found(named),
-            "case {case}: the refusal names the registry the request addressed, got {body}"
+            expected,
+            "case {case}: the refusal states the address the request addressed {named} by, got \
+             {body}"
         );
     }
 }

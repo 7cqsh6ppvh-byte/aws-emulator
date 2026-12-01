@@ -176,10 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds under that name.
         let registry_name = match reference {
             crate::state::Reference::Local(name) => name,
-            crate::state::Reference::Elsewhere(name) => {
+            crate::state::Reference::Elsewhere(_) => {
                 return Err(GetRegistryErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
-                        message: Some(crate::state::messages::registry_not_found(&name)),
+                        message: Some(crate::state::registry_miss(&input.registry_id)),
                         from_federation_source: None,
                     },
                 )
@@ -187,11 +187,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // The ONE write this read makes: the removal a delete's due instant had already made
+        // due is materialised before the registry is resolved, so a registry the clock has
+        // already removed is reported as absent rather than read stale. A registry still
+        // draining IS reported, in the status its delete put it in, which is what "to get the
+        // status of the delete operation, you can call the GetRegistry API" asks of this
+        // read.
+        store.settle_due_registry_removals(::std::time::SystemTime::now());
         let Some(registry) = store.registry(&registry_name) else {
             return Err(GetRegistryErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::registry_not_found(&registry_name)),
+                    message: Some(crate::state::registry_miss(&input.registry_id)),
                     from_federation_source: None,
                 },
             )
