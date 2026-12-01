@@ -559,13 +559,14 @@ fn list_item(execution: &crate::state::Execution, map_run: Option<&str>) -> Exec
     ExecutionListItem {
         execution_arn: execution.arn.clone(),
         // "The Amazon Resource Name (ARN) of the state machine that ran the execution":
-        // the state machine the execution's own record carries, which for a CHILD
-        // workflow execution of a Distributed Map state is the state machine whose
-        // execution entered that `Map` state. The Map state's label is carried by the
-        // child's own execution ARN and by `mapRunArn`, never by this state machine ARN
-        // ([`crate::state::map_run_identity`]). Read off the execution's OWN record, so
-        // the answer does not depend on which member the request scoped the listing by.
-        state_machine_arn: execution.state_machine_arn.clone(),
+        // the state machine this execution RAN, which for a CHILD workflow execution of
+        // a Distributed Map state is the `ItemProcessor` its items ran on — the state
+        // machine the Map Run reports having executed, addressed by the labeled ARN its
+        // own execution ARN is minted under
+        // ([`crate::state::Execution::executed_state_machine_arn`]). Read off the
+        // execution's OWN record, so the answer does not depend on which member the
+        // request scoped the listing by.
+        state_machine_arn: execution.executed_state_machine_arn(),
         name: execution.name.clone(),
         status: execution.status.clone(),
         start_date: crate::state::to_date_time(execution.start_date),

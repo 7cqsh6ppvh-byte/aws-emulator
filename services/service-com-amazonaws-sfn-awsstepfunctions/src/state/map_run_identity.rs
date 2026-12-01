@@ -21,7 +21,10 @@
 //!   resolves to is the `ItemProcessor` of the `Map` state that label identifies
 //!   ([`child_state_machine`]). It is also the state machine a Map Run EXECUTED, which
 //!   is what `ListMapRuns` reports for it: the items ran on that processor rather than
-//!   on the state list around it;
+//!   on the state list around it — so it is the state machine every child workflow
+//!   execution of that run RAN as well, which is what a report of one names
+//!   ([`super::Execution::executed_state_machine_arn`]) and what the states inside it
+//!   read through the context object;
 //! * that processor's DEFINITION is its own state list, and its TYPE is the
 //!   `ExecutionType` its `ProcessorConfig` runs the child workflow executions as, which
 //!   is what `DescribeStateMachine` reports for the labeled ARN.
@@ -97,6 +100,23 @@ pub fn map_state_label(machine_name: &str, state_name: &str, declared: Option<&s
 /// same string.
 pub fn labeled_state_machine_arn(state_machine_arn: &str, label: &str) -> String {
     format!("{state_machine_arn}/{label}")
+}
+
+/// The LABEL the Map Run ARN `map_run_arn` carries, read back off the one ARN that
+/// names a Map Run (`mapRun:<stateMachineName>/<label>:<id>`, [`super::map_run_arn`]).
+///
+/// `None` for a value that is not a Map Run ARN of this service, so a record carrying
+/// no Map Run is identified by no label. A label carries neither `/` nor `:` — a
+/// declared `Label` may hold neither, and a generated one is a UUID — so the field
+/// before the run's id is the state machine's name and the label alone.
+pub fn label_of_map_run(map_run_arn: &str) -> Option<&str> {
+    let resource = ::service_common::arn::parse(map_run_arn)?.resource;
+    let mut fields = resource.splitn(3, ':');
+    if fields.next()? != super::MAP_RUN_RESOURCE {
+        return None;
+    }
+    let (_state_machine_name, label) = fields.next()?.split_once('/')?;
+    (!label.is_empty()).then_some(label)
 }
 
 /// The CHILD state machine a labeled state machine ARN names: what

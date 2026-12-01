@@ -123,6 +123,15 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         Some(context) => context.clone(),
         None => test.context.value(&raw, test.start),
     };
+    // The state machine the ONE state under test belongs to, which a trial reads off the
+    // context object it is given: `TestState` names a state rather than a state machine,
+    // so the only state machine a trial can be attributed to is the one a supplied
+    // context object says it runs.
+    let machine_arn = base_context
+        .pointer("/StateMachine/Id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     // The language the state under test INHERITS: the one the submitted definition
     // declares, which is what a state of it that declares none is written in.
     let inherited = match declared_language(test.definition_language) {
@@ -201,6 +210,7 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         resumed: None,
         machine_name: test.context.state_machine_name.clone(),
         region: super::super::arn_region(&test.context.state_machine_arn),
+        machine_arn,
         execution_arn: test.context.execution_arn.clone(),
         child_counter: 0,
         // The state under test belongs to no state machine, so no workflow type

@@ -330,7 +330,7 @@ fn status_change_detail(
     );
     detail.insert(
         "stateMachineArn".to_string(),
-        Value::String(execution.state_machine_arn.clone()),
+        Value::String(execution.executed_state_machine_arn()),
     );
     detail.insert("name".to_string(), Value::String(execution.name.clone()));
     detail.insert("status".to_string(), Value::String(execution.status.clone()));

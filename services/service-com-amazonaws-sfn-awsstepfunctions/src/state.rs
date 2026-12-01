@@ -2268,6 +2268,35 @@ impl Execution {
         self.map_run_arn.is_some()
     }
 
+    /// The state machine this execution RAN: the ARN every report of "the executed
+    /// state machine" names for it.
+    ///
+    /// For a CHILD workflow execution a Distributed Map state dispatched this is the
+    /// LABELED state machine ARN of that `Map` state
+    /// ([`map_run_identity::labeled_state_machine_arn`]) — the `ItemProcessor` its items
+    /// ran on, which is the state machine `ListMapRuns` reports the Map Run executed and
+    /// the resource the child's own execution ARN is minted under — so a client joining
+    /// a Map Run to the executions it dispatched reads ONE string for the one state
+    /// machine. For every other execution it is the state machine's own ARN, which the
+    /// record carries and which is what a report of a Map Run's label-free sibling
+    /// names.
+    ///
+    /// The label comes from the Map Run ARN the record carries
+    /// ([`map_run_identity::label_of_map_run`]), so it is the same label that run's own
+    /// ARN, its children's ARNs and the `label` member report.
+    pub fn executed_state_machine_arn(&self) -> String {
+        match self
+            .map_run_arn
+            .as_deref()
+            .and_then(map_run_identity::label_of_map_run)
+        {
+            Some(label) => {
+                map_run_identity::labeled_state_machine_arn(&self.state_machine_arn, label)
+            }
+            None => self.state_machine_arn.clone(),
+        }
+    }
+
     /// The instant this execution's OWN allowance runs out, and `None` for one whose
     /// definition declares none.
     ///

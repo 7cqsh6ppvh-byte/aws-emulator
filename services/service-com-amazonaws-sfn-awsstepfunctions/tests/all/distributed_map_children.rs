@@ -428,6 +428,9 @@ async fn a_distributed_map_starts_one_child_execution_per_item() {
             "case {case:?}: one Distributed Map state starts one Map Run, got {runs:?}"
         );
         let map_run_arn = string(&runs[0], "mapRunArn");
+        // The state machine that Map Run reports having EXECUTED, which is the state
+        // machine its children ran.
+        let ran = string(&runs[0], "stateMachineArn");
         let listed =
             list_executions(&emulator, json!({ "mapRunArn": map_run_arn }), None).await;
         assert_eq!(
@@ -463,11 +466,10 @@ async fn a_distributed_map_starts_one_child_execution_per_item() {
                 ),
                 (
                     Some(map_run_arn.as_str()),
-                    // The state machine a CHILD ran under is the one whose execution
-                    // entered the `Map` state — the unqualified ARN — where the Map Run
-                    // itself names the processor it executed, by that ARN with the Map
-                    // state's label after it.
-                    Some(machine.as_str()),
+                    // The state machine a CHILD ran is the processor its Map Run
+                    // reports having executed, which the labeled ARN names: one string
+                    // for the one state machine the run and its children share.
+                    Some(ran.as_str()),
                     Some(1),
                 ),
                 "case {case:?}: a listed child names its Map Run, the state machine \

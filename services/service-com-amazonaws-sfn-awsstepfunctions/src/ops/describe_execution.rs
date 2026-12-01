@@ -380,12 +380,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let reported = DescribeExecutionOutput {
             execution_arn: execution.arn.clone(),
             // "The Amazon Resource Name (ARN) of the executed stated machine": the
-            // state machine the execution's own record carries, which for a CHILD
-            // workflow execution of a Distributed Map state is the state machine whose
-            // execution entered that `Map` state. The Map state's label is reported in
-            // `mapRunArn` and carried by the child's own execution ARN, never by this
-            // state machine ARN ([`crate::state::map_run_identity`]).
-            state_machine_arn: execution.state_machine_arn.clone(),
+            // state machine this execution RAN, which for a CHILD workflow execution of
+            // a Distributed Map state is the `ItemProcessor` its items ran on — the
+            // state machine the Map Run reports having executed, addressed by the
+            // labeled ARN its own execution ARN is minted under
+            // ([`crate::state::Execution::executed_state_machine_arn`]).
+            state_machine_arn: execution.executed_state_machine_arn(),
             name: Some(execution.name.clone()),
             status: execution.status.clone(),
             start_date: crate::state::to_date_time(execution.start_date),

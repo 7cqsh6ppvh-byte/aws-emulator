@@ -730,7 +730,7 @@ impl Interpreter<'_> {
             (name, arn)
         });
         let base_context = match &child {
-            Some((name, arn)) => self.child_context(arn, name, &item_input, batch_start),
+            Some((name, arn)) => self.child_context(arn, name, plan.label, &item_input, batch_start),
             None => self.base_context.clone(),
         };
         // The child's own `input` is the document this iteration was handed, kept before

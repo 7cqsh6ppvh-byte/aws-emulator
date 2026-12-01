@@ -1798,21 +1798,35 @@ impl Interpreter<'_> {
     }
 
     /// The context object (`$$`) the states of ONE child workflow execution read:
-    /// this walk's own, with the `Execution` members of the CHILD.
+    /// this walk's own, with the `Execution` members of the CHILD and the state machine
+    /// that child RAN.
     ///
     /// A Distributed Map's item runs as an execution in its own right, so the states
     /// inside it read that execution's identity — its ARN, its name, the input it was
-    /// started with and the instant it started — rather than the parent's. The state
-    /// machine stays the parent's: a child "runs the same state machine" the Map Run
-    /// reports, which is what `ListMapRuns` names in `stateMachineArn`. It has been
+    /// started with and the instant it started — rather than the parent's. It has been
     /// redriven no times, because it has just been started.
+    ///
+    /// The state machine those states read through `$$.StateMachine.Id` is the one the
+    /// child RAN: the `ItemProcessor` of the `Map` state `label` identifies, addressed by
+    /// the LABELED state machine ARN
+    /// ([`super::super::map_run_identity::labeled_state_machine_arn`]) — the same ARN
+    /// `ListMapRuns` reports as the state machine its Map Run executed and every report
+    /// of the child itself names ([`super::super::Execution::executed_state_machine_arn`]),
+    /// so an item worker recording what it ran under and a client listing the Map Run
+    /// read ONE string. Its `Name` stays the state machine's own, which is the name a
+    /// read of that labeled ARN reports.
     pub(super) fn child_context(
         &self,
         arn: &str,
         name: &str,
+        label: &str,
         input: &Value,
         at: Duration,
     ) -> Value {
+        let ran = super::super::map_run_identity::labeled_state_machine_arn(
+            self.state_machine_arn(),
+            label,
+        );
         let mut context = self.base_context.clone();
         if let Some(execution) = context.get_mut("Execution").and_then(Value::as_object_mut) {
             execution.insert("Id".to_string(), serde_json::json!(arn));
@@ -1823,6 +1837,12 @@ impl Interpreter<'_> {
                 serde_json::json!(iso(super::super::after(self.start, at))),
             );
             execution.insert("RedriveCount".to_string(), serde_json::json!(0));
+        }
+        if let Some(machine) = context
+            .get_mut("StateMachine")
+            .and_then(Value::as_object_mut)
+        {
+            machine.insert("Id".to_string(), serde_json::json!(ran));
         }
         context
     }
@@ -3939,11 +3959,22 @@ impl Interpreter<'_> {
                 redrive_count: 0,
             })
             .collect();
+        // The state machine every one of those children RAN, which each record names as
+        // `DescribeExecution` does: the `ItemProcessor` of the `Map` state this Map Run
+        // belongs to, addressed by the labeled ARN that run's own ARN carries the label
+        // of ([`super::super::map_run_identity`]).
+        let ran = match super::super::map_run_identity::label_of_map_run(map_run_arn) {
+            Some(label) => super::super::map_run_identity::labeled_state_machine_arn(
+                self.state_machine_arn(),
+                label,
+            ),
+            None => self.state_machine_arn().to_string(),
+        };
         let written = super::super::result_writer::write(
             name,
             &destination,
             map_run_arn,
-            self.state_machine_arn(),
+            &ran,
             &results,
             self.tasks,
         )
@@ -3951,14 +3982,17 @@ impl Interpreter<'_> {
         Ok(written.reported())
     }
 
-    /// The state machine this walk runs, as the context object (`$$`) reports it:
-    /// "StateMachine.Id", which is the ARN every child workflow execution of a Map Run
-    /// of it ran under.
+    /// The state machine this walk runs, as a report of the state machine's own record
+    /// addresses it: the UNQUALIFIED ARN the execution carries.
+    ///
+    /// Not read out of the context object, because the context of a CHILD workflow
+    /// execution of a Distributed Map state names the LABELED state machine that
+    /// execution ran ([`Interpreter::child_context`]) while this is the state machine the
+    /// run belongs to — the record whose logging configuration a run's data is delivered
+    /// under, the resource a publication is attributed to and the one the execution
+    /// role's grant to start those children is decided on.
     pub(super) fn state_machine_arn(&self) -> &str {
-        self.base_context
-            .pointer("/StateMachine/Id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
+        &self.machine_arn
     }
 
     /// A fresh ARN for the Map Run a Distributed Map state labelled `label` starts.

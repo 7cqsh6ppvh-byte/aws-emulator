@@ -3289,6 +3289,9 @@ fn interpret(
         // however the request that started it was signed.
         machine_name: context.state_machine_name.clone(),
         region: super::arn_region(&context.state_machine_arn),
+        // The state machine this walk runs, as its own record is addressed by: the ARN
+        // the execution carries, which no nested state list moves.
+        machine_arn: context.state_machine_arn.clone(),
         // The execution this walk runs, which the `taskToken` a callback task's call
         // carries names ([`Interpreter::fresh_task_token`]).
         execution_arn: context.execution_arn.clone(),
@@ -3991,6 +3994,15 @@ struct Interpreter<'tasks> {
     /// built from, together with that state's label.
     machine_name: String,
     region: String,
+    /// The ARN of the state machine this walk runs: the UNQUALIFIED one, which is the
+    /// state machine the run belongs to whichever nested state list is being walked.
+    ///
+    /// Held beside the context object rather than read out of it, because the context a
+    /// CHILD workflow execution of a Distributed Map state reads names the LABELED state
+    /// machine that execution ran ([`Interpreter::child_context`]) — while what addresses
+    /// the state machine's own record (its logging configuration, the grant its execution
+    /// role needs to start those children) is this one.
+    machine_arn: String,
     /// The ARN of the execution this walk runs, which the `taskToken` a callback
     /// task's call carries names ([`Interpreter::fresh_task_token`]).
     execution_arn: String,
