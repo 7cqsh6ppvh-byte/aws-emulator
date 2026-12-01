@@ -150,6 +150,18 @@ fn probes() -> Vec<ResourceProbe> {
             object_path: "/api/v1/namespaces/default/services/verb-probe-service",
         },
         ResourceProbe {
+            resource: "endpoints",
+            // The cluster's endpoints controller publishes these objects, so a
+            // client creates none: the collection serves the two read verbs its row
+            // advertises and refuses the three it does not.
+            create_path: "/api/v1/namespaces/default/endpoints",
+            manifest: json!({ "metadata": { "name": "verb-probe-endpoints" } }),
+            list_path: "/api/v1/namespaces/default/endpoints",
+            // No Service of this namespace is named this, so the cluster publishes
+            // no endpoints under it.
+            object_path: "/api/v1/namespaces/default/endpoints/verb-probe-endpoints",
+        },
+        ResourceProbe {
             resource: "resourcequotas",
             create_path: "/api/v1/namespaces/default/resourcequotas",
             manifest: json!({

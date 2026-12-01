@@ -95,6 +95,7 @@ use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
 use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
 use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
 use super::kubernetes_container_run;
+use super::kubernetes_endpoints::ENDPOINTS_RESOURCE;
 use super::kubernetes_events::EVENT_FIELD_SELECTORS;
 use super::kubernetes_image_pull;
 use super::kubernetes_impersonation as impersonation;
@@ -1626,6 +1627,26 @@ fn route(
         {
             Ok((200, objects.delete_service(namespace, name)?))
         }
+        // The ENDPOINTS behind those Services: the addresses of the pods each
+        // Service's selector names ([`super::kubernetes_endpoints`]). They are the
+        // cluster's endpoints controller's objects rather than a client's, so the
+        // collection is READ.
+        (method, ["namespaces", namespace, resource])
+            if *resource == ENDPOINTS_RESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((
+                200,
+                objects.endpoints_list_json(
+                    namespace,
+                    &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+                )?,
+            ))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == ENDPOINTS_RESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.endpoints_json(namespace, name)?))
+        }
         (method, ["namespaces", namespace, "serviceaccounts"])
             if method == ::http::Method::POST.as_str() =>
         {
@@ -1754,6 +1775,11 @@ fn settled(
     // which every Kubernetes cluster holds from the instant it was created
     // ([`super::kubernetes_services`]).
     objects.materialize_api_server_service(&network, now);
+    // The ENDPOINTS behind every Service that selects pods, published after the pods
+    // above have been placed and converged: the controller owed them from the instant
+    // each Service was created, and owes one a new revision whenever the addresses
+    // behind it change ([`super::kubernetes_endpoints`]).
+    objects.materialize_service_endpoints();
     // The capacity is re-read: placing the cluster's pods may have provisioned
     // Fargate capacity for them, which is capacity the cluster now holds.
     Ok(store.cluster_capacity(&key.0, &key.1))
@@ -1788,13 +1814,48 @@ fn route_apps(
     ) else {
         return Err(ApiRefusal::no_such_path(path));
     };
-    if addressed.len() > 2 {
-        return Err(ApiRefusal::no_such_path(path));
-    }
+    // The one SUBRESOURCE this group serves: a workload's scale, addressed under the
+    // workload it is the scale of ([`workloads::SCALE_SUBRESOURCE`]). A resource that
+    // has no scale at all has no such path, and neither has any other third segment.
+    let subresource = match addressed.get(2).copied() {
+        None => None,
+        Some(segment)
+            if segment == workloads::SCALE_SUBRESOURCE
+                && resource.has_scale()
+                && addressed.len() == 3 =>
+        {
+            Some(segment)
+        }
+        Some(_) => return Err(ApiRefusal::no_such_path(path)),
+    };
     let mut store = state.lock();
     let capacity = settled(&mut store, key, now)?;
     let list_request = ListRequest::from_query(request.query);
     let objects = &mut plane_mut(&mut store, key)?.objects;
+    if let (Some(_), Some(name)) = (subresource, name) {
+        // A scale is READ and WRITTEN, and the write a client makes is the replica
+        // count: `kubectl scale` sends it as a merge patch, and the scale client's
+        // own update sends the whole `Scale` object.
+        return match method {
+            method if method == ::http::Method::GET.as_str() => Ok((
+                200,
+                objects.workload_scale_json(resource, namespace, name, &capacity)?,
+            )),
+            method
+                if method == ::http::Method::PUT.as_str()
+                    || method == ::http::Method::PATCH.as_str() =>
+            {
+                let manifest = read_write_document(method, request.content_type, body)?;
+                Ok((
+                    200,
+                    objects.scale_workload_to(
+                        resource, namespace, name, &manifest, now, &capacity,
+                    )?,
+                ))
+            }
+            method => Err(ApiRefusal::method_not_allowed(method, path)),
+        };
+    }
     match (method, name) {
         (method, None) if method == ::http::Method::POST.as_str() => {
             let manifest = read_manifest(request.content_type, body)?;
@@ -2015,6 +2076,12 @@ fn core_api_resource_list() -> ::serde_json::Value {
                 &read_create_update_delete,
             ),
             resource("services", "Service", true, &["svc"], &read_create_delete),
+            // The addresses behind those Services, which the cluster's endpoints
+            // controller publishes ([`super::kubernetes_endpoints`]): a client
+            // READS them, so the row names the verbs this server serves. The
+            // resource is its own plural, which is the name `Endpoints` is
+            // addressed by.
+            resource(ENDPOINTS_RESOURCE, "Endpoints", true, &["ep"], &read),
             // The limits a namespace is held to, which a client applies as part of
             // its namespace bootstrap and maintains by replacing the object
             // ([`super::kubernetes_resource_quotas`]).
@@ -2104,6 +2171,43 @@ pub const READ_MEDIA_TYPES: [&str; 3] = [
 /// ([`::service_common::yaml_nesting::nesting_depth_bound`]), the same reading the
 /// other YAML a caller hands this service is bounded by.
 const MAX_MANIFEST_DEPTH: usize = 64;
+
+/// The media type a client states when it wrote the body as a MERGE patch: "a JSON
+/// document of the members to change", which is how `kubectl` writes the one member
+/// a scale carries. The strategic form is the same document for a member holding a
+/// scalar, which is what a `Scale` holds, so both are read alike.
+pub const MERGE_PATCH_MEDIA_TYPE: &str = "application/merge-patch+json";
+/// See [`MERGE_PATCH_MEDIA_TYPE`].
+pub const STRATEGIC_MERGE_PATCH_MEDIA_TYPE: &str = "application/strategic-merge-patch+json";
+
+/// The patch media types this API server reads, which are the ones a patch of the
+/// members an object holds is written in.
+const PATCH_MEDIA_TYPES: [&str; 2] = [MERGE_PATCH_MEDIA_TYPE, STRATEGIC_MERGE_PATCH_MEDIA_TYPE];
+
+/// The document a write request carries: the MANIFEST of a replacing write
+/// ([`read_manifest`]), and the PATCH of one that changes the members it names.
+///
+/// A patch is a document of exactly the members it changes, so it is read as the
+/// object document it is written as — and a patch written in a media type this
+/// server does not read (an operation list rather than a document of members) is the
+/// API server's own `415`, naming the ones it does.
+fn read_write_document(
+    method: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<::serde_json::Value, ApiRefusal> {
+    if method != ::http::Method::PATCH.as_str() {
+        return read_manifest(content_type, body);
+    }
+    let stated = content_type.split(';').next().unwrap_or_default().trim();
+    if !PATCH_MEDIA_TYPES
+        .iter()
+        .any(|read| stated.eq_ignore_ascii_case(read))
+    {
+        return Err(ApiRefusal::unsupported_media_type(&PATCH_MEDIA_TYPES));
+    }
+    read_manifest(JSON_MEDIA_TYPE, body)
+}
 
 /// The manifest a write request carries, read out of the encoding the client
 /// stated it wrote the body in.

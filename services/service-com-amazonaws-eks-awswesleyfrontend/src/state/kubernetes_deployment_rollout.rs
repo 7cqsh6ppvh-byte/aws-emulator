@@ -235,6 +235,7 @@ impl ClusterObjects {
                 uid: new_object_uid(),
                 created_at: now,
                 resource_version,
+                generation: super::kubernetes_workloads::FIRST_GENERATION,
                 metadata,
                 spec: replica_set_spec,
                 pods: BTreeSet::new(),
@@ -300,6 +301,9 @@ impl ClusterObjects {
         {
             workload.spec["replicas"] = ::serde_json::json!(replicas);
             workload.resource_version = resource_version;
+            // The count is part of the ReplicaSet's spec, so a step of the rollout
+            // is a new generation of that object's desired state.
+            workload.generation = workload.generation.saturating_add(1);
         }
     }
 

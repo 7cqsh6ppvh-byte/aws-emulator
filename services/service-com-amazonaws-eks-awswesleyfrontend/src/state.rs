@@ -4694,6 +4694,7 @@ pub mod kubernetes_aws_auth;
 pub mod kubernetes_config_maps;
 pub mod kubernetes_container_run;
 pub mod kubernetes_deployment_rollout;
+pub mod kubernetes_endpoints;
 pub mod kubernetes_events;
 pub mod kubernetes_fargate;
 pub mod kubernetes_fargate_logging;
@@ -4763,6 +4764,7 @@ pub use kubernetes_autoscaling::{
     AutoscalerObject, AutoscalerScope, AUTOSCALING_API_VERSION, MAX_AUTOSCALERS_PER_NAMESPACE,
 };
 pub use kubernetes_config_maps::{ConfigMapObject, MAX_CONFIG_MAPS_PER_NAMESPACE};
+pub use kubernetes_endpoints::{EndpointsObject, ENDPOINTS_KIND, ENDPOINTS_RESOURCE};
 pub use kubernetes_fargate::{ClusterCapacity, FargateNode};
 pub use kubernetes_metadata::ObjectMetadata;
 pub use kubernetes_nodes::NodeInstance;

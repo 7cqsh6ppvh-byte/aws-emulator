@@ -960,6 +960,10 @@ impl ClusterObjects {
         };
         workload.spec["replicas"] = ::serde_json::json!(replicas);
         workload.resource_version = resource_version;
+        // The count is part of the workload's spec, so a scale the autoscaler took is
+        // a new generation of its desired state
+        // ([`super::kubernetes_workloads::WorkloadObject::generation`]).
+        workload.generation = workload.generation.saturating_add(1);
         true
     }
 

@@ -86,6 +86,17 @@ use crate::state::{
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+/// The scheme an OIDC issuer URL has to be served over: `OidcIdentityProviderConfigRequest$issuerUrl`
+/// is "The URL of the OpenID identity provider that allows the API server to discover
+/// public signing keys ... The URL must begin with `https://`".
+const ISSUER_URL_SCHEME: &str = "https://";
+
+/// What the service answers a configuration whose issuer URL is served over another
+/// scheme with: ONE fixed sentence about the member's rule, interpolating nothing of
+/// the request — the URL that was sent is the caller's own, and the diagnosis is the
+/// same whichever one it was.
+const ISSUER_URL_SCHEME_MESSAGE: &str = "IssuerURL must use https:// scheme.";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -306,11 +317,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `issuerUrl`: "The URL must begin with `https://` ... Based on the OIDC
         // standard, path components are allowed but query parameters are not."
-        if !oidc.issuer_url.starts_with("https://") {
-            return Err(invalid_parameter(format!(
-                "oidc.issuerUrl must begin with https://, got {}",
-                oidc.issuer_url
-            )));
+        //
+        // The scheme refusal is worded the way the service words it — one fixed
+        // sentence about the member's own rule, naming nothing of the request
+        // ([`ISSUER_URL_SCHEME_MESSAGE`]): the URL that was sent is the caller's
+        // own and the diagnosis does not depend on it.
+        if !oidc.issuer_url.starts_with(ISSUER_URL_SCHEME) {
+            return Err(invalid_parameter(ISSUER_URL_SCHEME_MESSAGE.to_string()));
         }
         if oidc.issuer_url.contains('?') {
             return Err(invalid_parameter(format!(

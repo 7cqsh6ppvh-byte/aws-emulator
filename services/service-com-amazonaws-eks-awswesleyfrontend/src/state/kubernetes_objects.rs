@@ -216,6 +216,13 @@ pub struct NamespaceObject {
     /// ([`super::kubernetes_services`]). Bounded by
     /// [`super::kubernetes_services::MAX_SERVICES_PER_NAMESPACE`].
     pub services: BTreeMap<String, ServiceObject>,
+    /// The `Endpoints` objects of this namespace, by name — one per Service that
+    /// selects pods, carrying the addresses of the pods behind it
+    /// ([`super::kubernetes_endpoints`]). They are the endpoints controller's
+    /// rather than a client's, so the map holds at most one per Service and is
+    /// bounded by the same
+    /// [`super::kubernetes_services::MAX_SERVICES_PER_NAMESPACE`].
+    pub endpoints: BTreeMap<String, super::kubernetes_endpoints::EndpointsObject>,
     /// The events this namespace holds, by the name the cluster gave each — what
     /// the cluster's own components recorded about the objects above
     /// ([`super::kubernetes_events`]). Bounded by
@@ -278,6 +285,7 @@ impl NamespaceObject {
             pods: BTreeMap::new(),
             config_maps: BTreeMap::new(),
             services: BTreeMap::new(),
+            endpoints: BTreeMap::new(),
             events: BTreeMap::new(),
             rbac: RbacScope::new(),
             workloads: WorkloadScope::new(),
@@ -1457,16 +1465,26 @@ impl ClusterObjects {
             .pods
             .get(name)
             .ok_or_else(|| ApiRefusal::not_found("pods", name))?;
+        let mut metadata = pod.metadata.render(
+            name,
+            Some(namespace),
+            &pod.uid,
+            pod.created_at,
+            pod.resource_version,
+        );
+        // The workload this pod BELONGS to, as Kubernetes reports it: the object
+        // whose convergence created the pod and whose delete takes it away
+        // ([`super::kubernetes_workloads::ClusterObjects::pod_owner_reference`]).
+        if let (Some(rendered), Some(owner)) = (
+            metadata.as_object_mut(),
+            self.pod_owner_reference(namespace, name),
+        ) {
+            rendered.insert("ownerReferences".to_string(), ::serde_json::json!([owner]));
+        }
         Ok(::serde_json::json!({
             "kind": "Pod",
             "apiVersion": CORE_API_VERSION,
-            "metadata": pod.metadata.render(
-                name,
-                Some(namespace),
-                &pod.uid,
-                pod.created_at,
-                pod.resource_version,
-            ),
+            "metadata": metadata,
             // The spec this create was admitted with, read back unchanged.
             "spec": pod.spec,
             // What the pod has reached on the node it was bound to.

@@ -104,3 +104,40 @@ Cause 5 — all eight checks report exactly:
 4. Cause 3: install the aws-ebs-csi-driver add-on on an ACTIVE cluster and wait for the ebs-csi-controller pods to report Ready; they never do.
 5. Cause 4: create a cluster, list its certificate authorities (one IN_USE), call DeleteCertificateAuthority on it (correctly refused), then CreateCertificateAuthority and poll DescribeUpdate for the returned update id. Time the whole flow: the steps before that poll consume the entire graded budget, so the successor's CertificateAuthorityUpdate is never observed settling.
 6. Cause 5: replay the eight check ids listed in that cause and record where each is interrupted (the suite reports only the 60 s budget interrupt, not the failing wait).
+
+## Fix status
+
+Cause 1 (the non-https `oidc.issuerUrl` refusal worded by the emulator): FIXED. The refusal
+carries the one fixed sentence the service words that error class in, interpolating nothing of
+the request — `ISSUER_URL_SCHEME_MESSAGE` in
+`services/service-com-amazonaws-eks-awswesleyfrontend/src/ops/associate_identity_provider_config.rs`,
+pinned over a table of non-https URLs by `tests/all/identity_provider_issuer_url.rs`. Its
+replay key passes.
+
+Causes 2, 3 and the pod-serving half of cause 5 (an admitted pod reporting `Running`, the
+aws-ebs-csi-driver controller reporting ready, a ConfigMap value served through a Service, a
+`kubectl exec` into a pod, traffic load-balanced across pods): NOT FIXED, and blocked on one
+capability the platform does not provide — RUNNING A CONTAINER IMAGE. A container whose program
+is the one inside its image is `ContainerRun::NotPerformed`
+(`src/state/kubernetes_container_run.rs`), so the pod reports the runtime's own reason for a
+container that was never created. Reporting such a pod as running, or serving what its container
+was supposed to serve, would be a status for work nothing performed. Nothing inside `services/`
+removes that blocker; it needs a container runtime the emulator does not have.
+
+What this change did implement for cause 5 is the API surface those flows drive, each computed
+from stored state and each previously a `405`/`404` refusal: the core `endpoints` resource
+(`src/state/kubernetes_endpoints.rs`), the `scale` subresource of an `apps/v1` workload, a pod's
+`metadata.ownerReferences`, and `metadata.generation`/`status.observedGeneration` with the
+API server's omit rule for a zero-valued optional count. Two of the cause's keys moved past the
+endpoints read as a result, and the scale flow now gets through `kubectl scale`, the
+owner-reference check, the generation check and the converged-status check. What those checks
+reach next, and the next step for them, is `GET pods/{name}/log` (the shell session already
+performs a declared program and keeps its lines for Fargate log delivery) and
+`discovery.k8s.io/v1 endpointslices` (the same computation as the `endpoints` object).
+
+Cause 4 (the certificate-authority flow spending the graded budget before `DescribeUpdate`): NOT
+FIXED here, and not a wrong answer of this service — the refusal, its message, the CA staying
+`IN_USE` and the successor starting `NOT_USED` all pass, every span this crate owes is already
+500 ms, and what remains is the poll interval a polling client pays per transition. That cause is
+measured and owned by `20261130T015441Z-eks-nine-multi-step-flows-never-reach-their.md`.
+

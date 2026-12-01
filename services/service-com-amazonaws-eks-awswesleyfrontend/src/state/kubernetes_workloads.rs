@@ -65,6 +65,10 @@ pub const APPS_API_VERSION: &str = "apps/v1";
 /// whatever group it describes.
 const DISCOVERY_API_VERSION: &str = "v1";
 
+/// The generation the first write of an object's spec is stamped with: Kubernetes
+/// counts an object's generations from one.
+pub(super) const FIRST_GENERATION: u64 = 1;
+
 /// How many workload objects of ONE resource one namespace holds.
 ///
 /// CHOSEN, not published: Kubernetes puts no limit on workloads and a caller can
@@ -205,6 +209,19 @@ impl WorkloadResource {
         !self.owns_replica_sets()
     }
 
+    /// Whether this resource has a `scale` subresource — the one representation of a
+    /// workload's replica count, which is what `kubectl scale` and an autoscaler
+    /// write.
+    ///
+    /// A workload that runs ONE pod per node has no replica count to read or write
+    /// ([`Self::runs_on_every_node`]), so it has no scale: "a DaemonSet ensures that
+    /// all (or some) nodes run a copy of a pod", which the nodes decide rather than a
+    /// count.
+    #[must_use]
+    pub fn has_scale(self) -> bool {
+        !self.runs_on_every_node()
+    }
+
     /// Every resource the group serves, in the order discovery reports them.
     #[must_use]
     pub(super) fn all() -> [Self; 3] {
@@ -224,6 +241,17 @@ pub struct WorkloadObject {
     /// which a client hands back to update it
     /// ([`super::kubernetes_resource_versions`]).
     pub resource_version: u64,
+    /// The GENERATION of this workload's spec: "a sequence number representing a
+    /// specific generation of the desired state", which the server owns and which
+    /// rises by one on every change to the spec and on no other write.
+    ///
+    /// A workload's `status.observedGeneration` is "the generation observed by the
+    /// controller", so a client that has changed a workload waits for the two to
+    /// agree before it reads the status as the status OF its change. Here the
+    /// convergence is made by the call that changed the spec
+    /// ([`ClusterObjects::run_workload_replicas`]), so what the controller has
+    /// observed is always the generation the store holds.
+    pub generation: u64,
     /// The labels and annotations the manifest carried.
     pub metadata: ObjectMetadata,
     /// The workload's `spec` AS ADMITTED: the one the manifest carried, with the
@@ -328,19 +356,32 @@ pub fn api_group_document() -> ::serde_json::Value {
 /// routing serves and no others.
 #[must_use]
 pub fn api_resource_list_document() -> ::serde_json::Value {
-    let resources: Vec<::serde_json::Value> = WorkloadResource::all()
-        .into_iter()
-        .map(|resource| {
-            ::serde_json::json!({
-                "name": resource.resource(),
-                "singularName": resource.singular(),
+    let mut resources: Vec<::serde_json::Value> = Vec::new();
+    for resource in WorkloadResource::all() {
+        resources.push(::serde_json::json!({
+            "name": resource.resource(),
+            "singularName": resource.singular(),
+            "namespaced": true,
+            "kind": resource.kind(),
+            "shortNames": [resource.short_name()],
+            "verbs": ["create", "delete", "get", "list", "update"],
+        }));
+        // The workload's SCALE, which is the one subresource this group serves: a
+        // client reads it and writes the replica count to it, as `kubectl scale`
+        // does. A resource with no replica count of its own has no such row
+        // ([`WorkloadResource::has_scale`]).
+        if resource.has_scale() {
+            resources.push(::serde_json::json!({
+                "name": format!("{}/{SCALE_SUBRESOURCE}", resource.resource()),
+                "singularName": "",
                 "namespaced": true,
-                "kind": resource.kind(),
-                "shortNames": [resource.short_name()],
-                "verbs": ["create", "delete", "get", "list", "update"],
-            })
-        })
-        .collect();
+                "kind": SCALE_KIND,
+                "group": "autoscaling",
+                "version": "v1",
+                "verbs": ["get", "patch", "update"],
+            }));
+        }
+    }
     ::serde_json::json!({
         "kind": "APIResourceList",
         "apiVersion": DISCOVERY_API_VERSION,
@@ -492,6 +533,7 @@ impl ClusterObjects {
                 uid: new_object_uid(),
                 created_at: now,
                 resource_version,
+                generation: FIRST_GENERATION,
                 metadata,
                 spec,
                 pods: BTreeSet::new(),
@@ -557,6 +599,15 @@ impl ClusterObjects {
             workload.created_at,
             workload.resource_version,
         );
+        // The GENERATION of the spec this object stands at, which a client compares
+        // against the one the controller has observed
+        // ([`WorkloadObject::generation`]).
+        if let Some(rendered) = metadata.as_object_mut() {
+            rendered.insert(
+                "generation".to_string(),
+                ::serde_json::json!(workload.generation),
+            );
+        }
         // The object this one BELONGS to, as Kubernetes reports it: a ReplicaSet a
         // Deployment's rollout created names that Deployment, which is how a client
         // reads which Deployment a ReplicaSet is a revision of.
@@ -584,7 +635,14 @@ impl ClusterObjects {
             "apiVersion": APPS_API_VERSION,
             "metadata": metadata,
             "spec": workload.spec,
-            "status": workload_status(resource, desired, running.len(), ready, updated),
+            "status": workload_status(
+                resource,
+                workload.generation,
+                desired,
+                running.len(),
+                ready,
+                updated,
+            ),
         }))
     }
 
@@ -625,6 +683,40 @@ impl ClusterObjects {
     #[must_use]
     pub(super) fn replica_set_pod_names(&self, namespace: &str, name: &str) -> Vec<String> {
         self.workload_pod_names(namespace, WorkloadResource::ReplicaSets, name)
+    }
+
+    /// The `metadata.ownerReferences` entry the pod `pod` of `namespace` carries: the
+    /// workload that RUNS it, and `None` for a pod a client created itself.
+    ///
+    /// "Owner references ... tell the control plane which objects depend on others":
+    /// the object a pod depends on is the one whose convergence created it and whose
+    /// delete takes it away, which here is the workload that holds the pod. A
+    /// Deployment runs its pods THROUGH a ReplicaSet of its current revision
+    /// ([`super::kubernetes_deployment_rollout`]), so the owner such a pod reports is
+    /// that ReplicaSet — and the ReplicaSet in turn reports the Deployment, which is
+    /// the chain a client walks from a pod to the workload it belongs to.
+    ///
+    /// It is the CONTROLLER reference: exactly one owner manages the pod, and the
+    /// owner's own deletion is blocked until its dependents are gone.
+    #[must_use]
+    pub(super) fn pod_owner_reference(
+        &self,
+        namespace: &str,
+        pod: &str,
+    ) -> Option<::serde_json::Value> {
+        let held = self.namespaces.get(namespace)?;
+        let ((resource, name), workload) = held
+            .workloads
+            .iter()
+            .find(|((_, _), workload)| workload.pods.contains(pod))?;
+        Some(::serde_json::json!({
+            "apiVersion": APPS_API_VERSION,
+            "kind": resource.kind(),
+            "name": name,
+            "uid": workload.uid,
+            "controller": true,
+            "blockOwnerDeletion": true,
+        }))
     }
 
     /// Whether the pod `pod` of `namespace` is a pod of a workload an Amazon EKS
@@ -739,6 +831,12 @@ impl ClusterObjects {
                 manifest,
             )?;
             let rolled = workload.template() != spec.get("template").unwrap_or(&spec);
+            // A write that CHANGES the spec is a new generation of the desired
+            // state; one that stores the same spec again is not
+            // ([`WorkloadObject::generation`]).
+            if workload.spec != spec {
+                workload.generation = workload.generation.saturating_add(1);
+            }
             workload.spec = spec;
             workload.metadata = metadata;
             workload.resource_version = self.versions.next();
@@ -1027,6 +1125,7 @@ impl ClusterObjects {
                     // change nothing a client reads.
                     if rolled {
                         held.resource_version = self.versions.next();
+                        held.generation = held.generation.saturating_add(1);
                     }
                     rolled
                 }
@@ -1041,6 +1140,7 @@ impl ClusterObjects {
                             uid: new_object_uid(),
                             created_at: now,
                             resource_version,
+                            generation: FIRST_GENERATION,
                             metadata: workload.object_metadata(),
                             spec,
                             pods: BTreeSet::new(),
@@ -1106,62 +1206,269 @@ fn replica_manifest(
     ::serde_json::json!({ "metadata": metadata, "spec": spec })
 }
 
-/// The `status` a workload reports: how many replicas it is to run, how many it
-/// does run, how many of those are available and how many are of its own revision.
+/// The `status` a workload reports: the generation of the spec its controller has
+/// acted on, how many replicas it is to run, how many it does run, how many of those
+/// are available and how many are of its own revision.
 ///
 /// Every number is COUNTED off the pods the workload runs, so a workload reports
 /// what the cluster holds for it rather than what its create asked for.
+///
+/// An OPTIONAL count of the status is left out while it is zero, which is how the API
+/// server renders one: every count of `DeploymentStatus` and `ReplicaSetStatus` is an
+/// optional member, and of `DaemonSetStatus` the four a daemon set always reports
+/// (`currentNumberScheduled`, `numberMisscheduled`, `desiredNumberScheduled` and
+/// `numberReady`) are required while the rest are optional — so a client reading a
+/// converged workload finds no `unavailableReplicas` at all rather than a zero one.
 fn workload_status(
     resource: WorkloadResource,
+    generation: u64,
     desired: usize,
     running: usize,
     ready: usize,
     updated: usize,
 ) -> ::serde_json::Value {
     let unavailable = desired.saturating_sub(ready);
+    let mut status = ::serde_json::Map::new();
     // "ObservedGeneration is the most recent generation observed": a workload of
     // this server is converged by the call that changed it, so what the controller
-    // has observed is always the spec the store holds.
-    let observed = ::serde_json::json!(1);
+    // has observed is always the generation of the spec the store holds.
+    status.insert(
+        "observedGeneration".to_string(),
+        ::serde_json::json!(generation),
+    );
+    let optional = |name: &str, count: usize, into: &mut ::serde_json::Map<_, _>| {
+        if count > 0 {
+            into.insert(name.to_string(), ::serde_json::json!(count));
+        }
+    };
     match resource {
-        WorkloadResource::DaemonSets => ::serde_json::json!({
-            "observedGeneration": observed,
-            "desiredNumberScheduled": desired,
-            "currentNumberScheduled": running,
-            "updatedNumberScheduled": running,
-            "numberReady": ready,
-            "numberAvailable": ready,
-            "numberUnavailable": unavailable,
-            "numberMisscheduled": 0,
-        }),
-        WorkloadResource::Deployments => ::serde_json::json!({
-            "observedGeneration": observed,
-            "replicas": running,
-            "updatedReplicas": updated,
-            "readyReplicas": ready,
-            "availableReplicas": ready,
-            "unavailableReplicas": unavailable,
-            "conditions": [{
-                "type": "Available",
-                "status": if ready >= desired && desired > 0 { "True" } else { "False" },
-                "reason": if ready >= desired && desired > 0 {
-                    "MinimumReplicasAvailable"
-                } else {
-                    "MinimumReplicasUnavailable"
-                },
-            }],
-        }),
+        WorkloadResource::DaemonSets => {
+            // The four required counts, reported whatever they stand at.
+            for (name, count) in [
+                ("desiredNumberScheduled", desired),
+                ("currentNumberScheduled", running),
+                ("numberReady", ready),
+                ("numberMisscheduled", 0),
+            ] {
+                status.insert(name.to_string(), ::serde_json::json!(count));
+            }
+            optional("updatedNumberScheduled", running, &mut status);
+            optional("numberAvailable", ready, &mut status);
+            optional("numberUnavailable", unavailable, &mut status);
+        }
+        WorkloadResource::Deployments => {
+            optional("replicas", running, &mut status);
+            optional("updatedReplicas", updated, &mut status);
+            optional("readyReplicas", ready, &mut status);
+            optional("availableReplicas", ready, &mut status);
+            optional("unavailableReplicas", unavailable, &mut status);
+            status.insert(
+                "conditions".to_string(),
+                ::serde_json::json!([{
+                    "type": "Available",
+                    "status": if ready >= desired && desired > 0 { "True" } else { "False" },
+                    "reason": if ready >= desired && desired > 0 {
+                        "MinimumReplicasAvailable"
+                    } else {
+                        "MinimumReplicasUnavailable"
+                    },
+                }]),
+            );
+        }
         // SOURCE: the members `ReplicaSetStatus` declares. Every pod a ReplicaSet
         // runs is of its own template, so the pods it runs are the fully labelled
-        // ones.
-        WorkloadResource::ReplicaSets => ::serde_json::json!({
-            "observedGeneration": observed,
-            "replicas": running,
-            "fullyLabeledReplicas": updated,
-            "readyReplicas": ready,
-            "availableReplicas": ready,
-        }),
+        // ones. `replicas` is the one count it always reports.
+        WorkloadResource::ReplicaSets => {
+            status.insert("replicas".to_string(), ::serde_json::json!(running));
+            optional("fullyLabeledReplicas", updated, &mut status);
+            optional("readyReplicas", ready, &mut status);
+            optional("availableReplicas", ready, &mut status);
+        }
     }
+    ::serde_json::Value::Object(status)
+}
+
+// ---------------------------------------------------------------------------
+// The `scale` subresource of a workload.
+// ---------------------------------------------------------------------------
+
+/// The subresource segment a workload's scale is addressed under.
+pub const SCALE_SUBRESOURCE: &str = "scale";
+
+/// The `kind` the scale of a workload is read and written as.
+pub const SCALE_KIND: &str = "Scale";
+
+/// The `apiVersion` a `Scale` object carries. The object belongs to the
+/// autoscaling group whichever group the workload it scales belongs to, which is
+/// what a client deserialises it as.
+pub const SCALE_API_VERSION: &str = "autoscaling/v1";
+
+impl ClusterObjects {
+    /// `GET /apis/apps/v1/namespaces/{namespace}/{resource}/{name}/scale`: the
+    /// workload's replica count as the `Scale` object a client reads.
+    ///
+    /// `spec.replicas` is the count the workload is to run and `status.replicas` the
+    /// count it does run, counted off the pods it holds — the same two readings the
+    /// workload's own `status` reports, so the two cannot disagree.
+    pub fn workload_scale_json(
+        &self,
+        resource: WorkloadResource,
+        namespace: &str,
+        name: &str,
+        capacity: &ClusterCapacity,
+    ) -> Result<::serde_json::Value, ApiRefusal> {
+        let held = self.namespace(namespace)?;
+        let workload = held
+            .workloads
+            .get(&(resource, name.to_string()))
+            .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+        let running = self
+            .workload_pod_names(namespace, resource, name)
+            .into_iter()
+            .filter(|pod| held.pods.contains_key(pod))
+            .count();
+        let desired = workload.desired_replicas(resource, capacity.shared_node_count());
+        Ok(::serde_json::json!({
+            "kind": SCALE_KIND,
+            "apiVersion": SCALE_API_VERSION,
+            "metadata": workload.metadata.render(
+                name,
+                Some(namespace),
+                &workload.uid,
+                workload.created_at,
+                workload.resource_version,
+            ),
+            "spec": { "replicas": desired },
+            "status": {
+                "replicas": running,
+                // "label query over pods that should match the replicas count. This
+                // is same as the label selector but in the string format": the
+                // selector the workload was created with, written the way a client
+                // hands one to a list request.
+                "selector": selector_query(workload),
+            },
+        }))
+    }
+
+    /// `PUT`/`PATCH .../{resource}/{name}/scale`: write the replica count the scale
+    /// the client sent names, and converge the workload onto it.
+    ///
+    /// The count is the one member of a `Scale` a client writes, so this is the same
+    /// move replacing the workload's own `spec.replicas` makes
+    /// ([`Self::replace_workload`]): the pods the workload is short of are created
+    /// and the ones it no longer runs are removed, and a Deployment does it through
+    /// the ReplicaSet of its current revision. A write that names no count at all
+    /// leaves the workload at the count it stands at and is answered with it.
+    ///
+    /// A `metadata.resourceVersion` on the scale asks for the write to be made only
+    /// while the workload still stands at that revision
+    /// ([`super::kubernetes_resource_versions`]), as every other write of this plane
+    /// does.
+    pub fn scale_workload_to(
+        &mut self,
+        resource: WorkloadResource,
+        namespace: &str,
+        name: &str,
+        manifest: &::serde_json::Value,
+        now: SystemTime,
+        capacity: &ClusterCapacity,
+    ) -> Result<::serde_json::Value, ApiRefusal> {
+        // The count is read and judged BEFORE anything is written, so a scale this
+        // server cannot store leaves the workload exactly as it was.
+        let asked = scale_replicas(name, manifest)?;
+        // The revision a write of the workload is stamped with, drawn only once the
+        // write is going to be made: a refused scale, and one that asks for no
+        // change, consume no revision of the cluster's own counter.
+        let mut resource_version = None;
+        {
+            let versions = &self.versions;
+            let held = self
+                .namespaces
+                .get_mut(namespace)
+                .ok_or_else(|| ApiRefusal::not_found("namespaces", namespace))?;
+            let workload = held
+                .workloads
+                .get_mut(&(resource, name.to_string()))
+                .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
+            admits_write(
+                resource.resource(),
+                Some(APPS_API_GROUP),
+                name,
+                workload.resource_version,
+                manifest,
+            )?;
+            // A write that names no count asks for no change, so the workload keeps
+            // the count — and the revision — it stands at.
+            if let Some(replicas) = asked {
+                // The count is part of the spec, so a write that really changes it
+                // is a new generation of the desired state
+                // ([`WorkloadObject::generation`]).
+                if workload.spec.get("replicas") != Some(&::serde_json::json!(replicas)) {
+                    workload.generation = workload.generation.saturating_add(1);
+                }
+                workload.spec["replicas"] = ::serde_json::json!(replicas);
+                let stamped = *resource_version.get_or_insert_with(|| versions.next());
+                workload.resource_version = stamped;
+            }
+        }
+        if asked.is_some() {
+            self.run_workload_replicas(resource, namespace, name, now, capacity);
+            // The replicas of a Deployment are run by the ReplicaSet of its current
+            // revision, which the rollout scales ([`super::kubernetes_deployment_rollout`]).
+            if resource.owns_replica_sets() {
+                self.reconcile_workloads(now, capacity);
+            }
+        }
+        self.workload_scale_json(resource, namespace, name, capacity)
+    }
+}
+
+/// The replica count the `Scale` `manifest` names, `None` for one that names none,
+/// and the `Status` the API server refuses a count it cannot store with.
+///
+/// The ceiling is the store's own ([`MAX_REPLICAS_PER_WORKLOAD`]), the same one a
+/// workload's own create is held to ([`admitted_workload_spec`]): every replica is a
+/// pod this store holds, so a count past it is refused rather than trimmed.
+fn scale_replicas(
+    name: &str,
+    manifest: &::serde_json::Value,
+) -> Result<Option<u64>, ApiRefusal> {
+    match manifest.get("spec").and_then(|spec| spec.get("replicas")) {
+        None | Some(::serde_json::Value::Null) => Ok(None),
+        Some(asked) => asked
+            .as_u64()
+            .filter(|asked| *asked <= MAX_REPLICAS_PER_WORKLOAD)
+            .map(Some)
+            .ok_or_else(|| {
+                ApiRefusal::invalid(format!(
+                    "{SCALE_KIND} \"{name}\" is invalid: spec.replicas: Invalid value: {asked}: \
+                     must be a count of at most {MAX_REPLICAS_PER_WORKLOAD}"
+                ))
+            }),
+    }
+}
+
+/// The workload's pod selector in the string form a `Scale` reports it in:
+/// `key=value` pairs separated by commas, in the order the selector holds them —
+/// which is the form a client hands a `labelSelector` in.
+fn selector_query(workload: &WorkloadObject) -> String {
+    let matched = workload
+        .spec
+        .get("selector")
+        .and_then(|selector| selector.get("matchLabels"))
+        .and_then(::serde_json::Value::as_object);
+    let Some(matched) = matched else {
+        return String::new();
+    };
+    matched
+        .iter()
+        .filter_map(|(key, value)| {
+            value
+                .as_str()
+                .map(|value| format!("{key}={value}"))
+        })
+        .collect::<Vec<String>>()
+        .join(",")
 }
 
 /// One workload an installed Amazon EKS add-on owns.
