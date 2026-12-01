@@ -77,6 +77,17 @@
 //! 3. **The cross-member rules the model cannot express** — which `PolicyDetails`
 //!    members may be combined, and which tag keys may be set. Those live in the
 //!    handlers, which already hold the state the rule is about.
+//!
+//! # How this service carries an instant
+//!
+//! `com.amazonaws.dlm#Timestamp` — the one timestamp shape this model declares, and
+//! the target of both members a policy read reports — declares
+//! `@timestampFormat("date-time")`, so an instant travels as an RFC 3339 STRING. The
+//! protocol seam is where that is supplied, through the workspace's shared
+//! [`service_common::date_time_json::DateTimeRestJson`]: the model's own `restJson1`
+//! in every other respect, built once in `new` because
+//! [`Service::override_protocol`] hands back a borrow of it. Every timestamp member
+//! of this model declares the one form, so the correction is the whole-model one.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -87,6 +98,14 @@ use smithy_server_runtime::{
     OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
+
+/// The type modules this crate writes by hand rather than rendering from the model.
+///
+/// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model
+/// update rewrites it with only the modules the generator rendered, dropping a
+/// hand-written module's `mod` line. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
 
 /// The error code of the client error this service refuses a bad request with:
 /// the shape `com.amazonaws.dlm#InvalidRequestException`, which every operation
@@ -206,6 +225,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// store. Keyed by the routing key the protocol resolves, which is the key the
     /// generated table uses.
     modelled_error_envelopes: OperationRoutingTable,
+    /// This service's wire protocol: the model's `restJson1` with the `date-time`
+    /// form its one timestamp shape declares. Built ONCE here because
+    /// [`Service::override_protocol`] hands back a borrow of it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
@@ -260,6 +283,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             modelled_error_envelopes,
+            protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
 }
@@ -688,6 +712,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // an unedited service, leaving the generated table to serve it.
         let key = self.entry.protocol().routing_key(req).ok()?;
         self.modelled_error_envelopes.get(key)
+    }
+
+    fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
+        // The model's own `restJson1`, with the `date-time` wire form
+        // `com.amazonaws.dlm#Timestamp` declares supplied for every timestamp
+        // member: the codec resolves that form from the member schema alone, and
+        // the schemas built from a model carry no member-level format, so a
+        // declared `date-time` would otherwise go out as the protocol's
+        // epoch-seconds number. Nothing else about the walk changes.
+        Some(&self.protocol)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

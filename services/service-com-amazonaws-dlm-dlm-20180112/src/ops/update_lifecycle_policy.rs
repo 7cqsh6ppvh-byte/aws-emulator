@@ -50,18 +50,23 @@
 //! * `CreateInterval` (CreateInterval, range 1..) — [Default policies only] Specifies how
 //!   often the policy should run and create snapshots or AMIs. The creation frequency can
 //!   range from 1 to 7 days.
+//! * `CrossRegionCopyConfiguration` (CrossRegionCopyConfiguration) — [MultiAvailabilityZone
+//!   policies only] Specifies cross-Region copy settings for the policy. You can copy each
+//!   snapshot to up to 3 destination Regions, at a minimum copy interval of 1 hour. If you do
+//!   not want to create cross-Region copies, omit this parameter.
 //! * `CrossRegionCopyTargets` (CrossRegionCopyTargetList, len 0..3) — [Default policies only]
 //!   Specifies destination Regions for snapshot or AMI copies. You can specify up to 3
 //!   destination Regions. If you do not want to create cross-Region copies, omit this
-//!   parameter.
+//!   parameter. [MultiAvailabilityZone policies only] Use CrossRegionCopyConfiguration
+//!   instead.
 //! * `Description` (PolicyDescription, len 0..500, pattern ^[0-9A-Za-z _-]+$) — A description
 //!   of the lifecycle policy.
-//! * `Exclusions` (Exclusions) — [Default policies only] Specifies exclusion parameters for
-//!   volumes or instances for which you do not want to create snapshots or AMIs. The policy
-//!   will not create snapshots or AMIs for target resources that match any of the specified
-//!   exclusion parameters.
+//! * `Exclusions` (Exclusions) — [Default and MultiAvailabilityZone policies only] Specifies
+//!   exclusion parameters for volumes or instances for which you do not want to create
+//!   snapshots or AMIs. The policy will not create snapshots or AMIs for target resources
+//!   that match any of the specified exclusion parameters.
 //! * `ExecutionRoleArn` (ExecutionRoleArn, len 0..2048, pattern
-//!   ^arn:aws(-[a-z]{1,3}){0,2}:iam::\d+:role/) — The Amazon Resource Name (ARN) of the IAM
+//!   ^arn:aws(-[a-z]{1,4}){0,2}:iam::\d+:role/) — The Amazon Resource Name (ARN) of the IAM
 //!   role used to run the operations specified by the lifecycle policy.
 //! * `ExtendDeletion` (ExtendDeletion) — [Default policies only] Defines the snapshot or AMI
 //!   retention behavior for the policy if the source volume or instance is deleted, or if the
@@ -155,20 +160,29 @@ impl<Eng> UpdateLifecyclePolicy<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for UpdateLifecyclePolicy<Eng>
 {
-    type Input = UpdateLifecyclePolicyInput;
+    type Input = crate::service::types_local::BoundaryUpdateLifecyclePolicyInput;
     type Output = UpdateLifecyclePolicyOutput;
     type Error = UpdateLifecyclePolicyError;
 
     const NAME: &'static str = "UpdateLifecyclePolicy";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_LIFECYCLE_POLICY_INPUT_SCHEMA;
+    /// The input schema of the request as the BOUNDARY reads it — the same
+    /// withheld member, for the same reason, as on the create. See
+    /// `crate::service::types_local::policy_write_boundary`.
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_UPDATE_LIFECYCLE_POLICY_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_LIFECYCLE_POLICY_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
         &self,
-        mut input: Self::Input,
+        input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The modelled input every rule below and every write speak, as on the
+        // create: the boundary shape differs from it in one member's constraint
+        // traits alone.
+        let mut input = input.into_modelled();
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateLifecyclePolicyErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
@@ -242,9 +256,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             default_policy: policy.default_policy,
             body: input.default_policy_only_body_parameters(),
             details: input.policy_details.as_ref(),
+            // The class of the policy ADDRESSED: an update declares no
+            // `PolicyClass` member, so the class is the one the create fixed.
+            multi_availability_zone: crate::state::multi_availability_zone_policy(
+                policy.policy_class.as_deref(),
+            ),
             // An update's request body declares no resource-type member: it may
             // not change the resource type at all.
             ..Default::default()
+        })
+        .violation()
+        {
+            return Err(
+                UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
+        // And the member of that same set the model gives to a
+        // MultiAvailabilityZone policy alone, by the same rule as at create: an
+        // update of a policy of any other kind may state
+        // `CrossRegionCopyConfiguration` nowhere, and one of a
+        // MultiAvailabilityZone policy states it in the request body or inside
+        // the replacement configuration but not both. Judged against the class
+        // the policy holds, after the lookup and before the first write, so a
+        // refused update leaves the stored policy exactly as it was.
+        if let Some(refusal) = (crate::state::MultiAvailabilityZoneOnlyRequest {
+            multi_availability_zone: crate::state::multi_availability_zone_policy(
+                policy.policy_class.as_deref(),
+            ),
+            body: input.cross_region_copy_configuration.is_some(),
+            details: input.policy_details.as_ref(),
         })
         .violation()
         {
@@ -436,8 +477,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let kind = policy.replacement_configuration_kind(stated_resource_type.as_deref());
             let mut details = crate::state::materialized_policy_details(policy_details, kind);
             let configuration =
-                crate::state::DefaultPolicyConfiguration::taken_from_policy_details(&mut details);
-            policy.replace_default_policy_configuration(configuration);
+                crate::state::EitherPlaceConfiguration::taken_from_policy_details(&mut details);
+            policy.replace_either_place_configuration(configuration);
             policy.policy_details = Some(details);
             wrote_a_member = true;
         }
@@ -463,6 +504,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(exclusions) = input.exclusions {
             policy.exclusions = Some(exclusions);
+            wrote_a_member = true;
+        }
+        // Written after the replacement configuration above, as every other
+        // request-body member is: a request stating the structure AND this member
+        // states the member in the request body, which is the place that takes
+        // effect.
+        if let Some(cross_region_copy_configuration) = input.cross_region_copy_configuration {
+            policy.cross_region_copy_configuration = Some(cross_region_copy_configuration);
             wrote_a_member = true;
         }
         // "The local date and time when the lifecycle policy was last modified."

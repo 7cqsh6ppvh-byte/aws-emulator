@@ -45,7 +45,7 @@
 //! ## Input
 //!
 //! * `ResourceArn` (PolicyArn, len 0..2048, pattern
-//!   ^arn:aws(-[a-z]{1,3}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$)
+//!   ^arn:aws(-[a-z]{1,4}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$)
 //!   **required** — The Amazon Resource Name (ARN) of the resource.
 //! * `TagKeys` (TagKeyList, len 1..200) **required** — The tag keys.
 //!
@@ -54,6 +54,7 @@
 //! * `InternalServerException` (HTTP 500) — The service failed in an unexpected way.
 //! * `InvalidRequestException` (HTTP 400) — Bad request. The request is missing required
 //!   parameters or has invalid parameters.
+//! * `LimitExceededException` (HTTP 429) — The request failed because a limit was exceeded.
 //! * `ResourceNotFoundException` (HTTP 404) — A requested resource was not found.
 
 #[allow(unused_imports)]
@@ -75,6 +76,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-dlm-dlm-20180112.json")
 pub enum UntagResourceErrorModeled {
     InternalServerException(InternalServerException),
     InvalidRequestException(InvalidRequestException),
+    LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 

@@ -26,7 +26,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateLifecyclePolicy
 
 - **Route:** `POST /policies -> 200`
-- **Input:** `ExecutionRoleArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,3}){0,2}:iam::\d+:role/, required), `Description` (string, len 0..500, pattern ^[0-9A-Za-z _-]+$, required), `State` (SettablePolicyStateValues, one of: DISABLED | ENABLED, required), `PolicyDetails` (PolicyDetails), `Tags` (map<string,string>, len 1..200), `DefaultPolicy` (DefaultPolicyTypeValues, one of: INSTANCE | VOLUME), `CreateInterval` (integer, range 1..), `RetainInterval` (integer, range 1..), `CopyTags` (boolean), `ExtendDeletion` (boolean), `CrossRegionCopyTargets` (list<CrossRegionCopyTarget>, len 0..3), `Exclusions` (Exclusions)
+- **Input:** `ExecutionRoleArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,4}){0,2}:iam::\d+:role/, required), `Description` (string, len 0..500, pattern ^[0-9A-Za-z _-]+$, required), `State` (SettablePolicyStateValues, one of: DISABLED | ENABLED, required), `PolicyDetails` (PolicyDetails), `Tags` (map<string,string>, len 1..200), `DefaultPolicy` (DefaultPolicyTypeValues, one of: INSTANCE | VOLUME), `PolicyClass` (PolicyClassValues, one of: MULTI_AVAILABILITY_ZONE_POLICY), `CreateInterval` (integer, range 1..), `RetainInterval` (integer, range 1..), `CopyTags` (boolean), `ExtendDeletion` (boolean), `CrossRegionCopyTargets` (list<CrossRegionCopyTarget>, len 0..3), `CrossRegionCopyConfiguration` (CrossRegionCopyConfiguration), `Exclusions` (Exclusions)
 - **Output:** `PolicyId` (string, len 0..64, pattern ^policy-[a-f0-9]+$)
 - **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`
 
@@ -40,7 +40,7 @@ contents — read that shape in the model above when you need its own members.
 ## GetLifecyclePolicies
 
 - **Route:** `GET /policies -> 200`
-- **Input:** `PolicyIds` (list<string>, @httpQuery(policyIds)), `State` (GettablePolicyStateValues, one of: DISABLED | ENABLED | ERROR, @httpQuery(state)), `ResourceTypes` (list<ResourceTypeValues>, len 1..1, @httpQuery(resourceTypes)), `TargetTags` (list<string>, len 1..50, @httpQuery(targetTags)), `TagsToAdd` (list<string>, len 0..50, @httpQuery(tagsToAdd)), `DefaultPolicyType` (DefaultPoliciesTypeValues, one of: ALL | INSTANCE | VOLUME, @httpQuery(defaultPolicyType))
+- **Input:** `PolicyIds` (list<string>, @httpQuery(policyIds)), `State` (GettablePolicyStateValues, one of: DISABLED | ENABLED | ERROR, @httpQuery(state)), `ResourceTypes` (list<ResourceTypeValues>, len 1..1, @httpQuery(resourceTypes)), `TargetTags` (list<string>, len 1..50, @httpQuery(targetTags)), `TagsToAdd` (list<string>, len 0..50, @httpQuery(tagsToAdd)), `DefaultPolicyType` (DefaultPoliciesTypeValues, one of: ALL | INSTANCE | VOLUME, @httpQuery(defaultPolicyType)), `PolicyClass` (PolicyClassValues, one of: MULTI_AVAILABILITY_ZONE_POLICY, @httpQuery(policyClass))
 - **Output:** `Policies` (list<LifecyclePolicySummary>)
 - **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`
 
@@ -54,27 +54,27 @@ contents — read that shape in the model above when you need its own members.
 ## ListTagsForResource
 
 - **Route:** `GET /tags/{ResourceArn} -> 200`
-- **Input:** `ResourceArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,3}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$, @httpLabel, required)
+- **Input:** `ResourceArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,4}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$, @httpLabel, required)
 - **Output:** `Tags` (map<string,string>, len 1..200)
-- **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`
 
 ## TagResource
 
 - **Route:** `POST /tags/{ResourceArn} -> 200`
-- **Input:** `ResourceArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,3}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$, @httpLabel, required), `Tags` (map<string,string>, len 1..200, required)
+- **Input:** `ResourceArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,4}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$, @httpLabel, required), `Tags` (map<string,string>, len 1..200, required)
 - **Output:** (no members)
-- **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`
 
 ## UntagResource
 
 - **Route:** `DELETE /tags/{ResourceArn} -> 200`
-- **Input:** `ResourceArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,3}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$, @httpLabel, required), `TagKeys` (list<string>, len 1..200, @httpQuery(tagKeys), required)
+- **Input:** `ResourceArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,4}){0,2}:dlm:[A-Za-z0-9_/.-]{0,63}:\d+:policy/[0-9A-Za-z_-]{1,128}$, @httpLabel, required), `TagKeys` (list<string>, len 1..200, @httpQuery(tagKeys), required)
 - **Output:** (no members)
-- **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`
+- **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`
 
 ## UpdateLifecyclePolicy
 
 - **Route:** `PATCH /policies/{PolicyId} -> 200`
-- **Input:** `PolicyId` (string, len 0..64, pattern ^policy-[a-f0-9]+$, @httpLabel, required), `ExecutionRoleArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,3}){0,2}:iam::\d+:role/), `State` (SettablePolicyStateValues, one of: DISABLED | ENABLED), `Description` (string, len 0..500, pattern ^[0-9A-Za-z _-]+$), `PolicyDetails` (PolicyDetails), `CreateInterval` (integer, range 1..), `RetainInterval` (integer, range 1..), `CopyTags` (boolean), `ExtendDeletion` (boolean), `CrossRegionCopyTargets` (list<CrossRegionCopyTarget>, len 0..3), `Exclusions` (Exclusions)
+- **Input:** `PolicyId` (string, len 0..64, pattern ^policy-[a-f0-9]+$, @httpLabel, required), `ExecutionRoleArn` (string, len 0..2048, pattern ^arn:aws(-[a-z]{1,4}){0,2}:iam::\d+:role/), `State` (SettablePolicyStateValues, one of: DISABLED | ENABLED), `Description` (string, len 0..500, pattern ^[0-9A-Za-z _-]+$), `PolicyDetails` (PolicyDetails), `CreateInterval` (integer, range 1..), `RetainInterval` (integer, range 1..), `CopyTags` (boolean), `ExtendDeletion` (boolean), `CrossRegionCopyTargets` (list<CrossRegionCopyTarget>, len 0..3), `CrossRegionCopyConfiguration` (CrossRegionCopyConfiguration), `Exclusions` (Exclusions)
 - **Output:** (no members)
 - **Errors:** `InternalServerException (HTTP 500)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`

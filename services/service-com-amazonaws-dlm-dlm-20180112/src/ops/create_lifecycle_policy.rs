@@ -55,10 +55,15 @@
 //! * `CreateInterval` (CreateInterval, range 1..) — [Default policies only] Specifies how
 //!   often the policy should run and create snapshots or AMIs. The creation frequency can
 //!   range from 1 to 7 days. If you do not specify a value, the default is 1. Default: 1
+//! * `CrossRegionCopyConfiguration` (CrossRegionCopyConfiguration) — [MultiAvailabilityZone
+//!   policies only] Specifies cross-Region copy settings for the policy. You can copy each
+//!   snapshot to up to 3 destination Regions, at a minimum copy interval of 1 hour. If you do
+//!   not want to create cross-Region copies, omit this parameter.
 //! * `CrossRegionCopyTargets` (CrossRegionCopyTargetList, len 0..3) — [Default policies only]
 //!   Specifies destination Regions for snapshot or AMI copies. You can specify up to 3
 //!   destination Regions. If you do not want to create cross-Region copies, omit this
-//!   parameter.
+//!   parameter. [MultiAvailabilityZone policies only] Use CrossRegionCopyConfiguration
+//!   instead.
 //! * `DefaultPolicy` (DefaultPolicyTypeValues, one of: INSTANCE | VOLUME) — [Default policies
 //!   only] Specify the type of default policy to create. To create a default policy for EBS
 //!   snapshots, that creates snapshots of all volumes in the Region that do not have recent
@@ -67,12 +72,12 @@
 //!   specify INSTANCE.
 //! * `Description` (PolicyDescription, len 0..500, pattern ^[0-9A-Za-z _-]+$) **required** —
 //!   A description of the lifecycle policy. The characters ^[0-9A-Za-z _-]+$ are supported.
-//! * `Exclusions` (Exclusions) — [Default policies only] Specifies exclusion parameters for
-//!   volumes or instances for which you do not want to create snapshots or AMIs. The policy
-//!   will not create snapshots or AMIs for target resources that match any of the specified
-//!   exclusion parameters.
+//! * `Exclusions` (Exclusions) — [Default and MultiAvailabilityZone policies only] Specifies
+//!   exclusion parameters for volumes or instances for which you do not want to create
+//!   snapshots or AMIs. The policy will not create snapshots or AMIs for target resources
+//!   that match any of the specified exclusion parameters.
 //! * `ExecutionRoleArn` (ExecutionRoleArn, len 0..2048, pattern
-//!   ^arn:aws(-[a-z]{1,3}){0,2}:iam::\d+:role/) **required** — The Amazon Resource Name (ARN)
+//!   ^arn:aws(-[a-z]{1,4}){0,2}:iam::\d+:role/) **required** — The Amazon Resource Name (ARN)
 //!   of the IAM role used to run the operations specified by the lifecycle policy.
 //! * `ExtendDeletion` (ExtendDeletion) — [Default policies only] Defines the snapshot or AMI
 //!   retention behavior for the policy if the source volume or instance is deleted, or if the
@@ -83,6 +88,12 @@
 //!   snapshots or AMIs, including the last one, specify true. If a policy enters the error,
 //!   disabled, or deleted state, Amazon Data Lifecycle Manager stops deleting snapshots and
 //!   AMIs. If you want Amazon Data …
+//! * `PolicyClass` (PolicyClassValues, one of: MULTI_AVAILABILITY_ZONE_POLICY) — Specifies the
+//!   class of the lifecycle policy. A policy's class defines its overall behavior, including
+//!   target selection, cadence, and retention. Currently, the only supported class is:
+//!   MULTI_AVAILABILITY_ZONE_POLICY - Creates a MultiAvailabilityZone policy that takes a
+//!   snapshot of each Multi-AZ volume every 15 minutes and retains only the most recent
+//!   completed snapshot. … You can create one MultiAvailabilityZone policy per Region.
 //! * `PolicyDetails` (PolicyDetails) — The configuration details of the lifecycle policy. If
 //!   you create a default policy, you can specify the request parameters either in the
 //!   request body, or in the PolicyDetails request structure, but not both.
@@ -170,12 +181,18 @@ impl<Eng> CreateLifecyclePolicy<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateLifecyclePolicy<Eng>
 {
-    type Input = CreateLifecyclePolicyInput;
+    type Input = crate::service::types_local::BoundaryCreateLifecyclePolicyInput;
     type Output = CreateLifecyclePolicyOutput;
     type Error = CreateLifecyclePolicyError;
 
     const NAME: &'static str = "CreateLifecyclePolicy";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_LIFECYCLE_POLICY_INPUT_SCHEMA;
+    /// The input schema of the request as the BOUNDARY reads it: the modelled
+    /// shape with the creation interval's `@range` withheld from the constraint
+    /// walk, so the value this service materializes for a rule that stated none
+    /// reaches the handler below, which is the layer that knows it states no
+    /// interval. See `crate::service::types_local::policy_write_boundary`.
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_CREATE_LIFECYCLE_POLICY_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_LIFECYCLE_POLICY_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -184,6 +201,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The modelled input every rule below, the record and every read
+        // projection speak: the boundary shape differs from it in one member's
+        // constraint traits alone.
+        let input = input.into_modelled();
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateLifecyclePolicyErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
@@ -211,6 +233,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             body: input.default_policy_only_body_parameters(),
             // The request body states the resource type as `DefaultPolicy`.
             body_resource_type: input.default_policy.is_some(),
+            // The class the request states is what makes the policy it creates a
+            // MultiAvailabilityZone policy.
+            multi_availability_zone: crate::state::multi_availability_zone_policy(
+                input.policy_class.as_deref(),
+            ),
+            details: input.policy_details.as_ref(),
+        })
+        .violation()
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
+        // And the member of that same set the model gives to a
+        // MultiAvailabilityZone policy alone: `CrossRegionCopyConfiguration` is
+        // "[MultiAvailabilityZone policies only]", so a request creating a
+        // policy of any other kind may state it nowhere, and one creating a
+        // MultiAvailabilityZone policy states it in the request body or inside
+        // `PolicyDetails` but not both. The class the request states is what
+        // says which kind of policy it creates. Refused before anything is
+        // stored, so no record holds a configuration no read of it reports.
+        if let Some(refusal) = (crate::state::MultiAvailabilityZoneOnlyRequest {
+            multi_availability_zone: crate::state::multi_availability_zone_policy(
+                input.policy_class.as_deref(),
+            ),
+            body: input.cross_region_copy_configuration.is_some(),
             details: input.policy_details.as_ref(),
         })
         .violation()
@@ -434,6 +483,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And a policy CLASS is bounded per region by the class's own
+        // documentation ("You can create one MultiAvailabilityZone policy per
+        // Region"), so a request asking for a policy of a class the region
+        // already holds that many of is refused rather than minting a second
+        // one. Measured against the stored classes of the region this request
+        // was signed for, and reported through the same modelled
+        // `LimitExceededException` the store's bound answers.
+        if let Some(policy_class) = input.policy_class.as_deref() {
+            if store.policy_class_count(&region, policy_class)
+                >= crate::state::POLICY_CLASS_QUOTA_PER_REGION
+            {
+                return Err(CreateLifecyclePolicyErrorModeled::LimitExceededException(
+                    crate::state::policy_class_quota_exceeded(policy_class),
+                )
+                .into());
+            }
+        }
+
         // The configuration is stored with every member the service
         // materializes already stamped onto it, so a read reports the stored
         // record rather than synthesizing a default per call. WHICH members
@@ -475,18 +542,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // default policy of one kind alone manages — the record keeps the one
         // copy of it. The structure is still relieved of its own copy below, so
         // nothing can shadow it.
-        let configuration = crate::state::DefaultPolicyConfiguration {
+        let configuration = crate::state::EitherPlaceConfiguration {
             resource_type: default_policy_kind,
             create_interval: input.create_interval,
             retain_interval: input.retain_interval,
             copy_tags: input.copy_tags,
             extend_deletion: input.extend_deletion,
             cross_region_copy_targets: input.cross_region_copy_targets,
+            cross_region_copy_configuration: input.cross_region_copy_configuration,
             exclusions: input.exclusions,
         }
         .or(policy_details
             .as_mut()
-            .map(crate::state::DefaultPolicyConfiguration::taken_from_policy_details)
+            .map(crate::state::EitherPlaceConfiguration::taken_from_policy_details)
             .unwrap_or_default());
 
         let policy_id = store.mint_policy_id();
@@ -512,7 +580,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             copy_tags: configuration.copy_tags,
             extend_deletion: configuration.extend_deletion,
             cross_region_copy_targets: configuration.cross_region_copy_targets.unwrap_or_default(),
+            cross_region_copy_configuration: configuration.cross_region_copy_configuration,
             exclusions: configuration.exclusions,
+            // The class the request stated, stored as it stands: a policy's
+            // class is what every read of it reports and what the
+            // `policyClass` filter selects by, and no update can change it.
+            policy_class: input.policy_class,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
         };
         // The policy belongs to the region this request was signed for, so that

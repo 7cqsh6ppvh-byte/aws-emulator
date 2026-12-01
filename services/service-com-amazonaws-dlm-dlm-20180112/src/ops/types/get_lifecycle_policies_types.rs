@@ -20,6 +20,7 @@ pub struct GetLifecyclePoliciesInput {
     pub target_tags: Option<Vec<String>>,
     pub tags_to_add: Option<Vec<String>>,
     pub default_policy_type: Option<String>,
+    pub policy_class: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dlm#GetLifecyclePoliciesResponse")]
@@ -37,5 +38,6 @@ pub struct LifecyclePolicySummary {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub policy_type: Option<String>,
     pub default_policy: Option<bool>,
+    pub policy_class: Option<String>,
 }
 

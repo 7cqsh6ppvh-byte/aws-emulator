@@ -24,6 +24,7 @@ pub struct UpdateLifecyclePolicyInput {
     pub copy_tags: Option<bool>,
     pub extend_deletion: Option<bool>,
     pub cross_region_copy_targets: Option<Vec<CrossRegionCopyTarget>>,
+    pub cross_region_copy_configuration: Option<CrossRegionCopyConfiguration>,
     pub exclusions: Option<Exclusions>,
 }
 

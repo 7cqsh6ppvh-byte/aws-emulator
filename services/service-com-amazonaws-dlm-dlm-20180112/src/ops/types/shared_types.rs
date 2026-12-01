@@ -28,6 +28,7 @@ pub struct PolicyDetails {
     pub retain_interval: Option<i32>,
     pub copy_tags: Option<bool>,
     pub cross_region_copy_targets: Option<Vec<CrossRegionCopyTarget>>,
+    pub cross_region_copy_configuration: Option<CrossRegionCopyConfiguration>,
     pub extend_deletion: Option<bool>,
     pub exclusions: Option<Exclusions>,
 }
@@ -55,21 +56,7 @@ pub struct Schedule {
     pub archive_rule: Option<ArchiveRule>,
 }
 
-// `Interval` carries `skip_validation`: this service materializes the integer
-// zero for a creation rule that stated no interval — a cron-driven rule — and
-// every read of such a policy reports that zero
-// (`crate::state::UNSET_RULE_INTERVAL`), so the boundary walk's `@range(min: 1)`
-// would refuse the configuration the service itself just reported and no
-// cron-driven policy could be updated by sending its own configuration back.
-// The member's real domain is the narrower set its documentation publishes ("The
-// supported values are 1, 2, 3, 4, 6, 8, 12, and 24"), which the handlers
-// enforce over the value the request actually stated — see
-// `crate::state::schedule_with_unsupported_create_interval`, which refuses every
-// value outside that set and so subsumes the modelled bound.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.dlm#CreateRule",
-    skip_validation = ["Interval"]
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.dlm#CreateRule")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateRule {
     pub location: Option<String>,
@@ -222,6 +209,20 @@ pub struct CrossRegionCopyTarget {
     pub target_region: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.dlm#CrossRegionCopyConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct CrossRegionCopyConfiguration {
+    pub copy_interval: Option<CopyInterval>,
+    pub destinations: Option<Vec<CrossRegionCopyTarget>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dlm#CopyInterval")]
+#[derive(Debug, Clone, Default)]
+pub struct CopyInterval {
+    pub interval: i32,
+    pub interval_unit: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.dlm#Exclusions")]
 #[derive(Debug, Clone, Default)]
 pub struct Exclusions {
@@ -263,6 +264,10 @@ pub struct ResourceNotFoundException {
     pub resource_ids: Option<Vec<String>>,
 }
 
+/// The values `CopyIntervalUnitValues` accepts on the wire.
+pub const COPY_INTERVAL_UNIT_VALUES_VALUES: &[&str] = &["DAYS", "HOURS"];
+
+
 /// The values `DefaultPoliciesTypeValues` accepts on the wire.
 pub const DEFAULT_POLICIES_TYPE_VALUES_VALUES: &[&str] = &["ALL", "INSTANCE", "VOLUME"];
 
@@ -293,6 +298,10 @@ pub const INTERVAL_UNIT_VALUES_VALUES: &[&str] = &["HOURS"];
 
 /// The values `LocationValues` accepts on the wire.
 pub const LOCATION_VALUES_VALUES: &[&str] = &["CLOUD", "LOCAL_ZONE", "OUTPOST_LOCAL"];
+
+
+/// The values `PolicyClassValues` accepts on the wire.
+pub const POLICY_CLASS_VALUES_VALUES: &[&str] = &["MULTI_AVAILABILITY_ZONE_POLICY"];
 
 
 /// The values `PolicyLanguageValues` accepts on the wire.

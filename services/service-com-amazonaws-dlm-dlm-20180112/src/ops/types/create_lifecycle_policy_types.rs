@@ -20,11 +20,13 @@ pub struct CreateLifecyclePolicyInput {
     pub policy_details: Option<PolicyDetails>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub default_policy: Option<String>,
+    pub policy_class: Option<String>,
     pub create_interval: Option<i32>,
     pub retain_interval: Option<i32>,
     pub copy_tags: Option<bool>,
     pub extend_deletion: Option<bool>,
     pub cross_region_copy_targets: Option<Vec<CrossRegionCopyTarget>>,
+    pub cross_region_copy_configuration: Option<CrossRegionCopyConfiguration>,
     pub exclusions: Option<Exclusions>,
 }
 

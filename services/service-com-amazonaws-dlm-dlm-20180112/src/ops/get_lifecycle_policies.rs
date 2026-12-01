@@ -49,6 +49,10 @@
 //!   [Default policies only] Specifies the type of default policy to get. Specify one of the
 //!   following: VOLUME - To get only the default policy for EBS snapshots INSTANCE - To get
 //!   only the default policy for EBS-backed AMIs ALL - To get all default policies
+//! * `PolicyClass` (PolicyClassValues, one of: MULTI_AVAILABILITY_ZONE_POLICY) — Specifies the
+//!   class of policies to get. A policy's class defines its overall behavior, including target
+//!   selection, cadence, and retention. Currently, the only supported value is:
+//!   MULTI_AVAILABILITY_ZONE_POLICY - To get only the MultiAvailabilityZone policy.
 //! * `PolicyIds` (PolicyIdList) — The identifiers of the data lifecycle policies.
 //! * `ResourceTypes` (ResourceTypeValuesList, len 1..1) — The resource type.
 //! * `State` (GettablePolicyStateValues, one of: DISABLED | ENABLED | ERROR) — The activation
@@ -227,6 +231,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     policy.default_policy
                         && (wanted == "ALL"
                             || policy.default_policy_type.as_deref() == Some(wanted.as_str()))
+                })
+            })
+            // `policyClass` selects the policies OF that class: a policy that
+            // has no class is not of any, so it is left out of a filtered
+            // answer.
+            .filter(|policy| {
+                input.policy_class.as_ref().is_none_or(|wanted| {
+                    policy.policy_class.as_deref() == Some(wanted.as_str())
                 })
             })
             .map(crate::state::LifecyclePolicyRecord::to_summary)

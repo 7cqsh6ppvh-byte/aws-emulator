@@ -27,6 +27,10 @@ tracing = { workspace = true }
 # snapshots runs at, and `chrono` (which the parser is written in) is what the
 # instants it yields are computed in
 # (`state::archive_creation_frequency`).
+# The shared service-side corrections this crate takes at its protocol seam: the
+# `date-time` wire form the model's one timestamp shape declares
+# (`service_common::date_time_json`).
+service-common = { path = "../common" }
 cron = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 

@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    CreateRule, CrossRegionCopyTarget, DeprecateRule, Exclusions, FastRestoreRule,
-    InternalServerException, InvalidRequestException, LifecyclePolicy, LifecyclePolicySummary,
-    LimitExceededException, PolicyDetails, ResourceNotFoundException, RetainRule,
-    RetentionArchiveTier, Schedule, Tag,
+    CreateRule, CrossRegionCopyConfiguration, CrossRegionCopyTarget, DeprecateRule, Exclusions,
+    FastRestoreRule, InternalServerException, InvalidRequestException, LifecyclePolicy,
+    LifecyclePolicySummary, LimitExceededException, PolicyDetails, ResourceNotFoundException,
+    RetainRule, RetentionArchiveTier, Schedule, Tag,
 };
 
 /// The documented floor on the creation frequency of a schedule that archives
@@ -49,6 +49,16 @@ mod target_resource_type;
 /// judge through [`WrittenConfiguration::policy_type_violation`] before the
 /// first write.
 mod policy_type;
+
+/// The configuration parameter the model gives to a MultiAvailabilityZone policy
+/// alone — the one the refreshed model added beside the policy class — which both
+/// write paths judge through
+/// [`MultiAvailabilityZoneOnlyRequest::violation`] before their first write.
+mod policy_class_configuration;
+
+pub use policy_class_configuration::{
+    MultiAvailabilityZoneOnlyRequest, CROSS_REGION_COPY_CONFIGURATION_MEMBER,
+};
 
 /// The region a request belongs to — the policies it reaches, and the region a
 /// policy ARN it mints names — when it carries no SigV4 credential scope to read
@@ -154,6 +164,43 @@ pub const STANDARD_POLICY_LANGUAGE: &str = "STANDARD";
 /// resource locations, so none of the custom snapshot/AMI defaults below belong
 /// to it.
 pub const EVENT_BASED_POLICY_TYPE: &str = "EVENT_BASED_POLICY";
+
+/// The one class a lifecycle policy can be created in, and the one value every
+/// read reports for a policy that has a class: `PolicyClassValues` declares
+/// `MULTI_AVAILABILITY_ZONE_POLICY` alone (`smithy_query(query="shape",
+/// shape="PolicyClassValues")`), which
+/// `CreateLifecyclePolicyRequest$PolicyClass` documents as the class that
+/// "Creates a MultiAvailabilityZone policy".
+///
+/// A policy's class is not its type and not its kind: `PolicyClass` "defines its
+/// overall behavior, including target selection, cadence, and retention", and a
+/// policy created without one simply HAS no class, which is why
+/// `LifecyclePolicy$PolicyClass` is "returned only for policies that have a
+/// class".
+pub const MULTI_AVAILABILITY_ZONE_POLICY_CLASS: &str = "MULTI_AVAILABILITY_ZONE_POLICY";
+
+/// Whether the policy a write is for is a MultiAvailabilityZone policy — the kind
+/// the `[MultiAvailabilityZone policies only]` configuration parameter belongs to
+/// ([`policy_class_configuration`]).
+///
+/// A policy is one exactly when its class is
+/// [`MULTI_AVAILABILITY_ZONE_POLICY_CLASS`], the class
+/// `CreateLifecyclePolicyRequest$PolicyClass` documents as creating one. The
+/// class is read from the request by a create and from the addressed policy by an
+/// update, which cannot change it.
+pub fn multi_availability_zone_policy(policy_class: Option<&str>) -> bool {
+    policy_class == Some(MULTI_AVAILABILITY_ZONE_POLICY_CLASS)
+}
+
+/// How many policies of ONE class a region may hold: "You can create one
+/// MultiAvailabilityZone policy per Region" (`smithy_query(query="doc",
+/// shape="CreateLifecyclePolicyRequest", member="PolicyClass")`).
+///
+/// Unlike [`POLICY_QUOTA`] this is not the emulator's own bound on the store: it
+/// is the documented number of policies of a class a region can hold, so a
+/// create that would give a region a second one is refused with the modelled
+/// limit error ([`policy_class_quota_exceeded`]) instead of minting it.
+pub const POLICY_CLASS_QUOTA_PER_REGION: usize = 1;
 
 /// Where a custom snapshot or AMI policy's targets live when the request states
 /// no `PolicyDetails$ResourceLocations`, and where a schedule creates its
@@ -317,7 +364,7 @@ pub fn pass_role_denial(execution_role_arn: &str) -> Option<String> {
 /// IAM ARN — `arn:<partition>:iam::<account>:<resource>`.
 ///
 /// IAM is a global service, so an IAM ARN names an empty region; the partition
-/// is the `aws(-[a-z]{1,3}){0,2}` family the `ExecutionRoleArn` `@pattern` also
+/// is the `aws(-[a-z]{1,4}){0,2}` family the `ExecutionRoleArn` `@pattern` also
 /// spells, and the account is digits. Anything else is not an ARN this service
 /// can resolve a principal from.
 fn iam_arn_parts(arn: &str) -> Option<(&str, &str)> {
@@ -632,8 +679,8 @@ pub fn materialized_policy_details(
     details
 }
 
-/// A DEFAULT policy's `[Default policies only]` configuration, in the ONE form
-/// [`LifecyclePolicyRecord`] keeps it in.
+/// The configuration a request may state in EITHER of the two places that
+/// declare it, in the ONE form [`LifecyclePolicyRecord`] keeps it in.
 ///
 /// Every one of these members is declared twice over — by
 /// `CreateLifecyclePolicyRequest` / `UpdateLifecyclePolicyRequest` at the request
@@ -643,6 +690,13 @@ pub fn materialized_policy_details(
 /// makes a write to the losing place unobservable, so the write paths resolve the
 /// two into this ONE value and the read reports it.
 ///
+/// WHICH kind of policy may state each of them is the members' own documentation,
+/// judged before any of this is stored: all but the last are `[Default policies
+/// only]` ([`DefaultPolicyOnlyRequest::violation`]) and
+/// `CrossRegionCopyConfiguration` is `[MultiAvailabilityZone policies only]`
+/// ([`MultiAvailabilityZoneOnlyRequest::violation`]). The two-places rule is the
+/// same for all of them, which is why one struct carries them.
+///
 /// The resource type is one of them: `PolicyDetails$ResourceType` and
 /// `CreateLifecyclePolicyRequest$DefaultPolicy` carry the SAME documentation
 /// ("Specify the type of default policy to create", `VOLUME` or `INSTANCE`), so
@@ -650,10 +704,10 @@ pub fn materialized_policy_details(
 /// here like the rest. It is the one member an update may not CHANGE
 /// (`UpdateLifecyclePolicyRequest$PolicyDetails`: "You cannot update the policy
 /// type or the resource type"), so it is the one member
-/// [`LifecyclePolicyRecord::replace_default_policy_configuration`] does not reset
+/// [`LifecyclePolicyRecord::replace_either_place_configuration`] does not reset
 /// to a default.
 #[derive(Debug, Clone, Default)]
-pub struct DefaultPolicyConfiguration {
+pub struct EitherPlaceConfiguration {
     /// `DefaultPolicyTypeValues` (`INSTANCE` | `VOLUME`), as
     /// `PolicyDetails$ResourceType` or `DefaultPolicy` states it.
     pub resource_type: Option<String>,
@@ -662,16 +716,20 @@ pub struct DefaultPolicyConfiguration {
     pub copy_tags: Option<bool>,
     pub extend_deletion: Option<bool>,
     pub cross_region_copy_targets: Option<Vec<CrossRegionCopyTarget>>,
+    /// The cross-Region copy settings of a MultiAvailabilityZone policy, which
+    /// states them here instead of as `CrossRegionCopyTargets` ("Use
+    /// `CrossRegionCopyConfiguration` instead").
+    pub cross_region_copy_configuration: Option<CrossRegionCopyConfiguration>,
     pub exclusions: Option<Exclusions>,
 }
 
-impl DefaultPolicyConfiguration {
+impl EitherPlaceConfiguration {
     /// The configuration `details` states, MOVED OUT of it.
     ///
     /// Taking rather than copying is what leaves one stored copy per member: the
     /// structure the record goes on to hold carries the configuration members
-    /// that are not `[Default policies only]`, and this carries the ones that
-    /// are.
+    /// that are stated in the structure alone, and this carries the ones
+    /// declared in both places.
     pub fn taken_from_policy_details(details: &mut PolicyDetails) -> Self {
         Self {
             resource_type: details.resource_type.take(),
@@ -680,6 +738,7 @@ impl DefaultPolicyConfiguration {
             copy_tags: details.copy_tags.take(),
             extend_deletion: details.extend_deletion.take(),
             cross_region_copy_targets: details.cross_region_copy_targets.take(),
+            cross_region_copy_configuration: details.cross_region_copy_configuration.take(),
             exclusions: details.exclusions.take(),
         }
     }
@@ -703,6 +762,9 @@ impl DefaultPolicyConfiguration {
             cross_region_copy_targets: self
                 .cross_region_copy_targets
                 .or(fallback.cross_region_copy_targets),
+            cross_region_copy_configuration: self
+                .cross_region_copy_configuration
+                .or(fallback.cross_region_copy_configuration),
             exclusions: self.exclusions.or(fallback.exclusions),
         }
     }
@@ -739,14 +801,23 @@ pub struct LifecyclePolicyRecord {
     /// configuration structure), so every read and the `resourceTypes` filter
     /// report the same type.
     pub default_policy_type: Option<String>,
-    /// The `[Default policies only]` configuration, in the ONE place this record
-    /// keeps it — see [`DefaultPolicyConfiguration`].
+    /// The configuration a request may state in either of the two places that
+    /// declare it, in the ONE place this record keeps it — see
+    /// [`EitherPlaceConfiguration`].
     pub create_interval: Option<i32>,
     pub retain_interval: Option<i32>,
     pub copy_tags: Option<bool>,
     pub extend_deletion: Option<bool>,
     pub cross_region_copy_targets: Vec<CrossRegionCopyTarget>,
+    /// The cross-Region copy settings of a MultiAvailabilityZone policy, the
+    /// `[MultiAvailabilityZone policies only]` member of that same set.
+    pub cross_region_copy_configuration: Option<CrossRegionCopyConfiguration>,
     pub exclusions: Option<Exclusions>,
+    /// The `PolicyClassValues` the create stated, when it stated one: the class
+    /// that "defines its overall behavior". A policy created without one has no
+    /// class, and `UpdateLifecyclePolicyRequest` declares no `PolicyClass`
+    /// member, so this is fixed when the policy is created.
+    pub policy_class: Option<String>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -760,20 +831,31 @@ impl LifecyclePolicyRecord {
     /// ("either in the request body, or in the PolicyDetails request structure,
     /// but not both") — so whichever place a request stated it in, the write
     /// path moved it onto the record's own fields
-    /// ([`DefaultPolicyConfiguration`]). This reports THOSE, each with the
+    /// ([`EitherPlaceConfiguration`]). This reports THOSE, each with the
     /// default its member documents when nothing stated a value, so there is one
     /// stored value per configuration member and the last write of it is what
     /// every later read reports.
     ///
-    /// A CUSTOM policy therefore reports its stored structure and nothing else,
-    /// and that loses nothing: every one of the `[Default policies only]` fields
-    /// below is left unset on a custom record, because a create or an update
-    /// that states one for a policy that is not a default policy is refused
+    /// A CUSTOM policy therefore reports its stored structure, plus the members
+    /// of that set a policy which is not a default policy can hold: a
+    /// MultiAvailabilityZone policy's `CrossRegionCopyConfiguration` and its
+    /// `Exclusions`, which such a request may state at the request-body level
+    /// too, so the one stored copy is reported from the record here as well.
+    /// Nothing else is lost: every other field below is left unset on a custom
+    /// record, because a create or an update that states one for a policy that
+    /// is not a default policy is refused
     /// ([`default_policy_only_parameters_refused`]) instead of being stored
     /// where no read could reach it.
     pub fn effective_policy_details(&self) -> Option<PolicyDetails> {
         if !self.default_policy {
-            return self.policy_details.clone();
+            let mut details = self.policy_details.clone();
+            if self.cross_region_copy_configuration.is_some() || self.exclusions.is_some() {
+                let reported = details.get_or_insert_with(PolicyDetails::default);
+                reported.cross_region_copy_configuration =
+                    self.cross_region_copy_configuration.clone();
+                reported.exclusions = self.exclusions.clone();
+            }
+            return details;
         }
         let mut details = self.policy_details.clone().unwrap_or_default();
         // The language and the type a default policy's kind names. A request may
@@ -797,6 +879,12 @@ impl LifecyclePolicyRecord {
         details.cross_region_copy_targets = (!self.cross_region_copy_targets.is_empty())
             .then(|| self.cross_region_copy_targets.clone());
         details.exclusions = self.exclusions.clone();
+        // A default policy states its cross-Region copies as
+        // `CrossRegionCopyTargets` above; the member a MultiAvailabilityZone
+        // policy states instead is refused for one, so it holds none and the
+        // read reports none.
+        details.cross_region_copy_configuration =
+            self.cross_region_copy_configuration.clone();
         Some(details)
     }
 
@@ -852,15 +940,16 @@ impl LifecyclePolicyRecord {
     /// is why the member is taken out of the replacement and dropped here rather
     /// than written: a default policy's resource type is written ONCE, by the
     /// create that required it.
-    pub fn replace_default_policy_configuration(
+    pub fn replace_either_place_configuration(
         &mut self,
-        configuration: DefaultPolicyConfiguration,
+        configuration: EitherPlaceConfiguration,
     ) {
         self.create_interval = configuration.create_interval;
         self.retain_interval = configuration.retain_interval;
         self.copy_tags = configuration.copy_tags;
         self.extend_deletion = configuration.extend_deletion;
         self.cross_region_copy_targets = configuration.cross_region_copy_targets.unwrap_or_default();
+        self.cross_region_copy_configuration = configuration.cross_region_copy_configuration;
         self.exclusions = configuration.exclusions;
     }
 
@@ -1030,6 +1119,10 @@ impl LifecyclePolicyRecord {
             tags: self.wire_tags(),
             policy_arn: Some(self.policy_arn.clone()),
             default_policy: Some(self.default_policy),
+            // "Returned only for policies that have a class": a policy created
+            // without one reports no class rather than a filler value, which is
+            // what lets a client tell a classless policy from a classed one.
+            policy_class: self.policy_class.clone(),
         }
     }
 
@@ -1046,6 +1139,8 @@ impl LifecyclePolicyRecord {
             tags: self.wire_tags(),
             policy_type: Some(self.policy_type()),
             default_policy: Some(self.default_policy),
+            // The same member on the summary shape, with the same rule.
+            policy_class: self.policy_class.clone(),
         }
     }
 }
@@ -1147,6 +1242,21 @@ impl ComAmazonawsDlmDlm20180112State {
     /// own bound ([`POLICY_QUOTA`]) is measured against.
     pub fn policy_count(&self) -> usize {
         self.regions.values().map(RegionalPolicies::len).sum()
+    }
+
+    /// How many policies of `policy_class` the region holds — what the
+    /// documented per-region count of a class
+    /// ([`POLICY_CLASS_QUOTA_PER_REGION`]) is measured against. A policy of no
+    /// class counts towards no class.
+    pub fn policy_class_count(&self, region: &str, policy_class: &str) -> usize {
+        self.policies_in(region)
+            .map(|policies| {
+                policies
+                    .values()
+                    .filter(|policy| policy.policy_class.as_deref() == Some(policy_class))
+                    .count()
+            })
+            .unwrap_or_default()
     }
 
     /// The policy in that region whose stored `PolicyArn` is `arn`, or the
@@ -1273,6 +1383,26 @@ pub fn policy_quota_exceeded() -> LimitExceededException {
     }
 }
 
+/// The `LimitExceededException` payload for a create that would give the region
+/// a policy of `policy_class` past the documented count of them
+/// ([`POLICY_CLASS_QUOTA_PER_REGION`]).
+///
+/// Every member the shape declares is reported, as [`policy_quota_exceeded`]
+/// does: the `Code` for the exception class, the `ResourceType` token of the
+/// resource "for which a limit was exceeded", and the documented sentence itself
+/// as the message — "You can create one MultiAvailabilityZone policy per Region"
+/// — with the count from the constant that bounds it and the class from the
+/// request.
+pub fn policy_class_quota_exceeded(policy_class: &str) -> LimitExceededException {
+    LimitExceededException {
+        message: Some(format!(
+            "You can create {POLICY_CLASS_QUOTA_PER_REGION} {policy_class} policy per Region."
+        )),
+        code: Some(LIMIT_EXCEEDED_CODE.to_string()),
+        resource_type: Some(POLICY_RESOURCE_TYPE.to_string()),
+    }
+}
+
 /// The `InvalidRequestException` payload for a request this service refuses as
 /// invalid, carrying the `Code` of the exception class and `message`.
 ///
@@ -1367,15 +1497,20 @@ pub fn parameters_cannot_be_updated(parameters: &[&str]) -> InvalidRequestExcept
 /// structure itself is [`POLICY_DETAILS_MEMBER`].
 pub const POLICY_DETAILS_PREFIX: &str = "PolicyDetails.";
 
-/// Which `[Default policies only]` configuration members a request states,
-/// wherever it stated them.
+/// Which of the configuration members a DEFAULT policy is configured from a
+/// request states, wherever it stated them.
 ///
 /// `CreateLifecyclePolicyRequest`, `UpdateLifecyclePolicyRequest` and
-/// `PolicyDetails` all declare the same configuration members, and the model
-/// documents every one of them `[Default policies only]`. `ResourceType` is
-/// declared by `PolicyDetails` alone — the request body states the same thing as
-/// `CreateLifecyclePolicyRequest$DefaultPolicy`, which is the member that MAKES
-/// a request a default-policy request — so a request-body set leaves it unset.
+/// `PolicyDetails` all declare the same configuration members, and the model's
+/// `[... only]` sentence on each is what says which policies take it: every
+/// member below opens `[Default policies only]`, except `Exclusions`, which is
+/// "[Default and MultiAvailabilityZone policies only]" and is therefore the one
+/// of them a MultiAvailabilityZone policy may state as well
+/// ([`DefaultPolicyOnlyRequest::violation`], which is where that is read).
+/// `ResourceType` is declared by `PolicyDetails` alone — the request body states
+/// the same thing as `CreateLifecyclePolicyRequest$DefaultPolicy`, which is the
+/// member that MAKES a request a default-policy request — so a request-body set
+/// leaves it unset.
 ///
 /// This is the ONE list of their wire names, so the refusal of a default-only
 /// parameter and the "either in the request body, or in the PolicyDetails
@@ -1524,6 +1659,13 @@ pub struct DefaultPolicyOnlyRequest<'details> {
     /// ([`resource_type_cannot_be_updated`]) and its body declares no member for
     /// it, so an update states none.
     pub body_resource_type: bool,
+    /// Whether the policy this request writes carries the MultiAvailabilityZone
+    /// class ([`multi_availability_zone_policy`]), which admits the one member of
+    /// this set whose documentation names that kind of policy beside the default
+    /// ones: `Exclusions` is "[Default and MultiAvailabilityZone policies only]".
+    /// Read from the request's `PolicyClass` by a create and from the addressed
+    /// policy by an update, which cannot change the class.
+    pub multi_availability_zone: bool,
     /// The configuration structure this request carries, whose
     /// `[Default policies only]` members are the alternative to the body ones.
     pub details: Option<&'details PolicyDetails>,
@@ -1540,30 +1682,53 @@ impl DefaultPolicyOnlyRequest<'_> {
     /// * a policy that is NOT a default policy may carry none of those members,
     ///   so a request stating one anywhere — in the request body or inside the
     ///   configuration structure — is refused naming every place it stated one
-    ///   ([`default_policy_only_parameters_refused`]);
-    /// * a DEFAULT policy's request states each of them "either in the request
-    ///   body, or in the PolicyDetails request structure, but not both", so a
-    ///   request is refused for the parameters it states in BOTH places, named
-    ///   by the body member it used ([`configuration_stated_twice`]) — and a
-    ///   parameter stated in one place alone is accepted however many other
+    ///   ([`default_policy_only_parameters_refused`]). `Exclusions` is the one
+    ///   member of the set the documentation gives to another kind of policy too
+    ///   ("[Default and MultiAvailabilityZone policies only]"), so it is not
+    ///   refused for a policy of that class, and the rest of the set still is —
+    ///   `CrossRegionCopyTargets` most of all, which such a policy is told to
+    ///   state as `CrossRegionCopyConfiguration` instead
+    ///   ([`policy_class_configuration`]);
+    /// * a request whose policy admits a parameter states it "either in the
+    ///   request body, or in the PolicyDetails request structure, but not both",
+    ///   so a request is refused for the parameters it states in BOTH places,
+    ///   named by the body member it used ([`configuration_stated_twice`]) — and
+    ///   a parameter stated in one place alone is accepted however many other
     ///   parameters the other place states.
     pub fn violation(&self) -> Option<InvalidRequestException> {
         if !self.default_policy {
             let refused = self.stated_names();
-            return (!refused.is_empty())
-                .then(|| default_policy_only_parameters_refused(&refused));
+            if !refused.is_empty() {
+                return Some(default_policy_only_parameters_refused(&refused));
+            }
         }
         let duplicated = self.duplicated_body_names();
         (!duplicated.is_empty()).then(|| configuration_stated_twice(&duplicated))
     }
 
-    /// Everywhere this request states a `[Default policies only]` parameter: the
-    /// body half first, then the structure half, each structure-stated member
-    /// qualified by [`POLICY_DETAILS_PREFIX`] so a refusal tells the caller
-    /// WHERE it stated the parameter.
+    /// Everywhere this request states a parameter of the set that the policy it
+    /// writes does not admit: the body half first, then the structure half, each
+    /// structure-stated member qualified by [`POLICY_DETAILS_PREFIX`] so a
+    /// refusal tells the caller WHERE it stated the parameter.
     fn stated_names(&self) -> Vec<String> {
-        let mut stated = self.body.stated_names("");
-        stated.extend(self.in_details().stated_names(POLICY_DETAILS_PREFIX));
+        let mut stated = self.admitted_nowhere(self.body).stated_names("");
+        stated.extend(
+            self.admitted_nowhere(self.in_details())
+                .stated_names(POLICY_DETAILS_PREFIX),
+        );
+        stated
+    }
+
+    /// `stated` without the members the policy this request writes admits even
+    /// though it is not a default policy — `Exclusions` for a
+    /// MultiAvailabilityZone policy, by its own documented sentence.
+    fn admitted_nowhere(
+        &self,
+        mut stated: DefaultPolicyOnlyParameters,
+    ) -> DefaultPolicyOnlyParameters {
+        if self.multi_availability_zone {
+            stated.exclusions = false;
+        }
         stated
     }
 
@@ -1798,15 +1963,17 @@ pub fn carry_over_policy_type(policy: &LifecyclePolicyRecord, details: &mut Poli
         .get_or_insert_with(|| policy.policy_type());
 }
 
-/// The `InvalidRequestException` for `[Default policies only]` parameters stated
-/// by a request that is not creating or updating a DEFAULT policy.
+/// The `InvalidRequestException` for configuration parameters stated by a
+/// request the policy it writes does not admit them for.
 ///
 /// Every member [`DefaultPolicyOnlyParameters`] lists is documented `[Default
-/// policies only]`, so a custom policy has nowhere to carry one and no read of
-/// one can report it: the request states a configuration the service cannot
-/// apply, which is exactly the "invalid parameters" the operation models
-/// `InvalidRequestException` for. The message is built from the request — it
-/// names the parameters refused and the constraint they fall outside.
+/// policies only]` bar `Exclusions`, whose sentence names the
+/// MultiAvailabilityZone class beside the default ones, so a policy of any other
+/// kind has nowhere to carry one of them and no read of one could report it: the
+/// request states a configuration the service cannot apply, which is exactly the
+/// "invalid parameters" the operation models `InvalidRequestException` for. The
+/// message is built from the request — it names the parameters refused and the
+/// constraint they fall outside.
 pub fn default_policy_only_parameters_refused(parameters: &[String]) -> InvalidRequestException {
     parameters_supported_for_one_kind_only(parameters, DEFAULT_POLICY_KIND)
 }
