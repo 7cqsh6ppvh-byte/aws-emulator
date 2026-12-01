@@ -6,18 +6,19 @@
 //! The rule under test: **a Firehose stream's configuration names resources that belong to
 //! OTHER services, and Firehose resolves them against those services when the stream is
 //! WRITTEN: every `BucketARN` the create names has to be a bucket Amazon S3 holds, and the role
-//! a Kinesis source names has to be one IAM lets make the retrieval's own discovery call on the
+//! a Kinesis source names has to be one IAM lets make the call the CREATE ITSELF makes on the
 //! stream it names — or the configuration is an
 //! ARGUMENT fault — HTTP 400 `InvalidArgumentException` (`smithy_query(query="operation",
 //! operation="CreateDeliveryStream")` models it as the client error of this operation) whose
 //! message names what did not resolve — and NOTHING is registered: the name the request asked
-//! for is still free, and a create whose configuration does resolve takes it. Firehose makes the
-//! retrieval's first call (`kinesis:DescribeStream`, then `kinesis:GetShardIterator`, then
-//! `kinesis:GetRecords`) under the configured role while the create is served, so a role whose
-//! policy withholds one of them names a source the stream could never read and the refusal names
-//! the FIRST withheld call, the role and the stream; a role that may make them all is served, and
-//! the stream it registers becomes usable and reports the source it was configured with. What
-//! that role may do LATER is not settled here: each retrieval puts the question again.**
+//! for is still free, and a create whose configuration does resolve takes it. The call the create
+//! makes under the configured role is the source's description (`kinesis:DescribeStream`), so a
+//! role whose policy withholds THAT names a source this create cannot even read the shape of and
+//! the refusal names it, the role and the stream. The rest of the retrieval
+//! (`kinesis:GetShardIterator`, `kinesis:GetRecords`) is made later by the stream itself, so a
+//! role short of one of those is served: the stream it registers becomes usable and reports the
+//! source it was configured with, and what that role may do at each retrieval is settled there
+//! and not here.**
 //!
 //! Only a cross-service suite can ask this: the resources are not Firehose's. The flow spans
 //! Amazon S3 (which holds the destination buckets), IAM (which holds the roles and decides
@@ -35,8 +36,8 @@
 //!   made here;
 //! * for the source role, WHICH of the three read calls its policy allows (all three, all of
 //!   Kinesis by wildcard, every one but the records read, every one but the describe, none at
-//!   all) and whether the grant it does carry names the source stream or another one — the first
-//!   call it withholds being the one the refusal names.
+//!   all) and whether the grant it does carry names the source stream or another one — the
+//!   describe the create makes being the only one its answer turns on.
 //!
 //! Each bucket refusal is then checked twice over: the stream is not registered, and the same
 //! name is taken by a create whose configuration resolves — so what the refusal answered was
@@ -540,14 +541,15 @@ struct SourceCase {
     granted: &'static [&'static str],
     /// Whether the grant it carries names the source stream (`true`) or another one.
     scoped_to_the_source: bool,
-    /// The first call of the retrieval this role may not make, which the refusal names, or
-    /// `None` for a role that may make them all.
+    /// The call the CREATE makes that this role may not make, which the refusal names, or
+    /// `None` for a role that may make it — whatever it withholds of the retrieval's later calls.
     refused: Option<&'static str>,
 }
 
 /// The shapes of source grant a role can carry, from one allowing every call the retrieval
-/// makes to one allowing none of them: a row whose role withholds one of those calls is a row
-/// the create refuses, naming the first of them it withholds.
+/// makes to one allowing none of them: a row whose role withholds the describe the create makes
+/// is a row the create refuses, naming that call; a row that allows it is served even where it
+/// withholds a call only the retrieval makes.
 fn source_cases() -> Vec<SourceCase> {
     vec![
         SourceCase {
@@ -569,7 +571,7 @@ fn source_cases() -> Vec<SourceCase> {
             role_name: "firehose-preflight-no-records",
             granted: &["kinesis:DescribeStream", "kinesis:GetShardIterator"],
             scoped_to_the_source: true,
-            refused: Some("kinesis:GetRecords"),
+            refused: None,
         },
         SourceCase {
             case: "a role that may not describe the source",
@@ -639,9 +641,9 @@ async fn a_create_is_refused_unless_its_source_role_may_read_the_source() {
         let (status, answered) = aws.firehose("CreateDeliveryStream", request).await;
 
         match source_case.refused {
-            // A role that may not make one of the retrieval's calls names a source this stream
-            // could never read: the create is the argument fault, it names the first call the
-            // role withholds, and it registers nothing.
+            // A role that may not make the call this create makes names a source the create
+            // cannot even read the shape of: the create is the argument fault, it names that
+            // call, and it registers nothing.
             Some(action) => {
                 assert_eq!(
                     (status, error_code(&answered).as_str()),
@@ -666,9 +668,10 @@ async fn a_create_is_refused_unless_its_source_role_may_read_the_source() {
                      {described}"
                 );
             }
-            // A role that may make them all is served, and the stream it registered is usable,
-            // reporting the source it will retrieve and the role it will retrieve it under — the
-            // configuration, kept as submitted.
+            // A role that may make the create's own call is served, and the stream it registered
+            // is usable, reporting the source it will retrieve and the role it will retrieve it
+            // under — the configuration, kept as submitted — whether or not that role may make
+            // the calls the retrieval adds later.
             None => {
                 assert_eq!(
                     status, 200,

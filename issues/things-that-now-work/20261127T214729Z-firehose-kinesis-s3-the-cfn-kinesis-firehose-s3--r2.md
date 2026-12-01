@@ -57,3 +57,34 @@ Supporting model citations: Smithy com.amazonaws.firehose — CreateDeliveryStre
 4. Call DescribeStackEvents on the stack to see which resource failed and whether its ResourceStatusReason names a service exception (it must).
 5. After the stack deploys, the rest of the scenario must be exercisable: PutRecord two markers into the Kinesis stream, the permissioned sibling delivers under good/, the denied stream delivers nothing and logs errorCode 'Kinesis.AccessDenied', and an in-place grant of kinesis:GetRecords restores delivery under bad/.
 6. Re-replay the check in trace_ids to confirm the fix.
+
+## Resolution
+
+The resource the deployment failed was the `AWS::KinesisFirehose::DeliveryStream` whose role omits
+`kinesis:GetRecords`: `CreateDeliveryStream` was resolving the WHOLE retrieval — the stream's
+description, the shard iterator and the records read — against the source role before writing the
+stream, so the one declaration that withholds a later retrieval call was refused
+`InvalidArgumentException`, the resource reported `CREATE_FAILED` and the stack rolled back. A
+control-plane request now resolves only the permissions for the call it makes ITSELF while being
+served — the source's own description — and the shard iterator and the records read stay with the
+retrieval, which asks at every attempt. So this stack reaches `CREATE_COMPLETE` with its five
+Outputs resolved, both streams become `ACTIVE`, the permissioned sibling delivers under `good/`, the
+denied one delivers nothing and reports `Kinesis.AccessDenied` through its
+`CloudWatchLoggingOptions`, and a grant stated afterwards on the same role delivers the record it
+never took. A role that withholds the description the create makes is still refused with the same
+sentence, creating nothing.
+
+Pinned by `core/router/tests/all/cfn_firehose_declared_source_grant_decides_the_retrieval.rs` (the
+whole scenario, with every physical name minted by CloudFormation),
+`core/router/tests/all/cfn_firehose_pipeline_without_declared_names.rs` (every declared resource
+read back from the service that owns it),
+`core/router/tests/all/firehose_create_resolves_its_configuration.rs` and
+`services/service-com-amazonaws-firehose-firehose-20150804/tests/all/delivery_role_refusal.rs` (the
+grant shapes the create does and does not refuse).
+
+The recorded check itself still reports no verdict, and this record is NOT a green replay: with the
+deploy served it now runs out of the replay harness's 60 s wall-clock cap inside its own late poll
+loop, which sleeps 10 s before each look, while the emulator serves the whole scenario end to end in
+a few seconds (the runtime of the suites above). That remaining stopping point is the cause open
+issue 20261127T120636Z-firehose-kinesis-s3-2-net-new-causes-the.md records under its Cause 2, as the
+Related note above says.

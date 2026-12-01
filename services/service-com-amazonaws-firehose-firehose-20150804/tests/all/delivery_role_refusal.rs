@@ -15,22 +15,24 @@
 //! The SOURCE of a stream is the other half of that story, and the second table below is it: a
 //! stream fed by a Kinesis data stream RETRIEVES its records under the role its source
 //! configuration names ("the ARN of the role that provides access to the source stream" —
-//! `KinesisStreamSourceConfiguration$RoleARN`), and Firehose makes the retrieval's own discovery
-//! call under that role while `CreateDeliveryStream` is being served. A role whose permissions
-//! withhold one of the calls that retrieval is made of therefore names a source the stream could
-//! never read, which is an argument fault of the CREATE: HTTP 400, `InvalidArgumentException`
-//! and the sentence naming the withheld call, the role and the stream — and no stream is
-//! created, so a client is never handed one that reports healthy and can never deliver.
+//! `KinesisStreamSourceConfiguration$RoleARN`), and `CreateDeliveryStream` resolves the one call
+//! IT makes under that role while it is being served: the description of the stream the
+//! configuration names. A role whose permissions withhold THAT call is an argument fault of the
+//! create: HTTP 400, `InvalidArgumentException` and the sentence naming the withheld call, the
+//! role and the stream — and no stream is created. A role that allows it but withholds a call
+//! the RETRIEVAL makes later is not a fault of the create at all: the stream is created, and
+//! each retrieval is decided by the permissions in force when it is attempted, which is the
+//! first table's rule asked of the source.
 //!
 //! The rows of the first table span what the delivery rule generalises over: HOW the permission
 //! goes away (the inline
 //! policy is deleted, replaced by one scoped to another bucket, replaced by one allowing only
 //! a read), how many records are put while it is gone, and which destination member carries
 //! the Amazon S3 location (`S3DestinationConfiguration`, `ExtendedS3DestinationConfiguration`).
-//! The rows of the second span HOW the source role's permissions fall short of the read set — no
-//! policy at all, only the destination's Amazon S3 writes, the whole read set on ANOTHER stream,
-//! and each proper prefix of the read set — beside the two that are allowed it: the read set on
-//! the stream itself and the read set on every resource.
+//! The rows of the second span HOW the source role's permissions stand against the call the
+//! create makes — no policy at all, only the destination's Amazon S3 writes, the whole read set
+//! on ANOTHER stream — beside the ones that allow it: each proper prefix of the read set that
+//! starts with it, the whole read set on the stream itself, and the read set on every resource.
 //!
 //! What becomes of the records a flush could not write is NOT this suite's subject.
 //!
@@ -645,8 +647,8 @@ const OTHER_SOURCE: &str = "role-refusal-other-source";
 /// The calls the retrieval from a Kinesis source is made of, in the order it makes them: the
 /// three read-only access to a Kinesis data stream is stated with — the discovery of the
 /// stream's shards, the position taken in each of them, and the read of the records from that
-/// position. A refusal names the FIRST of them the role's permissions withhold, which is why the
-/// rows below walk that order.
+/// position. The create makes only the FIRST of them, so the rows below walk that order to say
+/// which ones a grant has to reach for the create to be accepted.
 const SOURCE_READ_ACTIONS: [&str; 3] = [
     "kinesis:DescribeStream",
     "kinesis:GetShardIterator",
@@ -717,22 +719,22 @@ fn source_rows() -> Vec<SourceRow> {
             refused: Some(SOURCE_READ_ACTIONS[0]),
         },
         SourceRow {
-            case: "a role granting the first call of the read set only",
+            case: "a role granting the describe the create makes and nothing after it",
             role: "source-read-describe-only",
             stream: "source-read-describe-only",
             grant: |source, _other, _bucket| {
                 Some(allow_actions(&SOURCE_READ_ACTIONS[..1], source))
             },
-            refused: Some(SOURCE_READ_ACTIONS[1]),
+            refused: None,
         },
         SourceRow {
-            case: "a role granting the first two calls of the read set",
+            case: "a role granting the describe and the iterator but not the records read",
             role: "source-read-iterator-only",
             stream: "source-read-iterator-only",
             grant: |source, _other, _bucket| {
                 Some(allow_actions(&SOURCE_READ_ACTIONS[..2], source))
             },
-            refused: Some(SOURCE_READ_ACTIONS[2]),
+            refused: None,
         },
         SourceRow {
             case: "a role granting the whole read set on the source stream",
@@ -751,11 +753,12 @@ fn source_rows() -> Vec<SourceRow> {
     ]
 }
 
-/// RULE: `CreateDeliveryStream` resolves what the configured SOURCE role may do on the Kinesis
-/// data stream it names before anything is written — so a role withholding one of the
-/// retrieval's calls is refused with the sentence naming the first withheld call and no stream
-/// is created, while a role allowing them all is accepted and the stream is read back at its own
-/// name, carrying the source the create configured.
+/// RULE: `CreateDeliveryStream` resolves what the configured SOURCE role may do for the ONE call
+/// the create itself makes on the Kinesis data stream it names — the stream's description — so a
+/// role withholding that call is refused with the sentence naming it and no stream is created,
+/// while a role allowing it is accepted and the stream is read back at its own name carrying the
+/// source the create configured, whether or not the role also allows the calls the retrieval
+/// makes later.
 #[tokio::test]
 async fn a_create_whose_source_role_may_not_read_the_stream_is_refused_and_creates_nothing() {
     let aws = Aws::new();

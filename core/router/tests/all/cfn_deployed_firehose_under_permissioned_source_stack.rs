@@ -5,10 +5,9 @@
 //!
 //! The rule under test: **a Firehose stream's control-plane create resolves what its
 //! configuration NAMES — the resources it points at, the roles it is assumed under and the
-//! retrieval's own first call on the source it names — while what those roles are allowed to do
-//! LATER is decided at the ATTEMPT. So a `KinesisStreamAsSource` resource whose role may make the
-//! Kinesis Data Streams calls the retrieval is made of
-//! (`kinesis:DescribeStream`, `kinesis:GetShardIterator`, `kinesis:GetRecords`) CREATES and
+//! source's own description under the role that names it — while what those roles are allowed to
+//! do LATER is decided at the ATTEMPT. So a `KinesisStreamAsSource` resource whose role may
+//! describe the source it names CREATES and
 //! stabilizes, the stack reaches `CREATE_COMPLETE` with its `Outputs` resolved, and a grant
 //! taken away from one of those roles afterwards stops that stream's retrieval at its next
 //! attempt: the refusal surfaces where a live stream's conditions surface — one
@@ -231,10 +230,10 @@ const LEGS: &[Leg] = &[
 /// The identity policy the TEMPLATE puts on every leg's role: the object write that leg makes,
 /// and the whole source read on the stack's own stream.
 ///
-/// Every leg deploys with the whole read because the create resolves the retrieval's own first
-/// call under this role — a stream whose role may not make it is never written at all
-/// (`firehose_create_resolves_its_configuration` tables that) — and the source grant is written
-/// against the source by `Fn::GetAtt`, so it names the very stream the delivery stream reads.
+/// Every leg deploys with the whole read because this suite is about a grant taken away from a
+/// LIVE stream, and the source grant is written against the source by `Fn::GetAtt`, so it names
+/// the very stream the delivery stream reads. (A leg DECLARED one retrieval call short deploys
+/// just as well — `cfn_firehose_declared_source_grant_decides_the_retrieval` pins that.)
 fn policy_document(leg: &Leg) -> Value {
     json!({
         "Version": "2012-10-17",

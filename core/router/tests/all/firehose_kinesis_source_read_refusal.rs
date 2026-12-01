@@ -36,9 +36,9 @@
 //! missing permission in place restores the refused stream's delivery.
 //!
 //! Every row's stream is CREATED under a role that may make the whole read, and the row's own
-//! grant is then stated in place — not because the create would answer for that grant (it
-//! resolves no identity policy at all: the sibling suite
-//! `firehose_create_resolves_its_configuration` pins that every grant shape is written), but so
+//! grant is then stated in place — not because the create would answer for that grant (of the
+//! retrieval's calls it resolves only the source's own description: the sibling suite
+//! `firehose_create_resolves_its_configuration` pins which), but so
 //! the grant under test is ordered against the stream's own readings and not against the clock:
 //! it is stated while the stream is still `CREATING`, before any poll of its source (a source
 //! is polled only for an `ACTIVE` stream), and a row whose refusal is reported then waits for

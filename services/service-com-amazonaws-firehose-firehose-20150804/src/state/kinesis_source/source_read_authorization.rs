@@ -19,7 +19,10 @@
 //! the retrieval the stream was created under, and one restored resumes it, with nothing
 //! recreated. What a configuration names is therefore resolved for its EXISTENCE and its
 //! trust when it is written, and what the role it names may DO is read at each attempt, which
-//! is also the only thing an operator can observe it by: that stream's own logging.
+//! is also the only thing an operator can observe it by: that stream's own logging. The one
+//! permission a configuring request is held to is the one for the call IT makes while being
+//! served — the source's description ([`unauthorized_source_read`]) — which decides nothing
+//! about the retrievals that come later.
 //!
 //! A read the role may not make takes nothing out of the source, so the stream's shard
 //! positions stay where they are and its destination gets nothing — and since no client call
@@ -66,10 +69,24 @@ pub const KINESIS_ACCESS_DENIED: &str = "Kinesis.AccessDenied";
 /// `kinesis:ListShards` is the OTHER way to discover a stream's shards, so a role that allows
 /// `DescribeStream` is not refused for leaving it out.
 const SOURCE_READ_ACTIONS: &[&str] = &[
-    "kinesis:DescribeStream",
+    SOURCE_DESCRIBE_ACTION,
     "kinesis:GetShardIterator",
     "kinesis:GetRecords",
 ];
+
+/// The ONE Kinesis Data Streams call a control-plane request that CONFIGURES a Kinesis source
+/// makes while it is being served: the description of the stream the configuration names.
+///
+/// That call is the configuring request's own — it is how the source is resolved at all
+/// ([`super::absent_source_stream`]) — so the permissions it needs are the ones that request is
+/// held to. The two calls after it ([`SOURCE_READ_ACTIONS`]) belong to the RETRIEVAL, which is
+/// made later and repeatedly, so what the role may do about them is read at each attempt
+/// ([`source_read_refusal`]) and is no part of what configuring the source resolves.
+const SOURCE_DESCRIBE_ACTION: &str = "kinesis:DescribeStream";
+
+/// The calls [`unauthorized_source_read`] resolves: the configuring request's own, and nothing
+/// the retrieval makes for itself.
+const CONFIGURED_SOURCE_ACTIONS: &[&str] = &[SOURCE_DESCRIBE_ACTION];
 
 /// How long the answer IAM gave about a stream's source read stands before the question is
 /// put again, which is also the cadence a refusal that stands is reported at.
@@ -163,24 +180,32 @@ async fn refused_source_read(hop: &DeliveryHop, cursor: &SourceCursor) -> Option
     let emulator = hop.emulator()?;
     let role_arn = cursor.role_arn.as_deref()?;
     let region = delivery_region(&cursor.stream_arn)?;
-    withheld_source_read(emulator, region, role_arn, &cursor.source_arn).await
+    withheld_action(
+        emulator,
+        region,
+        role_arn,
+        &cursor.source_arn,
+        SOURCE_READ_ACTIONS,
+    )
+    .await
 }
 
-/// The first of [`SOURCE_READ_ACTIONS`] on `source_arn` that IAM answers the role `role_arn`
-/// names may not make, or `None` when it may make all three.
+/// The first of `actions` on `source_arn` that IAM answers the role `role_arn` names may not
+/// make, or `None` when it may make them all.
 ///
-/// The ONE place that question is put, so the calls a retrieval is made of, and the reading of
-/// a non-answer, are stated once.
-async fn withheld_source_read(
+/// The ONE place that question is put, so the reading of a non-answer is stated once for both
+/// the calls a retrieval is made of and the one a request configuring the source makes.
+async fn withheld_action(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     role_arn: &str,
     source_arn: &str,
+    actions: &[&'static str],
 ) -> Option<&'static str> {
     if role_arn.is_empty() {
         return None;
     }
-    for action in SOURCE_READ_ACTIONS {
+    for action in actions {
         if ::service_common::iam_role::role_withholds_action_through(
             callback,
             region,
@@ -196,23 +221,25 @@ async fn withheld_source_read(
     None
 }
 
-/// The first of [`SOURCE_READ_ACTIONS`] on `source_arn` that the role `role_arn` names may not
-/// make, worded as a refusal of the call that CONFIGURED the source states it, or `None` when
-/// the retrieval that configuration asks for may be made.
+/// The call of [`CONFIGURED_SOURCE_ACTIONS`] on `source_arn` that the role `role_arn` names may
+/// not make, worded as a refusal of the call that CONFIGURES the source states it, or `None`
+/// when that call may be made.
 ///
 /// A `KinesisStreamAsSource` create does not take the source configuration on trust: Firehose
-/// makes the retrieval's own discovery call under the role the configuration names while the
-/// create is being served — the same call the retrieval opens with ([`SOURCE_READ_ACTIONS`]) —
-/// so a role whose permissions withhold it names a source this stream could never read, which is
-/// an argument fault of that call. The stream is therefore never created, rather than reported
-/// healthy and permanently silent. The refusal names the call, the role and the stream
+/// describes the stream the configuration names while the create is being served
+/// ([`super::absent_source_stream`]), and it makes that call under the role the configuration
+/// names, so a role whose permissions withhold it names a source this create cannot even read
+/// the shape of — an argument fault of that call, which therefore creates nothing. The refusal
+/// names the call, the role and the stream
 /// (`crate::service::unauthorized_source_read_message`), so the caller reads which permission is
 /// missing from whose policy.
 ///
-/// This is a question about the configuration being WRITTEN, and it does not replace the one
-/// every retrieval puts for itself ([`source_read_refusal`]): the permissions that decide a
-/// retrieval are the ones in force when it is made, so a grant withdrawn after the stream exists
-/// still stops it and one restored still resumes it.
+/// What is resolved here is only what THIS request does. The rest of the retrieval
+/// ([`SOURCE_READ_ACTIONS`]) is made later and repeatedly by the stream itself, so every one of
+/// those attempts puts the question for itself ([`source_read_refusal`]) against the permissions
+/// in force at that moment: a role one of those calls short configures a stream that is created,
+/// becomes usable and reports each refused retrieval through its own logging, and a grant added
+/// or withdrawn while the stream exists changes what the same stream retrieves.
 ///
 /// `None` as well for every question that could not be ANSWERED — a configuration naming no
 /// role, and anything short of IAM answering that the role does not allow the call — exactly as
@@ -223,7 +250,14 @@ pub async fn unauthorized_source_read(
     role_arn: &str,
     source_arn: &str,
 ) -> Option<String> {
-    let action = withheld_source_read(ctx.callback(), region, role_arn, source_arn).await?;
+    let action = withheld_action(
+        ctx.callback(),
+        region,
+        role_arn,
+        source_arn,
+        CONFIGURED_SOURCE_ACTIONS,
+    )
+    .await?;
     Some(crate::service::unauthorized_source_read_message(
         role_arn, action, source_arn,
     ))

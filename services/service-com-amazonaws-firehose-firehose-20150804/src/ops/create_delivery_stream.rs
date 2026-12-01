@@ -389,11 +389,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A stream fed by a configured Kinesis data stream RETRIEVES its records under the role
-        // that configuration names, and Firehose makes the retrieval's own discovery call while
-        // this create is being served: a role whose permissions withhold it names a source this
-        // stream could never read, so the create is refused and nothing is registered under the
-        // name it asked for ([`crate::state::kinesis_source::unauthorized_source_read`]).
+        // A stream fed by a configured Kinesis data stream is resolved against that source while
+        // this create is being served: Firehose describes the stream the configuration names,
+        // under the role that configuration names, so a source Kinesis Data Streams does not hold
+        // and a role whose permissions withhold that description are both argument faults of this
+        // call and nothing is registered under the name it asked for. The rest of the retrieval —
+        // the position taken in the shards and the read of the records — is made later by the
+        // stream itself and is decided by the permissions in force at each of those attempts
+        // ([`crate::state::kinesis_source::unauthorized_source_read`] says which is which).
         if let (ConfiguredSource::KinesisStream, Some(configuration)) =
             (configured, input.kinesis_stream_source_configuration.as_ref())
         {
@@ -436,7 +439,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through the stream's own logging, rather than this call answering it once for the
         // life of the stream. The source read is asked at each retrieval the same way
         // (`crate::state::kinesis_source`), beside the create-time question above, which is
-        // about the configuration being written rather than about one retrieval.
+        // about the one call this create makes rather than about any retrieval.
 
         // Every Amazon S3 location the create names is resolved against Amazon S3 before
         // the stream exists, exactly as the update path resolves the ones an update names: a

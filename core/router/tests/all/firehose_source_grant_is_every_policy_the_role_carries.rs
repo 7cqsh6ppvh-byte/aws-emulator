@@ -14,12 +14,11 @@
 //! moment ANY policy of that role states the missing call the retrieval is made — with nothing
 //! recreated and the records it never took still in the source.**
 //!
-//! The create is not the question this suite asks, but it does resolve the source read: a
-//! stream is written only where its role may make the retrieval's calls
-//! (`firehose_create_resolves_its_configuration` tables that), so each row's role is created
-//! allowing the WHOLE read and is narrowed to one call short of it once the stream exists — which
-//! is what makes "the permissions at the attempt" the only thing that decides what each of these
-//! streams delivers.
+//! The create is not the question this suite asks: each row's role is created allowing the WHOLE
+//! read and is narrowed to one call short of it once the stream exists — which is what makes "the
+//! permissions at the attempt" the only thing that decides what each of these streams delivers.
+//! (What the create itself resolves is the source's own description under that role, which
+//! `firehose_create_resolves_its_configuration` tables.)
 //!
 //! The rows differ along what the rule generalises over: WHICH of the three calls the role is
 //! short of — the describe the read begins with, the shard iterator it continues with, and the
