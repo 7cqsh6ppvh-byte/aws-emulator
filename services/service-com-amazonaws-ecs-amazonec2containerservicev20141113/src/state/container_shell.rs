@@ -1051,6 +1051,11 @@ pub struct ContainerShell {
     /// does not end in a newline waits here for the one that does
     /// ([`MAX_PENDING_LINE_BYTES`]).
     pending_line: String,
+    /// WHICH of the container's two streams the line being assembled was written on, which is
+    /// what it is delivered as ([`ContainerStream`]). A write on the OTHER stream delivers
+    /// what is pending first: the two streams are separate, so a line of one is never
+    /// continued by a write to the other.
+    pending_source: ContainerStream,
     /// The signals this container can be sent — the flag `StopTask` raises.
     signals: Arc<ContainerSignals>,
     /// When this emulator gives up on the run.
@@ -1213,6 +1218,7 @@ impl ContainerShell {
             delivering_term: false,
             output,
             pending_line: String::new(),
+            pending_source: ContainerStream::StandardOutput,
             signals,
             deadline,
             filesystem,
@@ -1513,8 +1519,11 @@ impl ContainerShell {
         let Some(name) = self.unset_parameter.take() else {
             return self.declined();
         };
-        self.write_output(&format!("{SHELL_NAME}: {name}: parameter not set\n"))
-            .await;
+        self.write_output(
+            &format!("{SHELL_NAME}: {name}: parameter not set\n"),
+            ContainerStream::StandardError,
+        )
+        .await;
         self.exit_status = Some(EXIT_FAILURE);
         EXIT_FAILURE
     }
@@ -3333,12 +3342,18 @@ impl ContainerShell {
         EXIT_SUCCESS
     }
 
-    /// Write `text` to the container's output, delivering every COMPLETE line in it.
+    /// Write `text` to the container's output as written on `source`, delivering every
+    /// COMPLETE line in it.
     ///
     /// The `awslogs` driver delivers one log event per line, so a write that does not end a
     /// line waits for the write that does — up to [`MAX_PENDING_LINE_BYTES`], past which
-    /// what has been written is delivered as the line it is.
-    async fn write_output(&mut self, text: &str) {
+    /// what has been written is delivered as the line it is. A write on the other stream
+    /// delivers the pending line first ([`Self::pending_source`]).
+    async fn write_output(&mut self, text: &str, source: ContainerStream) {
+        if source != self.pending_source {
+            self.flush_pending_line().await;
+            self.pending_source = source;
+        }
         for character in text.chars() {
             if character == '\n' {
                 self.flush_pending_line().await;
@@ -3357,7 +3372,7 @@ impl ContainerShell {
             return;
         }
         let line = ::std::mem::take(&mut self.pending_line);
-        self.output.write_line(&line).await;
+        self.output.write_line(&line, self.pending_source).await;
     }
 
     /// Write `text` to the standard OUTPUT of the command being performed: to the file a
@@ -3406,7 +3421,7 @@ impl ContainerShell {
             }
             return true;
         }
-        self.write_output(text).await;
+        self.write_output(text, ContainerStream::StandardError).await;
         true
     }
 
@@ -3439,7 +3454,7 @@ impl ContainerShell {
             capture.text.push_str(text);
             return true;
         }
-        self.write_output(text).await;
+        self.write_output(text, ContainerStream::StandardOutput).await;
         true
     }
 

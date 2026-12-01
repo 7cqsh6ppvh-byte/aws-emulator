@@ -1122,7 +1122,7 @@ async fn run_health_probe(
     filesystem: ContainerFilesystem,
     http: Option<ContainerHttpClient>,
 ) {
-    let output = Arc::new(ContainerOutput::new(&callback, None));
+    let output = Arc::new(ContainerOutput::new(&callback, None, None));
     // The probe answers no signal: `StopTask` stops the container, and the probe is bounded
     // by the `timeout` its own member documents.
     let signals = Arc::new(ContainerSignals::new());

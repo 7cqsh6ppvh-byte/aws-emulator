@@ -239,9 +239,14 @@ pub struct ContainerLaunch {
     /// The environment it runs with: the revision's `environment` with the launch's
     /// override applied.
     environment: BTreeMap<String, String>,
-    /// Where its output is delivered, and `None` for a container whose `logConfiguration`
-    /// describes no `awslogs` delivery.
+    /// Where its output is delivered: the stream its own `awslogs` configuration names, or
+    /// the one the task's LOG ROUTER delivers the records of its lines to
+    /// ([`super::container_firelens`]); `None` for a container whose `logConfiguration`
+    /// describes neither.
     log_target: Option<AwsLogsTarget>,
+    /// What that router makes of each line, for a container whose output it carries, and
+    /// `None` for one delivering through its own driver ([`ContainerOutput::new`]).
+    log_records: Option<FirelensRecords>,
     /// The values the agent fetches for it before its program starts — the `secrets` its
     /// definition names — each read as the task's execution role and exposed to the program
     /// as the environment variable its entry spells
@@ -418,6 +423,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let Some(task) = self.tasks.get(&task_arn) else {
                 continue;
             };
+            // What a record of a ROUTED container's output carries about the task it belongs
+            // to, resolved once for the task: the revision it runs, as the `family:revision`
+            // reference that names one, and the Amazon EC2 instance of the container instance
+            // hosting it — which a task placed on no container instance has none of
+            // ([`super::container_firelens`]).
+            let task_definition_reference = format!("{}:{}", task.family, definition.revision);
+            let host_instance_id = task
+                .container_instance_arn
+                .as_deref()
+                .and_then(|arn| self.container_instances.get(arn))
+                .map(|held| held.ec2_instance_id.clone());
+            let Some(task) = self.tasks.get(&task_arn) else {
+                continue;
+            };
             let mut started: Vec<StartedRun> = Vec::new();
             for container in &task.containers {
                 // A container that has not STARTED yet runs nothing: one whose
@@ -518,6 +537,31 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     &container_id,
                     &launch_region,
                 );
+                // A container whose configuration names the `awsfirelens` driver has its
+                // output handed to the task's LOG ROUTER instead, which delivers a record per
+                // line to the destination that configuration's own options name
+                // ([`super::container_firelens`]).
+                let routed = super::container_firelens::routed_delivery(
+                    stored.log_configuration.as_ref(),
+                    super::container_firelens::task_log_router(&definition.container_definitions),
+                    &RoutedContainer {
+                        container_id: container
+                            .runtime_id
+                            .as_deref()
+                            .unwrap_or(container_id.as_str()),
+                        container_name: name,
+                        task_id: &task.task_id,
+                        task_arn: &task.task_arn,
+                        cluster_name: &task.cluster_name,
+                        task_definition: &task_definition_reference,
+                        ec2_instance_id: host_instance_id.as_deref(),
+                    },
+                    &launch_region,
+                );
+                let (log_target, log_records) = match routed {
+                    Some((target, records)) => (Some(target), Some(records)),
+                    None => (log_target, None),
+                };
                 // Nothing to perform for this container at all: no program of its own and
                 // no log driver to initialise, so no run is held for it.
                 if program.is_none() && log_target.is_none() {
@@ -554,6 +598,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     program,
                     environment,
                     log_target,
+                    log_records,
                     // The values the agent fetches for this container, read where the run
                     // is performed: reading one is a call to the service that holds it,
                     // which this pass cannot make under the store's lock.
@@ -1061,7 +1106,11 @@ async fn run_container<Eng: Send + Sync + 'static>(
         super::publish_data_plane_task_state_changes(&callback, &engine, &launch.region);
         return;
     };
-    let output = Arc::new(ContainerOutput::new(&callback, launch.log_target));
+    let output = Arc::new(ContainerOutput::new(
+        &callback,
+        launch.log_target,
+        launch.log_records,
+    ));
     // The stream the driver delivers to exists before the container writes its first line,
     // which is the order the driver itself does it in.
     output.open().await;

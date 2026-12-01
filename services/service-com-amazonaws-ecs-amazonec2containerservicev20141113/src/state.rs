@@ -431,6 +431,12 @@ pub use container_image_entry_points::*;
 mod container_logs;
 pub use container_logs::*;
 
+/// FireLens log ROUTING: where the output of a container whose log driver is `awsfirelens`
+/// goes — the task's log router, and the destination that container's own options configure
+/// that router with — and the record the router makes of each line it routes.
+mod container_firelens;
+pub use container_firelens::*;
+
 /// Whether the `awslogs` driver a launched task's containers configure can be INITIALISED —
 /// the stream it delivers to created as the task's execution role — and the stop a launch
 /// whose logger cannot be earns.

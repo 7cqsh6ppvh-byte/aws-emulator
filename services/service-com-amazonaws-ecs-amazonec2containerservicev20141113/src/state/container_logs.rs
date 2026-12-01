@@ -14,6 +14,13 @@
 //! configuration whose driver is any other one is not delivered here: this module is the
 //! `awslogs` driver and nothing else.
 //!
+//! A container whose configuration names the `awsfirelens` driver instead has its output
+//! ROUTED to the task's log router, which delivers a record per line to the destination that
+//! configuration's options name as its output plugin: WHERE that is and WHAT each record
+//! carries is [`super::container_firelens`]'s, while the delivery itself — the stream, the
+//! events and the budget below — is this module's, because the router's own destination here is
+//! the same log store.
+//!
 //! The events are written through CloudWatch Logs' OWN API over the emulator's in-process
 //! callback, so what a client reads back with `GetLogEvents` is what that service stored:
 //! the stream is created first (`awslogs-create-group` additionally creates the group, as
@@ -65,7 +72,7 @@ const MAX_REGION_NAME_CHARS: usize = 32;
 /// Whether `value` is spelled as an AWS Region name: between one and
 /// [`MAX_REGION_NAME_CHARS`] characters, each of them a lower-case letter, a digit or a
 /// hyphen.
-fn is_region_name(value: &str) -> bool {
+pub(super) fn is_region_name(value: &str) -> bool {
     let length = value.chars().count();
     (1..=MAX_REGION_NAME_CHARS).contains(&length)
         && value
@@ -171,6 +178,32 @@ impl AwsLogsTarget {
     }
 }
 
+/// WHICH of the two streams a container writes a line came out of.
+///
+/// A container's log driver "sends container logs" — both of the streams a container writes —
+/// and WHICH one a line was written on is a fact about that line: it is what the records of a
+/// container routed through the task's log router carry as their source
+/// ([`super::container_firelens::RECORD_SOURCE_KEY`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerStream {
+    /// Standard output, which is where a program writes what it produced.
+    StandardOutput,
+    /// Standard error, which is where it writes what it could not do.
+    StandardError,
+}
+
+impl ContainerStream {
+    /// How this stream is NAMED in a record of a line written on it, which is the short name
+    /// each of the two standard streams goes by.
+    #[must_use]
+    pub fn named(self) -> &'static str {
+        match self {
+            Self::StandardOutput => "stdout",
+            Self::StandardError => "stderr",
+        }
+    }
+}
+
 /// How much output one container's run may still deliver.
 #[derive(Debug)]
 struct OutputBudget {
@@ -203,6 +236,10 @@ pub struct ContainerOutput {
     /// Where they are COLLECTED, for a session whose output goes to the caller carrying it
     /// rather than to a log driver.
     collected: Option<Arc<CollectedOutput>>,
+    /// What the task's LOG ROUTER makes of each line, for a container whose
+    /// `logConfiguration` routes its output through one ([`super::container_firelens`]), and
+    /// `None` for a container whose own driver delivers what it wrote as it wrote it.
+    records: Option<FirelensRecords>,
     /// What is left of this run's output budget.
     budget: Mutex<OutputBudget>,
 }
@@ -212,9 +249,13 @@ impl ContainerOutput {
     ///
     /// The client is built even for a target this emulator holds no log group for: the
     /// write is what discovers that, exactly as the driver's own write does.
+    /// `records` shapes what is delivered for a container whose output the task's log router
+    /// carries ([`super::container_firelens`]); a container delivering through its own driver
+    /// has none, and its lines are delivered as it wrote them.
     pub fn new(
         callback: &::smithy_server_runtime::EmbeddedEmulator,
         target: Option<AwsLogsTarget>,
+        records: Option<FirelensRecords>,
     ) -> Self {
         let client = target
             .as_ref()
@@ -223,6 +264,7 @@ impl ContainerOutput {
             client,
             target,
             collected: None,
+            records,
             budget: Mutex::new(OutputBudget {
                 lines_left: MAX_CONTAINER_LOG_LINES,
                 bytes_left: MAX_CONTAINER_LOG_BYTES,
@@ -242,6 +284,7 @@ impl ContainerOutput {
             client: None,
             target: None,
             collected: Some(collected),
+            records: None,
             budget: Mutex::new(OutputBudget {
                 lines_left: MAX_CONTAINER_LOG_LINES,
                 bytes_left: MAX_CONTAINER_LOG_BYTES,
@@ -305,14 +348,16 @@ impl ContainerOutput {
         }
     }
 
-    /// Deliver ONE line the container wrote, as the log events it comes to.
+    /// Deliver ONE line the container wrote on `source`, as the log events it comes to.
     ///
     /// One line is one event, verbatim — the driver "sends container logs to Amazon
     /// CloudWatch Logs" as the container wrote them — split into events of at most
-    /// [`MAX_LOG_EVENT_MESSAGE_BYTES`] when the line is longer than one event may be. A
+    /// [`MAX_LOG_EVENT_MESSAGE_BYTES`] when the line is longer than one event may be. For a
+    /// container whose output the task's LOG ROUTER carries, the event is the record that
+    /// router makes of the line instead, which is what carries the stream `source` names. A
     /// line past this run's own budget is not delivered at all, and nothing later is
     /// either.
-    pub async fn write_line(&self, line: &str) {
+    pub async fn write_line(&self, line: &str, source: ContainerStream) {
         if !self.claim(line.len()) {
             return;
         }
@@ -323,12 +368,23 @@ impl ContainerOutput {
         let (Some(client), Some(target)) = (self.client.as_ref(), self.target.as_ref()) else {
             return;
         };
+        // WHAT is delivered for this line: the line itself for a container whose own driver
+        // delivers its output, and the record the task's log router makes of it for one whose
+        // output that router carries — which may be no delivery at all for a line the router's
+        // output plugin finds nothing to send ([`FirelensRecords::record_of`]).
+        let delivered = match self.records.as_ref() {
+            Some(records) => match records.record_of(line, source) {
+                Some(record) => record,
+                None => return,
+            },
+            None => line.to_string(),
+        };
         let at = ::std::time::SystemTime::now()
             .duration_since(::std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let timestamp = i64::try_from(at).unwrap_or(i64::MAX);
-        for chunk in split_event_messages(line) {
+        for chunk in split_event_messages(&delivered) {
             let Ok(event) = ::aws_sdk_cloudwatchlogs::types::InputLogEvent::builder()
                 .timestamp(timestamp)
                 .message(chunk)
