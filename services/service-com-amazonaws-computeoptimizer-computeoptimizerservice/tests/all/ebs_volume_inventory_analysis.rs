@@ -30,8 +30,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, call_ec2_in, call_in_region, element, emulator_with_volume_inventory, make_analysis_due,
-    metrics, opt_in, seed_cloudwatch_series, BYTES_PER_MIB, REGION,
+    assert_figure, call, call_ec2_in, call_in_region, cell, create_bucket, element,
+    emulator_with_volume_inventory, exported_recommendation_rows, make_analysis_due, metrics,
+    opt_in, seed_cloudwatch_series, seed_cloudwatch_series_at_resolution, BYTES_PER_MIB,
+    DEFAULT_STORAGE_RESOLUTION, REGION,
 };
 
 /// The CloudWatch namespace Amazon EBS publishes a volume's utilization in, and the dimension
@@ -284,6 +286,9 @@ async fn the_volumes_analysed_are_the_volumes_amazon_ec2_holds() {
         // provisioned for, so neither limit was exceeded.
         ("VolumeIOPSExceeded", 0.0),
         ("VolumeThroughputExceeded", 0.0),
+        // The bytes consumed on the volume are the bytes one analysed interval carried, read
+        // plus write, at their peak: 80 MiB/s over the minute one datapoint stands for.
+        ("VolumeConsumedBytes", 80.0 * BYTES_PER_MIB * PERIOD_SECS),
     ] {
         let actual = observed.get(name).copied().unwrap_or(f64::NAN);
         assert!(
@@ -670,6 +675,193 @@ async fn a_volume_is_analysed_at_the_endpoint_of_its_own_region() {
                 "case {region}: a volume of another Region is no error: {body}"
             );
         }
+    }
+}
+
+/// The `EBSMetricName` the table below is about (`smithy_query query="shape"
+/// shape="EBSMetricName"`).
+const CONSUMED_BYTES_METRIC: &str = "VolumeConsumedBytes";
+/// The `ExportableVolumeField` the model declares for [`CONSUMED_BYTES_METRIC`] under the one
+/// statistic this API reports utilization metrics with (`smithy_query query="shape"
+/// shape="ExportableVolumeField"`).
+const CONSUMED_BYTES_COLUMN: &str = "UtilizationMetricsVolumeConsumedBytesMaximum";
+/// The destination the consumed-bytes export writes to. Compute Optimizer does not create it,
+/// so the fixture creates it through Amazon S3 first.
+const CONSUMED_BYTES_BUCKET: &str = "volume-consumed-bytes-exports";
+
+/// One interval of a volume's byte series as Amazon EBS publishes it: how far back it was
+/// published, the `VolumeReadBytes` and `VolumeWriteBytes` COUNTS it carried, and the span one
+/// datapoint of it stands for — its `StorageResolution` in seconds.
+#[derive(Debug, Clone, Copy)]
+struct PublishedBytes {
+    days_ago: f64,
+    read_bytes: f64,
+    write_bytes: f64,
+    span_secs: i32,
+}
+
+/// One row of the consumed-bytes table: the case, the intervals published for that row's
+/// volume, and the bytes the analysis must report consumed at the peak.
+type ConsumedBytesCase = (&'static str, Vec<PublishedBytes>, f64);
+
+/// Publish one interval of a volume's byte series, as the counts Amazon EBS writes for the
+/// datapoint's own period.
+fn publish_bytes(
+    engine: &Arc<engine::InMemoryEngine>,
+    volume_id: &str,
+    interval: &PublishedBytes,
+) {
+    let at = ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::now_secs()
+        - interval.days_ago * 86_400.0;
+    for (metric_name, bytes) in [
+        ("VolumeReadBytes", interval.read_bytes),
+        ("VolumeWriteBytes", interval.write_bytes),
+    ] {
+        seed_cloudwatch_series_at_resolution(
+            engine,
+            EBS_NAMESPACE,
+            metric_name,
+            &[(VOLUME_DIMENSION, volume_id)],
+            Some("Bytes"),
+            at,
+            &[bytes],
+            interval.span_secs,
+        );
+    }
+}
+
+/// `VolumeConsumedBytes` — "the peak bytes consumed on the volume in a specified period of
+/// time", unit Bytes (`EBSUtilizationMetric$name`) — is reported for every analysed volume as
+/// the PEAK, over the intervals the look-back period in force analyses, of the bytes the
+/// volume carried IN one interval: the `VolumeReadBytes` and `VolumeWriteBytes` counts Amazon
+/// EBS published for it, read together. A count, not a rate: it is not divided by the span the
+/// datapoint stands for, the way `VolumeRead/WriteBytesPerSecond` are.
+///
+/// A TABLE over the forms the published series can take: one interval; several, of which the
+/// busiest wins; a volume whose heaviest read and heaviest write fall in DIFFERENT intervals,
+/// so the figure is the peak of the sum rather than the sum of the peaks; a volume that moved
+/// no byte at all; a volume whose heaviest interval falls outside the look-back period in
+/// force; and a volume whose series is HIGH-RESOLUTION, so its datapoints stand for one second
+/// rather than for the minute a regular-resolution datapoint covers. The last row is what pins
+/// the quantity: a figure divided by the datapoint's span fails the minute-long rows, and one
+/// multiplied by a fixed minute fails the one-second row, so only the published count passes
+/// every row. Each row is a volume of its own, created over Amazon EC2's wire, so one emulator
+/// answers for the whole table.
+///
+/// The exported file is asserted over the same rows: the figure the reader reports for a volume
+/// is the cell its row carries under [`CONSUMED_BYTES_COLUMN`], the `ExportableVolumeField` the
+/// model names that metric and statistic.
+#[tokio::test]
+async fn the_consumed_bytes_metric_is_the_peak_of_the_bytes_published_for_the_volume() {
+    let (router, engine) = emulator_with_volume_inventory();
+    analysed(&router, &engine).await;
+    create_bucket(&router, CONSUMED_BYTES_BUCKET).await;
+
+    // One interval of `read` MiB and `write` MiB, published `days_ago` days back as a datapoint
+    // standing for `span_secs` seconds.
+    let interval = |days_ago: f64, read: f64, write: f64, span_secs: i32| PublishedBytes {
+        days_ago,
+        read_bytes: read * BYTES_PER_MIB,
+        write_bytes: write * BYTES_PER_MIB,
+        span_secs,
+    };
+    let minute = DEFAULT_STORAGE_RESOLUTION;
+
+    let table: Vec<ConsumedBytesCase> = vec![
+        (
+            "one published minute",
+            vec![interval(0.0, 50.0, 30.0, minute)],
+            80.0 * BYTES_PER_MIB,
+        ),
+        (
+            "the busiest analysed interval",
+            vec![
+                interval(0.0, 10.0, 5.0, minute),
+                interval(3.0, 40.0, 20.0, minute),
+            ],
+            60.0 * BYTES_PER_MIB,
+        ),
+        (
+            "the peak of the sum, not the sum of the peaks",
+            vec![
+                interval(1.0, 100.0, 0.0, minute),
+                interval(5.0, 0.0, 60.0, minute),
+            ],
+            100.0 * BYTES_PER_MIB,
+        ),
+        (
+            "a volume that moved no byte",
+            vec![interval(0.0, 0.0, 0.0, minute)],
+            0.0,
+        ),
+        (
+            "an interval outside the look-back period in force",
+            // `DAYS_14` is the look-back period in force for an account that set none, so the
+            // far heavier interval 20 days back is not analysed at all.
+            vec![
+                interval(2.0, 12.0, 8.0, minute),
+                interval(20.0, 500.0, 500.0, minute),
+            ],
+            20.0 * BYTES_PER_MIB,
+        ),
+        (
+            // A high-resolution datapoint stands for ONE SECOND, so the same counts are the
+            // bytes consumed in a second rather than in a minute — and the figure reported for
+            // them is that count, unchanged.
+            "a high-resolution series",
+            vec![interval(0.0, 7.0, 3.0, 1)],
+            10.0 * BYTES_PER_MIB,
+        ),
+    ];
+
+    // The volume each row is about, and the figure in BYTES its recommendation must report.
+    let mut expected: Vec<(&str, String, f64)> = Vec::new();
+    for (case, intervals, consumed) in &table {
+        let volume_id = create_volume(&router, REGION, case, "gp3", 100, None, None).await;
+        for published in intervals {
+            publish_bytes(&engine, &volume_id, published);
+        }
+        expected.push((case, volume_arn(REGION, &volume_id), *consumed));
+    }
+
+    let body = recommendations(&router, REGION, json!({})).await;
+    let reported = reported_by_arn(&body);
+    for (case, arn, consumed) in &expected {
+        let recommendation = reported
+            .get(arn)
+            .unwrap_or_else(|| panic!("case {case:?}: {arn} must be analysed, got {body}"));
+        let observed = metrics(&recommendation["utilizationMetrics"]);
+        let actual = observed
+            .get(CONSUMED_BYTES_METRIC)
+            .copied()
+            .unwrap_or(f64::NAN);
+        assert!(
+            close(actual, *consumed),
+            "case {case:?}: the analysis must report {consumed} bytes consumed at the peak, got \
+             {actual}: {recommendation}"
+        );
+    }
+
+    // The same figures through the export surface: one row per volume, each cell the figure the
+    // reader reported for that volume.
+    let file = exported_recommendation_rows(
+        &router,
+        "the consumed bytes column",
+        "ExportEBSVolumeRecommendations",
+        CONSUMED_BYTES_BUCKET,
+        &["VolumeArn", CONSUMED_BYTES_COLUMN],
+    )
+    .await;
+    let header = file.first().cloned().unwrap_or_default();
+    for (case, arn, consumed) in &expected {
+        let row = file
+            .iter()
+            .skip(1)
+            .find(|row| cell(&header, row, "VolumeArn") == arn.as_str())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the file must hold a row for {arn}, got {file:?}")
+            });
+        assert_figure(case, &header, row, CONSUMED_BYTES_COLUMN, *consumed);
     }
 }
 

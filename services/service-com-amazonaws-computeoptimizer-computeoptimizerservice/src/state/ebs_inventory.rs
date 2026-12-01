@@ -39,26 +39,44 @@ pub const EBS_METRIC_NAMESPACE: &str = "AWS/EBS";
 pub const EBS_VOLUME_DIMENSION: &str = "VolumeId";
 
 /// How one published series fills a sample: the measurement of a [`VolumeSample`] a
-/// datapoint's per-second rate is read into.
+/// datapoint's figure is read into.
 type Measurement = fn(&mut VolumeSample) -> &mut f64;
 
-/// The `AWS/EBS` series this analysis reads, each paired with the measurement of a
+/// One row of [`ANALYSED_SERIES`]: the metric name Amazon EBS publishes, the measurement its
+/// per-second rate fills, and — for a series read as a count as well — the measurement the
+/// count over the datapoint's own period fills.
+type AnalysedSeries = (&'static str, Measurement, Option<Measurement>);
+
+/// The `AWS/EBS` series this analysis reads, each paired with the measurements of a
 /// [`VolumeSample`] it fills.
 ///
-/// Left column: the metric name Amazon EBS publishes. Right column: the per-second rate of a
+/// Left column: the metric name Amazon EBS publishes. Middle column: the per-second rate of a
 /// sample that measurement is. Amazon EBS publishes each of these as a COUNT over the
 /// datapoint's period — "to calculate the average IOPS for a period, divide the `Sum` of
 /// `VolumeReadOps`/`VolumeWriteOps` by the period in seconds", and likewise for the byte
 /// counts — so a datapoint is read as its sum over the period it stands for
 /// ([`cloudwatch::state::StoredDatum::aggregated_span`]), which is the per-second rate this
-/// API's `VolumeRead/WriteOpsPerSecond` and `VolumeRead/WriteBytesPerSecond` report.
-const ANALYSED_SERIES: [(&str, Measurement); 4] = [
-    ("VolumeReadOps", |sample| &mut sample.read_ops_per_second),
-    ("VolumeWriteOps", |sample| &mut sample.write_ops_per_second),
-    ("VolumeReadBytes", |sample| &mut sample.read_bytes_per_second),
-    ("VolumeWriteBytes", |sample| {
-        &mut sample.write_bytes_per_second
-    }),
+/// API's `VolumeRead/WriteOpsPerSecond` and `VolumeRead/WriteBytesPerSecond` report. Right
+/// column: the measurement that same datapoint's COUNT fills, for the two byte series, whose
+/// counts are what a metric stated in bytes is computed from
+/// ([`VolumeSample::consumed_bytes`]).
+const ANALYSED_SERIES: [AnalysedSeries; 4] = [
+    ("VolumeReadOps", |sample| &mut sample.read_ops_per_second, None),
+    (
+        "VolumeWriteOps",
+        |sample| &mut sample.write_ops_per_second,
+        None,
+    ),
+    (
+        "VolumeReadBytes",
+        |sample| &mut sample.read_bytes_per_second,
+        Some(|sample| &mut sample.read_bytes),
+    ),
+    (
+        "VolumeWriteBytes",
+        |sample| &mut sample.write_bytes_per_second,
+        Some(|sample| &mut sample.write_bytes),
+    ),
 ];
 
 /// The device names an instance BOOTS from, which is what makes a volume attached at one of
@@ -203,15 +221,15 @@ fn observed_volume(
 }
 
 /// The utilization the account published for one volume over the window `oldest..now`, as the
-/// per-second samples a recommendation is computed from: one sample per interval CloudWatch
-/// aggregates the series in ([`cloudwatch::state::StoredDatum::aggregated_instant`]), most
-/// recent last.
+/// samples a recommendation is computed from: one sample per interval CloudWatch aggregates the
+/// series in ([`cloudwatch::state::StoredDatum::aggregated_instant`]), most recent last.
 ///
 /// One sample holds every measurement published for that interval, so the read and write rates
 /// a sample carries are the rates observed AT THE SAME TIME: that is what lets the analysis
 /// add them into the IOPS and the throughput the volume's capacity had to carry in that
-/// interval. Two datapoints of one series in one interval are folded to the higher rate, since
-/// what the analysis reports is the peak observed.
+/// interval, and the byte COUNTS of that same interval into what it consumed in it. Two
+/// datapoints of one series in one interval are folded to the higher figure, since what the
+/// analysis reports is the peak observed.
 fn observed_samples(
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
     volume_id: &str,
@@ -219,7 +237,7 @@ fn observed_samples(
     now: f64,
 ) -> Vec<VolumeSample> {
     let mut intervals: BTreeMap<i64, VolumeSample> = BTreeMap::new();
-    for (metric_name, measurement) in ANALYSED_SERIES {
+    for (metric_name, rate_of, count_of) in ANALYSED_SERIES {
         let key = cloudwatch::state::MetricKey {
             namespace: EBS_METRIC_NAMESPACE.to_string(),
             metric_name: metric_name.to_string(),
@@ -246,8 +264,14 @@ fn observed_samples(
                 days_ago: ((now - at) / SECONDS_PER_DAY).max(0.0),
                 ..VolumeSample::default()
             });
-            let observed = measurement(sample);
+            let observed = rate_of(sample);
             *observed = observed.max(rate);
+            // The same datapoint's count over the period it stands for, for a series this
+            // analysis reads as a count as well.
+            if let Some(count_of) = count_of {
+                let observed = count_of(sample);
+                *observed = observed.max(datum.sum);
+            }
         }
     }
     intervals.into_values().collect()

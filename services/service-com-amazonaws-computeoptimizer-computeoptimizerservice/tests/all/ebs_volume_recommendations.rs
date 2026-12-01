@@ -164,6 +164,7 @@ fn assert_recommendation_invariants(recommendation: &Value, look_back_period: &s
         "VolumeWriteBytesPerSecond",
         "VolumeIOPSExceeded",
         "VolumeThroughputExceeded",
+        "VolumeConsumedBytes",
     ] {
         let reported = metrics.iter().find(|entry| entry["name"] == json!(name));
         let reported =

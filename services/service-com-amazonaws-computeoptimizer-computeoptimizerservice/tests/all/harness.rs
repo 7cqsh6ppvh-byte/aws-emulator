@@ -797,6 +797,38 @@ pub(crate) fn seed_cloudwatch_series(
     at_secs: f64,
     values: &[f64],
 ) {
+    seed_cloudwatch_series_at_resolution(
+        engine,
+        namespace,
+        metric_name,
+        dimensions,
+        unit,
+        at_secs,
+        values,
+        // The default `StorageResolution` of a published datum.
+        DEFAULT_STORAGE_RESOLUTION,
+    );
+}
+
+/// The `StorageResolution` a datapoint carries unless the series is a high-resolution one:
+/// "CloudWatch stores [a regular-resolution metric] at 1-minute resolution"
+/// (`MetricDatum$StorageResolution`), which is the span such a datapoint stands for.
+pub(crate) const DEFAULT_STORAGE_RESOLUTION: i32 = 60;
+
+/// [`seed_cloudwatch_series`] with the `StorageResolution` the datapoints are published at —
+/// which is the SPAN each one stands for, so a suite can observe a series whose datapoints
+/// cover something other than a minute (a high-resolution series is published at one second).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seed_cloudwatch_series_at_resolution(
+    engine: &Arc<engine::InMemoryEngine>,
+    namespace: &str,
+    metric_name: &str,
+    dimensions: &[(&str, &str)],
+    unit: Option<&str>,
+    at_secs: f64,
+    values: &[f64],
+    storage_resolution: i32,
+) {
     use service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as cloudwatch;
 
     let key = cloudwatch::MetricKey {
@@ -816,8 +848,7 @@ pub(crate) fn seed_cloudwatch_series(
             minimum: *value,
             maximum: *value,
             unit: unit.map(ToString::to_string),
-            // The default `StorageResolution` of a published datum.
-            storage_resolution: 60,
+            storage_resolution,
         })
         .collect();
     engine

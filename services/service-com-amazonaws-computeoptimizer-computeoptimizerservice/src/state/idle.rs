@@ -331,8 +331,9 @@ pub(super) fn seed_idle_resource_analyses() -> Vec<IdleResourceAnalysis> {
             &[("Name", "legacy-egress")],
         ),
         // A 200 GiB gp2 volume attached to nothing: no read and no write operation reaches
-        // it. Priced by [`volume_monthly_cost`], the same table the volume reader prices
-        // from, so one volume type has one price in this service.
+        // it, so no byte is consumed on it either. Priced by [`volume_monthly_cost`], the
+        // same table the volume reader prices from, so one volume type has one price in this
+        // service.
         row(
             "ec2",
             "volume/vol-0a1b2c3d4e5f60009",
@@ -340,6 +341,7 @@ pub(super) fn seed_idle_resource_analyses() -> Vec<IdleResourceAnalysis> {
             vec![
                 metric("VolumeReadOpsPerSecond", 0.0),
                 metric("VolumeWriteOpsPerSecond", 0.0),
+                metric("VolumeConsumedBytes", 0.0),
             ],
             93.0,
             volume_monthly_cost(&VolumeConfiguration {

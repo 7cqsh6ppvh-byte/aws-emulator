@@ -88,6 +88,7 @@ const METRIC_COLUMNS: &[(&str, &str)] = &[
     ("PacketsInFromSource", "UtilizationMetricsPacketsInFromSourceMaximum"),
     ("SetTypeCmds", "UtilizationMetricsSetTypeCmdsSum"),
     ("UserConnected", "UtilizationMetricsUserConnectedSum"),
+    ("VolumeConsumedBytes", "UtilizationMetricsVolumeConsumedBytesMaximum"),
     ("VolumeReadOpsPerSecond", "UtilizationMetricsVolumeReadOpsPerSecondMaximum"),
     ("VolumeWriteOpsPerSecond", "UtilizationMetricsVolumeWriteOpsPerSecondMaximum"),
 ];

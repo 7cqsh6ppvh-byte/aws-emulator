@@ -120,6 +120,14 @@ impl ObservedVolume {
                     sample.throughput_mib_per_second() > throughput_capacity
                 }),
             ),
+            // "The peak bytes consumed on the volume in a specified period of time"
+            // (`EBSUtilizationMetric$name`): the bytes one analysed interval carried through
+            // the volume ([`VolumeSample::consumed_bytes`], a count over that interval), at
+            // its peak over the period.
+            metric(
+                EBS_METRIC_CONSUMED_BYTES,
+                self.peak(look_back_days, VolumeSample::consumed_bytes),
+            ),
         ]
     }
 

@@ -1341,6 +1341,8 @@ pub const EBS_METRIC_WRITE_BYTES_PER_SECOND: &str = "VolumeWriteBytesPerSecond";
 pub const EBS_METRIC_IOPS_EXCEEDED: &str = "VolumeIOPSExceeded";
 /// See [`EBS_METRIC_READ_OPS_PER_SECOND`].
 pub const EBS_METRIC_THROUGHPUT_EXCEEDED: &str = "VolumeThroughputExceeded";
+/// See [`EBS_METRIC_READ_OPS_PER_SECOND`].
+pub const EBS_METRIC_CONSUMED_BYTES: &str = "VolumeConsumedBytes";
 
 /// The volume type every EBS volume recommendation option this service builds is of:
 /// gp3 is the current-generation general purpose SSD type, whose performance is
@@ -1375,8 +1377,9 @@ pub const RECOMMENDATION_HEADROOM: f64 = 0.20;
 /// `VolumeRead/WriteBytesPerSecond` metrics in bytes per second.
 pub const BYTES_PER_MIB: f64 = 1_048_576.0;
 
-/// One observation of a volume's demand: the per-second read and write rates measured
-/// over one interval of the period Compute Optimizer analyses.
+/// One observation of a volume's demand over one interval of the period Compute Optimizer
+/// analyses: the per-second read and write rates measured in it, and the byte counts the
+/// interval itself carried.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VolumeSample {
     /// How many days before the recommendation's last refresh this sample was taken, so
@@ -1390,6 +1393,13 @@ pub struct VolumeSample {
     pub read_bytes_per_second: f64,
     /// `VolumeWriteBytesPerSecond`.
     pub write_bytes_per_second: f64,
+    /// The bytes READ in this interval: the count the interval's `VolumeReadBytes`
+    /// datapoint carried over the period it stands for, rather than the per-second rate
+    /// above. It is what a metric stated in bytes rather than in bytes per second is
+    /// computed from ([`Self::consumed_bytes`]).
+    pub read_bytes: f64,
+    /// The bytes WRITTEN in this interval; see [`Self::read_bytes`].
+    pub write_bytes: f64,
 }
 
 impl VolumeSample {
@@ -1403,6 +1413,17 @@ impl VolumeSample {
     /// throughput capacity has to carry.
     pub fn throughput_mib_per_second(&self) -> f64 {
         (self.read_bytes_per_second + self.write_bytes_per_second) / BYTES_PER_MIB
+    }
+
+    /// The bytes consumed on the volume in this interval, read plus write — the figure
+    /// `VolumeConsumedBytes` reports the peak of: "the peak bytes consumed on the volume in
+    /// a specified period of time", unit Bytes (`EBSUtilizationMetric$name`). A COUNT over
+    /// the interval rather than a rate: Amazon EBS publishes the bytes a volume moved as
+    /// counts over the datapoint's period, and this is what the interval's two datapoints
+    /// carried in it, so the figure does not change with the length of the interval the way
+    /// a rate does.
+    pub fn consumed_bytes(&self) -> f64 {
+        self.read_bytes + self.write_bytes
     }
 }
 
