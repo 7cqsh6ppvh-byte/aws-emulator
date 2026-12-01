@@ -20,6 +20,7 @@ pub struct GetWebIdentityTokenInput {
     pub scope: Option<String>,
     pub subject_mode: Option<String>,
     pub tags: Option<Vec<Tag>>,
+    pub token_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sts#GetWebIdentityTokenResponse")]

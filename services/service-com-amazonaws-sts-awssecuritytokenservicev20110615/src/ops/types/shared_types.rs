@@ -24,6 +24,13 @@ pub struct Tag {
     pub value: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sts#ProvidedContext")]
+#[derive(Debug, Clone, Default)]
+pub struct ProvidedContext {
+    pub provider_arn: Option<String>,
+    pub context_assertion: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.sts#Credentials")]
 #[derive(Debug, Clone)]
 pub struct Credentials {
@@ -98,7 +105,31 @@ pub struct InvalidIdentityTokenException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.sts#RegionalSignerUnavailableException")]
+#[derive(Debug, Clone, Default)]
+pub struct RegionalSignerUnavailableException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sts#SignerNotConfiguredException")]
+#[derive(Debug, Clone, Default)]
+pub struct SignerNotConfiguredException {
+    pub message: Option<String>,
+}
+
+/// The values `invalidAttestationDocumentReason` accepts on the wire.
+pub const INVALID_ATTESTATION_DOCUMENT_REASON_VALUES: &[&str] = &["cannotParse", "duplicateKey", "invalidKey", "invalidValue", "providerNotFound", "tooLarge", "unexpectedAttestation", "unresolvedTemplateVariable"];
+
+
+/// The values `invalidWorkloadIdentityConfigurationReason` accepts on the wire.
+pub const INVALID_WORKLOAD_IDENTITY_CONFIGURATION_REASON_VALUES: &[&str] = &["caseOnlyDuplicateTagKeys", "identifierTooLarge", "unrenderableTemplate", "unsupportedTagKeyCharacters"];
+
+
 /// The values `webIdentityTokenSubjectModeType` accepts on the wire.
 pub const WEB_IDENTITY_TOKEN_SUBJECT_MODE_TYPE_VALUES: &[&str] = &["AWSIdentity", "OriginIdentity"];
+
+
+/// The values `webIdentityTokenTypeType` accepts on the wire.
+pub const WEB_IDENTITY_TOKEN_TYPE_TYPE_VALUES: &[&str] = &["AWSIdentity", "JWT_SVID"];
 
 

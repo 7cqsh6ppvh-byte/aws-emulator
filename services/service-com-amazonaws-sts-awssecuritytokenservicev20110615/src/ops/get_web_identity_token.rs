@@ -10,8 +10,13 @@
 //! at that issuer's own key set endpoint — so the token this operation signs is one any
 //! relying party can verify against the key set it fetches from the issuer named in the
 //! token's own `iss` claim. What the token CLAIMS, how long it lasts and how it is signed
-//! live in [`crate::state::outbound_web_identity`]; this file decides only which of the
-//! three modelled refusals a request gets and what the response reports.
+//! live in [`crate::state::outbound_web_identity`]; this file decides only which refusal a
+//! request gets and what the response reports.
+//!
+//! The token it vends is the one of the calling Amazon Web Services identity. The other
+//! token type the operation models — a JWT-SVID of the calling session's WORKLOAD identity —
+//! is asked for with `TokenType`, and is served by no session this emulator holds: see the
+//! `TokenType` step in [`GetWebIdentityToken::handle`].
 //!
 //! Nothing is written: the token carries its own claims and its own signature, so a later
 //! verification reads the token and the published key set rather than a record of this
@@ -93,6 +98,14 @@
 //! * `Tags` (tagListType, len 0..50) — An optional list of tags to include in the JSON Web
 //!   Token (JWT). These tags are added as custom claims to the JWT and can be used by the
 //!   downstream service for authorization decisions.
+//! * `TokenType` (webIdentityTokenTypeType, one of: AWSIdentity | JWT_SVID) — The type of
+//!   token to return. If you don't specify a value, Amazon Web Services STS uses AWSIdentity,
+//!   a JWT that represents the calling Amazon Web Services identity; JWT_SVID returns a JWT
+//!   SPIFFE Verifiable Identity Document for the workload identity of the calling session,
+//!   which you can request only with temporary credentials for a role session that has a
+//!   workload identity. With JWT_SVID you must specify exactly one audience and you can't
+//!   specify Tags. TokenType is mutually exclusive with SubjectMode and Scope; specifying it
+//!   with either is a validation error.
 //!
 //! ## Output
 //!
@@ -115,10 +128,17 @@
 //! * `OutboundWebIdentityFederationDisabledException` (HTTP 403) — The outbound web identity
 //!   federation feature is not enabled for this account. To use this feature, you must first
 //!   enable it through the Amazon Web Services Management Console or API.
+//! * `RegionalSignerUnavailableException` (HTTP 404) — The workload identity provider has a
+//!   signer of the requested type, but no signer in the Amazon Web Services Region that you
+//!   sent the request to can sign it right now.
 //! * `SessionDurationEscalationException` (HTTP 403) — The requested token duration would
 //!   extend the session beyond its original expiration time. You cannot use this operation to
 //!   extend the lifetime of a session beyond what was granted when the session was originally
 //!   created.
+//! * `SignerNotConfiguredException` (HTTP 404) — The workload identity provider for the
+//!   calling session doesn't have a signer for the type of credential that you requested. To
+//!   call GetWebIdentityToken with a TokenType of JWT_SVID, the provider must have a JWT
+//!   signer.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -132,10 +152,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sts-awssecuritytokenser
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
 // here — hence the `GetWebIdentityTokenError` alias below.
-// The operation lists the three conditions it refuses, so `ExpiredTokenException` — a
-// shape this SERVICE models, with its own status and awsQuery code — is widened in: a
+// Every error the model declares for the operation has a variant, and `ExpiredTokenException`
+// — a shape this SERVICE models, with its own status and awsQuery code — is widened in: a
 // request that presents an expired session credential is refused with the service's own
 // expired-token error, the same way every other operation here refuses one.
+// Two of the modelled variants are about the signers of a workload identity PROVIDER, which
+// only a JWT-SVID is signed by: no session this emulator holds has a workload identity, so a
+// request asking for one is denied before any signer is looked for (see `handle`), and
+// neither variant is constructed here.
 #[smithy_macros::operation_error(
     "com.amazonaws.sts#GetWebIdentityToken",
     extra_errors = ["ExpiredTokenException"]
@@ -145,7 +169,9 @@ pub enum GetWebIdentityTokenErrorModeled {
     ExpiredTokenException(ExpiredTokenException),
     JWTPayloadSizeExceededException(JWTPayloadSizeExceededException),
     OutboundWebIdentityFederationDisabledException(OutboundWebIdentityFederationDisabledException),
+    RegionalSignerUnavailableException(RegionalSignerUnavailableException),
     SessionDurationEscalationException(SessionDurationEscalationException),
+    SignerNotConfiguredException(SignerNotConfiguredException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -276,6 +302,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !token::supported_signing_algorithm(&input.signing_algorithm) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 token::unsupported_signing_algorithm_message(),
+            ));
+        }
+
+        // WHICH of the two tokens the request asks for, and whether the members it carries
+        // can hold together at all: `TokenType` "is mutually exclusive with SubjectMode and
+        // Scope", and a JWT-SVID request "must specify exactly one audience" and "can't
+        // specify Tags" (`GetWebIdentityTokenRequest$TokenType`). Every one of those is a
+        // rule about the REQUEST, so — like the algorithm above — it is decided before
+        // anything the account or the calling session holds is consulted.
+        let requested = token::requested_token(
+            input.token_type.as_deref(),
+            input.subject_mode.as_deref(),
+            input.scope.as_deref(),
+            &input.audience,
+            input.tags.as_deref(),
+        )
+        .map_err(|refused| crate::scaffolded::Scaffolded::validation_error(refused.message()))?;
+
+        // A JWT-SVID speaks for the WORKLOAD IDENTITY of the calling session, which "you can
+        // request only with temporary credentials for a role session that has a workload
+        // identity" (same member). A session has one only when it was assumed with a workload
+        // identity context this service issued and signed (`AssumeRole$ProvidedContexts`), and
+        // this service issues none — `IssueWorkloadIdentityContext` is scaffolded and
+        // `AssumeRole` refuses every assertion presented to it as one no trusted context
+        // provider granted — so no session this registry holds carries a workload identity.
+        // The request is denied rather than answered with a token of the calling principal,
+        // which is a different identity and a different kind of token.
+        if requested == token::RequestedToken::JwtSvid {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                token::jwt_svid_requires_a_workload_identity_message(),
             ));
         }
 

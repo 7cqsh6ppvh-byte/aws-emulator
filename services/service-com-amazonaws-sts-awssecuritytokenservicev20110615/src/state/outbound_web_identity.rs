@@ -227,6 +227,143 @@ pub fn outlasts_the_calling_session(
 }
 
 // ---------------------------------------------------------------------------
+// Which TOKEN the request asks for
+// ---------------------------------------------------------------------------
+
+/// The token type a request that names none asks for: "if you don't specify a value, Amazon
+/// Web Services STS uses `AWSIdentity`" (`GetWebIdentityTokenRequest$TokenType`, this
+/// service's model).
+pub const DEFAULT_TOKEN_TYPE: &str = "AWSIdentity";
+
+/// The type that asks for "a JWT SPIFFE Verifiable Identity Document (JWT-SVID) for the
+/// workload identity of the calling session" rather than for a token of the calling Amazon
+/// Web Services identity (same member).
+pub const JWT_SVID_TOKEN_TYPE: &str = "JWT_SVID";
+
+/// Which of the two tokens the operation vends a request asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestedToken {
+    /// "A JSON Web Token (JWT) that represents the calling Amazon Web Services identity" —
+    /// what a request that names no type asks for (same member).
+    AwsIdentity,
+    /// A JWT-SVID for the workload identity of the calling session (same member).
+    JwtSvid,
+}
+
+impl RequestedToken {
+    /// The token the type `stated` names.
+    ///
+    /// The modelled value set is the boundary walk's to enforce (see [`TokenTypeRefusal`]),
+    /// so every value that reaches here is one of the two the model declares.
+    #[must_use]
+    fn named_by(stated: &str) -> Self {
+        if stated == JWT_SVID_TOKEN_TYPE {
+            Self::JwtSvid
+        } else {
+            Self::AwsIdentity
+        }
+    }
+}
+
+/// Why a request's `TokenType`, together with the members it was sent beside, is one this
+/// operation will not mint a token for.
+///
+/// A value outside the modelled set is NOT among them: `TokenType` targets an enum
+/// (`webIdentityTokenTypeType`, values `AWSIdentity` and `JWT_SVID`), so the boundary walk
+/// refuses one before this is asked — with the constraint clause AWS words for an enum
+/// member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenTypeRefusal {
+    /// The request stated a token type and a subject mode.
+    StatedWithSubjectMode,
+    /// The request stated a token type and a scope.
+    StatedWithScope,
+    /// A JWT-SVID was asked for, and the request did not name exactly one audience.
+    NotOneAudience,
+    /// A JWT-SVID was asked for, and the request named tags.
+    TagsNotAllowed,
+}
+
+impl TokenTypeRefusal {
+    /// How this service words the refusal of each class: the fixed text of its class,
+    /// naming the members that cannot hold together and no value of the request.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::StatedWithSubjectMode => {
+                "TokenType must not be specified together with SubjectMode.".to_string()
+            }
+            Self::StatedWithScope => {
+                "TokenType must not be specified together with Scope.".to_string()
+            }
+            Self::NotOneAudience => format!(
+                "A TokenType of {JWT_SVID_TOKEN_TYPE} requires exactly one audience."
+            ),
+            Self::TagsNotAllowed => {
+                format!("Tags must not be specified with a TokenType of {JWT_SVID_TOKEN_TYPE}.")
+            }
+        }
+    }
+}
+
+/// Which token the request asks for, or the class it is refused as.
+///
+/// "The type of token to return… if you don't specify a value, Amazon Web Services STS uses
+/// `AWSIdentity`… `TokenType` is mutually exclusive with `SubjectMode` and `Scope`. If you
+/// specify `TokenType`, with either value, and also specify `SubjectMode` or `Scope`, Amazon
+/// Web Services STS rejects the request with a validation error… With `JWT_SVID`, you must
+/// specify exactly one audience, and you can't specify `Tags`"
+/// (`GetWebIdentityTokenRequest$TokenType`, this service's model).
+///
+/// Every one of those rules is about the REQUEST alone, so all of them are decided from the
+/// members it carries — before anything the account or the calling session holds is
+/// consulted.
+pub fn requested_token(
+    token_type: Option<&str>,
+    subject_mode: Option<&str>,
+    scope: Option<&str>,
+    audiences: &[String],
+    tags: Option<&[Tag]>,
+) -> Result<RequestedToken, TokenTypeRefusal> {
+    // A request that states no type asks for the default, and states nothing the two
+    // mutually exclusive members could disagree with.
+    let Some(stated) = token_type else {
+        return Ok(RequestedToken::named_by(DEFAULT_TOKEN_TYPE));
+    };
+    if subject_mode.is_some() {
+        return Err(TokenTypeRefusal::StatedWithSubjectMode);
+    }
+    if scope.is_some() {
+        return Err(TokenTypeRefusal::StatedWithScope);
+    }
+    if RequestedToken::named_by(stated) == RequestedToken::AwsIdentity {
+        return Ok(RequestedToken::AwsIdentity);
+    }
+    if audiences.len() != 1 {
+        return Err(TokenTypeRefusal::NotOneAudience);
+    }
+    if tags.is_some() {
+        return Err(TokenTypeRefusal::TagsNotAllowed);
+    }
+    Ok(RequestedToken::JwtSvid)
+}
+
+/// How this service refuses a JWT-SVID asked for by a session that carries no workload
+/// identity: one fixed sentence stating the rule the request broke, naming neither the
+/// calling session nor anything else of the request.
+///
+/// "You can request a JWT-SVID only with temporary credentials for a role session that has
+/// a workload identity, and the workload identity provider must use the SPIFFE naming
+/// scheme" (`GetWebIdentityTokenRequest$TokenType`, this service's model).
+#[must_use]
+pub fn jwt_svid_requires_a_workload_identity_message() -> String {
+    format!(
+        "A TokenType of {JWT_SVID_TOKEN_TYPE} requires temporary credentials for a role \
+         session that has a workload identity."
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Which identity the token speaks for
 // ---------------------------------------------------------------------------
 

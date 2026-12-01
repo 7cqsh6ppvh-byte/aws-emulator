@@ -29,13 +29,6 @@ pub struct AssumeRoleInput {
     pub minimum_session_token_size: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sts#ProvidedContext")]
-#[derive(Debug, Clone, Default)]
-pub struct ProvidedContext {
-    pub provider_arn: Option<String>,
-    pub context_assertion: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.sts#AssumeRoleResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct AssumeRoleOutput {

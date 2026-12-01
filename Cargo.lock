@@ -566,6 +566,7 @@ dependencies = [
  "service-com-amazonaws-arcregionswitch-arcregionswitch",
  "service-com-amazonaws-arczonalshift-percdataplane",
  "service-com-amazonaws-artifact-artifact",
+ "service-com-amazonaws-assurance-assurance",
  "service-com-amazonaws-athena-amazonathena",
  "service-com-amazonaws-auditmanager-bedrockassessmentmanagerlambda",
  "service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
@@ -11542,6 +11543,30 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "service-com-amazonaws-assurance-assurance"
+version = "0.1.0"
+dependencies = [
+ "automod",
+ "aws-emulator-build-support",
+ "aws-emulator-emulator-telemetry",
+ "aws-emulator-engine",
+ "aws-emulator-server",
+ "aws-emulator-smithy-macros",
+ "aws-emulator-smithy-schema-server",
+ "aws-emulator-smithy-server-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 0.2.1",
+ "aws-smithy-types",
+ "bytes",
+ "hex",
+ "http",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

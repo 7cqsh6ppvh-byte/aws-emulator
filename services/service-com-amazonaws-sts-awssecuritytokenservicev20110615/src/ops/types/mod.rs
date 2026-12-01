@@ -21,11 +21,14 @@ pub mod assume_root_types;
 pub mod decode_authorization_message_types;
 pub mod get_access_key_info_types;
 pub mod get_caller_identity_types;
+pub mod get_certificate_types;
 pub mod get_delegated_access_token_types;
 pub mod get_federation_token_types;
 pub mod get_scoped_credentials_types;
 pub mod get_session_token_types;
+pub mod get_trust_bundles_types;
 pub mod get_web_identity_token_types;
+pub mod issue_workload_identity_context_types;
 pub mod shared_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -43,6 +46,8 @@ pub use get_access_key_info_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_caller_identity_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_certificate_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_delegated_access_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_federation_token_types::*;
@@ -51,7 +56,11 @@ pub use get_scoped_credentials_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_session_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_trust_bundles_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_web_identity_token_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use issue_workload_identity_context_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 

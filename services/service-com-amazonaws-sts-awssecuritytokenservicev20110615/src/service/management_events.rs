@@ -219,10 +219,11 @@ macro_rules! audited {
 /// 501 and the wrapper records nothing for it, so an operation implemented later is
 /// auditable the moment it serves a call rather than when someone remembers to add it.
 ///
-/// The kind per row is the operation's own semantics: `reports` for the three that answer
-/// a question about a credential or a message and change nothing — `GetCallerIdentity`,
-/// `GetAccessKeyInfo` and `DecodeAuthorizationMessage` — and `mutates` for every operation
-/// that MINTS a credential the account then holds, which is every assume, every token vend
+/// The kind per row is the operation's own semantics: `reports` for the ones that answer a
+/// question about a credential, a message or a provider's published keys and change nothing
+/// — `GetCallerIdentity`, `GetAccessKeyInfo`, `DecodeAuthorizationMessage` and
+/// `GetTrustBundles` — and `mutates` for every operation that MINTS a credential the account
+/// then holds, which is every assume, every token vend, every certificate and context issued
 /// and the delegated-access trade.
 pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let recorder = Arc::new(SecurityTokenAudit::new(Arc::clone(engine)));
@@ -236,11 +237,14 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         decode_authorization_message::DecodeAuthorizationMessage => reports,
         get_access_key_info::GetAccessKeyInfo => reports,
         get_caller_identity::GetCallerIdentity => reports,
+        get_certificate::GetCertificate => mutates,
         get_delegated_access_token::GetDelegatedAccessToken => mutates,
         get_federation_token::GetFederationToken => mutates,
         get_scoped_credentials::GetScopedCredentials => mutates,
         get_session_token::GetSessionToken => mutates,
+        get_trust_bundles::GetTrustBundles => reports,
         get_web_identity_token::GetWebIdentityToken => mutates,
+        issue_workload_identity_context::IssueWorkloadIdentityContext => mutates,
     );
     table.finish()
 }
