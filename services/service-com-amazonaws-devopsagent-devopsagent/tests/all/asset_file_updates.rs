@@ -387,6 +387,7 @@ async fn an_update_mints_a_revision_and_the_previous_one_keeps_its_content() {
             described => described.clone(),
         };
         expected_metadata["mimeType"] = json!(crate::asset_wire_projection::served_media_type(
+            case.stored_path,
             &case.expected_content
         ));
         assert_eq!(

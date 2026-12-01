@@ -2000,24 +2000,31 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     ///
     /// Which store answers is decided by the ARN's account segment, the one thing that
     /// says who owns the policy. A customer-managed policy exists exactly when THIS
-    /// account holds it under that ARN ([`policy_by_arn`](Self::policy_by_arn)); a
-    /// policy in AWS's own namespace is not account state, so AWS's catalog answers for
-    /// it ([`is_published_aws_managed_policy_arn`]), where a name the catalog carries is
-    /// published under exactly one path and the same name under any other path names
-    /// nothing. A value that is not a managed-policy ARN at all names no policy either —
-    /// an operation taking a `PolicyArn` refuses such a value as an invalid input before
-    /// it asks.
+    /// account holds it under that ARN ([`policy_by_arn`](Self::policy_by_arn)).
+    ///
+    /// A policy in AWS's OWN namespace is not account state and is not this emulator's to
+    /// enumerate: AWS publishes that namespace and adds to it continually, and the catalog
+    /// this crate carries ([`AWS_MANAGED_POLICIES`]) is a SAMPLE of it rather than the
+    /// namespace itself — so an ARN of that namespace names a policy AWS owns, and
+    /// reporting it absent would refuse an attachment AWS serves. It is the same reading an
+    /// evaluation already makes of an attached policy whose document this emulator does not
+    /// hold ([`uncarried_aws_managed_policy`]): the catalog decides what can be READ of such
+    /// a policy — its metadata, its versions and its document, which the readers resolve
+    /// through [`aws_managed_policy`] — never whether it exists.
+    ///
+    /// A value that is not a managed-policy ARN at all names no policy either — an
+    /// operation taking a `PolicyArn` refuses such a value as an invalid input before it
+    /// asks.
     ///
     /// ONE resolution, shared by the attach calls, the permissions-boundary puts and the
     /// readers that resolve a policy through its attachability, so none of them can
-    /// accept an ARN another calls missing — and nothing an identity carries can be an
-    /// ARN that names no policy.
+    /// accept an ARN another calls missing.
     pub fn managed_policy_exists(&self, arn: &str) -> bool {
         let Some(parsed) = parse_policy_arn(arn) else {
             return false;
         };
         if parsed.account == AWS_MANAGED_POLICY_ACCOUNT {
-            return is_published_aws_managed_policy_arn(arn);
+            return true;
         }
         self.policy_by_arn(arn).is_some()
     }

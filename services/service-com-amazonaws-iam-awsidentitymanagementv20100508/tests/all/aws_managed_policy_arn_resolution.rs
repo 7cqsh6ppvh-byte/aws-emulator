@@ -108,18 +108,10 @@ async fn attached_role_policies(router: &MultiServiceRouter, role_name: &str) ->
     elements(&body, "PolicyArn")
 }
 
-/// IAM's `NoSuchEntityException` message for a policy ARN an attachment call can resolve
-/// nothing under. SOURCE: the recorded refusal of `AttachRolePolicy` — fixed text
-/// `Policy ` and ` does not exist or is not attachable.` around the ARN supplied.
-fn not_attachable(policy_arn: &str) -> String {
-    format!("Policy {policy_arn} does not exist or is not attachable.")
-}
-
-/// IAM's `NoSuchEntityException` message for a permissions-boundary put whose ARN names
-/// no policy: a boundary call names a SCOPE, which IAM words `Scope ARN: <arn> …`.
-fn scope_not_attachable(policy_arn: &str) -> String {
-    format!("Scope ARN: {policy_arn} does not exist or is not attachable.")
-}
+/// The path AWS reserves for the policies only a service-linked role may carry: the one
+/// path no identity may be given a policy from. SOURCE: the `path` of the entries of
+/// `state::AWS_MANAGED_POLICIES` published there, and `state::is_service_linked_role_path`.
+const SERVICE_LINKED_ROLE_PATH: &str = "/aws-service-role/";
 
 /// IAM's one sentence for a value a member that must BE an ARN cannot use.
 fn arn_not_valid(value: &str) -> String {
@@ -145,13 +137,14 @@ fn misspelled_paths() -> Vec<(&'static state::AwsManagedPolicy, String)> {
     rows
 }
 
-/// RULE: an AWS-managed policy ARN names a policy only under the ONE path AWS publishes
-/// that policy at, so the same friendly name spelled under any other published path
-/// names no policy and `AttachRolePolicy` refuses it as the missing entity — leaving the
-/// role's attachments exactly as they were.
+/// RULE: an ARN of AWS's namespace spelling a carried policy's name under ANOTHER path is
+/// still an ARN of AWS's namespace, which AWS publishes and this emulator's catalog only
+/// samples — so `AttachRolePolicy` serves it and the role reports it under the ARN it was
+/// attached with, rather than this emulator judging a path AWS might publish the policy at.
 #[tokio::test]
-async fn attaching_a_carried_policy_under_another_path_is_refused() {
+async fn attaching_a_carried_policy_under_another_path_is_served() {
     let router = router();
+    // ONE role, attached and detached per row, so each row reads back its own attachment.
     let role = "PathResolutionRole";
     create_role(&router, role).await;
 
@@ -167,31 +160,40 @@ async fn attaching_a_carried_policy_under_another_path_is_refused() {
     for (entry, misspelled) in &rows {
         let case = misspelled.clone();
         let (status, body) = attach_role_policy(&router, role, misspelled).await;
+        if misspelled.contains(SERVICE_LINKED_ROLE_PATH) {
+            // A policy of the path AWS reserves for service-linked roles may not be put on
+            // an identity at all, whatever name it spells.
+            assert_eq!(
+                status, 400,
+                "case {case:?}: the reserved path is refused as the reservation it is, got \
+                 {status}: {body}"
+            );
+            continue;
+        }
         assert_eq!(
-            status, 404,
-            "case {case:?}: an ARN spelling {:?} under a path AWS does not publish it at \
-             names no policy, so the attach must answer 404, got {status}: {body}",
+            status, 200,
+            "case {case:?}: an ARN of AWS's namespace spelling {:?} names a policy AWS owns, \
+             so the attach is served, got {status}: {body}",
             entry.policy_name
         );
+        let attached = attached_role_policies(&router, role).await;
         assert_eq!(
-            error_code(&body),
-            "NoSuchEntity",
-            "case {case:?}: the refusal must be NoSuchEntity, got {:?}: {body}",
-            error_code(&body)
+            attached,
+            vec![misspelled.clone()],
+            "case {case:?}: the role must carry exactly the ARN it was attached with, got \
+             {attached:?}"
         );
+        let (status, body) = call(
+            &router,
+            "DetachRolePolicy",
+            &[("RoleName", role), ("PolicyArn", misspelled.as_str())],
+        )
+        .await;
         assert_eq!(
-            element(&body, "Message"),
-            not_attachable(misspelled),
-            "case {case:?}: expected IAM's attachment-family wording, got {:?}",
-            element(&body, "Message")
+            status, 200,
+            "case {case:?}: DetachRolePolicy must undo the attachment, got {status}: {body}"
         );
     }
-
-    let attached = attached_role_policies(&router, role).await;
-    assert!(
-        attached.is_empty(),
-        "every attach above was refused, so the role must carry nothing, got {attached:?}"
-    );
 }
 
 /// RULE (the other half): the ARN AWS publishes the policy at DOES resolve, so the same
@@ -230,12 +232,12 @@ async fn attaching_a_carried_policy_at_its_published_path_is_served() {
     }
 }
 
-/// RULE: an ARN in AWS's namespace whose friendly name the catalog carries no entry for
-/// names NO policy, so every call addressed by it is refused as the missing entity —
-/// under every published path, the one reserved for service-linked roles included, where
-/// existence is answered before the reservation is — and the identity carries nothing.
+/// RULE: a friendly name this emulator's catalog carries no entry for is still a policy of
+/// AWS's namespace, so every call that would put it on an identity is served — under every
+/// published path but the one AWS RESERVES for service-linked roles, where the reservation
+/// is what refuses it (HTTP 400 `PolicyNotAttachable`) and nothing is attached.
 #[tokio::test]
-async fn attaching_a_name_the_catalog_does_not_carry_is_refused() {
+async fn attaching_a_name_the_catalog_does_not_carry_is_served() {
     let router = router();
     assert!(
         state::aws_managed_policy_named(UNCARRIED_NAME).is_none(),
@@ -250,35 +252,44 @@ async fn attaching_a_name_the_catalog_does_not_carry_is_refused() {
         create_role(&router, &role).await;
 
         let (status, body) = attach_role_policy(&router, &role, &arn).await;
+        if state::is_service_linked_role_path(path) {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a policy of the reserved path may not be put on an identity, \
+                 got {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "PolicyNotAttachable",
+                "case {case:?}: expected PolicyNotAttachable, got {:?}: {body}",
+                error_code(&body)
+            );
+            let attached = attached_role_policies(&router, &role).await;
+            assert!(
+                attached.is_empty(),
+                "case {case:?}: a refused attach must persist nothing, got {attached:?}"
+            );
+            continue;
+        }
         assert_eq!(
-            status, 404,
-            "case {case:?}: a name the catalog carries no entry for names no policy, so the \
-             attach must answer 404, got {status}: {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "NoSuchEntity",
-            "case {case:?}: the refusal must be NoSuchEntity, got {:?}: {body}",
-            error_code(&body)
-        );
-        assert_eq!(
-            element(&body, "Message"),
-            not_attachable(&arn),
-            "case {case:?}: expected IAM's attachment-family wording, got {:?}",
-            element(&body, "Message")
+            status, 200,
+            "case {case:?}: a name the catalog carries no entry for is still a policy of \
+             AWS's namespace, so the attach is served, got {status}: {body}"
         );
         let attached = attached_role_policies(&router, &role).await;
-        assert!(
-            attached.is_empty(),
-            "case {case:?}: a refused attach must persist nothing, got {attached:?}"
+        assert_eq!(
+            attached,
+            vec![arn.clone()],
+            "case {case:?}: the role must carry exactly the ARN it was attached with, got \
+             {attached:?}"
         );
     }
 }
 
 /// RULE: it is ONE resolution, so every member taking a managed policy's ARN answers the
-/// same way — the three attach calls, the two permissions-boundary puts and a read of the
-/// policy itself all refuse the misspelled path, each with the sentence its own family
-/// words that absence in.
+/// same way — the three attach calls, the two permissions-boundary puts and the listing of
+/// what the account attached all SERVE an ARN of AWS's namespace, whatever path it spells,
+/// while a read of the POLICY itself reports only what the catalog carries.
 #[tokio::test]
 async fn every_member_taking_a_policy_arn_resolves_the_path_alike() {
     let router = router();
@@ -299,16 +310,14 @@ async fn every_member_taking_a_policy_arn_resolves_the_path_alike() {
             let arn = format!("arn:aws:iam::aws:policy{path}{name}");
             let case = arn.clone();
 
-            for (action, params, expected) in [
+            for (action, params) in [
                 (
                     "AttachRolePolicy",
                     vec![("RoleName", "SharedRule"), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "AttachUserPolicy",
                     vec![("UserName", "SharedRuleUser"), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "AttachGroupPolicy",
@@ -316,7 +325,6 @@ async fn every_member_taking_a_policy_arn_resolves_the_path_alike() {
                         ("GroupName", "SharedRuleGroup"),
                         ("PolicyArn", arn.as_str()),
                     ],
-                    not_attachable(&arn),
                 ),
                 (
                     "PutRolePermissionsBoundary",
@@ -324,7 +332,6 @@ async fn every_member_taking_a_policy_arn_resolves_the_path_alike() {
                         ("RoleName", "SharedRule"),
                         ("PermissionsBoundary", arn.as_str()),
                     ],
-                    scope_not_attachable(&arn),
                 ),
                 (
                     "PutUserPermissionsBoundary",
@@ -332,36 +339,44 @@ async fn every_member_taking_a_policy_arn_resolves_the_path_alike() {
                         ("UserName", "SharedRuleUser"),
                         ("PermissionsBoundary", arn.as_str()),
                     ],
-                    scope_not_attachable(&arn),
                 ),
-                (
-                    "ListEntitiesForPolicy",
-                    vec![("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
-                ),
+                ("ListEntitiesForPolicy", vec![("PolicyArn", arn.as_str())]),
             ] {
                 let (status, body) = call(&router, action, &params).await;
                 assert_eq!(
-                    status, 404,
-                    "case {action} {case:?}: a misspelled path names no policy, so the \
-                     answer must be 404, got {status}: {body}"
-                );
-                assert_eq!(
-                    error_code(&body),
-                    "NoSuchEntity",
-                    "case {action} {case:?}: expected NoSuchEntity, got {:?}: {body}",
-                    error_code(&body)
-                );
-                assert_eq!(
-                    element(&body, "Message"),
-                    expected,
-                    "case {action} {case:?}: expected {expected:?}, got {:?}",
-                    element(&body, "Message")
+                    status, 200,
+                    "case {action} {case:?}: an ARN of AWS's namespace names a policy AWS \
+                     owns, so the call is served, got {status}: {body}"
                 );
             }
 
-            // A READ of the policy resource resolves the same ARN and reports the same
-            // absence, in the wording its own family uses.
+            // The listing reports what the account attached: the three identities above now
+            // carry this ARN, so each is named by it.
+            let (status, body) = call(
+                &router,
+                "ListEntitiesForPolicy",
+                &[("PolicyArn", arn.as_str())],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case ListEntitiesForPolicy {case:?}: expected 200, got {status}: {body}"
+            );
+            for (member, expected) in [
+                ("RoleName", "SharedRule"),
+                ("UserName", "SharedRuleUser"),
+                ("GroupName", "SharedRuleGroup"),
+            ] {
+                assert!(
+                    elements(&body, member).contains(&expected.to_string()),
+                    "case ListEntitiesForPolicy {case:?}: the identity carrying the policy \
+                     must be reported under {member}, got {:?}",
+                    elements(&body, member)
+                );
+            }
+
+            // A READ of the POLICY itself reports only what the catalog carries, so an ARN
+            // spelling a carried name under another path has no metadata to report.
             let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
             assert_eq!(
                 status, 404,

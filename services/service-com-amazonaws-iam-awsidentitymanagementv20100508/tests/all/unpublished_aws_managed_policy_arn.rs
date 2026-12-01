@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What every operation addressed by a `PolicyArn` in AWS's OWN managed-policy namespace
-//! (`arn:aws:iam::aws:policy/...`) answers when that ARN names no policy AWS publishes.
+//! (`arn:aws:iam::aws:policy/...`) answers when this emulator's catalog of that namespace
+//! does not carry the policy.
 //!
-//! THE RULE UNDER TEST: an ARN is resolved to a policy through ONE resolution — the
-//! account's own store for a policy the account created, and the catalog of AWS's
-//! published policies for one in AWS's namespace — so an ARN that resolves to no policy
-//! exists for NO operation: the three attach calls and the two permissions-boundary puts
-//! refuse it HTTP 404 `NoSuchEntity`, each in the sentence its own family words that
-//! absence in, and write nothing, exactly as the readers of a policy already refuse it.
-//! Nothing can therefore be put on an identity that a read of this account would report
-//! as not existing.
+//! THE RULE UNDER TEST: that namespace is AWS's to publish rather than this account's
+//! state, and the catalog is a SAMPLE of it, so an ARN of it names a policy that EXISTS: the
+//! three attach calls and the two permissions-boundary puts SERVE it and the put reads back,
+//! and `ListEntitiesForPolicy` reports what this account attached. What the catalog decides
+//! is what can be READ of the policy itself — `GetPolicy` has no metadata to report for an
+//! entry it does not carry and answers `NoSuchEntity`. The one refusal of a put is the path
+//! AWS RESERVES for service-linked roles, which no identity may carry a policy from.
 //!
 //! Every assertion drives a `MultiServiceRouter` holding this service over one shared
 //! `InMemoryEngine`, exactly as the production router does, so what is under test is the
 //! HTTP behaviour (status, awsQuery error code, message, XML members) a client on the
 //! socket sees. The awsQuery harness is the one `tests/all/user_lifecycle.rs` owns.
 //!
-//! The tables span what the rule generalises over: the FORM of the name that names no
-//! policy (a lower-case hyphenated one, one spelled like a published policy, a carried
-//! name with a suffix, one of every character `policyNameType` admits, and one at that
-//! type's published 128-character ceiling), the PATH the ARN spells it under (every path
-//! AWS publishes policies at, the one it reserves for service-linked roles included), and
-//! the operation family (attach to a user, a role or a group, bound a user or a role,
-//! read the policy, list what it is attached to).
+//! The tables span what the rule generalises over: the FORM of the name the catalog does not
+//! carry (a lower-case hyphenated one, one spelled like a published policy, a carried name
+//! with a suffix, one of every character `policyNameType` admits, and one at that type's
+//! published 128-character ceiling), the PATH the ARN spells it under (every path AWS
+//! publishes policies at, the one it reserves for service-linked roles included), and the
+//! operation family (attach to a user, a role or a group, bound a user or a role, read the
+//! policy, list what it is attached to).
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -40,7 +40,8 @@ const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Al
 /// `state::AWS_MANAGED_POLICIES`.
 const PUBLISHED_PATHS: &[&str] = &["/", "/service-role/", "/aws-service-role/", "/job-function/"];
 
-/// Friendly names no policy is published under, spanning the forms such a name takes.
+/// Friendly names this emulator's catalog of AWS's namespace does not carry, spanning the
+/// forms such a name takes.
 ///
 /// Each is a value `policyNameType` admits (1..128 characters of `^[\w+=,.@-]+$`,
 /// `smithy_query(query="shape", shape="policyNameType")`), so what the refusal is about is
@@ -70,18 +71,6 @@ fn unpublished_names() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// IAM's `NoSuchEntityException` message for a policy ARN an attachment call resolves
-/// nothing under: fixed text `Policy ` and ` does not exist or is not attachable.` around
-/// the ARN the request supplied.
-fn not_attachable(policy_arn: &str) -> String {
-    format!("Policy {policy_arn} does not exist or is not attachable.")
-}
-
-/// The same absence as a permissions-boundary put words it: such a call names a SCOPE.
-fn scope_not_attachable(policy_arn: &str) -> String {
-    format!("Scope ARN: {policy_arn} does not exist or is not attachable.")
-}
-
 /// IAM's `NoSuchEntityException` message for a READ of a policy it holds nothing under.
 fn not_found(policy_arn: &str) -> String {
     format!("Policy {policy_arn} was not found.")
@@ -109,12 +98,22 @@ async fn create_identities(router: &MultiServiceRouter, user: &str, role: &str, 
     }
 }
 
-/// RULE: an ARN in AWS's namespace that names no published policy is refused HTTP 404
-/// `NoSuchEntity` by every operation that would put a policy on an identity — the three
-/// attach calls and the two permissions-boundary puts — each with the sentence its own
-/// family words that absence in.
+/// The path AWS reserves for the policies only a service-linked role may carry, which is
+/// the one path an identity may not be given a policy from. SOURCE: the `path` of the
+/// entries of `state::AWS_MANAGED_POLICIES` published there, and
+/// `state::is_service_linked_role_path`.
+const SERVICE_LINKED_ROLE_PATH: &str = "/aws-service-role/";
+
+/// RULE: AWS's own managed-policy namespace (`arn:aws:iam::aws:policy/...`) is AWS's to
+/// publish and not this account's state, so an ARN of that namespace names a policy that
+/// EXISTS whatever this emulator's catalog of it carries: every operation that would put a
+/// policy on an identity serves it — the three attach calls and the two
+/// permissions-boundary puts — and the put reads back. The one refusal left is the path AWS
+/// RESERVES for service-linked roles, whose policies may not be put on an identity at all
+/// (HTTP 400 `PolicyNotAttachable`), which is a property of the path rather than of what the
+/// catalog holds.
 #[tokio::test]
-async fn putting_an_unpublished_policy_on_an_identity_is_the_missing_entity() {
+async fn putting_a_policy_of_awss_namespace_on_an_identity_is_served() {
     let router = router();
     let (user, role, group) = ("PutUser", "PutRole", "PutGroup");
     create_identities(&router, user, role, group).await;
@@ -126,116 +125,170 @@ async fn putting_an_unpublished_policy_on_an_identity_is_the_missing_entity() {
                 state::aws_managed_policy(&arn).is_none(),
                 "case {form} at {path}: the row must name no catalog entry, got {arn:?}"
             );
+            let reserved = *path == SERVICE_LINKED_ROLE_PATH;
 
-            for (action, params, expected) in [
+            for (action, params) in [
                 (
                     "AttachUserPolicy",
                     vec![("UserName", user), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "AttachRolePolicy",
                     vec![("RoleName", role), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "AttachGroupPolicy",
                     vec![("GroupName", group), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "PutUserPermissionsBoundary",
                     vec![("UserName", user), ("PermissionsBoundary", arn.as_str())],
-                    scope_not_attachable(&arn),
                 ),
                 (
                     "PutRolePermissionsBoundary",
                     vec![("RoleName", role), ("PermissionsBoundary", arn.as_str())],
-                    scope_not_attachable(&arn),
                 ),
             ] {
                 let case = format!("{form} at {path} through {action}");
                 let (status, body) = call(&router, action, &params).await;
-                assert_eq!(
-                    status, 404,
-                    "case {case:?}: an ARN naming no published policy must answer 404, got \
-                     {status}: {body}"
-                );
-                assert_eq!(
-                    error_code(&body),
-                    "NoSuchEntity",
-                    "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
-                    error_code(&body)
-                );
-                assert_eq!(
-                    element(&body, "Message"),
-                    expected,
-                    "case {case:?}: expected {expected:?}, got {:?}",
-                    element(&body, "Message")
-                );
+                if reserved {
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?}: a policy of the path AWS reserves may not be put on \
+                         an identity, got {status}: {body}"
+                    );
+                    assert_eq!(
+                        error_code(&body),
+                        "PolicyNotAttachable",
+                        "case {case:?}: expected PolicyNotAttachable, got {:?}: {body}",
+                        error_code(&body)
+                    );
+                } else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so \
+                         the call is served, got {status}: {body}"
+                    );
+                }
+            }
+
+            // What was served reads back off the identity, and what was refused left
+            // nothing on it: the attachment list and the boundary are read through the
+            // operations a client reads them with.
+            let (status, listed) =
+                call(&router, "ListAttachedUserPolicies", &[("UserName", user)]).await;
+            assert_eq!(
+                status, 200,
+                "case {form} at {path}: ListAttachedUserPolicies must answer 200, got \
+                 {status}: {listed}"
+            );
+            assert_eq!(
+                elements(&listed, "PolicyArn").contains(&arn),
+                !reserved,
+                "case {form} at {path}: the attachment of {arn:?} reads back as {:?}",
+                elements(&listed, "PolicyArn")
+            );
+            let (status, read) = call(&router, "GetRole", &[("RoleName", role)]).await;
+            assert_eq!(
+                status, 200,
+                "case {form} at {path}: GetRole must answer 200, got {status}: {read}"
+            );
+            assert_eq!(
+                read.contains(arn.as_str()),
+                !reserved,
+                "case {form} at {path}: the boundary of {arn:?} reads back as {read}"
+            );
+
+            // Put the identities back as they were, so each row stands on its own.
+            if !reserved {
+                for (action, params) in [
+                    (
+                        "DetachUserPolicy",
+                        vec![("UserName", user), ("PolicyArn", arn.as_str())],
+                    ),
+                    (
+                        "DetachRolePolicy",
+                        vec![("RoleName", role), ("PolicyArn", arn.as_str())],
+                    ),
+                    (
+                        "DetachGroupPolicy",
+                        vec![("GroupName", group), ("PolicyArn", arn.as_str())],
+                    ),
+                    (
+                        "DeleteUserPermissionsBoundary",
+                        vec![("UserName", user)],
+                    ),
+                    (
+                        "DeleteRolePermissionsBoundary",
+                        vec![("RoleName", role)],
+                    ),
+                ] {
+                    let (status, body) = call(&router, action, &params).await;
+                    assert_eq!(
+                        status, 200,
+                        "case {form} at {path}: {action} must undo what was put, got \
+                         {status}: {body}"
+                    );
+                }
             }
         }
     }
-
-    // Every call above was refused, so the identities carry exactly what they did before:
-    // no attachment and no boundary. Asserted on the whole answer rather than on one
-    // element, so a member spelled another way could not hide a write either.
-    for (action, params, member) in [
-        ("ListAttachedUserPolicies", vec![("UserName", user)], "PolicyArn"),
-        ("ListAttachedRolePolicies", vec![("RoleName", role)], "PolicyArn"),
-        (
-            "ListAttachedGroupPolicies",
-            vec![("GroupName", group)],
-            "PolicyArn",
-        ),
-        ("GetUser", vec![("UserName", user)], "PermissionsBoundary"),
-        ("GetRole", vec![("RoleName", role)], "PermissionsBoundary"),
-    ] {
-        let (status, body) = call(&router, action, &params).await;
-        assert_eq!(
-            status, 200,
-            "the reader {action} must answer 200, got {status}: {body}"
-        );
-        assert!(
-            !body.contains(member),
-            "a refused call writes nothing, so {action} must report no {member}, got {body}"
-        );
-    }
 }
 
-/// RULE (the same resolution): the READERS of a managed policy answer the same absence for
-/// the same ARN, each in its own family's wording — so no ARN is attachable and unreadable
-/// at once.
+/// RULE (the other side of the same resolution): a policy of AWS's namespace this
+/// emulator's catalog does not carry EXISTS but has no content here, so what the catalog
+/// decides is what can be READ of it. `GetPolicy`, which reports the policy's own
+/// metadata, has nothing to report and answers the absence its family words
+/// (`NoSuchEntity`), while `ListEntitiesForPolicy` — which reports what the ACCOUNT
+/// attached, a fact this account does hold — is served and lists the identities carrying
+/// it, none for a policy nothing here attached.
 #[tokio::test]
-async fn reading_an_unpublished_policy_is_the_same_absence() {
+async fn reading_a_policy_the_catalog_does_not_carry_reports_what_this_account_holds() {
     let router = router();
 
     for (form, name) in unpublished_names() {
         for path in PUBLISHED_PATHS {
             let arn = format!("arn:aws:iam::aws:policy{path}{name}");
 
-            for (action, expected) in [
-                ("GetPolicy", not_found(&arn)),
-                ("ListEntitiesForPolicy", not_attachable(&arn)),
-            ] {
-                let case = format!("{form} at {path} through {action}");
-                let (status, body) = call(&router, action, &[("PolicyArn", arn.as_str())]).await;
-                assert_eq!(
-                    status, 404,
-                    "case {case:?}: a read of an unpublished policy must answer 404, got \
-                     {status}: {body}"
-                );
-                assert_eq!(
-                    error_code(&body),
-                    "NoSuchEntity",
-                    "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
-                    error_code(&body)
-                );
-                assert_eq!(
-                    element(&body, "Message"),
-                    expected,
-                    "case {case:?}: expected {expected:?}, got {:?}",
-                    element(&body, "Message")
+            let case = format!("{form} at {path} through GetPolicy");
+            let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: a policy whose content this emulator does not hold has \
+                 nothing to report, got {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "NoSuchEntity",
+                "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
+                error_code(&body)
+            );
+            assert_eq!(
+                element(&body, "Message"),
+                not_found(&arn),
+                "case {case:?}: expected {:?}, got {:?}",
+                not_found(&arn),
+                element(&body, "Message")
+            );
+
+            let case = format!("{form} at {path} through ListEntitiesForPolicy");
+            let (status, body) = call(
+                &router,
+                "ListEntitiesForPolicy",
+                &[("PolicyArn", arn.as_str())],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: what the account attached is this account's to report, got \
+                 {status}: {body}"
+            );
+            for member in ["UserName", "RoleName", "GroupName"] {
+                assert!(
+                    elements(&body, member).is_empty(),
+                    "case {case:?}: nothing here attached the policy, so no {member} must be \
+                     reported, got {:?}",
+                    elements(&body, member)
                 );
             }
         }

@@ -260,6 +260,12 @@ const IAM_NAMESPACE: &str = "iam";
 /// The IAM resource type `action` is performed on, or `None` for an action
 /// `IAM_ACTION_RESOURCE_TYPES` holds no row for.
 ///
+/// Published reference data of this service: which resource type one of its actions acts on
+/// is a fact about the action rather than about any one request, and a caller that has to
+/// scope a statement to a resource of the right type reads it here. What a SIMULATION reports
+/// as the resource its result is about is a different question, answered by
+/// [`resource_arn_template`] from the ARN format the service publishes.
+///
 /// Action names are not distinguished by case in the policy language, so the comparison is
 /// case-folded, the way every other lookup over an action in this module is.
 ///
@@ -269,7 +275,7 @@ const IAM_NAMESPACE: &str = "iam";
 /// served reads an action's own type.
 #[cfg(test)]
 #[must_use]
-fn iam_resource_type(action: &str) -> Option<&'static str> {
+pub fn iam_resource_type(action: &str) -> Option<&'static str> {
     IAM_ACTION_RESOURCE_TYPES
         .iter()
         .find(|(published, _)| published.eq_ignore_ascii_case(action))

@@ -222,11 +222,12 @@ async fn a_published_policy_attaches_to_every_identity_kind() {
     }
 }
 
-/// RULE: the missing-entity refusal is reserved for an ARN in AWS's namespace that resolves to
-/// no policy at all — 404 with the code `NoSuchEntity` and IAM's sentence naming the ARN the
-/// request supplied — and nothing is attached by such a call.
+/// RULE: the catalog decides what can be READ of a policy of AWS's namespace, not whether it
+/// exists — so an ARN the catalog carries no entry for is refused by `GetPolicy` (404
+/// `NoSuchEntity`, which has no metadata to report) while the attach of it is SERVED, the
+/// namespace being AWS's rather than this account's.
 #[tokio::test]
-async fn an_unpublished_policy_arn_is_the_missing_entity() {
+async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
     let router = router();
     let role_name = "unpublished-arn-role";
     create_role(&router, role_name, role_name).await;
@@ -236,30 +237,34 @@ async fn an_unpublished_policy_arn_is_the_missing_entity() {
         let case = arn.clone();
         assert!(
             state::aws_managed_policy(&arn).is_none(),
-            "case {case:?}: this row is about an ARN the namespace publishes no policy for"
+            "case {case:?}: this row is about an ARN the catalog carries no entry for"
         );
 
-        for (operation, params) in [
-            ("GetPolicy", vec![("PolicyArn", arn.as_str())]),
-            (
-                "AttachRolePolicy",
-                vec![("RoleName", role_name), ("PolicyArn", arn.as_str())],
-            ),
-        ] {
-            let (status, body) = call(&router, operation, &params).await;
-            assert_eq!(
-                status, 404,
-                "case {case:?}: {operation} must refuse an ARN naming no policy, got {status}: \
-                 {body}"
-            );
-            let code = error_code(&body);
-            assert_eq!(
-                code, "NoSuchEntity",
-                "case {case:?}: {operation} must refuse with NoSuchEntity, got {code:?}: {body}"
-            );
-        }
+        let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: GetPolicy has no content to report for this policy, got {status}: \
+             {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "NoSuchEntity",
+            "case {case:?}: the read must refuse with NoSuchEntity, got {code:?}: {body}"
+        );
 
-        // The refused attach left the role carrying nothing.
+        let (status, body) = call(
+            &router,
+            "AttachRolePolicy",
+            &[("RoleName", role_name), ("PolicyArn", arn.as_str())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the attach \
+             is served, got {status}: {body}"
+        );
+
+        // The served attach really wrote one, and it is the caller's to undo.
         let (status, listed) = call(
             &router,
             "ListAttachedRolePolicies",
@@ -271,9 +276,23 @@ async fn an_unpublished_policy_arn_is_the_missing_entity() {
             "case {case:?}: ListAttachedRolePolicies must succeed, got {status}: {listed}"
         );
         let reported = attached(&listed);
-        assert!(
-            reported.is_empty(),
-            "case {case:?}: a refused attach must leave the role unchanged, got {reported:?}"
+        assert_eq!(
+            reported
+                .iter()
+                .map(|(_, attached_arn)| attached_arn.clone())
+                .collect::<Vec<String>>(),
+            vec![arn.clone()],
+            "case {case:?}: the role must carry the ARN it was attached with, got {reported:?}"
+        );
+        let (status, body) = call(
+            &router,
+            "DetachRolePolicy",
+            &[("RoleName", role_name), ("PolicyArn", arn.as_str())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DetachRolePolicy must undo the attachment, got {status}: {body}"
         );
     }
 }

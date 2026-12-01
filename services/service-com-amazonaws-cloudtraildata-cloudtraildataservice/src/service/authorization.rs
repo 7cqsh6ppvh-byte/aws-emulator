@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the CALLER's own identity-based IAM policies let a request to this service
-//! perform the action it asks for — the decision taken in FRONT of every operation of this
-//! service, before anything the request carried is read.
+//! Whether IAM lets a request to this service perform the action it asks for on the
+//! resource it names — the decision taken in FRONT of every operation of this service,
+//! before anything the request carried is read.
+//!
+//! Two halves, both decided here because both are decided ahead of the service: whether the
+//! CALLER's own identity-based policies grant the action, and whether the resource the
+//! request named is one this account can reach at all — a resource of ANOTHER account is
+//! reachable from no document of this one ([`foreign_account_denial`]).
 //!
 //! A signed call is decided by IAM ahead of the service, so a principal whose policies
 //! grant none of this service's actions is told it is not authorized whatever reference it
@@ -38,10 +43,12 @@
 //!    identity-based policy and the session policies" (`AssumeRoleRequest$PolicyArns`), so
 //!    a session policy takes permissions away and grants none of its own;
 //! 3. **the decision** — [`::service_common::iam_authorization`], the one shared evaluation
-//!    of those documents against `(action, resource)`, and the SENTENCE a refusal carries,
-//!    which is that module's
-//!    [`::service_common::iam_authorization::not_authorized_by_identity_policy`] and the
-//!    reason clauses beside it, so nothing of IAM's wording is spelled here.
+//!    of those documents against `(action, resource)`, and the SENTENCES a refusal carries,
+//!    which are that module's
+//!    [`::service_common::iam_authorization::not_authorized_by_identity_policy`] with the
+//!    reason clauses beside it for the identity-based half and its
+//!    [`::service_common::iam_authorization::not_authorized_by_resource_policy`] for a
+//!    resource of another account, so nothing of IAM's wording is spelled here.
 //!
 //! Only the store LOOKUPS live here; neither the collection nor the decision does. The
 //! lookups stay in this service crate because the IAM service crate depends on
@@ -103,7 +110,7 @@ const CHANNEL_ARN_PARAMETER: &str = "channelArn";
 const ANY_CHANNEL: &str = "*";
 
 /// The detail the access record of a refused call carries.
-const DENIED_DETAIL: &str = "the caller's identity-based policies do not allow this action";
+const DENIED_DETAIL: &str = "the caller is not authorized to perform this action";
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
@@ -332,7 +339,10 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         _ => Decision::Allowed,
     };
     if granted && scoped == Decision::Allowed && capped == Decision::Allowed {
-        return None;
+        // A caller its own account allows is still outside a resource ANOTHER account
+        // owns: no document of this account reaches it, and the account that owns it
+        // grants nothing here.
+        return foreign_account_denial(&caller.arn, &action, resource);
     }
     // An explicit deny is a fact about the document that carries it, so the refusal names
     // that document; otherwise the refusal names the document that WITHHELD the grant — the
@@ -357,6 +367,32 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         resource,
         &reason,
     ))
+}
+
+/// `Some(sentence)` when `resource` names a channel of ANOTHER ACCOUNT — the authorization
+/// refusal such a request earns — and `None` for a resource of this account or a value that
+/// names no account at all.
+///
+/// A resource is addressable only from the account that owns it: an identity-based document
+/// of the calling account cannot reach another account's resource, and reaching one needs
+/// that account's own resource-based policy to grant the call, which nothing here does. So
+/// the decision is taken from the ARN's ACCOUNT segment alone, before the resource is
+/// resolved, and the refusal states the resource-policy sentence
+/// ([`iam::not_authorized_by_resource_policy`]) naming the action and the resource the
+/// request carried — never a verdict about whether that resource exists, which is not this
+/// caller's to observe.
+///
+/// The ARN is read through the SAME reading the handler resolves a channel reference with
+/// ([`crate::state::parse_channel_ref`]), so a reference the gate judges and one the handler
+/// resolves cannot disagree about which account a value names. A bare channel id names no
+/// account, so it carries no such refusal: what the registration it resolves to is owned by
+/// is a fact of the store, answered by the operation's own modelled refusal.
+fn foreign_account_denial(principal: &str, action: &str, resource: &str) -> Option<String> {
+    let crate::state::ChannelRef::Arn(arn) = crate::state::parse_channel_ref(resource)? else {
+        return None;
+    };
+    (arn.account_id != ::engine::emulator_account_id())
+        .then(|| iam::not_authorized_by_resource_policy(principal, action, resource))
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

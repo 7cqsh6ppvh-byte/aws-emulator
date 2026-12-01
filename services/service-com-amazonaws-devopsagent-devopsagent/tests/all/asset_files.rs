@@ -282,6 +282,7 @@ async fn created_file_round_trips_through_get() {
         // the `mimeType` rule in `asset_wire_projection`.
         let mut expected_metadata = input.get("metadata").cloned().unwrap_or_else(|| json!({}));
         expected_metadata["mimeType"] = json!(crate::asset_wire_projection::served_media_type(
+            stored_path,
             &input["content"]
         ));
         assert_eq!(

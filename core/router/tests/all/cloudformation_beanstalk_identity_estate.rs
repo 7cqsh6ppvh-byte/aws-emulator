@@ -92,10 +92,11 @@ const BEANSTALK_SERVICE: &str = "arn:aws:iam::aws:policy/service-role/AWSElastic
 /// family: the grant an instance profile carries to report metrics and logs.
 const CLOUDWATCH_AGENT_SERVER: &str = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy";
 
-/// An ARN in the same namespace that names NO published policy: the web tier grant's name
-/// with a suffix no publication carries. The test asserts the namespace resolves nothing
-/// under it rather than assuming so.
-const UNPUBLISHED: &str = "arn:aws:iam::aws:policy/AWSElasticBeanstalkWebTierPolicy";
+/// A policy ARN of THIS ACCOUNT that names no policy the account holds: the account is the
+/// authority on its own policies, so this is the ARN an attachment resolves nothing under.
+/// An ARN in AWS's own namespace is not such a value — that namespace is AWS's to publish
+/// and this emulator's catalog only samples it, so an attachment of one is served.
+const UNRESOLVED_POLICY: &str = "arn:aws:iam::000000000000:policy/never-created-by-this-account";
 
 /// The service an instance profile's role admits, as every Elastic Beanstalk instance
 /// profile's trust policy does.
@@ -655,38 +656,30 @@ fn not_attachable(policy_arn: &str) -> String {
     format!("Policy {policy_arn} does not exist or is not attachable.")
 }
 
-/// RULE, the other half: an ARN of the same namespace that names NO published policy is the
-/// one refused — the role resource fails carrying IAM's own sentence for that absence, the
-/// stack does not complete, and the Elastic Beanstalk resources declared over it are never
-/// created.
+/// RULE, the other half: an ARN that names NO policy this account holds is the one refused —
+/// the role resource fails carrying IAM's own sentence for that absence, the stack does not
+/// complete, and the Elastic Beanstalk resources declared over it are never created.
 #[tokio::test]
-async fn a_role_naming_an_unpublished_policy_fails_before_the_beanstalk_resources() {
-    let case = "an instance role declaring an ARN the namespace does not publish";
+async fn a_role_naming_an_unresolved_policy_fails_before_the_beanstalk_resources() {
+    let case = "an instance role declaring an ARN this account holds no policy under";
     let region = "us-west-2";
     let environment_name = "unresolved-env";
     let router = build_router();
-
-    // The row really names nothing: the one resolution of that namespace carries no entry
-    // for it, which is what makes the refusal below correct rather than the defect.
-    assert!(
-        iam_crate::state::aws_managed_policy(UNPUBLISHED).is_none(),
-        "case {case:?}: {UNPUBLISHED} must name no published policy"
-    );
 
     create_stack(
         &router,
         case,
         region,
         "eb-unresolved-stack",
-        &estate_template(UNPUBLISHED, &first_solution_stack(), environment_name),
+        &estate_template(UNRESOLVED_POLICY, &first_solution_stack(), environment_name),
     )
     .await;
     let described = settled(&router, case, region, "eb-unresolved-stack").await;
     let reported = opt_element(&described, "StackStatus").unwrap_or_default();
     assert_ne!(
         reported, "CREATE_COMPLETE",
-        "case {case:?}: a role declaring an unpublished ARN cannot be created, so the stack \
-         must not complete, got {described}"
+        "case {case:?}: a role declaring an ARN that names nothing cannot be created, so the \
+         stack must not complete, got {described}"
     );
 
     let failures = failure_reasons(&router, case, region, "eb-unresolved-stack").await;
@@ -697,9 +690,9 @@ async fn a_role_naming_an_unpublished_policy_fails_before_the_beanstalk_resource
             panic!("case {case:?}: expected {INSTANCE_ROLE} to be the failing resource, got {failures:?}")
         });
     assert!(
-        role_failure.1.contains(&not_attachable(UNPUBLISHED)),
+        role_failure.1.contains(&not_attachable(UNRESOLVED_POLICY)),
         "case {case:?}: expected the role's failure to quote IAM's own sentence {:?}, got {:?}",
-        not_attachable(UNPUBLISHED),
+        not_attachable(UNRESOLVED_POLICY),
         role_failure.1
     );
     // And nothing was created in the service whose resources the stack never reached.

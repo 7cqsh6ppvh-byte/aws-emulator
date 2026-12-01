@@ -666,26 +666,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A channel ARN whose account segment is another account's names a channel this
-        // caller's account does not own, which is exactly the fault the model declares
-        // `ChannelInsufficientPermission` for ("The caller's account ID must be the same as
-        // the channel owner's account ID."), so that modelled error is the answer rather
-        // than a code this service's model does not declare. Taken BEFORE the channel is
-        // looked up, so the answer is the same whether or not such a channel is registered
-        // here — a refusal that reported "not found" instead would tell another account's
-        // caller which of its channels exist — and its sentence carries no caller value, so
-        // stating it that early discloses nothing either.
-        if let crate::state::ChannelRef::Arn(arn) = &channel_ref {
-            if arn.account_id != ::engine::emulator_account_id() {
-                record_access(
-                    ctx,
-                    &input.channel_arn,
-                    CHANNEL_INSUFFICIENT_PERMISSION_CODE,
-                    "the channel ARN names another account",
-                );
-                return Err(channel_not_owned());
-            }
-        }
+        // A channel ARN whose account segment is another account's is refused by the
+        // authorization gate in FRONT of this operation (see
+        // [`crate::service::authorization`]), which answers it before the channel is looked
+        // up: a resource of another account is reachable from no document of this one, and
+        // the refusal names the action and the resource without stating whether such a
+        // channel is registered here. So nothing of that fault is decided below, and the
+        // modelled `ChannelInsufficientPermission` keeps the fault the model documents it
+        // for — a channel this service RESOLVED whose registered owner is another account,
+        // which is what a bare-id reference reaches.
 
         // Per-event validation is PURE (it reads only the request), so it runs before
         // the state lock is taken: the digest and the JSON parse of a caller-sized
@@ -708,9 +697,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Ownership, for a reference that carried no account of its own: `channelArn` is
         // documented as "The ARN or ID (the ARN suffix) of a channel", and the bare-id
-        // form names no account to read the fault off, so a registration owned by another
-        // account is refused here on what the store holds — under the same modelled error
-        // the ARN form is refused with above.
+        // form names no account for the authorization gate to read a cross-account
+        // request off, so a registration owned by another account is refused here on what
+        // the STORE holds — which is the fault the model documents
+        // `ChannelInsufficientPermission` for. A reference that DOES name another account
+        // never reaches this point: the gate in front of this operation denies it (see
+        // [`crate::service::authorization`]).
         if channel.owner_account_id != ::engine::emulator_account_id() {
             record_access(
                 ctx,

@@ -265,26 +265,27 @@ pub fn aws_managed_policy_named(policy_name: &str) -> Option<&'static AwsManaged
         .find(|entry| entry.policy_name.eq_ignore_ascii_case(policy_name))
 }
 
-/// Whether `arn`, an ARN in AWS's own managed-policy namespace, names a policy AWS
-/// publishes.
+/// Whether `arn`, an ARN in AWS's own managed-policy namespace, names a policy this
+/// emulator's catalog CARRIES.
 ///
 /// An AWS-managed policy is not account state, so what the account holds says nothing
 /// about it; the catalog does. A policy's identity is its path AND its friendly name
 /// (the two its ARN spells), and a name names one policy
 /// ([`aws_managed_policy_named`]), so an ARN that spells a carried policy's name under
-/// any other path names NO policy at all — the path is not a hint AWS ignores, it is
+/// any other path is carried by no entry — the path is not a hint AWS ignores, it is
 /// part of the published identifier.
 ///
-/// [`AWS_MANAGED_POLICIES`] is this emulator's statement of that namespace's
-/// MEMBERSHIP, and it is the ONE resolution of it: an ARN whose friendly name the
-/// catalog carries no entry for names no policy, exactly as a read of that ARN reports
-/// ([`aws_managed_policy`] answers nothing for it, so `GetPolicy` calls it missing).
-/// An attachment is not allowed to resolve an ARN the account's own readers call
-/// absent — that would leave an identity carrying a policy this emulator's API reports
-/// as not existing — so an entry the catalog does not hold is refused wherever a
-/// `PolicyArn` is resolved. Growing the namespace is therefore done by ADDING an entry
-/// (its document included, or [`AwsManagedPolicy::document`] left unheld where only its
-/// publication is known), never by accepting a name nothing can report.
+/// [`AWS_MANAGED_POLICIES`] is a SAMPLE of that namespace rather than its membership: AWS
+/// publishes the namespace and adds to it, so whether a policy of it EXISTS is not this
+/// emulator's to deny
+/// ([`ComAmazonawsIamAwsidentitymanagementv20100508State::managed_policy_exists`] answers
+/// that question, and answers it yes for the whole namespace). What the catalog decides is
+/// what can be READ of such a policy — its metadata, its versions and its document — which
+/// is why a read resolves through [`aws_managed_policy`] and reports an uncarried entry as
+/// missing. This predicate is that membership question, for a caller that needs to know
+/// whether the catalog can report on the ARN; growing what can be reported is done by
+/// ADDING an entry (its document included, or [`AwsManagedPolicy::document`] left unheld
+/// where only its publication is known).
 pub fn is_published_aws_managed_policy_arn(arn: &str) -> bool {
     let Some(parsed) = parse_policy_arn(arn) else {
         return false;

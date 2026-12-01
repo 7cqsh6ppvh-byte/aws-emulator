@@ -357,6 +357,11 @@ fancy-regex = "0.16"
 # `deflate` alone — no other compression method is linked in — and never extracted to a host
 # path.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# `web_media_type`: the registry's own file-extension-to-media-type table, which the ONE
+# reading of "which media type does a file's extension name" reaches past its own web-app
+# catalogue into — so an extension's media type comes from a maintained table rather than
+# from a list written out per service.
+mime_guess = { version = "2.0.5", default-features = false }
 # `xml_document`: the maintained XML pull parser the ONE reading of an XML document a
 # service was handed by another service's wire is built on — so the format itself is read
 # by that parser rather than by a reader written per service. The same version every other

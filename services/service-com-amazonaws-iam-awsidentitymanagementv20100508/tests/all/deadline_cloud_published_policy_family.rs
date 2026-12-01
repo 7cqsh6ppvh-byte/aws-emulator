@@ -38,13 +38,6 @@ const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Al
 /// written out a second time.
 const FAMILY_PREFIX: &str = "AWSDeadlineCloud-";
 
-/// IAM's `NoSuchEntityException` message for a policy ARN an attachment call resolves nothing
-/// under: fixed text `Policy ` and ` does not exist or is not attachable.` around the ARN the
-/// request supplied.
-fn not_attachable(policy_arn: &str) -> String {
-    format!("Policy {policy_arn} does not exist or is not attachable.")
-}
-
 /// IAM's `NoSuchEntityException` message for a READ of a policy it holds nothing under.
 fn not_found(policy_arn: &str) -> String {
     format!("Policy {policy_arn} was not found.")
@@ -214,11 +207,12 @@ async fn every_published_deadline_cloud_policy_resolves_for_reads_and_attachment
     }
 }
 
-/// RULE's boundary: a name of this family's SHAPE that AWS does not publish resolves to no
-/// policy, so the read and the attachment refuse it as the missing entity and nothing is put
-/// on the identity.
+/// RULE's other half: a name of this family's SHAPE the catalog carries no entry for is still a
+/// policy OF AWS — the catalog is a sample of a namespace AWS adds to — so the attachment of it
+/// is served and reads back off the role, and it is the READ of the policy itself that has
+/// nothing to report.
 #[tokio::test]
-async fn a_deadline_cloud_name_the_catalog_does_not_carry_is_the_missing_entity() {
+async fn a_deadline_cloud_name_the_catalog_does_not_carry_still_attaches() {
     let router = router();
     let role = "DeadlineAbsentRole";
     let (status, body) = call(
@@ -237,55 +231,69 @@ async fn a_deadline_cloud_name_the_catalog_does_not_carry_is_the_missing_entity(
 
     // Each row is a value `policyNameType` admits (1..128 characters of `^[\w+=,.@-]+$`,
     // `smithy_query(query="shape", shape="policyNameType")`) that no entry of the catalog is
-    // published under, so what the refusal is about is the absence of the policy.
+    // published under, so what the answers are about is the catalog's reach.
     let rows = [
         ("a role the family publishes none for", "AWSDeadlineCloud-Monitor"),
         ("a carried name with a suffix", "AWSDeadlineCloud-FleetWorker2"),
         ("the family prefix alone", "AWSDeadlineCloud-"),
     ];
+    let mut expected_attachments: Vec<String> = Vec::new();
     for (form, name) in rows {
         let arn = format!("arn:aws:iam::aws:policy/{name}");
         assert!(
             state::aws_managed_policy(&arn).is_none(),
             "case {form}: the row must name no catalog entry, got {arn:?}"
         );
-        for (action, params, expected) in [
-            (
-                "GetPolicy",
-                vec![("PolicyArn", arn.as_str())],
-                not_found(&arn),
-            ),
-            (
-                "AttachRolePolicy",
-                vec![("RoleName", role), ("PolicyArn", arn.as_str())],
-                not_attachable(&arn),
-            ),
-        ] {
-            let case = format!("{form} through {action}");
-            let (status, body) = call(&router, action, &params).await;
-            assert_eq!(
-                status, 404,
-                "case {case:?}: a name the catalog does not carry must answer 404, got \
-                 {status}: {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "NoSuchEntity",
-                "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
-                error_code(&body)
-            );
-            assert_eq!(
-                element(&body, "Message"),
-                expected,
-                "case {case:?}: expected {expected:?}, got {:?}",
-                element(&body, "Message")
-            );
-        }
+
+        // The read of the policy: the catalog holds no content for it, so there is nothing to
+        // report and the read answers the absence its own family words.
+        let case = format!("{form} through GetPolicy");
+        let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: a name the catalog does not carry has no content to report, got \
+             {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "NoSuchEntity",
+            "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            element(&body, "Message"),
+            not_found(&arn),
+            "case {case:?}: expected {:?}, got {:?}",
+            not_found(&arn),
+            element(&body, "Message")
+        );
+
+        // The attachment: the namespace is AWS's, so the policy exists to be attached.
+        let case = format!("{form} through AttachRolePolicy");
+        let (status, body) = call(
+            &router,
+            "AttachRolePolicy",
+            &[("RoleName", role), ("PolicyArn", arn.as_str())],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the attach \
+             is served, got {status}: {body}"
+        );
+        expected_attachments.push(arn);
     }
 
     let (status, body) = call(&router, "ListAttachedRolePolicies", &[("RoleName", role)]).await;
-    assert!(
-        (status, elements(&body, "PolicyArn").is_empty()) == (200, true),
-        "case the refused rows: the role must carry no attachment, got {status}: {body}"
+    assert_eq!(
+        status, 200,
+        "the served rows: ListAttachedRolePolicies must answer 200, got {status}: {body}"
+    );
+    let mut reported = elements(&body, "PolicyArn");
+    reported.sort();
+    expected_attachments.sort();
+    assert_eq!(
+        reported, expected_attachments,
+        "the served rows: the role must carry every ARN attached, once each, got {reported:?}"
     );
 }

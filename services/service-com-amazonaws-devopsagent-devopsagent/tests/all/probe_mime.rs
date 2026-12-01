@@ -125,6 +125,11 @@ fn completed_with(described: Option<&Value>, field: &str, value: &str) -> Value 
     Value::Object(members)
 }
 
+/// The media type the `.json` extension identifies, as the extension-to-media-type table
+/// this plane reads a path through carries it (IANA `application/json`). Written out here
+/// rather than read off the service.
+const MEDIA_TYPE_JSON: &str = "application/json";
+
 /// One probe: how the file arrives, what the caller described about it, and the
 /// media type the service reports for the content it holds.
 struct FileCase {
@@ -141,18 +146,18 @@ struct FileCase {
 
 /// RULE: the `metadata` document this service serves for an asset file carries the
 /// members the caller described it with, completed with the member the SERVICE
-/// maintains — the media type of the content it holds, under `mimeType`: a file
-/// written as text is the markdown this plane's assets are authored in and one written
-/// as bytes is an opaque stream, whatever the bytes themselves read as — and a member
-/// the caller described is never replaced.
+/// maintains — the media type of the file, under `mimeType`: the media type the file's
+/// PATH identifies, whatever the bytes themselves read as, falling back to the form it
+/// was stored in (text is the markdown this plane's assets are authored in, bytes are an
+/// opaque stream) for a path whose extension identifies none — and a member the caller
+/// described is never replaced.
 #[tokio::test]
 async fn served_file_metadata_carries_the_media_type_of_its_content() {
     // The rows differ along what the rule generalises over: the body variant the
     // content arrived in (text, bytes), what the content IS (a JSON document, other
     // text, opaque bytes), whether a metadata document was described for the file,
     // whether it described the service's own member itself, and the shape of the path
-    // (flat, nested, an extension that says something else about the content, none at
-    // all).
+    // (flat, nested, an extension that identifies a media type, none at all).
     let cases: Vec<FileCase> = vec![
         FileCase {
             name: "text body, nothing described",
@@ -166,10 +171,10 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
             path: "data.json",
             content: json!({"text": "# content"}),
             described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
+            media_type: MEDIA_TYPE_JSON,
         },
         FileCase {
-            name: "text body that IS a JSON document",
+            name: "text body that IS a JSON document, at a markdown path",
             path: "settings.md",
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
@@ -190,11 +195,18 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
             media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FileCase {
+            name: "bytes body at a path with no extension",
+            path: "dir/payload",
+            content: json!({"bytes": "AAECAw=="}),
+            described: None,
+            media_type: MEDIA_TYPE_OCTET_STREAM,
+        },
+        FileCase {
             name: "bytes body at a path whose extension is markdown",
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            media_type: MEDIA_TYPE_OCTET_STREAM,
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FileCase {
             name: "text body with other members described",
@@ -303,7 +315,7 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
     );
     assert_eq!(
         bundled["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_OCTET_STREAM}),
+        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
         "bundled entry: served metadata {:?}",
         bundled["file"]["metadata"]
     );
@@ -340,7 +352,7 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
     );
     assert_eq!(
         whole["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
+        json!({"mimeType": MEDIA_TYPE_JSON}),
         "one-file asset: served metadata {:?}",
         whole["file"]["metadata"]
     );

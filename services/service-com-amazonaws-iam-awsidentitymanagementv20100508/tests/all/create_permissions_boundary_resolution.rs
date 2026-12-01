@@ -25,6 +25,8 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_iam_awsidentitymanagementv20100508::state;
+
 use crate::role_lifecycle::{borrowed, optional, param};
 use crate::user_lifecycle::{account_id, call, element, error_code, router};
 use crate::user_permissions_boundary::AWS_MANAGED_POLICIES;
@@ -136,15 +138,6 @@ fn refused_rows() -> Vec<Refused> {
             )),
         },
         Refused {
-            // The catalog is authoritative about WHERE a policy it carries lives, so a
-            // published name under another path names no policy at all.
-            case: "a published AWS-managed policy name under another path",
-            boundary: "arn:aws:iam::aws:policy/service-role/PowerUserAccess".to_string(),
-            status: 404,
-            code: "NoSuchEntity",
-            message: scope_not_attachable("arn:aws:iam::aws:policy/service-role/PowerUserAccess"),
-        },
-        Refused {
             case: "an ARN of another service",
             boundary: "arn:aws:s3:::a-bucket-of-objects".to_string(),
             status: 400,
@@ -189,9 +182,10 @@ async fn given_policy(router: &MultiServiceRouter) -> String {
     element(&body, "Arn")
 }
 
-/// RULE: a boundary that RESOLVES — to a policy this account holds, or to one AWS's catalog
-/// publishes — is accepted and reported back on a read of the identity, so the refusals
-/// below are about resolution and not about the member being carried at all.
+/// RULE: a boundary that RESOLVES — to a policy this account holds, or to any policy of
+/// AWS's own namespace, which AWS publishes and this emulator's catalog only samples — is
+/// accepted and reported back on a read of the identity, so the refusals below are about
+/// resolution and not about the member being carried at all.
 #[tokio::test]
 async fn a_boundary_naming_a_held_policy_is_accepted_and_read_back() {
     let router = router();
@@ -199,6 +193,15 @@ async fn a_boundary_naming_a_held_policy_is_accepted_and_read_back() {
 
     let mut resolving: Vec<String> = vec![held];
     resolving.extend(AWS_MANAGED_POLICIES.iter().map(|arn| (*arn).to_string()));
+    // An ARN of AWS's namespace the catalog carries no entry for — a carried friendly name
+    // under a path AWS does not publish it at. The namespace is AWS's rather than this
+    // account's, so it resolves like any other policy of it.
+    let uncarried = "arn:aws:iam::aws:policy/service-role/PowerUserAccess".to_string();
+    assert!(
+        state::aws_managed_policy(&uncarried).is_none(),
+        "the uncarried row must name no catalog entry, got {uncarried:?}"
+    );
+    resolving.push(uncarried);
 
     for identity in [Identity::User, Identity::Role] {
         for (index, boundary) in resolving.iter().enumerate() {

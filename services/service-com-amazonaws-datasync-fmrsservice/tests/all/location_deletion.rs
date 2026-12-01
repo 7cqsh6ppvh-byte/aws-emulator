@@ -580,13 +580,20 @@ async fn assert_in_use(
             "case {case:?}: expected {member} {LOCATION_IN_USE:?}, got {refusal}"
         );
     }
-    ok(
+
+    // Nothing was removed: the location is still readable through its own kind's read.
+    let described = ok(
         router,
         describe_operation,
         serde_json::json!({ "LocationArn": location_arn }),
         case,
     )
     .await;
+    assert_eq!(
+        string(&described, "LocationArn", case),
+        location_arn,
+        "case {case:?}: the refused delete must leave the location readable, got {described}"
+    );
 }
 
 /// Assert `task_arn` still reads back and still names `location_arn` as the endpoint it
@@ -613,8 +620,8 @@ async fn assert_task_still_names(
     ];
     assert!(
         endpoints.iter().any(|endpoint| endpoint == location_arn),
-        "case {case:?}: the task must still name the deleted location {location_arn:?}, \
-         got {described}"
+        "case {case:?}: the task must still name {location_arn:?} as an endpoint, got \
+         {described}"
     );
 }
 

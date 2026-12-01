@@ -114,18 +114,6 @@ fn published_arn(path: &str, policy_name: &str) -> String {
     format!("arn:aws:iam::aws:policy{path}{policy_name}")
 }
 
-/// IAM's `NoSuchEntityException` message for a policy ARN an attachment call resolves
-/// nothing under: fixed text `Policy ` and ` does not exist or is not attachable.` around the
-/// ARN the request supplied.
-fn not_attachable(policy_arn: &str) -> String {
-    format!("Policy {policy_arn} does not exist or is not attachable.")
-}
-
-/// The same absence as a permissions-boundary put words it: such a call names a SCOPE.
-fn scope_not_attachable(policy_arn: &str) -> String {
-    format!("Scope ARN: {policy_arn} does not exist or is not attachable.")
-}
-
 /// Hold the role, user and group the rows are put on, answering nothing: the identities
 /// exist, so an answer is about the policy and never about them.
 async fn given_identities(router: &MultiServiceRouter, role: &str, user: &str, group: &str) {
@@ -349,12 +337,13 @@ async fn a_published_provisioning_policy_goes_on_to_every_identity() {
     }
 }
 
-/// RULE (the other half): the resolution is what decides the answer, not a blanket
-/// acceptance of AWS's namespace — an ARN of the same shape that names no policy AWS
-/// publishes is refused HTTP 404 `NoSuchEntity` by every one of those operations, each in
-/// the sentence its own family words that absence in, and nothing is written.
+/// RULE (the other half): AWS's namespace is AWS's to publish and this emulator's catalog
+/// only samples it, so an ARN of the same shape whose name the catalog carries no entry for
+/// is served by every one of those operations just the same — the attachment and the
+/// boundary read back off the identity — and what the catalog decides is only what a read of
+/// the POLICY itself can report.
 #[tokio::test]
-async fn an_arn_naming_no_published_policy_is_still_the_missing_entity() {
+async fn an_arn_the_catalog_does_not_carry_is_served_by_the_same_operations() {
     let router = router();
     let (role, user, group) = ("UnpublishedRole", "UnpublishedUser", "UnpublishedGroup");
     given_identities(&router, role, user, group).await;
@@ -368,54 +357,55 @@ async fn an_arn_naming_no_published_policy_is_still_the_missing_entity() {
                 "case {case:?}: the row must name no catalog entry"
             );
 
-            for (action, params, expected) in [
+            for (action, params) in [
                 (
                     "AttachRolePolicy",
                     vec![("RoleName", role), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "AttachUserPolicy",
                     vec![("UserName", user), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "AttachGroupPolicy",
                     vec![("GroupName", group), ("PolicyArn", arn.as_str())],
-                    not_attachable(&arn),
                 ),
                 (
                     "PutRolePermissionsBoundary",
                     vec![("RoleName", role), ("PermissionsBoundary", arn.as_str())],
-                    scope_not_attachable(&arn),
                 ),
                 (
                     "PutUserPermissionsBoundary",
                     vec![("UserName", user), ("PermissionsBoundary", arn.as_str())],
-                    scope_not_attachable(&arn),
                 ),
             ] {
                 let (status, body) = call(&router, action, &params).await;
                 assert_eq!(
-                    status, 404,
-                    "case {case:?} through {action}: an ARN naming no published policy must \
-                     answer 404, got {status}: {body}"
-                );
-                assert_eq!(
-                    error_code(&body),
-                    "NoSuchEntity",
-                    "case {case:?} through {action}: expected NoSuchEntity, got {body}"
-                );
-                assert_eq!(
-                    element(&body, "Message"),
-                    expected,
-                    "case {case:?} through {action}: expected {expected:?}, got {body}"
+                    status, 200,
+                    "case {case:?} through {action}: an ARN of AWS's namespace names a policy \
+                     AWS owns, so the call is served, got {status}: {body}"
                 );
             }
+
+            // A read of the POLICY itself has no metadata to report for an entry the
+            // catalog does not carry.
+            let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?} through GetPolicy: the catalog carries no content for this \
+                 policy, got {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "NoSuchEntity",
+                "case {case:?} through GetPolicy: expected NoSuchEntity, got {body}"
+            );
         }
     }
 
-    // Every call above was refused, so the identities carry exactly what they did before.
+    // Every call above was served, so each identity carries what was put on it — read back
+    // through the operations a client reads them with.
+    let last = published_arn("/service-role/", UNPUBLISHED[UNPUBLISHED.len() - 1].1);
     for (action, params, member) in [
         (
             "ListAttachedRolePolicies",
@@ -441,8 +431,9 @@ async fn an_arn_naming_no_published_policy_is_still_the_missing_entity() {
             "the reader {action} must answer 200, got {status}: {body}"
         );
         assert!(
-            !body.contains(member),
-            "a refused call writes nothing, so {action} must report no {member}, got {body}"
+            body.contains(member) && body.contains(last.as_str()),
+            "a served call writes, so {action} must report {member} carrying {last:?}, got \
+             {body}"
         );
     }
 }

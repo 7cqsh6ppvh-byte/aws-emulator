@@ -7,10 +7,11 @@
 //! RULE: an `AWS::IAM::Role` whose declaration names managed policies AWS publishes —
 //! `ManagedPolicyArns`, and `PermissionsBoundary` for the ceiling — reaches `CREATE_COMPLETE`,
 //! and the role IAM holds then reports exactly those attachments and that boundary; a
-//! declaration naming an ARN AWS publishes NO policy under fails that resource with IAM's own
-//! refusal. Resolving such an ARN is a property of the PUBLISHED namespace rather than of the
-//! account: `arn:aws:iam::aws:policy<path><name>` resolves wherever AWS publishes that policy,
-//! so the attach the role's provider makes is served and the deployment completes.
+//! declaration naming an ARN that resolves to NO policy fails that resource with IAM's own
+//! refusal. Resolving an ARN of AWS's own namespace is a property of that PUBLISHED namespace
+//! rather than of the account: `arn:aws:iam::aws:policy<path><name>` names a policy AWS owns, so
+//! the attach the role's provider makes is served and the deployment completes. An ARN of THIS
+//! account is the account's own to resolve, and one it holds no policy under is what fails.
 //!
 //! The same deployment is where a stack's PARAMETERS are read back: CloudFormation reports
 //! every parameter the template declares with the value in effect, so one the deployment
@@ -19,7 +20,7 @@
 //! The rows differ along what the rule generalises over: the path AWS files each named policy
 //! under (the account root, `/service-role/`, `/job-function/`), how many policies one
 //! declaration names, whether it names a permissions boundary at all, and whether every ARN it
-//! names is one AWS publishes.
+//! names resolves to a policy.
 //!
 //! The awsQuery harness, the IAM caller and the stack waiter are this target's shared ones
 //! (`tests/all/harness.rs`, re-exported through `tests/all/stack_lifecycle.rs`), so a request
@@ -62,9 +63,14 @@ const VIEW_ONLY: &str = "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess";
 const POWER_USER: &str = "arn:aws:iam::aws:policy/PowerUserAccess";
 const S3_READ_ONLY: &str = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess";
 
-/// An ARN in AWS's namespace that AWS publishes no policy under, for the row about a
+/// A policy ARN of THIS ACCOUNT that names no policy the account holds, for the row about a
 /// declaration naming nothing.
-const UNPUBLISHED_POLICY: &str = "arn:aws:iam::aws:policy/Sim2realNoSuchManagedPolicy";
+///
+/// The account is the authority on its own policies, so this is the ARN an attachment resolves
+/// nothing under. An ARN in AWS's own namespace is not such a value: that namespace is AWS's to
+/// publish and this emulator's catalogue of it only samples it, so an attachment of one is
+/// served whether the catalogue carries the name or not.
+const UNRESOLVED_POLICY: &str = "arn:aws:iam::000000000000:policy/sim2real-never-created-policy";
 
 /// The sentence IAM refuses a `PolicyArn` that resolves to no policy with, which is what the
 /// failed resource's reason carries.
@@ -82,7 +88,7 @@ struct Row {
     stack: &'static str,
     managed_policies: &'static [&'static str],
     permissions_boundary: Option<&'static str>,
-    /// Whether every ARN the declaration names is one AWS publishes.
+    /// Whether every ARN the declaration names resolves to a policy.
     published: bool,
 }
 
@@ -109,9 +115,9 @@ const ROWS: &[Row] = &[
         published: true,
     },
     Row {
-        case: "a published policy beside an ARN AWS publishes nothing under",
+        case: "a published policy beside an ARN this account holds no policy under",
         stack: "role-unpublished-policy",
-        managed_policies: &[CLOUDFORMATION_READ_ONLY, UNPUBLISHED_POLICY],
+        managed_policies: &[CLOUDFORMATION_READ_ONLY, UNRESOLVED_POLICY],
         permissions_boundary: None,
         published: false,
     },
@@ -305,11 +311,11 @@ async fn a_stack_reports_the_declared_default_of_a_parameter_it_was_not_given() 
     }
 }
 
-/// RULE: a declaration naming an ARN AWS publishes no policy under fails that resource with
-/// IAM's own refusal, so the deployment does not complete reporting a role that never carried
-/// what it declared.
+/// RULE: a declaration naming an ARN that resolves to no policy fails that resource with IAM's
+/// own refusal, so the deployment does not complete reporting a role that never carried what it
+/// declared.
 #[tokio::test]
-async fn a_role_naming_an_unpublished_policy_fails_the_resource() {
+async fn a_role_naming_a_policy_that_resolves_to_nothing_fails_the_resource() {
     for row in ROWS.iter().filter(|row| !row.published) {
         let router = router();
         let case = row.case;
@@ -322,9 +328,9 @@ async fn a_role_naming_an_unpublished_policy_fails_the_resource() {
 
         let events = stack_events(&router, row).await;
         assert!(
-            events.contains(UNPUBLISHED_POLICY) && events.contains(NOT_ATTACHABLE),
+            events.contains(UNRESOLVED_POLICY) && events.contains(NOT_ATTACHABLE),
             "case {case:?}: the failed resource's reason must carry IAM's refusal of \
-             {UNPUBLISHED_POLICY:?}, got {events}"
+             {UNRESOLVED_POLICY:?}, got {events}"
         );
     }
 }

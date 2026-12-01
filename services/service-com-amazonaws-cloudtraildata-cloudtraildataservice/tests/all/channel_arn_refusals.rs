@@ -50,14 +50,12 @@ fn channel_not_found(reference: &str) -> String {
 const DUPLICATED_AUDIT_EVENT_ID: &str =
     "Two or more entries in the request have the same event ID.";
 
-/// The status and the error code the model declares for a channel the caller's account
-/// does not own (`smithy_query(query="operation", operation="PutAuditEvents")`:
-/// `ChannelInsufficientPermission`, `httpError` 400).
-const CHANNEL_INSUFFICIENT_PERMISSION: (u16, &str) = (400, "ChannelInsufficientPermission");
-
-/// The sentence `ChannelInsufficientPermission` carries for that fault, as the model
-/// documents the shape (`smithy_query(query="shape",
-/// shape="ChannelInsufficientPermission")`).
+/// The sentence `ChannelInsufficientPermission` carries for the fault the model documents
+/// the shape for (`smithy_query(query="shape",
+/// shape="ChannelInsufficientPermission")`) — a channel this service RESOLVED whose
+/// registered owner is another account. A cross-account channel ARN never reaches that
+/// fault, so this suite reads the sentence only to assert the authorization denial does
+/// NOT state it.
 const CHANNEL_NOT_OWNED: &str =
     "The caller's account ID must be the same as the channel owner's account ID.";
 
@@ -299,15 +297,13 @@ async fn a_channel_reference_outside_the_modelled_pattern_is_the_services_own_re
     }
 }
 
-/// A channel the caller's account does not own is refused under the error this service's
-/// model declares for that fault — HTTP 400 `ChannelInsufficientPermission` with the
-/// sentence the model documents — and never under a code this model does not declare. The
-/// refusal is taken before the channel is resolved, and its sentence has no slot for a
-/// caller value, so the answer cannot report whether that channel exists. Spans several
-/// foreign accounts and regions, a channel registered here under a foreign ARN and one
-/// that is not, with the caller's own account as the control.
+/// A channel ARN naming ANOTHER ACCOUNT is refused by the authorization layer in front of
+/// this service — HTTP 403 `AccessDeniedException`, naming the action and the resource the
+/// request carried — and never by the service, so the answer cannot report whether such a
+/// channel exists. Spans several foreign accounts and regions, a channel registered here
+/// under a foreign ARN and one that is not, with the caller's own account as the control.
 #[tokio::test]
-async fn a_channel_another_account_owns_is_the_modelled_insufficient_permission() {
+async fn a_channel_another_account_owns_is_denied_by_authorization() {
     let harness = Harness::new();
 
     // (case name, account, region, channel id, registered in this emulator?)
@@ -342,7 +338,6 @@ async fn a_channel_another_account_owns_is_the_modelled_insufficient_permission(
         ),
     ];
 
-    let mut bodies: Vec<(&str, String)> = Vec::new();
     for (case, account, region, channel_id, registered) in &rows {
         let arn = format!("arn:aws:cloudtrail:{region}:{account}:channel/{channel_id}");
         if *registered {
@@ -351,24 +346,24 @@ async fn a_channel_another_account_owns_is_the_modelled_insufficient_permission(
         let reply = harness.put(&arn, None, &[ev("evt-1", GOOD_EVENT)]).await;
         assert_eq!(
             (reply.status, reply.error_code().as_str()),
-            CHANNEL_INSUFFICIENT_PERMISSION,
-            "case {case:?}: expected {CHANNEL_INSUFFICIENT_PERMISSION:?}, got {} with \
-             body {}",
+            (403, "AccessDeniedException"),
+            "case {case:?}: expected the authorization denial, got {} with body {}",
             reply.status,
             reply.body
         );
         let stated = message_of(&reply);
-        assert_eq!(
-            stated, CHANNEL_NOT_OWNED,
-            "case {case:?}: expected the documented sentence {CHANNEL_NOT_OWNED:?}, got \
-             {stated:?}"
-        );
-        // The sentence leaves no slot for a caller value, so nothing the request carried
-        // reaches it — neither the reference nor the account it named.
-        for echoed in [arn.as_str(), account, channel_id] {
+        // The denial names the action asked for and the resource it was asked on, and
+        // states no verdict about what this emulator holds.
+        for named in ["cloudtrail-data:PutAuditEvents", arn.as_str()] {
             assert!(
-                !stated.contains(echoed),
-                "case {case:?}: the message must not echo {echoed:?}, got {stated:?}"
+                stated.contains(named),
+                "case {case:?}: the denial must name {named:?}, got {stated:?}"
+            );
+        }
+        for withheld in ["could not be found", CHANNEL_NOT_OWNED] {
+            assert!(
+                !stated.contains(withheld),
+                "case {case:?}: the denial must not state {withheld:?}, got {stated:?}"
             );
         }
         assert!(
@@ -376,23 +371,11 @@ async fn a_channel_another_account_owns_is_the_modelled_insufficient_permission(
             "case {case:?}: a refused call must persist nothing, got {:?}",
             harness.ingest_log(&arn)
         );
-        // The refusal is the same answer whichever channel the ARN names and whether or
-        // not this emulator holds it, so collect the bodies and compare the set below.
-        bodies.push((case, reply.body.to_string()));
     }
 
-    let (first_case, first) = &bodies[0];
-    for (case, body) in &bodies[1..] {
-        assert_eq!(
-            body, first,
-            "case {case:?}: the refusal must not differ from case {first_case:?} at all, \
-             got {body}"
-        );
-    }
-
-    // The control: the SAME call in the caller's own account is served by the service,
-    // which does report that it holds no such channel — so the two 400s are told apart by
-    // their codes, and the ownership refusal is keyed on the account the ARN names.
+    // The control: the SAME call in the caller's own account reaches the service, which
+    // does report that it holds no such channel — so the denial above is keyed on the
+    // account the ARN names.
     let own = channel_arn("55555555-6666-7777-8888-999999999999");
     let reply = harness.put(&own, None, &[ev("evt-1", GOOD_EVENT)]).await;
     assert_eq!(
@@ -709,26 +692,28 @@ struct ModelledFault {
 /// A fault this operation's model declares an error shape for is answered under THAT
 /// shape — its own code and the HTTP 400 the model gives it — never under a code the model
 /// does not declare, and the answer carries the shape's `message` member.
-///
 /// The rows span the fault CLASSES the model declares a shape for, and the spellings each
 /// class arrives in: a reference the member's expression rejects and one that passes it
-/// but names no channel, a channel this emulator does not hold, a channel whose owner is
-/// not the caller's account (registered here and not), a channel whose resource policy
-/// requires an external id the request does not carry, a batch repeating an event id and
-/// an event declaring no schema. One fault class per row, so a class answered under a code
-/// the model does not declare — or under the wrong status — fails on its own row.
+/// but names no channel, a channel this emulator does not hold, a channel whose resource
+/// policy requires an external id the request does not carry, a batch repeating an event
+/// id and an event declaring no schema. One fault class per row, so a class answered under
+/// a code the model does not declare — or under the wrong status — fails on its own row.
+///
+/// A channel ARN naming another ACCOUNT is NOT one of these rows: that request never
+/// reaches this service, because the authorization layer in front of it denies it
+/// (`a_channel_another_account_owns_is_denied_by_authorization`). The one spelling that
+/// WOULD reach the handler's ownership check — a bare channel id resolving to a
+/// registration another account owns — cannot be driven over the wire at all, because
+/// `channelArn`'s modelled `@pattern ^arn:.*$` refuses a bare id at the boundary and this
+/// service answers that as `InvalidChannelARN` (the first row below), so the modelled
+/// `ChannelInsufficientPermission` is exercised here through the external-id row and the
+/// ownership sentence is asserted only where it must NOT appear.
 #[tokio::test]
 async fn a_fault_the_model_declares_is_answered_under_the_shape_it_declares() {
     let harness = Harness::new();
 
     let held = channel_arn("7d8e9f01-1223-4344-8556-677889900aab");
     let guarded = channel_arn("8e9f0112-2334-4455-8667-78899a00bbcc");
-    let foreign_held =
-        "arn:aws:cloudtrail:us-east-1:222233334444:channel/9f011223-3445-4566-8778-899aab00ccdd"
-            .to_string();
-    let foreign_unheld =
-        "arn:aws:cloudtrail:eu-west-3:555566667777:channel/01122334-4556-4677-8889-9aabbc00ddee"
-            .to_string();
     // An `eventData` payload that declares no audit event schema: the base payload with
     // its `version` member removed.
     let no_schema = crate::put_audit_events::audit_event_with(serde_json::json!({
@@ -759,22 +744,6 @@ async fn a_fault_the_model_declares_is_answered_under_the_shape_it_declares() {
             external_id: None,
             events: vec![ev("evt-1", GOOD_EVENT)],
             code: "ChannelNotFound",
-        },
-        ModelledFault {
-            case: "a channel another account owns, registered here",
-            channel: foreign_held.clone(),
-            register: Some((foreign_held.clone(), None)),
-            external_id: None,
-            events: vec![ev("evt-1", GOOD_EVENT)],
-            code: "ChannelInsufficientPermission",
-        },
-        ModelledFault {
-            case: "a channel another account owns, not registered here",
-            channel: foreign_unheld,
-            register: None,
-            external_id: None,
-            events: vec![ev("evt-1", GOOD_EVENT)],
-            code: "ChannelInsufficientPermission",
         },
         ModelledFault {
             case: "a channel whose policy requires an external id the request omits",

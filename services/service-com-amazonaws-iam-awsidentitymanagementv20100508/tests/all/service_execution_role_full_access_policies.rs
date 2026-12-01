@@ -58,13 +58,6 @@ fn published_arn(policy_name: &str) -> String {
     format!("arn:aws:iam::aws:policy{ROOT_PATH}{policy_name}")
 }
 
-/// IAM's `NoSuchEntityException` message for a policy ARN an attachment call resolves nothing
-/// under: fixed text `Policy ` and ` does not exist or is not attachable.` around the ARN the
-/// request supplied.
-fn not_attachable(policy_arn: &str) -> String {
-    format!("Policy {policy_arn} does not exist or is not attachable.")
-}
-
 /// Hold the role every row attaches to.
 async fn given_role(router: &MultiServiceRouter, role_name: &str) {
     let (status, body) = call(
@@ -160,10 +153,13 @@ async fn a_published_service_full_access_policy_resolves_and_attaches() {
     }
 }
 
-/// RULE (the other half): the resolution is what decides the answer, so an ARN of the same
-/// shape that names no policy AWS publishes is the missing entity — and nothing is attached.
+/// RULE (the other half): the catalog decides what can be READ of a policy of AWS's
+/// namespace, not whether it exists — so an ARN of the same shape the catalog does not
+/// carry is still attachable (AWS publishes that namespace, and this emulator's catalog is a
+/// sample of it), while a read of the policy itself has no metadata to report and answers
+/// the missing entity.
 #[tokio::test]
-async fn an_unpublished_full_access_arn_is_the_missing_entity() {
+async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
     let router = router();
     let role_name = "UnpublishedPolicyRole";
     given_role(&router, role_name).await;
@@ -177,21 +173,25 @@ async fn an_unpublished_full_access_arn_is_the_missing_entity() {
     )
     .await;
     assert_eq!(
+        status, 200,
+        "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the attachment \
+         is served, got {status}: {body}"
+    );
+    assert!(
+        attached(&router, role_name).await.contains(&arn),
+        "case {case:?}: the role must report the policy it now holds, got {:?}",
+        attached(&router, role_name).await
+    );
+
+    let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
+    assert_eq!(
         status, 404,
-        "case {case:?}: an ARN AWS publishes nothing under is not found, got {status}: {body}"
+        "case {case:?}: the catalog carries no content for this policy, so the read has \
+         nothing to report, got {status}: {body}"
     );
     assert_eq!(
         error_code(&body),
         "NoSuchEntity",
         "case {case:?}: expected the modelled NoSuchEntity, got {body}"
-    );
-    assert_eq!(
-        element(&body, "Message"),
-        not_attachable(&arn),
-        "case {case:?}: expected the attachment family's own sentence, got {body}"
-    );
-    assert!(
-        attached(&router, role_name).await.is_empty(),
-        "case {case:?}: a refused attachment persists nothing"
     );
 }
