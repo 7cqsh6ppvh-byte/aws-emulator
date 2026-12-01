@@ -14,8 +14,9 @@
 //! it is refused with the modelled `ConflictException` (HTTP 409) with nothing persisted.
 //! `UpdateBenefitApplication` rewrites the partner's own DRAFT, so it needs
 //! `PENDING_SUBMISSION`; a terminal status (`APPROVED`, `REJECTED`, `CANCELED`) is one AWS
-//! has finished with, so it admits no change at all — not an `AmendBenefitApplication`
-//! and not a `CancelBenefitApplication`.
+//! has finished with, so it admits no change at all — not an `AmendBenefitApplication`,
+//! not a `CancelBenefitApplication`, and not a change to the tag set the same stored record
+//! carries (`TagResource`, `UntagResource`).
 //!
 //! The tests are tables whose rows differ along what the rule generalises over: which of
 //! the six modelled statuses the application is in, which catalog it lives in, which
@@ -25,11 +26,13 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
-    SEEDED_CATALOGS, STATUS_ACTION_REQUIRED, STATUS_APPROVED, STATUS_CANCELED, STATUS_IN_REVIEW,
-    STATUS_PENDING_SUBMISSION, STATUS_REJECTED, TERMINAL_STATUSES, UPDATABLE_STATUSES,
+    status_conflict_message, MAX_TAGS_PER_RESOURCE, SEEDED_CATALOGS, STATUS_ACTION_REQUIRED,
+    STATUS_APPROVED, STATUS_CANCELED, STATUS_IN_REVIEW, STATUS_PENDING_SUBMISSION, STATUS_REJECTED,
+    TERMINAL_STATUSES, UPDATABLE_STATUSES,
 };
 
 use crate::benefit_application_lifecycle::{error_code, text, Harness, CATALOG};
+use crate::resource_tagging::{error_message, tag_payload, tags_of};
 
 /// Create one draft application in `catalog` and return its id.
 ///
@@ -449,4 +452,239 @@ async fn an_amendment_and_a_cancel_are_refused_once_the_application_is_terminal(
             "case {case:?}: a non-terminal application must still be cancellable, got {cancelled:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The same gate on a change to the tag set the stored record carries
+// ---------------------------------------------------------------------------
+
+/// One row of the tag-change table: the merge a `TagResource` call carries and the keys the
+/// `UntagResource` call that follows it names.
+struct TagChange {
+    /// What names this row in every assertion.
+    case: &'static str,
+    /// The tags merged on — `TagKey` is `length 1..128`, `TagValue` `length 0..256`, and
+    /// both carry the pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` (`smithy_query`
+    /// `shape="Tag"`), so an empty value and a Unicode key are inside the model.
+    added: &'static [(&'static str, &'static str)],
+    /// The keys the removal names.
+    removed: &'static [&'static str],
+}
+
+/// A change to the TAG SET of a stored application is accepted while AWS has not finished
+/// with that application, and refused with a 409 `ConflictException` once its status is
+/// terminal — with nothing persisted, neither in the tag set nor in the record's own
+/// members.
+///
+/// The tag set lives on the stored application itself, so a tagging call is a change to the
+/// very record the gate above protects: `TagResource` and `UntagResource` pass through the
+/// same gate as `UpdateBenefitApplication`, `AmendBenefitApplication`,
+/// `CancelBenefitApplication` and the two association operations, and word the refusal with
+/// the same construction.
+///
+/// The rows are every modelled `BenefitApplicationStatus`
+/// (`BENEFIT_APPLICATION_STATUS_VALUES`, so the set cannot drift from the model), each in a
+/// different seeded catalog and carrying a different change — a new key, several keys at
+/// once, an overwrite of a stored key, an empty value, a Unicode key and value, and a
+/// change that would alter nothing at all — so neither answer is specific to one request
+/// shape.
+#[tokio::test]
+async fn a_tag_change_is_refused_once_the_application_is_terminal() {
+    let harness = Harness::new();
+
+    // The tag set every row starts from, written by a `TagResource` call made while the
+    // application is still a draft: what the refusal below must leave untouched is state an
+    // accepted call stored, not state a create happened to seed.
+    let seeded: [(&str, &str); 2] = [("env", "test"), ("kept", "untouched")];
+
+    let rows: [TagChange; 6] = [
+        TagChange {
+            case: "one new key",
+            added: &[("owner", "partner-ops")],
+            removed: &["env"],
+        },
+        TagChange {
+            case: "several keys at once",
+            added: &[("team", "partner-ops"), ("cost.center", "cc:1234")],
+            removed: &["env", "kept"],
+        },
+        TagChange {
+            case: "a stored key, a new value",
+            added: &[("env", "prod")],
+            removed: &["kept"],
+        },
+        TagChange {
+            case: "an empty value",
+            added: &[("placeholder", "")],
+            removed: &["placeholder"],
+        },
+        TagChange {
+            case: "a Unicode key and value",
+            added: &[("équipe partenaire", "日本 région")],
+            removed: &["équipe partenaire"],
+        },
+        // Nothing about this row's state would differ afterwards: the key already carries
+        // that value and the removed key was never stored. A live record answers it as the
+        // success that changes nothing; a terminal one still refuses it, because what the
+        // gate reads is the status, not the size of the change.
+        TagChange {
+            case: "a change that would alter nothing",
+            added: &[("env", "test")],
+            removed: &["never-stored"],
+        },
+    ];
+
+    for (row, status) in BENEFIT_APPLICATION_STATUS_VALUES.iter().enumerate() {
+        let change = &rows[row % rows.len()];
+        let catalog = SEEDED_CATALOGS[row % SEEDED_CATALOGS.len()];
+        let case = format!("{status} in {catalog}: {}", change.case);
+        let id = seed(&harness, &case, catalog, &format!("tok-tag-gate-{row}")).await;
+        let arn = text(&case, &harness.get_in(&case, catalog, &id).await, "Arn");
+        harness
+            .ok(
+                &case,
+                "TagResource",
+                &json!({ "resourceArn": arn, "tags": tag_payload(&seeded) }),
+            )
+            .await;
+
+        reach(&harness, &case, catalog, &id, status).await;
+
+        let before_tags = tags_of(&harness, &case, &arn).await;
+        // The baseline is a computed expectation, not whatever the seeding call happened to
+        // store: the draft-time `TagResource` above is itself asserted here, so a row that
+        // leaves the tag set untouched cannot pass by storing nothing.
+        let seeded_map: std::collections::BTreeMap<String, String> = seeded
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        assert_eq!(
+            before_tags, seeded_map,
+            "case {case:?}: the draft-time tagging must have stored {seeded_map:?}, \
+             got {before_tags:?}"
+        );
+        let before_record = harness.get_in(&case, catalog, &id).await;
+        let tag_body = json!({ "resourceArn": arn, "tags": tag_payload(change.added) });
+        let untag_body = json!({ "resourceArn": arn, "tagKeys": change.removed });
+
+        if TERMINAL_STATUSES.contains(status) {
+            for (operation, action, body) in [
+                ("TagResource", "tagged", &tag_body),
+                ("UntagResource", "untagged", &untag_body),
+            ] {
+                let (http, out) = harness.call(operation, body).await;
+                assert_eq!(
+                    http, 409,
+                    "case {case:?}: expected 409 from {operation} on a {status} application, \
+                     got {http} {out:?}"
+                );
+                assert_eq!(
+                    error_code(&out),
+                    "ConflictException",
+                    "case {case:?}: expected ConflictException from {operation}, got {out:?}"
+                );
+                // The same wording every other status refusal of this service carries: the
+                // application, the status it is in, and the change that status does not
+                // allow.
+                let message = error_message(&out);
+                assert_eq!(
+                    message,
+                    status_conflict_message(&id, status, action),
+                    "case {case:?}: {operation} must state the status refusal as its siblings \
+                     do, got {message:?}"
+                );
+                assert!(
+                    message.contains(&id) && message.contains(status),
+                    "case {case:?}: the refusal must name the application and its status, \
+                     got {message:?}"
+                );
+                let after_tags = tags_of(&harness, &case, &arn).await;
+                assert_eq!(
+                    after_tags, before_tags,
+                    "case {case:?}: a refused {operation} must persist no tag change, \
+                     got {after_tags:?}"
+                );
+                let after_record = harness.get_in(&case, catalog, &id).await;
+                assert_eq!(
+                    after_record, before_record,
+                    "case {case:?}: a refused {operation} must leave the record alone, \
+                     got {after_record:?}"
+                );
+            }
+            continue;
+        }
+
+        // Not terminal: the record still admits a change, so the merge and the removal both
+        // apply and `ListTagsForResource` reports exactly their result — while the
+        // application's own members stay where they were, a tag set being resource metadata
+        // the model binds on no application output.
+        let mut expected = before_tags.clone();
+        harness.ok(&case, "TagResource", &tag_body).await;
+        for (key, value) in change.added {
+            expected.insert((*key).to_string(), (*value).to_string());
+        }
+        let merged = tags_of(&harness, &case, &arn).await;
+        assert_eq!(
+            merged, expected,
+            "case {case:?}: expected the merged tag set {expected:?}, got {merged:?}"
+        );
+
+        harness.ok(&case, "UntagResource", &untag_body).await;
+        for key in change.removed {
+            expected.remove(*key);
+        }
+        let left = tags_of(&harness, &case, &arn).await;
+        assert_eq!(
+            left, expected,
+            "case {case:?}: expected {expected:?} left after the removal, got {left:?}"
+        );
+        let after_record = harness.get_in(&case, catalog, &id).await;
+        assert_eq!(
+            after_record, before_record,
+            "case {case:?}: an accepted tag change must leave the application's own record \
+             alone, got {after_record:?}"
+        );
+    }
+}
+
+/// The status is read before the tag quota: a merge on a terminal application that would
+/// ALSO take the resource past the modelled tag bound is refused as the conflict the status
+/// is, not as the quota the merge would exceed, and stores nothing.
+#[tokio::test]
+async fn the_terminal_gate_is_read_before_the_tag_quota() {
+    let harness = Harness::new();
+    let case = "a terminal application, with a merge past the tag bound";
+    let id = seed(&harness, case, CATALOG, "tok-tag-gate-quota").await;
+    let arn = text(case, &harness.get_in(case, CATALOG, &id).await, "Arn");
+    reach(&harness, case, CATALOG, &id, STATUS_CANCELED).await;
+
+    // One key more than the bound `MAX_TAGS_PER_RESOURCE` publishes, which is what a merge
+    // on a live record is refused `ServiceQuotaExceededException` (402) for.
+    let over: Vec<(String, String)> = (0..=MAX_TAGS_PER_RESOURCE)
+        .map(|n| (format!("key{n}"), format!("value{n}")))
+        .collect();
+    let payload: Vec<(&str, &str)> = over
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let (http, out) = harness
+        .call(
+            "TagResource",
+            &json!({ "resourceArn": arn, "tags": tag_payload(&payload) }),
+        )
+        .await;
+    assert_eq!(
+        http, 409,
+        "case {case:?}: expected the status refusal, got {http} {out:?}"
+    );
+    assert_eq!(
+        error_code(&out),
+        "ConflictException",
+        "case {case:?}: expected ConflictException, got {out:?}"
+    );
+    let got = tags_of(&harness, case, &arn).await;
+    assert!(
+        got.is_empty(),
+        "case {case:?}: a refused merge must store nothing, got {got:?}"
+    );
 }

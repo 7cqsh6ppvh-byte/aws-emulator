@@ -14,6 +14,13 @@
 //! `CreateBenefitApplication` already fills from `CreateBenefitApplicationInput$Tags`),
 //! so there is no second copy of a resource's tags.
 //!
+//! Because the merge writes that stored record, it is gated on the record still admitting a
+//! change: tagging a resource AWS has finished with (an application in a status of
+//! [`crate::state::TERMINAL_STATUSES`]) is refused with the modelled `ConflictException`
+//! (HTTP 409) and persists nothing, as every other change to a terminal application is —
+//! see [`crate::state::terminal_change_refusal`], the one construction `UntagResource`
+//! applies to its own removal.
+//!
 //! A key in the AWS-reserved `aws:` namespace is not the caller's to write: a request
 //! carrying one is refused with the modelled `ValidationException` (HTTP 400) and nothing
 //! is stored — see [`crate::state::reserved_tag_key_refusal`], which `UntagResource` and
@@ -224,6 +231,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .require_taggable_resource_mut(&input.resource_arn)
             .map_err(TagResourceErrorModeled::ResourceNotFoundException)?;
+
+        // AWS has finished with a terminal resource, so its stored record admits no change —
+        // and the tag set this merge would write is part of that record (see the module doc
+        // above). The gate is the one the application write paths apply, through the single
+        // construction [`crate::state::terminal_change_refusal`]: it is read BEFORE the
+        // quota below, so a refused call persists nothing whatever the merge would hold.
+        if let Some(refusal) = crate::state::terminal_change_refusal(resource, "tagged") {
+            return Err(TagResourceErrorModeled::ConflictException(refusal).into());
+        }
 
         // The merged set is computed first so the quota is checked against what the
         // resource WOULD carry: re-tagging a key already present adds nothing to the

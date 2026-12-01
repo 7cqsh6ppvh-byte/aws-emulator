@@ -14,6 +14,13 @@
 //! `ResourceNotFoundException` (HTTP 404), with the same message as the other tagging
 //! operations: see `crate::ops::tag_resource`.
 //!
+//! The removal writes the stored resource's own record, so it is gated on that record still
+//! admitting a change: untagging a resource AWS has finished with (an application in a
+//! status of [`crate::state::TERMINAL_STATUSES`]) is refused with the modelled
+//! `ConflictException` (HTTP 409) and removes nothing, as every other change to a terminal
+//! application is — the one construction [`crate::state::terminal_change_refusal`] that
+//! `TagResource` applies to its own merge.
+//!
 //! A key in the AWS-reserved `aws:` namespace is not the caller's to remove either: a
 //! request naming one is refused with the modelled `ValidationException` (HTTP 400) and
 //! no tag is removed — see [`crate::state::reserved_tag_key_refusal`], the one rule
@@ -208,6 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .require_taggable_resource_mut(&input.resource_arn)
             .map_err(UntagResourceErrorModeled::ResourceNotFoundException)?;
+
+        // AWS has finished with a terminal resource, so its stored record admits no change,
+        // and the tag set this removal would write is part of that record: the same gate
+        // `crate::ops::tag_resource` reads, through the same construction, so a removal from
+        // a terminal application is refused too and nothing is dropped.
+        if let Some(refusal) = crate::state::terminal_change_refusal(resource, "untagged") {
+            return Err(UntagResourceErrorModeled::ConflictException(refusal).into());
+        }
 
         // A set difference: every named key is dropped, a key the resource never carried
         // leaves the set unchanged rather than failing the call, and the keys this request

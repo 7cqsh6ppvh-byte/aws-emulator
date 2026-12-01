@@ -1281,7 +1281,9 @@ impl BenefitApplication {
     }
 
     /// Whether AWS has finished with this application: true exactly for the statuses in
-    /// [`TERMINAL_STATUSES`]. No change to its content is accepted in one.
+    /// [`TERMINAL_STATUSES`]. No change to its stored record is accepted in one — whichever
+    /// part of that record the change names; see [`terminal_change_refusal`], the refusal
+    /// such a change is answered with.
     pub fn is_terminal(&self) -> bool {
         TERMINAL_STATUSES.contains(&self.status.as_str())
     }
@@ -3411,6 +3413,26 @@ fn taggable_resource_not_found() -> crate::ops::types::ResourceNotFoundException
 /// of the refused change.
 pub fn status_conflict_message(id: &str, status: &str, action: &str) -> String {
     format!("benefit application {id} is {status}, so it cannot be {action}")
+}
+
+/// The refusal a change to a stored application is answered with when AWS has already
+/// finished with it, or `None` while the record still admits changes.
+///
+/// A terminal application ([`BenefitApplication::is_terminal`]) accepts no change to its
+/// stored record, whichever part of that record the change names — its content, its status,
+/// the resources it is linked to, or the tag set it carries — so the gate is one
+/// construction the tag-MUTATING operations share, worded by [`status_conflict_message`]
+/// exactly as the application write paths word their own. `action` is the past participle
+/// of the refused change.
+pub fn terminal_change_refusal(
+    application: &BenefitApplication,
+    action: &str,
+) -> Option<crate::ops::types::ConflictException> {
+    application
+        .is_terminal()
+        .then(|| crate::ops::types::ConflictException {
+            message: status_conflict_message(&application.id, &application.status, action),
+        })
 }
 
 /// The message an optimistic-concurrency refusal carries: the application, the revision
