@@ -358,6 +358,11 @@ async fn an_as2_connectors_members_update_the_same_way() {
                     "EncryptionAlgorithm": "NONE",
                     "SigningAlgorithm": "NONE",
                     "MessageSubject": "invoices for the next period",
+                    // The two members the SERVICE settles, materialised by the create
+                    // that named neither and left where they are by an update that names
+                    // neither either.
+                    "MdnSigningAlgorithm": "DEFAULT",
+                    "PreserveContentType": "DISABLED",
                 },
                 "Url": "https://partner.example.com/as2",
                 // An AS2 connector reports neither egress member.

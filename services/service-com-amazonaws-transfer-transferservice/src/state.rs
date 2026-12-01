@@ -701,6 +701,27 @@ pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: i32 = 1;
 /// without the member reports.
 pub const DEFAULT_SECRET_VERSION_STAGE: &str = "AWSCURRENT";
 
+/// `As2ConnectorConfig.MdnSigningAlgorithm`'s value for a connector whose configuration
+/// names none.
+///
+/// The member is "the signing algorithm for the MDN response", and the model states what
+/// an unset one means: "if set to `DEFAULT` (or not set at all), the value for
+/// `SigningAlgorithm` is used" — so `DEFAULT` and absent are the SAME setting, and
+/// `DEFAULT` is the one of the two the service holds and reports. It is one of
+/// `MdnSigningAlg`'s values (`[SHA256, SHA384, SHA512, SHA1, NONE, DEFAULT]`), so a
+/// read-modify-write round trip can send it straight back.
+pub const DEFAULT_MDN_SIGNING_ALGORITHM: &str = "DEFAULT";
+
+/// `As2ConnectorConfig.PreserveContentType`'s value for a connector whose configuration
+/// names none.
+///
+/// The member "allows you to use the Amazon S3 `Content-Type` that is associated with
+/// objects in S3 instead of having the content type mapped based on the file extension",
+/// and is "enabled by default when you create an AS2 connector from the console, but
+/// DISABLED by default when you create an AS2 connector by calling the API directly" —
+/// which is the only way a connector is created here.
+pub const DEFAULT_PRESERVE_CONTENT_TYPE: &str = "DISABLED";
+
 /// The security policy an SFTP connector gets when no `SecurityPolicyName` is named.
 ///
 /// `ConnectorSecurityPolicyName`'s modelled pattern
@@ -1546,6 +1567,20 @@ pub fn merge_sftp_connector_config(
 
 /// Resolve the `As2ConnectorConfig` a connector is stored with.
 ///
+/// Every member of the structure whose value the SERVICE settles when the request names
+/// none is materialised HERE, at create time — the same way
+/// [`resolve_sftp_connector_config`] materialises the SFTP settings and [`Agreement`]
+/// materialises its own — so no reader has to re-apply a default and a configuration
+/// read-back reports the connector as the service configured it. Those members are the
+/// two the model states a reading for: `MdnSigningAlgorithm`
+/// ([`DEFAULT_MDN_SIGNING_ALGORITHM`]) and `PreserveContentType`
+/// ([`DEFAULT_PRESERVE_CONTENT_TYPE`]). The members that settle how a message is BUILT —
+/// `Compression`, `EncryptionAlgorithm` and `SigningAlgorithm` — are the caller's own
+/// choice and are required of it instead ([`as2_configuration_violation`]), and the rest
+/// name something other than a setting the service picks: the profiles, the subject line,
+/// the Basic authentication secret and the asynchronous-MDN settings are stored exactly
+/// as sent.
+///
 /// `BasicAuthSecretId` is the one member of the structure that is either SET or NOT SET:
 /// it "provides Basic authentication support to the AS2 Connectors API", its "default
 /// value ... is `null`, which indicates that Basic authentication is not enabled for the
@@ -1580,10 +1615,15 @@ pub fn resolve_as2_connector_config(requested: As2ConnectorConfig) -> As2Connect
         compression,
         encryption_algorithm,
         signing_algorithm,
-        mdn_signing_algorithm,
+        mdn_signing_algorithm: Some(
+            mdn_signing_algorithm
+                .unwrap_or_else(|| DEFAULT_MDN_SIGNING_ALGORITHM.to_string()),
+        ),
         mdn_response,
         basic_auth_secret_id: basic_auth_secret_id.filter(|secret_id| !secret_id.is_empty()),
-        preserve_content_type,
+        preserve_content_type: Some(
+            preserve_content_type.unwrap_or_else(|| DEFAULT_PRESERVE_CONTENT_TYPE.to_string()),
+        ),
         async_mdn_config,
     }
 }

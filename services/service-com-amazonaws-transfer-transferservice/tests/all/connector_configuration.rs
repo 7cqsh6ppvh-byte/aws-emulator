@@ -30,7 +30,10 @@
 //!    connector, whichever type it took, and any connector carrying an `EgressConfig` —
 //!    and an AS2 connector that configures no egress reports neither egress member, its
 //!    egress being what the assigned `ServiceManagedEgressIpAddresses` report
-//!    ([`a_connector_reports_its_egress_type_when_egress_is_a_choice_it_has`]).
+//!    ([`a_connector_reports_its_egress_type_when_egress_is_a_choice_it_has`]);
+//! 8. every `As2Config` member the SERVICE settles is materialised at create time and
+//!    reported by every read, while a value the request names is kept verbatim
+//!    ([`an_as2_configuration_reports_the_members_the_service_settles`]).
 //!
 //! The rows differ along the protocol configuration (AS2 or SFTP), the egress type
 //! (service-managed or VPC Lattice), how many of the nested members the request
@@ -137,6 +140,11 @@ async fn created_connectors_are_described_exactly_as_configured() {
                     "Compression": "DISABLED",
                     "EncryptionAlgorithm": "NONE",
                     "SigningAlgorithm": "NONE",
+                    // The two AS2 members the SERVICE settles, materialised at create
+                    // time by a request that named neither (see
+                    // `an_as2_configuration_reports_the_members_the_service_settles`).
+                    "MdnSigningAlgorithm": "DEFAULT",
+                    "PreserveContentType": "DISABLED",
                 },
                 // Created with no egress configuration, and AS2 is not a transfer egress
                 // is a choice for, so neither egress member is reported: an absent
@@ -1222,8 +1230,9 @@ const REQUIRED_AS2_MEMBERS: [&str; 3] = ["Compression", "EncryptionAlgorithm", "
 
 /// The `As2Config` members the rows below prove are NOT required, because the model
 /// documents the reading an omitted one takes — the same source as
-/// [`REQUIRED_AS2_MEMBERS`].
-const DEFAULTED_AS2_MEMBERS: [&str; 2] = ["MdnSigningAlgorithm", "PreserveContentType"];
+/// [`REQUIRED_AS2_MEMBERS`], and the members [`SETTLED_AS2_MEMBERS`] carries the settled
+/// value of.
+const DEFAULTED_AS2_MEMBERS: [&str; 2] = [SETTLED_AS2_MEMBERS[0].0, SETTLED_AS2_MEMBERS[1].0];
 
 /// Complete AS2 configurations, which the rows below each remove ONE member from.
 ///
@@ -1281,6 +1290,20 @@ fn as2_create_request(as2_config: Value) -> Value {
         "Url": "https://partner.example.com/as2",
         "As2Config": as2_config,
     })
+}
+
+/// The AS2 configuration a connector created with `requested` REPORTS: the members the
+/// request named, plus each member the service settles for a request that named none of
+/// it ([`SETTLED_AS2_MEMBERS`]).
+fn as2_config_as_reported(requested: &Value) -> Value {
+    let mut reported = requested.clone();
+    let members = reported
+        .as_object_mut()
+        .expect("a configuration is an object");
+    for (member, settled) in SETTLED_AS2_MEMBERS {
+        members.entry(member).or_insert_with(|| json!(settled));
+    }
+    reported
 }
 
 /// The `Message` an answer carries, or `""`.
@@ -1381,7 +1404,7 @@ async fn each_required_as2_config_member_is_required_on_its_own() {
         assert_members(
             configuration_case,
             &described,
-            &json!({"As2Config": configuration}),
+            &json!({"As2Config": as2_config_as_reported(configuration)}),
         );
     }
 
@@ -1432,7 +1455,7 @@ async fn each_required_as2_config_member_is_required_on_its_own() {
         answer.status, answer.body
     );
     let described = describe_connector(&emulator, case, &stored).await;
-    let mut expected = configuration.clone();
+    let mut expected = as2_config_as_reported(configuration);
     expected["MessageSubject"] = json!("invoices for the next period");
     assert_members(case, &described, &json!({"As2Config": expected}));
 }
@@ -1683,5 +1706,126 @@ async fn a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition()
             Some(url),
             "case {case:?}: expected the Url to be echoed verbatim, got {described}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 8: the As2Config members the service settles for itself
+// ---------------------------------------------------------------------------
+
+/// The `As2Config` members the SERVICE settles, each beside the value a configuration
+/// that names none of it reports.
+///
+/// Both come from `smithy_query(query="shape",shape="As2ConnectorConfig")`:
+/// `MdnSigningAlgorithm` documents "if set to `DEFAULT` (or not set at all), the value for
+/// `SigningAlgorithm` is used", so `DEFAULT` and absent are the same setting and `DEFAULT`
+/// is what the connector carries; `PreserveContentType` is "enabled by default when you
+/// create an AS2 connector from the console, but disabled by default when you create an
+/// AS2 connector by calling the API directly" — and the API is the only way a connector is
+/// created here.
+const SETTLED_AS2_MEMBERS: [(&str, &str); 2] =
+    [("MdnSigningAlgorithm", "DEFAULT"), ("PreserveContentType", "DISABLED")];
+
+/// Every value `MdnSigningAlgorithm` can carry, from
+/// `smithy_query(query="shape",shape="MdnSigningAlg")`
+/// (`[SHA256, SHA384, SHA512, SHA1, NONE, DEFAULT]`), with `None` for the request that
+/// does not name the member at all.
+const MDN_SIGNING_ALGORITHMS: [Option<&str>; 7] = [
+    None,
+    Some("SHA256"),
+    Some("SHA384"),
+    Some("SHA512"),
+    Some("SHA1"),
+    Some("NONE"),
+    Some("DEFAULT"),
+];
+
+/// Every value `PreserveContentType` can carry, from
+/// `smithy_query(query="shape",shape="PreserveContentType")` (`[ENABLED, DISABLED]`), with
+/// `None` for the request that does not name the member at all.
+const PRESERVE_CONTENT_TYPES: [Option<&str>; 3] = [None, Some("ENABLED"), Some("DISABLED")];
+
+/// RULE: every `As2Config` member whose value the SERVICE settles
+/// ([`SETTLED_AS2_MEMBERS`]) is materialised at create time and reported by every read of
+/// the connector, and a value the request DOES name is kept verbatim — so a client can
+/// always discover how the service configured the exchange, and a read-modify-write round
+/// trip sends the same configuration back.
+///
+/// The rows are every value of `MdnSigningAlgorithm` crossed with every value of
+/// `PreserveContentType`, each including the request that names the member not at all, so
+/// the rule is asserted over the whole value set rather than for one create. Each row ends
+/// with the round trip: the described configuration sent straight back through
+/// `UpdateConnector` leaves the connector reporting exactly what it reported before.
+#[tokio::test]
+async fn an_as2_configuration_reports_the_members_the_service_settles() {
+    let emulator = Emulator::new();
+
+    for mdn_signing_algorithm in MDN_SIGNING_ALGORITHMS {
+        for preserve_content_type in PRESERVE_CONTENT_TYPES {
+            let case = format!(
+                "MdnSigningAlgorithm {mdn_signing_algorithm:?}, PreserveContentType \
+                 {preserve_content_type:?}"
+            );
+
+            // The members an AS2 configuration is required to settle, so the rows differ
+            // only along the two members under test.
+            let mut as2_config = json!({
+                "LocalProfileId": LOCAL_PROFILE,
+                "PartnerProfileId": PARTNER_PROFILE,
+                "Compression": "DISABLED",
+                "EncryptionAlgorithm": "NONE",
+                "SigningAlgorithm": "NONE",
+            });
+            if let Some(value) = mdn_signing_algorithm {
+                as2_config["MdnSigningAlgorithm"] = json!(value);
+            }
+            if let Some(value) = preserve_content_type {
+                as2_config["PreserveContentType"] = json!(value);
+            }
+
+            let connector_id =
+                create_connector(&emulator, &case, as2_create_request(as2_config.clone())).await;
+            let described = describe_connector(&emulator, &case, &connector_id).await;
+
+            // The settled value for a member the request did not name, the submitted
+            // value for one it did.
+            let reported = member_of(&described, "As2Config").clone();
+            assert_members(
+                &case,
+                &reported,
+                &json!({
+                    "MdnSigningAlgorithm": mdn_signing_algorithm.unwrap_or("DEFAULT"),
+                    "PreserveContentType": preserve_content_type.unwrap_or("DISABLED"),
+                }),
+            );
+            // And nothing else about the configuration moved: the read-back is the
+            // submitted configuration with exactly those two members filled in.
+            assert_eq!(
+                reported,
+                as2_config_as_reported(&as2_config),
+                "case {case:?}: expected the submitted configuration with the settled \
+                 members filled in, got {reported:?}"
+            );
+
+            // The round trip a client makes: describe, then send that configuration back.
+            let answer = emulator
+                .call(
+                    "UpdateConnector",
+                    json!({"ConnectorId": &connector_id, "As2Config": reported}),
+                )
+                .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected UpdateConnector 200, got {} with body {}",
+                answer.status, answer.body
+            );
+            let again = describe_connector(&emulator, &case, &connector_id).await;
+            let reported_again = member_of(&again, "As2Config").clone();
+            assert_eq!(
+                reported_again, reported,
+                "case {case:?}: expected the round trip to leave the configuration as it \
+                 was ({reported:?}), got {reported_again:?}"
+            );
+        }
     }
 }
