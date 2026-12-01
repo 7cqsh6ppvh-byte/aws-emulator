@@ -4008,21 +4008,42 @@ pub fn epoch_nanos(at: ::aws_smithy_types::DateTime) -> i128 {
 /// ([`window_from_nanos`], [`window_to_nanos`]).
 pub const REPORTED_INSTANT_NANOS: i128 = 1_000_000;
 
+/// How far a window bound may sit from the instant a client read it off, in nanoseconds.
+///
+/// A response carries an instant as an epoch-seconds number, which a client holds as a
+/// 64-bit float: around an instant of this decade the nearest representable float sits a
+/// fraction of a microsecond ABOVE or BELOW the instant it was given, so the number a
+/// client sends back can land on either side of it — and, for an instant that falls on a
+/// millisecond boundary, on either side of that boundary. A bound is therefore read as
+/// naming any instant within this slack of it, which is wider than that float error and
+/// far narrower than the resolution above.
+const REPORTED_INSTANT_SLACK_NANOS: i128 = 1_000;
+
 /// The nanosecond instant a time window that STARTS at `at` opens: the beginning of the
 /// millisecond `at` names.
 ///
 /// This is what makes a window bound a client took from an instant this service reported
 /// select the item it came from: the number the client read back is that instant to the
-/// millisecond, so a window opening at it opens no later than the item it names.
+/// millisecond, so a window opening at it opens no later than the item it names — which
+/// is why the bound is taken [`REPORTED_INSTANT_SLACK_NANOS`] early, so a number that
+/// came back a hair low still opens at or before the millisecond of the item it names.
 pub fn window_from_nanos(at: ::aws_smithy_types::DateTime) -> i128 {
-    let nanos = epoch_nanos(at);
-    nanos - nanos.rem_euclid(REPORTED_INSTANT_NANOS)
+    floor_to_reported_instant(epoch_nanos(at) - REPORTED_INSTANT_SLACK_NANOS)
 }
 
 /// The nanosecond instant a time window that ENDS at `at` closes: the end of the
-/// millisecond `at` names, which is the other half of [`window_from_nanos`].
+/// millisecond `at` names, which is the other half of [`window_from_nanos`] — taken
+/// [`REPORTED_INSTANT_SLACK_NANOS`] late for the same reason.
 pub fn window_to_nanos(at: ::aws_smithy_types::DateTime) -> i128 {
-    window_from_nanos(at) + REPORTED_INSTANT_NANOS - 1
+    floor_to_reported_instant(epoch_nanos(at) + REPORTED_INSTANT_SLACK_NANOS)
+        + REPORTED_INSTANT_NANOS
+        - 1
+}
+
+/// The start of the millisecond `nanos` falls in: the one quantisation both window bounds
+/// above are matched at, written once so the two cannot come to disagree.
+fn floor_to_reported_instant(nanos: i128) -> i128 {
+    nanos - nanos.rem_euclid(REPORTED_INSTANT_NANOS)
 }
 
 /// Encode the [`ResourceEvaluationPageKey`] a `ListResourceEvaluations` page should

@@ -4,13 +4,16 @@
 //! lives in the `detector_lifecycle` suite).
 //!
 //! The rule under test, asserted over a TABLE of inputs rather than over one recorded
-//! call: `Summary` is "a structured summary of the investigation findings, including
-//! affected resources, threat assessment, and recommended remediation steps"
-//! (`smithy_query(shape="Investigation")`), so the report an ended pass serves is a
-//! report of THAT investigation — the request it was initiated with and the evidence it
-//! analysed — and not a fixed text. Two investigations that asked different things, or
-//! analysed different findings, therefore do not read alike, and a report always carries
-//! each part the documentation names.
+//! call: `Summary` is "a summary of the investigation results as text, up to 262,144
+//! characters … When you set `SummaryFormat` to `STRUCTURED`, the summary is returned in
+//! `SummaryData` instead"
+//! (`smithy_query(query="doc",shape="Investigation",member="Summary")`), so the summary
+//! an ended pass serves is a summary of THAT investigation — the request it was initiated
+//! with and the evidence it analysed — carried AS TEXT, in sentences rather than in a
+//! markup document, and not a fixed text. Two investigations that asked different things,
+//! or analysed different findings, therefore do not read alike, and the text states every
+//! part the structured summary reports (the `investigation_summary_formats` suite owns
+//! that agreement, member by member).
 //!
 //! The rows differ along what the rule generalises over: the `TriggerPrompt` the
 //! investigation was initiated with (its wording, its length, the characters it carries),
@@ -36,14 +39,28 @@ const ENDED_DEADLINE: Duration = Duration::from_secs(30);
 /// How long the poll pauses between two reads.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The headings the report carries, one per part the member's documentation names, plus
-/// the opening section that states what was investigated.
-const SECTIONS: [&str; 4] = [
-    "## Investigation summary",
-    "## Affected resources",
-    "## Threat assessment",
-    "## Recommended remediation",
-];
+/// The markers that would make a line of the summary a MARKUP construct rather than
+/// text: an ATX heading, a bullet and an emphasis run, plus a leading numbered-list
+/// marker, which is checked separately because its first character is a digit.
+///
+/// The member carries the summary "as text", and the structured form of it is what
+/// `SummaryData` carries, so none of these may open a line of it.
+pub(crate) const MARKUP_OPENERS: [&str; 5] = ["#", "- ", "* ", "> ", "**"];
+
+/// Does `line` open one of [`MARKUP_OPENERS`], or a numbered list ("1. ")?
+pub(crate) fn opens_markup(line: &str) -> bool {
+    let line = line.trim_start();
+    if MARKUP_OPENERS
+        .iter()
+        .any(|opener| line.starts_with(opener))
+    {
+        return true;
+    }
+    let numbered = line
+        .split_once(". ")
+        .map(|(marker, _)| !marker.is_empty() && marker.chars().all(|c| c.is_ascii_digit()));
+    numbered.unwrap_or(false)
+}
 
 /// The prompts the rows initiate their investigations with: a plain request, one that
 /// names a Region and a resource, a long one, and one carrying punctuation and non-ASCII
@@ -187,12 +204,13 @@ async fn a_report_states_the_request_it_answers_and_the_evidence_it_analysed() {
                 "case {case:?}: expected the report to state the request {prompt:?} it answers, \
                  got {served:?}"
             );
-            // Every part the member's documentation names.
-            for section in SECTIONS {
+            // Text, not a markup document: no line of it opens a heading, a bullet or a
+            // numbered list.
+            for line in served.lines() {
                 assert!(
-                    served.contains(section),
-                    "case {case:?}: expected the report to carry the {section:?} part, got \
-                     {served:?}"
+                    !opens_markup(line),
+                    "case {case:?}: the summary is served as text, so no line of it may open \
+                     markup, got the line {line:?} in {served:?}"
                 );
             }
             // And the finding types the pass analysed, which is the evidence the

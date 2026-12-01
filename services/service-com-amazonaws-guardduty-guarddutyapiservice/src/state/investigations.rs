@@ -459,6 +459,7 @@ impl InvestigationRecord {
         };
         self.analysis = Some(InvestigationAnalysis::of_evidence(
             &covered,
+            &scope,
             &self.trigger_prompt,
             &self.triggered_by,
             &self.region,

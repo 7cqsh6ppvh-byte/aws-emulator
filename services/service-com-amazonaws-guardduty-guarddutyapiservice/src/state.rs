@@ -42,6 +42,8 @@ mod investigation_analysis;
 mod investigation_records;
 /// The structured summary one investigation's pass serves.
 mod investigation_summary_data;
+/// The text rendering of that structured summary, which the text format serves.
+mod investigation_summary_text;
 /// AI-analyst investigations.
 mod investigations;
 /// The trusted-IP lists a detector holds.
@@ -87,6 +89,7 @@ pub use findings::*;
 pub use investigation_analysis::*;
 pub use investigation_records::*;
 pub use investigation_summary_data::*;
+pub use investigation_summary_text::*;
 pub use investigations::*;
 pub use ip_sets::*;
 pub use malware_protection_plan_role::*;

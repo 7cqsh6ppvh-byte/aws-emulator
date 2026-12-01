@@ -129,10 +129,6 @@ const _: () = assert!(enum_carries(
 /// and two to this many or more.
 pub const CORROBORATION_FOR_HIGH_CONFIDENCE: usize = 3;
 
-/// How many finding types the summary names before it counts the rest, so one
-/// account's assessment cannot grow without bound as its findings do.
-const SUMMARIZED_FINDING_TYPES: usize = 5;
-
 /// The risk level evidence of `severity` sits in: GuardDuty's own severity bands —
 /// "Low 1.0–3.9, Medium 4.0–6.9, High 7.0–8.9, Critical 9.0–10.0" (GuardDuty
 /// "Severity levels for GuardDuty findings") — whose four names are also the
@@ -266,6 +262,7 @@ impl InvestigationAnalysis {
     /// of the order a map happened to yield them in.
     pub fn of_evidence(
         evidence: &[FindingEvidence],
+        scope: &InvestigationScopeRecord,
         prompt: &str,
         account: &str,
         region: &str,
@@ -288,14 +285,27 @@ impl InvestigationAnalysis {
             _ => CONFIDENCE_HIGH,
         };
 
-        Self {
+        // The conclusions the structured summary of this pass is derived from, built
+        // WITHOUT a summary: `investigation_summary_data` reads the four assessed members
+        // and the evidence, never the summary, so the text rendered from it is a function
+        // of those conclusions alone — and the record below is constructed once, with that
+        // text already in hand, so no half-filled assessment is ever reachable.
+        let conclusions = |summary: String| Self {
             risk_level: risk_level.to_string(),
             risk: clamped(risk_sentence(&ordered, risk_level), RISK_MAX),
             confidence: confidence.to_string(),
-            summary: summary_text(&ordered, prompt, risk_level, account, region),
+            summary,
             title: clamped(title_text(&ordered, risk_level), TITLE_MAX),
             evidence: ordered.iter().map(|finding| (*finding).clone()).collect(),
-        }
+        };
+        let summary = investigation_summary_text(
+            &conclusions(String::new()),
+            scope,
+            prompt,
+            account,
+            region,
+        );
+        conclusions(summary)
     }
 
     /// The `InvestigationMetadata` an investigation this pass produced reports: the
@@ -386,57 +396,6 @@ fn risk_sentence(evidence: &[&FindingEvidence], risk_level: &str) -> String {
     )
 }
 
-/// `Investigation$Summary`: "a structured summary of the investigation findings,
-/// including affected resources, threat assessment, and recommended remediation steps"
-/// (`smithy_query(shape="Investigation")`).
-///
-/// The report the pass produced, with a HEADED SECTION per part the documentation names —
-/// the REQUEST it answers and the environment and evidence the pass covered, the resources
-/// the analysed findings affect, the assessment, and the remediation steps the assessed
-/// level calls for — so a reader can show it as it stands and a consumer can find a part
-/// by its heading.
-///
-/// It opens with the `TriggerPrompt` this investigation was initiated with, which is what
-/// makes the report THIS investigation's rather than any other's: two investigations of
-/// different requests over the same account do not read alike. Every count, resource type,
-/// severity and finding type in it is read off the findings the pass analysed, and nothing
-/// in it is narrated beyond them.
-fn summary_text(
-    evidence: &[&FindingEvidence],
-    prompt: &str,
-    risk_level: &str,
-    account: &str,
-    region: &str,
-) -> String {
-    let mut report = format!(
-        "## Investigation summary\nGuardDuty investigated the request \"{prompt}\" and analysed \
-         {findings} in account {account} ({region}), assessing the activity as {risk_level} \
-         risk.\n\n## Affected resources\n{resources}\n\n## Threat assessment\n{assessment}\n\n## \
-         Recommended remediation\n",
-        findings = counted(evidence.len(), "finding", "findings"),
-        resources = affected_resources(evidence),
-        assessment = threat_assessment(evidence, risk_level),
-    );
-    for (step, remediation) in remediation(evidence.is_empty(), risk_level).iter().enumerate() {
-        report.push_str(&format!("{}. {}\n", step + 1, remediation.action));
-    }
-    report
-}
-
-/// The summary's affected-resources section: one line per `Resource$ResourceType` the
-/// analysed findings report, with how many of them affect it, worst finding first.
-fn affected_resources(evidence: &[&FindingEvidence]) -> String {
-    let lines = affected_resource_lines(evidence);
-    if lines.is_empty() {
-        return "None: the pass analysed no findings, so no resource was implicated.".to_string();
-    }
-    lines
-        .into_iter()
-        .map(|line| format!("- {line}"))
-        .collect::<Vec<String>>()
-        .join("\n")
-}
-
 /// One line per `Resource$ResourceType` the analysed findings report, with how many of
 /// them affect it, worst finding first — the affected resources as a LIST, which the
 /// text report renders as its own section and the structured summary carries as the
@@ -476,60 +435,6 @@ pub fn finding_type_counts(evidence: &[&FindingEvidence]) -> Vec<(String, usize)
         .collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     counts
-}
-
-/// The summary's threat-assessment section: the severity the assessed level comes from
-/// and the finding types it came from, highest severity first, with a count of the types
-/// past [`SUMMARIZED_FINDING_TYPES`] so one account's assessment cannot grow without
-/// bound as its findings do.
-fn threat_assessment(evidence: &[&FindingEvidence], risk_level: &str) -> String {
-    let Some(highest) = evidence.first() else {
-        return format!(
-            "No GuardDuty findings had been produced for this account and Region when the \
-             pass ran, so there was no threat activity to assess and the risk is {risk_level}."
-        );
-    };
-    // Counted in ONE pass, then listed in the order the evidence is already in (highest
-    // severity first), so the assessment is linear in the findings the pass read however
-    // many types they carry.
-    let counts = counts_of(evidence.iter().map(|finding| finding.r#type.as_str()));
-    let mut listed: BTreeSet<&str> = BTreeSet::new();
-    let mut named: Vec<String> = Vec::new();
-    for finding in evidence {
-        if !listed.insert(finding.r#type.as_str()) || named.len() >= SUMMARIZED_FINDING_TYPES {
-            continue;
-        }
-        named.push(format!(
-            "{} (severity {}, {})",
-            finding.r#type,
-            format_number(finding.severity),
-            counted(
-                counts.get(finding.r#type.as_str()).copied().unwrap_or(0),
-                "finding",
-                "findings"
-            )
-        ));
-    }
-    let rest = counts.len().saturating_sub(named.len());
-    if rest > 0 {
-        named.push(format!(
-            "and {}",
-            counted(rest, "further finding type", "further finding types")
-        ));
-    }
-    format!(
-        "{risk_level} risk, assessed from the highest severity analysed ({severity}, \
-         {risk_level}), reported by {top}. The pass analysed {findings} over {types}:\n{lines}",
-        severity = format_number(highest.severity),
-        top = highest.r#type,
-        findings = counted(evidence.len(), "finding", "findings"),
-        types = counted(counts.len(), "finding type", "finding types"),
-        lines = named
-            .iter()
-            .map(|line| format!("- {line}"))
-            .collect::<Vec<String>>()
-            .join("\n"),
-    )
 }
 
 /// How many times each value of `values` occurs, counted in one pass.
