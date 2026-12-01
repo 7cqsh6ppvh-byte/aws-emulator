@@ -152,8 +152,8 @@ pub use test_sources::{
     TEST_SOURCE_TYPE_SUCCESS_CRITERIA,
 };
 pub use test_templates::{
-    created_parameter_rejection, parameter_rejection, precondition_rejection, template_actions,
-    test_template_read_not_found, to_test_template,
+    created_parameter_rejection, parameter_rejection, precondition_rejection,
+    resolved_test_role_name, template_actions, test_template_read_not_found, to_test_template,
     TemplatePrecondition, TestActionSpec, TestTemplateParameterSpec, MULTI_AZ_RTO_REQUIRED_MESSAGE,
     MULTI_REGION_RESOURCES_REQUIRED_MESSAGE, PARAMETER_TYPE_INTEGER, PARAMETER_TYPE_STRING,
     PARAMETER_TYPE_STRING_LIST, TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE,
@@ -1096,23 +1096,25 @@ const CROSS_REGION_CONNECTIVITY_ACTIONS: &[TestActionSpec] = &[TestActionSpec {
 /// The fault actions the dependency-validation template runs.
 ///
 /// SOURCE: the fault actions AWS reports for this template, each under the FIS action id it
-/// is published as — a command run on the instances of the service, and packet loss injected
-/// into its container and pod networking — beside the CloudFormation type of the resource the
-/// action targets and what the action does to it.
+/// is published as, beside the CloudFormation type of the resource the action targets and the
+/// PUBLISHED description of what the action does to it — this template drops the traffic from
+/// the service's compute to the dependencies the test selects, on each of the three compute
+/// kinds it supports. The descriptions are service-owned catalog text, so they are carried
+/// VERBATIM here for the reason [`TEST_TEMPLATE_CATALOG`] carries each row's own.
 const DEPENDENCY_VALIDATION_ACTIONS: &[TestActionSpec] = &[
     TestActionSpec {
         action_id: "aws:ssm:send-command",
-        description: "Runs a command on the targeted instances.",
+        description: "Drops traffic from EC2 instances to the selected dependencies.",
         resource_type: "AWS::EC2::Instance",
     },
     TestActionSpec {
         action_id: "aws:ecs:task-network-packet-loss",
-        description: "Injects network packet loss into the targeted tasks.",
+        description: "Drops traffic from ECS tasks to the selected dependencies.",
         resource_type: "AWS::ECS::Task",
     },
     TestActionSpec {
         action_id: "aws:eks:pod-network-packet-loss",
-        description: "Injects network packet loss into the targeted pods.",
+        description: "Drops traffic from EKS pods to the selected dependencies.",
         resource_type: "AWS::EKS::Pod",
     },
 ];

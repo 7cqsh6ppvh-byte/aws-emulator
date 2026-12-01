@@ -234,6 +234,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The execution role the created test will RUN with: the one the request named, or
+        // the configured template's own default when it named none (see
+        // `crate::state::resolved_test_role_name`), so the test reports the role its runs
+        // will assume rather than only a value the request restated.
+        let role_name = crate::state::resolved_test_role_name(template, input.role_name);
+
         // The call is a create: take the next creation-order position and mint the id.
         let sequence = store.next_sequence();
         let test_id = crate::state::mint_test_id(&region);
@@ -245,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: crate::state::test_name(&test_id),
             logging_configuration: input.logging_configuration,
             stop_conditions: input.stop_conditions,
-            role_name: input.role_name,
+            role_name,
             parameters: input.parameters.map(|values| values.into_iter().collect()),
             // Nothing has run this test yet, so it has no runs and no successful ones.
             total_test_runs: 0,

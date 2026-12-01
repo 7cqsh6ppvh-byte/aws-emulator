@@ -731,6 +731,14 @@ async fn a_configured_test_reads_back_through_get_test() {
 
     // One service holding one test per template, so the reads below also prove the records
     // stay apart: a test is addressed by its own id within its service.
+    //
+    // The published name of each template, so a row that states no `roleName` can be held to
+    // the default execution role that template's name resolves to.
+    let template_names: std::collections::HashMap<String, String> = published_templates(&router)
+        .await
+        .into_iter()
+        .map(|(name, arn)| (arn, name))
+        .collect();
     for row in configuration_rows() {
         let case = row.case;
         let arn = template_arn(&router, row.template).await;
@@ -785,13 +793,30 @@ async fn a_configured_test_reads_back_through_get_test() {
         );
         // Every member the request configured comes back exactly as it was supplied, and a
         // member it did not configure is not reported at all.
-        for member in ["loggingConfiguration", "stopConditions", "roleName", "parameters"] {
+        for member in ["loggingConfiguration", "stopConditions", "parameters"] {
             assert_eq!(
                 created[member], body[member],
                 "case {case:?}: expected {member} to read back as configured, got {:?}",
                 created[member]
             );
         }
+        // The execution role is the exception: a test always runs under one, so a create that
+        // states no `roleName` takes the configured template's default rather than reporting
+        // nothing (see `test_execution_role`).
+        let expected_role = match body["roleName"].as_str() {
+            Some(stated) => stated.to_string(),
+            None => crate::test_execution_role::default_role_name(
+                template_names
+                    .get(&arn)
+                    .unwrap_or_else(|| panic!("case {case:?}: {arn} is not published")),
+            ),
+        };
+        assert_eq!(
+            created["roleName"].as_str(),
+            Some(expected_role.as_str()),
+            "case {case:?}: expected the execution role {expected_role:?}, got {:?}",
+            created["roleName"]
+        );
 
         let (status, read) = get_test(&router, &service_arn, test_id).await;
         let read_back = test_of(case, status, &read);

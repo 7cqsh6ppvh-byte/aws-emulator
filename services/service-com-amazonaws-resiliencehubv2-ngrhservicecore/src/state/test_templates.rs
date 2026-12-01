@@ -24,6 +24,8 @@
 //! * [`to_test_template`] projects a catalog row as the modelled `TestTemplate` shape
 //!   `GetTestTemplate` reports, so the full read and the `ListTestTemplates` summary cannot
 //!   drift from each other or from what validation enforced.
+//! * [`resolved_test_role_name`] is the execution role a test configured from the template
+//!   runs with when the request names none.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -50,9 +52,56 @@ pub const PARAMETER_TYPE_INTEGER: &str = "INTEGER";
 /// [`TEST_TEMPLATE_RESOURCE_TYPE`] reports: the words the service uses in prose.
 const TEST_TEMPLATE_LABEL: &str = "Test template";
 
-/// The refusal MESSAGE for a `testTemplateArn` that names no published template, as the
-/// operations that CONFIGURE a test from one word it.
+/// How the DEFAULT execution role of a test is named: `TestRole` followed by the capability
+/// the configured template validates, as that template's own name spells it with its
+/// punctuation and spacing dropped — `TestRole` + `Dependency validation` is
+/// `TestRoleDependencyValidation`.
 ///
+/// SOURCE: the execution role AWS reports on a test created from a published template with no
+/// `roleName` of its own. One naming rule serves the whole catalog, so a template's default
+/// role follows from the template rather than from the request or from this emulator's own
+/// state.
+const DEFAULT_TEST_ROLE_PREFIX: &str = "TestRole";
+
+/// The IAM execution role a test configured from `entry` runs with, given the `roleName` the
+/// request stated (`None` when it stated none).
+///
+/// `Test$roleName` is "the name of the IAM execution role used to run the test" and a run
+/// reports it as "the IAM execution role name snapshotted from the test", while `CreateTest`'s
+/// own `roleName` is OPTIONAL: a test therefore always runs with an execution role, so a
+/// request that names one configures the test with it and one that names none takes the
+/// template's own default ([`DEFAULT_TEST_ROLE_PREFIX`]). Resolved where the test is WRITTEN,
+/// so the create and every later read of that test report the one role its runs will assume.
+pub fn resolved_test_role_name(
+    entry: &TestTemplateCatalogEntry,
+    stated: Option<String>,
+) -> Option<String> {
+    Some(stated.unwrap_or_else(|| default_test_role_name(entry)))
+}
+
+/// The name of `entry`'s default execution role — see [`DEFAULT_TEST_ROLE_PREFIX`].
+///
+/// The template's name is read as the words it is written in (every run of characters that
+/// are not letters or digits separates two words), each capitalised, so the result carries
+/// only characters `IamRoleName`'s pattern admits however the name is punctuated.
+fn default_test_role_name(entry: &TestTemplateCatalogEntry) -> String {
+    let mut role_name = String::from(DEFAULT_TEST_ROLE_PREFIX);
+    for word in entry
+        .name
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        let mut characters = word.chars();
+        if let Some(first) = characters.next() {
+            role_name.push(first.to_ascii_uppercase());
+            role_name.push_str(characters.as_str());
+        }
+    }
+    role_name
+}
+
+/// The refusal MESSAGE for a `testTemplateArn` that names no published template, as the
+/// operations that CONFIGURE a test from one word it.///
 /// Fixed text for this error class: a caller fixes this by naming a template the service
 /// publishes, so neither the ARN it supplied nor any part of it is in the sentence.
 pub const TEST_TEMPLATE_DOES_NOT_EXIST_MESSAGE: &str =

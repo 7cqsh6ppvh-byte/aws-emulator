@@ -57,10 +57,11 @@ pub const TEST_TEMPLATE_RESOURCE_TYPE: &str = "TestTemplate";
 /// returns.
 ///
 /// What the caller CONFIGURED is kept exactly as the request stated it (the logging
-/// destinations, the stop conditions, the execution role, the parameter values), because
-/// those members are the test's configuration and a reader has to see the configuration it
-/// asked for. Everything else is derived: the id is minted, the name is the configured
-/// template's, and the two run counters start at zero because nothing has run the test yet.
+/// destinations, the stop conditions, the parameter values), because those members are the
+/// test's configuration and a reader has to see the configuration it asked for. Everything
+/// else is derived: the id is minted, the name is the configured template's, the execution
+/// role is resolved when the request names none ([`super::resolved_test_role_name`]), and the
+/// two run counters start at zero because nothing has run the test yet.
 #[derive(Debug, Clone)]
 pub struct TestRecord {
     /// The minted `testId`; also this record's key in [`super::ServiceRecord::tests`].
@@ -74,6 +75,10 @@ pub struct TestRecord {
     pub name: String,
     pub logging_configuration: Option<LoggingConfiguration>,
     pub stop_conditions: Option<Vec<StopCondition>>,
+    /// `Test$roleName` — the IAM execution role the test runs with: the role the request
+    /// named, or the configured template's default when it named none (see
+    /// [`super::resolved_test_role_name`]). Resolved once, at the write, so every read of
+    /// the test reports the role the run will assume.
     pub role_name: Option<String>,
     /// The configured parameter values. Held ordered so a read answers the same way every
     /// time, whatever order the map arrived in.

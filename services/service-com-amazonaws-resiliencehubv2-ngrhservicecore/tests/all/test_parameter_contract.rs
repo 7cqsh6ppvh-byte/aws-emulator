@@ -548,6 +548,10 @@ async fn an_update_of_nothing_is_refused() {
     )
     .await;
     let other_service = create_service(&router, "update of nothing", "OtherService", None).await;
+    // The test as it stands BEFORE any refused update, so what the read after them answers is
+    // compared against everything that was stored rather than against one member's absence.
+    let (status, before) = get_test(&router, &service_arn, &test_id).await;
+    let before = test_of("before the refused updates", status, &before);
 
     // (case, the pair the update addresses, the resourceType the refusal reports)
     let rows: Vec<(&str, Value, &str)> = vec![
@@ -590,8 +594,7 @@ async fn an_update_of_nothing_is_refused() {
     let (status, read) = get_test(&router, &service_arn, &test_id).await;
     let read_back = test_of("after the refused updates", status, &read);
     assert_eq!(
-        read_back["roleName"],
-        Value::Null,
+        read_back, before,
         "a refused update must change nothing, got {read_back:?}"
     );
 }
