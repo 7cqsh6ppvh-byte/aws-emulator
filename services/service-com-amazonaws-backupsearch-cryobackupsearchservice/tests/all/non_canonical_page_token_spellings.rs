@@ -1,24 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A `NextToken` is resumable only AS THE STRING this service handed out.
+//! A `NextToken` is resumable only AS THE STRING this service handed out, and a token it
+//! cannot resume the requested walk from is refused with ONE fixed sentence.
 //!
-//! The rule: a paginating listing resumes a token only when the token is one this service
+//! The rules: a paginating listing resumes a token only when the token is one this service
 //! could have issued — its resume position spelled exactly as `state::encode_next_token`
-//! renders a `usize`, in canonical decimal — and refuses every other spelling of that
-//! number with the modelled `ValidationException` (400), because a token the service never
-//! minted says nothing about where a walk of the held sequence stands.
+//! renders a `usize`, in canonical decimal, naming the sequence this request is paging and
+//! a place inside it — and refuses every other token with the modelled
+//! `ValidationException` (400) carrying `state::MALFORMED_NEXT_TOKEN`, because a token the
+//! service never minted says nothing about where a walk of the held sequence stands. That
+//! text is the service's own, fixed: it is the same however the token falls short and
+//! whichever listing was asked, and it carries no part of the request, so a refusal never
+//! reflects the submitted token back to the caller.
 //!
 //! The spellings a decimal parse admits BESIDE the canonical one are an optional leading
 //! `+`, any number of leading zeros, and the combination of the two; surrounding
 //! whitespace is in the table as the neighbouring form of the same mistake. Every row is
 //! derived from a token the service really issued, so each case differs from an accepted
-//! token in nothing but the spelling of its position.
+//! token in nothing but the spelling of its position. The second table widens that to
+//! every OTHER way a token can fail to name a place in the sequence being paged: it is no
+//! token at all, it carries no sequence, it names a sequence this request is not paging, or
+//! it points outside the sequence it does name.
 //!
 //! Both arms of the rule are asserted over a TABLE whose rows differ in what the rule
 //! generalises over — which of the four paginating listings is paged and which end its
 //! token is anchored at (`state::PageAnchor`), how many records it holds, the page size,
-//! how deep into the walk the token was issued, and the position's magnitude — never over
-//! one cited request.
+//! how deep into the walk the token was issued, the position's magnitude, and why the
+//! token cannot be resumed — never over one cited request.
 //!
 //! The HTTP harness (`emulator_with_engine`, `call`, `Answer`) and the seeding helpers
 //! (`seed_job`, `passable_role`) are the sibling suites': every suite drives the same
@@ -31,7 +39,7 @@ use service_com_amazonaws_backupsearch_cryobackupsearchservice::ops::types;
 use service_com_amazonaws_backupsearch_cryobackupsearchservice::state;
 
 use crate::export_listing::{passable_role, seed_job};
-use crate::search_jobs::{call, emulator_with_engine, recovery_point, Answer};
+use crate::search_jobs::{call, emulator_with_engine, query_value, recovery_point, Answer};
 
 /// The region every call in this suite is signed for — the one `seed_job` mints its ARNs
 /// in, so a seeded record and a called one belong to the same listing.
@@ -243,7 +251,8 @@ fn non_canonical_spellings(position: &str) -> Vec<(String, String)> {
 }
 
 /// Refuse the call with the modelled refusal: what a token this service did not issue is
-/// answered with.
+/// answered with — 400 `ValidationException` carrying this service's one fixed
+/// malformed-token text, with none of the request's data in it.
 fn assert_refused(answer: &Answer, case: &str) {
     assert_eq!(
         answer.status, 400,
@@ -255,6 +264,23 @@ fn assert_refused(answer: &Answer, case: &str) {
         Some("ValidationException"),
         "case {case:?}: the refusal must carry ValidationException, got {:?}",
         answer.error_code
+    );
+    let message = answer.string("message");
+    assert_eq!(
+        message,
+        state::MALFORMED_NEXT_TOKEN,
+        "case {case:?}: expected this service's fixed malformed-token text, got {message:?}"
+    );
+}
+
+/// The wording itself, pinned once: every refusal above compares against the constant, so
+/// this is the one place the constant is held to the service's recorded sentence.
+#[test]
+fn the_malformed_token_text_is_the_services_own_fixed_sentence() {
+    assert_eq!(
+        state::MALFORMED_NEXT_TOKEN,
+        "Malformed Next Token. Please provide a valid Next Token",
+        "this service's malformed-token text is fixed, carrying none of the request"
     );
 }
 
@@ -324,6 +350,126 @@ async fn a_token_whose_position_is_not_the_spelling_this_service_writes_is_refus
                 assert!(
                     depth <= records + 1,
                     "case {case:?}: paging must terminate, took {depth} tokens"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_this_service_cannot_resume_is_refused_with_its_one_fixed_text() {
+    // The rule over every paginating listing of this service at once, widened past the
+    // position's spelling: a token this service cannot resume the requested walk from is
+    // refused with the SAME fixed sentence, however the token falls short and whichever
+    // listing was asked, and that sentence never carries the token the client sent. The
+    // token as ISSUED is the control on every listing, so each row is refused for the
+    // token and not for the listing.
+    for listing in LISTINGS {
+        let case = format!("{listing:?}");
+        let paged = paged(listing, 2, &case).await;
+        let first = paged.page(1, None).await;
+        let carried = first.get("NextToken").as_str().map(ToString::to_string);
+        let issued = carried.unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a full first page of two must carry a token, got {:?}",
+                first.body
+            )
+        });
+        let (position, context) = split_token(&issued, &case);
+
+        for (row, token) in [
+            ("a word that is no token at all", "not-a-token".to_string()),
+            ("a position with no sequence", position.clone()),
+            ("a sequence with no position", format!("@{context}")),
+            (
+                "a sequence this request is not paging",
+                format!("{position}@{context}-another-sequence"),
+            ),
+            (
+                "a position past the end of the sequence",
+                format!("1000@{context}"),
+            ),
+        ] {
+            let case = format!("{case}: {row} ({token:?})");
+            let answer = paged.page(1, Some(&query_value(&token))).await;
+            assert_refused(&answer, &case);
+            assert!(
+                !answer.string("message").contains(&token),
+                "case {case:?}: the fixed refusal text must not echo the submitted token, got {:?}",
+                answer.get("message")
+            );
+            assert!(
+                paged.entries(&answer).is_empty(),
+                "case {case:?}: a refused listing reports no page, got {:?}",
+                answer.body
+            );
+        }
+
+        let resumed = paged.page(1, Some(&issued)).await;
+        assert_eq!(
+            resumed.status, 200,
+            "case {case:?}: the token as issued must resume the walk, got {} ({:?})",
+            resumed.status, resumed.body
+        );
+    }
+}
+
+#[test]
+fn the_helper_answers_that_one_fixed_text_however_a_token_falls_short() {
+    // The same rule at the helper all four listings share, over every page context this
+    // service builds, both anchors, and positions an end-to-end walk cannot reach cheaply:
+    // every way a token can fail to name a place in the sequence being paged is the one
+    // fixed refusal, and the control — what the encoder wrote — decodes.
+    let len = 4_usize;
+    let contexts = [
+        state::jobs_page_context(None),
+        state::jobs_page_context(Some(state::RUNNING)),
+        state::export_jobs_page_context(None, None),
+        state::export_jobs_page_context(
+            Some(state::RUNNING),
+            Some("48434c42-40a0-4057-b04d-3b484c610e2b"),
+        ),
+        state::results_page_context("48434c42-40a0-4057-b04d-3b484c610e2b"),
+        state::backups_page_context("48434c42-40a0-4057-b04d-3b484c610e2b"),
+    ];
+    for context in &contexts {
+        for (row, token) in [
+            ("no token at all", "not-a-token".to_string()),
+            ("an empty token", String::new()),
+            ("a bare position", "1".to_string()),
+            ("another sequence", format!("1@{context}-other")),
+            (
+                "a position past the end",
+                format!("{}@{context}", len + 1_000),
+            ),
+            ("a position no encoder writes", format!("01@{context}")),
+        ] {
+            for anchor in [
+                state::PageAnchor::CreationOrder,
+                state::PageAnchor::NewestFirst,
+            ] {
+                let case = format!("{row} ({token:?}) at {anchor:?} of {context:?}");
+                let decoded = state::decode_next_token(Some(&token), context, len, anchor);
+                assert_eq!(
+                    decoded,
+                    Err(state::MALFORMED_NEXT_TOKEN.to_string()),
+                    "case {case:?}: a token this service cannot resume must be its one fixed \
+                     refusal, got {decoded:?}"
+                );
+            }
+        }
+
+        for position in 0..=len {
+            let issued = state::encode_next_token(context, position);
+            for anchor in [
+                state::PageAnchor::CreationOrder,
+                state::PageAnchor::NewestFirst,
+            ] {
+                let decoded = state::decode_next_token(Some(&issued), context, len, anchor);
+                assert!(
+                    decoded.is_ok(),
+                    "case {issued:?} at {anchor:?}: a token this service issued must decode, got \
+                     {decoded:?}"
                 );
             }
         }

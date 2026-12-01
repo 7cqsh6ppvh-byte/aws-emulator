@@ -14,7 +14,10 @@
 //! constraint, so the rows below are the values an encoding is most likely to confuse with
 //! its own syntax: a word standing for "this filter is absent", the separators between
 //! fields, a decimal length, a whole context string, and a value legal for the OTHER
-//! filter member of the same operation.
+//! filter member of the same operation. Those rows are driven at the context itself,
+//! because the service judges a `SearchJobIdentifier`'s syntax before it pages
+//! (`state::check_job_identifier`), so the values a CLIENT can carry through that member
+//! are the identifier shape only — which is the shape the end-to-end tables use.
 //!
 //! The HTTP harness (`emulator_with_engine`, `listed_exports`) is the search-job and
 //! export-listing suites': every suite drives the same emulator the same way.
@@ -68,6 +71,25 @@ fn filter_values() -> Vec<String> {
     values.into_iter().collect()
 }
 
+/// Every `SearchJobIdentifier` an end-to-end row can carry: the values this service's
+/// syntax guard admits (`state::job_identifier_well_formed`, the `8-4-4-4-12` hex groups
+/// this service mints), differing in the form that shape takes — a minted-looking one, the
+/// nil uuid, the all-`f` one, an upper-case rendering and one whose version nibble is not
+/// 4. Each is asserted to be well formed where it is used, so the table cannot drift away
+/// from the guard.
+fn wire_filter_values() -> Vec<String> {
+    [
+        "48434c42-40a0-4057-b04d-3b484c610e2b",
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "48434C42-40A0-4057-B04D-3B484C610E2B",
+        "11111111-2222-3333-4444-555555555555",
+    ]
+    .into_iter()
+    .map(ToString::to_string)
+    .collect()
+}
+
 /// Put one export job per row in the store, oldest row first, owned by the search job the
 /// row names and in the status it names.
 ///
@@ -113,7 +135,8 @@ fn seed_exports(engine: &engine::InMemoryEngine, rows: &[(&str, &str)]) -> Vec<S
 }
 
 /// Refuse the call and say so with the modelled refusal: what a token that was issued for
-/// another sequence is answered with.
+/// another sequence is answered with — 400 `ValidationException` carrying this service's
+/// one fixed malformed-token text, which names neither the token nor the filter.
 async fn assert_refused(
     emulator: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
@@ -130,6 +153,12 @@ async fn assert_refused(
         Some("ValidationException"),
         "case {case:?}: the refusal must carry ValidationException, got {:?}",
         answer.error_code
+    );
+    assert_eq!(
+        answer.string("message"),
+        state::MALFORMED_NEXT_TOKEN,
+        "case {case:?}: expected this service's fixed malformed-token text, got {:?}",
+        answer.get("message")
     );
 }
 
@@ -185,12 +214,13 @@ fn no_two_differently_filtered_listings_share_a_page_context() {
 async fn an_export_token_is_refused_across_the_filter_whatever_the_filter_value_is() {
     // The rule as a client sees it, in both directions: a token issued for the unfiltered
     // export listing is refused under a `SearchJobIdentifier` filter, and a token issued
-    // under that filter is refused for the unfiltered listing — for EVERY filter value,
-    // including one that spells whatever the context says "no filter" with.
-    //
-    // The empty value is exercised by the context table above only: an empty query value
-    // is not a filter value a client can tell from an absent member on the wire.
-    for value in filter_values().into_iter().filter(|value| !value.is_empty()) {
+    // under that filter is refused for the unfiltered listing — for every filter value a
+    // client can send, which is every form of this service's identifier shape.
+    for value in wire_filter_values() {
+        assert!(
+            state::job_identifier_well_formed(&value),
+            "case {value:?}: an end-to-end row must carry a value the syntax guard admits"
+        );
         let (emulator, engine) = emulator_with_engine();
         // Two export jobs the filter keeps and two it drops, so the filtered walk and the
         // unfiltered one really are different sequences.
@@ -263,14 +293,18 @@ async fn an_export_token_is_refused_across_the_filter_whatever_the_filter_value_
 
 #[tokio::test]
 async fn an_export_token_is_refused_across_the_two_filter_members() {
-    // The same rule between the operation's two filters: one value carried by `Status` and
-    // the same value carried by `SearchJobIdentifier` select different sequences, so
-    // neither one's token resumes the other's listing. Every status the model declares is
-    // a row, each with a search job named exactly like it.
+    // The same rule between the operation's two filters: a sequence selected by `Status`
+    // and one selected by `SearchJobIdentifier` are different sequences, so neither one's
+    // token resumes the other's listing. Every status the model declares is a row, each
+    // against the search job the identifier filter names.
     let (emulator, engine) = emulator_with_engine();
+    let owner = wire_filter_values()
+        .into_iter()
+        .next()
+        .expect("the table names at least one identifier");
     let mut rows: Vec<(&str, &str)> = Vec::new();
     for status in types::EXPORT_JOB_STATUS_VALUES {
-        rows.push((status, status));
+        rows.push((owner.as_str(), status));
         rows.push((OTHER_OWNER, status));
     }
     seed_exports(&engine, &rows);
@@ -285,7 +319,7 @@ async fn an_export_token_is_refused_across_the_two_filter_members() {
         );
 
         let by_owner =
-            listed_exports(&emulator, &format!("?SearchJobIdentifier={status}&MaxResults=1")).await;
+            listed_exports(&emulator, &format!("?SearchJobIdentifier={owner}&MaxResults=1")).await;
         let owner_token = by_owner.string("NextToken");
         assert!(
             !owner_token.is_empty(),
@@ -296,7 +330,7 @@ async fn an_export_token_is_refused_across_the_two_filter_members() {
         assert_refused(
             &emulator,
             &format!("{status:?}: a Status token under SearchJobIdentifier"),
-            &format!("?SearchJobIdentifier={status}&MaxResults=1&NextToken={status_token}"),
+            &format!("?SearchJobIdentifier={owner}&MaxResults=1&NextToken={status_token}"),
         )
         .await;
         assert_refused(

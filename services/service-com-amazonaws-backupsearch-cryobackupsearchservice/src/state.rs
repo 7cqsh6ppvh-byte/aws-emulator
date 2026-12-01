@@ -770,14 +770,18 @@ pub fn job_identifier_well_formed(identifier: &str) -> bool {
 
 /// Refuse a job identifier that is not well formed, BEFORE any store lookup.
 ///
-/// Every operation that resolves a job identifier to a record goes through here — the
-/// two `Get`s, the two bound listings, `StopSearchJob` and `StartSearchResultExportJob` —
-/// so the two refusals stay apart service-wide: a string that cannot be an identifier is
-/// invalid input ([`INVALID_JOB_ID`], HTTP 400), and a well-formed identifier that names
-/// nothing is a missing resource ([`RESOURCE_NOT_FOUND`], HTTP 404). A member that is a
-/// FILTER rather than a resource to resolve (`ListSearchResultExportJobs`'s
-/// `SearchJobIdentifier`) is not an identifier this rule covers: it narrows a listing and
-/// is never looked up, so it answers an empty page.
+/// EVERY member of this service's API that carries a job identifier goes through here,
+/// whether the operation RESOLVES it to a record — the two `Get`s, the two bound
+/// listings, `StopSearchJob`, `StartSearchResultExportJob` — or only FILTERS a listing
+/// with it (`ListSearchResultExportJobs`'s `SearchJobIdentifier`): an identifier's syntax
+/// is judged on the request, ahead of anything being read, so a string that cannot be an
+/// identifier of this service is refused as invalid input ([`INVALID_JOB_ID`], HTTP 400)
+/// rather than quietly matching nothing.
+///
+/// What the member is FOR decides only what a WELL-FORMED identifier naming no record
+/// means: an operation that resolves one answers the missing resource
+/// ([`RESOURCE_NOT_FOUND`], HTTP 404), while a filter keeps no record and the listing
+/// answers an empty page — a listing does not assert that its filter's value exists.
 pub fn check_job_identifier(identifier: &str) -> Result<(), String> {
     if job_identifier_well_formed(identifier) {
         return Ok(());
@@ -2222,6 +2226,19 @@ impl PageCursor {
     }
 }
 
+/// The text this service's `ValidationException` carries when a `NextToken` is not one it
+/// can resume the requested walk from.
+///
+/// The model puts no constraint on the member and documents `ValidationException$message`
+/// only as "The input fails to satisfy the constraints specified by an Amazon service", so
+/// it states no text — but the service's recordings do: this one request-independent
+/// sentence is what a token the service did not issue comes back with. Being the same for
+/// every rejected token, and carrying none of the request's data, is what makes it the
+/// service's fixed template for this refusal rather than one call's example text, so
+/// [`decode_next_token`] answers with it for every token it cannot resume and no listing
+/// of this service reflects the submitted token back to the caller.
+pub const MALFORMED_NEXT_TOKEN: &str = "Malformed Next Token. Please provide a valid Next Token";
+
 /// Where a `NextToken` resumes, as a cursor into the sequence `context` names — the
 /// sequence of records this store HOLDS for that listing, in the order the listing
 /// reports them, before any of the request's filters narrow it ([`page_matching`]).
@@ -2233,8 +2250,10 @@ impl PageCursor {
 /// appending does not move, keeps naming the same record for as long as the store holds
 /// it.
 ///
-/// `Err` is the caller's problem: a token this service did not issue, one issued for a
-/// different sequence, or one that points outside what it is paging over.
+/// `Err` is the caller's problem, and is the SAME refusal however the token falls short:
+/// one this service never issued, one issued for a different sequence and one that points
+/// outside what it is paging over are all just tokens this request cannot be resumed from,
+/// and are answered with [`MALFORMED_NEXT_TOKEN`].
 pub fn decode_next_token(
     token: Option<&str>,
     context: &str,
@@ -2244,18 +2263,13 @@ pub fn decode_next_token(
     let Some(token) = token else {
         return Ok(PageCursor::start(anchor));
     };
-    let malformed =
-        || format!("NextToken '{token}' is not a pagination token this service issued");
+    let malformed = || MALFORMED_NEXT_TOKEN.to_string();
     let (position, token_context) = token.split_once('@').ok_or_else(malformed)?;
     if token_context != context {
-        return Err(format!(
-            "NextToken '{token}' was issued for a different request and cannot resume this one"
-        ));
+        return Err(malformed());
     }
     let position = token_position(position).ok_or_else(malformed)?;
-    let offset = anchor.offset(len, position).ok_or_else(|| {
-        format!("NextToken '{token}' resumes past the end of the results")
-    })?;
+    let offset = anchor.offset(len, position).ok_or_else(malformed)?;
     Ok(PageCursor { offset, anchor })
 }
 

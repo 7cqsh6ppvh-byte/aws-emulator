@@ -5,10 +5,13 @@
 //! order `ListSearchJobs` reports a search-job listing in, so a single-page read is "the
 //! latest export job".
 //!
-//! `Status` and `SearchJobIdentifier` are both FILTERS: a `SearchJobIdentifier` that
-//! names no search job narrows the listing to nothing and answers 200 with an empty
-//! `ExportJobs`, exactly as filtering by a real search job with no exports does — a
-//! listing does not assert that its filter's value exists.
+//! `Status` and `SearchJobIdentifier` are both FILTERS: a WELL-FORMED
+//! `SearchJobIdentifier` that names no search job narrows the listing to nothing and
+//! answers 200 with an empty `ExportJobs`, exactly as filtering by a real search job with
+//! no exports does — a listing does not assert that its filter's value exists. Its SYNTAX
+//! is judged all the same, as it is wherever this service takes a job identifier: a string
+//! that cannot be an identifier of this service is refused 400 `ValidationException`
+//! before anything is listed, see [`crate::state::check_job_identifier`].
 //!
 //! ## Shape of an operation
 //!
@@ -171,6 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
             .map_err(ListSearchResultExportJobsErrorModeled::AccessDeniedException)?;
 
+        // A job identifier's SYNTAX is judged on the request, before any store lookup,
+        // whether the operation resolves the identifier or only FILTERS with it: a string
+        // that cannot be an identifier of this service is invalid input and never a filter
+        // that happens to match nothing.
+        if let Some(search_job_identifier) = input.search_job_identifier.as_deref() {
+            crate::state::check_job_identifier(search_job_identifier)
+                .map_err(crate::scaffolded::Scaffolded::validation)?;
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListSearchResultExportJobsErrorModeled::InternalServerException(
@@ -189,7 +201,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Both members are filters: an export job is listed when it matches every
         // filter the request carried. Neither one is looked up as a resource, so
-        // neither can turn a listing into a not-found.
+        // neither can turn a listing into a not-found — the guard above judges the
+        // filter's syntax only, not which record it names.
         //
         // The sequence the page token indexes is every held export job, newest-created
         // first, with the search job it exports carried alongside its summary (the

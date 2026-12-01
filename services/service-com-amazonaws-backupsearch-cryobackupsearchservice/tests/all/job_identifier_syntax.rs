@@ -23,9 +23,10 @@
 //! version nibble is not 4), and in which of the six operations carries it — in the URI
 //! path for five of them and in the request body for `StartSearchResultExportJob`.
 //!
-//! The boundary of the rule is asserted too: `ListSearchResultExportJobs`'s
-//! `SearchJobIdentifier` is a FILTER and never resolved, so it is not guarded and answers
-//! an empty page for any value.
+//! The guard is on the MEMBER and not on the lookup, so `ListSearchResultExportJobs`'s
+//! `SearchJobIdentifier` — a FILTER that is never resolved — is judged the same way, with
+//! the request's other members in force or not: what being a filter changes is only what a
+//! WELL-FORMED value naming nothing means, an empty page instead of a 404.
 //!
 //! The HTTP harness (`emulator_with_engine`, `call`, `Answer`) and the transition-span
 //! constants are the search-job suite's: every suite drives the same emulator the same
@@ -36,8 +37,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_backupsearch_cryobackupsearchservice::state;
 
+use crate::export_listing::{listed_exports, passable_role, seed_job};
 use crate::search_jobs::{
-    call, emulator_with_engine, Answer, PAST_THE_CREATING_INSTANT, PAST_THE_DUE_INSTANT,
+    call, emulator_with_engine, query_value, Answer, PAST_THE_CREATING_INSTANT,
+    PAST_THE_DUE_INSTANT,
 };
 
 /// The region every call in this suite is signed for.
@@ -209,6 +212,40 @@ async fn started_job(emulator: &MultiServiceRouter, case: &str) -> String {
         started.status, started.body
     );
     started.string("SearchJobIdentifier")
+}
+
+/// The `ExportJobIdentifier`s `ListSearchResultExportJobs` reports for `query`, which the
+/// call must be SERVED to have: what proves a filter value the guard admits is not a
+/// refusal.
+async fn listed_export_identifiers(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    query: &str,
+) -> Vec<String> {
+    let listed = listed_exports(emulator, query).await;
+    assert_eq!(
+        listed.status, 200,
+        "case {case:?}: the listing must be served, got {} ({:?})",
+        listed.status, listed.body
+    );
+    assert_eq!(
+        listed.error_code, None,
+        "case {case:?}: a filter value the guard admits is not a refusal, got {:?}",
+        listed.error_code
+    );
+    listed
+        .get("ExportJobs")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|summary| {
+            summary["ExportJobIdentifier"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
 }
 
 /// Assert `answer` is the refusal a malformed identifier calls for: 400
@@ -425,42 +462,118 @@ async fn an_identifier_this_service_minted_is_served_by_every_operation_that_res
 }
 
 #[tokio::test]
-async fn the_export_job_listing_filters_rather_than_resolves_so_its_member_is_not_guarded() {
-    // The boundary of the rule: `ListSearchResultExportJobs`'s `SearchJobIdentifier`
-    // narrows the listing and is never looked up, so no value of it is a refusal — the
-    // answer is the matching records, which is the empty page when none match.
-    let (emulator, _engine) = emulator_with_engine();
-    let rows: Vec<(&str, &str)> = MALFORMED
-        .iter()
-        .chain(WELL_FORMED_UNKNOWN.iter())
-        .copied()
-        .collect();
-    for (case, identifier) in rows {
-        let listed = call(
+async fn the_export_job_listing_guards_its_filter_s_syntax_and_resolves_nothing() {
+    // The guard is on the MEMBER, so the listing whose `SearchJobIdentifier` only filters
+    // judges its syntax too: a string that cannot be an identifier of this service is the
+    // same 400 refusal it is at the six operations above, whatever else the request
+    // carries. Being a filter changes only what a WELL-FORMED value naming nothing means
+    // — the matching records, which is the empty page, and never a 404.
+    //
+    // The store HOLDS export jobs throughout, so a 200 would have carried a page: the
+    // refusal is the guard's and not an empty store answering for everything.
+    let (emulator, engine) = emulator_with_engine();
+    let exportable = seed_job(&engine, state::COMPLETED, Vec::new());
+    let mut held: Vec<String> = Vec::new();
+    for index in 0..2_usize {
+        let started = call(
             &emulator,
             REGION,
-            "GET",
-            &format!("/export-search-jobs?SearchJobIdentifier={identifier}"),
-            None,
+            "PUT",
+            "/export-search-jobs",
+            Some(json!({
+                "SearchJobIdentifier": exportable,
+                "ExportSpecification": {"s3ExportSpecification": {
+                    "DestinationBucket": format!("exports-{index}")
+                }},
+                "RoleArn": passable_role("export")
+            })),
         )
         .await;
         assert_eq!(
-            listed.status, 200,
-            "case {case:?}: a filtered listing must answer 200, got {} ({:?})",
-            listed.status, listed.body
+            started.status, 200,
+            "export {index} must start to set the case up, got {} ({:?})",
+            started.status, started.body
         );
+        held.push(started.string("ExportJobIdentifier"));
+    }
+    // The listing reports its records newest-created first.
+    held.reverse();
+    assert_eq!(
+        listed_export_identifiers(&emulator, "the held listing", "").await,
+        held,
+        "the case must start with the held export jobs listed"
+    );
+
+    for (case, identifier) in MALFORMED {
+        // The rows differ in the other members the request carries beside the filter: the
+        // filter alone, a page size, the operation's other filter, and the filter last in
+        // the query string.
+        let encoded = query_value(identifier);
+        for query in [
+            format!("?SearchJobIdentifier={encoded}"),
+            format!("?SearchJobIdentifier={encoded}&MaxResults=1"),
+            format!("?SearchJobIdentifier={encoded}&Status=RUNNING"),
+            format!("?MaxResults=1000&SearchJobIdentifier={encoded}"),
+        ] {
+            let case = format!("{case} as {query}");
+            let listed = listed_exports(&emulator, &query).await;
+            assert_invalid(&listed, &case, "ListSearchResultExportJobs");
+            assert!(
+                !listed.string("message").contains(identifier),
+                "case {case:?}: the fixed refusal text must not echo the identifier, got {:?}",
+                listed.get("message")
+            );
+            assert!(
+                listed.get("ExportJobs").is_null(),
+                "case {case:?}: a refused listing reports no page, got {:?}",
+                listed.get("ExportJobs")
+            );
+        }
+    }
+
+    // A refused read changed nothing: the held listing answers exactly as before.
+    assert_eq!(
+        listed_export_identifiers(&emulator, "the held listing after the table", "").await,
+        held,
+        "a refused listing must leave the held sequence as it was"
+    );
+
+    // The other arm: a well-formed filter value is served whatever it names — the empty
+    // page for one naming no search job, and that job's export jobs for one naming a
+    // search job this store holds.
+    for (case, identifier) in WELL_FORMED_UNKNOWN {
         assert_eq!(
-            listed.error_code, None,
-            "case {case:?}: a filter value is never a refusal, got {:?}",
-            listed.error_code
-        );
-        assert_eq!(
-            listed.get("ExportJobs"),
-            &json!([]),
-            "case {case:?}: nothing matches the filter, so the page is empty, got {:?}",
-            listed.get("ExportJobs")
+            listed_export_identifiers(
+                &emulator,
+                case,
+                &format!("?SearchJobIdentifier={identifier}")
+            )
+            .await,
+            Vec::<String>::new(),
+            "case {case:?}: a well-formed filter value naming nothing keeps no record"
         );
     }
+    let no_exports = seed_job(&engine, state::COMPLETED, Vec::new());
+    assert_eq!(
+        listed_export_identifiers(
+            &emulator,
+            "a real search job with no exports",
+            &format!("?SearchJobIdentifier={no_exports}")
+        )
+        .await,
+        Vec::<String>::new(),
+        "a real search job with no export jobs answers the empty page too"
+    );
+    assert_eq!(
+        listed_export_identifiers(
+            &emulator,
+            "the search job that owns the exports",
+            &format!("?SearchJobIdentifier={exportable}")
+        )
+        .await,
+        held,
+        "the filter must keep the export jobs of the search job it names"
+    );
 }
 
 #[tokio::test]

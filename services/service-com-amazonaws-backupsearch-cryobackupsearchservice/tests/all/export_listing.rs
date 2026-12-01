@@ -17,8 +17,9 @@
 //!   resource holds (a string outside the identifier shape is the syntax guard's
 //!   refusal instead — see `tests/all/job_identifier_syntax.rs`);
 //! * a listing whose members are FILTERS (`ListSearchResultExportJobs`) never refuses a
-//!   filter value for naming nothing: it answers 200 with the records that match, which
-//!   is the empty page when none do;
+//!   WELL-FORMED filter value for naming nothing: it answers 200 with the records that
+//!   match, which is the empty page when none do (a value outside the identifier shape is
+//!   the syntax guard's refusal there too — see `tests/all/job_identifier_syntax.rs`);
 //! * an export can be started only from a search job whose results are final
 //!   (`state::EXPORTABLE_SEARCH_JOB_STATES`), else the modelled `ValidationException`;
 //! * an `ExportSpecification` with no member set reaches the service and is answered
@@ -301,8 +302,10 @@ async fn backups_are_paged_out_of_the_job_record_exactly_once_whatever_the_page_
 #[tokio::test]
 async fn export_job_listing_treats_its_members_as_filters_and_never_answers_not_found() {
     // The rule: `SearchJobIdentifier` and `Status` narrow the listing; neither is looked
-    // up as a resource, so a value naming nothing yields an empty page with no error —
-    // the same answer as filtering by a real search job that has no export jobs.
+    // up as a resource, so a WELL-FORMED value naming nothing yields an empty page with
+    // no error — the same answer as filtering by a real search job that has no export
+    // jobs. (A `SearchJobIdentifier` outside this service's identifier shape never gets
+    // this far: it is invalid input, asserted in `tests/all/job_identifier_syntax.rs`.)
     let (emulator, engine) = emulator_with_engine();
 
     // A real search job with no export jobs, the reference answer every row is
@@ -316,8 +319,8 @@ async fn export_job_listing_treats_its_members_as_filters_and_never_answers_not_
             "?SearchJobIdentifier=48434c42-40a0-4057-b04d-3b484c610e2b".to_string(),
         ),
         (
-            "a minted-shaped identifier that names no search job",
-            "?SearchJobIdentifier=searchjob-000000000099".to_string(),
+            "the nil uuid, which names no search job",
+            "?SearchJobIdentifier=00000000-0000-0000-0000-000000000000".to_string(),
         ),
         (
             "a real search job with no export jobs",
@@ -328,7 +331,7 @@ async fn export_job_listing_treats_its_members_as_filters_and_never_answers_not_
         ("a status filter", "?Status=FAILED".to_string()),
         (
             "both filters, neither matching anything",
-            "?Status=RUNNING&SearchJobIdentifier=searchjob-000000000098".to_string(),
+            "?Status=RUNNING&SearchJobIdentifier=ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
         ),
     ];
     for (case, query) in rows {
