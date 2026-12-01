@@ -62,7 +62,8 @@
 //!   definitions that are supported by given resource types based on the latest version. If
 //!   the filter is present, the result only includes Cost Categories that supports input
 //!   resource type. If the filter isn't provided, no filtering is applied. The valid values
-//!   are billing:rispgroupsharing, billing:billingview, and billing:creditsharing.
+//!   are billing:rispgroupsharing, billing:billingview, billing:creditsharing,
+//!   billing:benefitlevelsharing, and billing:benefitgroupsharing.
 //!
 //! ## Output
 //!
@@ -115,13 +116,22 @@ impl From<ListCostCategoryDefinitionsErrorModeled> for ListCostCategoryDefinitio
 /// The resource types `SupportedResourceTypes` accepts.
 ///
 /// From `ListCostCategoryDefinitionsRequest$SupportedResourceTypes`: "The valid values are
-/// billing:rispgroupsharing, billing:billingview, and billing:creditsharing." The modelled
-/// `ResourceType` pattern (`^[-a-zA-Z0-9/_]+:[-a-zA-Z0-9/_]+$`) admits far more than these,
-/// so the catalog is checked here.
+/// billing:rispgroupsharing, billing:billingview, billing:creditsharing,
+/// billing:benefitlevelsharing, and billing:benefitgroupsharing." — the same catalog
+/// `CostCategoryReference$SupportedResourceTypes` documents for the member a read reports.
+/// The modelled `ResourceType` pattern (`^[-a-zA-Z0-9/_]+:[-a-zA-Z0-9/_]+$`) admits far more
+/// than these, so the catalog is checked here. It carries EVERY value the current model
+/// names and no other, which is also why the list's `@length` maximum (5) is exactly its
+/// size: a request may name each documented resource type once.
+///
+/// Held in the model's own order rather than sorted, so the sentence a refusal advertises
+/// reads as the member documents the catalog.
 pub const SUPPORTED_RESOURCE_TYPE_VALUES: &[&str] = &[
+    "billing:rispgroupsharing",
     "billing:billingview",
     "billing:creditsharing",
-    "billing:rispgroupsharing",
+    "billing:benefitlevelsharing",
+    "billing:benefitgroupsharing",
 ];
 
 /// The largest page `MaxResults` admits.

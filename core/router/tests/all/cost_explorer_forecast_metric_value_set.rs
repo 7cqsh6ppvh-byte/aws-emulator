@@ -11,7 +11,7 @@
 //! retrieval is still scaffolded just as it does for an implemented one.
 //!
 //! The rows differ along what the rule generalises over: the operation taking the member
-//! (both inputs that carry a `Metric`), and the value sent — each of the twelve values
+//! (both inputs that carry a `Metric`), and the value sent — each of the thirteen values
 //! the enum declares, and seven spellings outside it (a near miss, an admissible value in
 //! the wrong case, the empty string, a padded admissible value, a value belonging to a
 //! different Cost Explorer enum, a mixed-case metric name of the kind
@@ -62,6 +62,7 @@ const METRIC_ENUM: &[&str] = &[
     "BILLED_COST",
     "PUBLIC_EQUIVALENT_BILLED_COST",
     "PUBLIC_ON_DEMAND_COST",
+    "ESTIMATED_CONTRACTED_COST",
 ];
 
 /// How the boundary constraint report names the member under test. A refusal OF this

@@ -860,9 +860,29 @@ async fn a_name_a_live_definition_holds_is_refused() {
     );
 }
 
-/// RULE: `SupportedResourceTypes` accepts only the resource types the operation
-/// documents; a value outside that catalog is refused, and a well-formed filter the
-/// emulator cannot decide is answered with 501 rather than an empty page.
+/// Every resource type `SupportedResourceTypes` admits, from the member the catalog is
+/// documented on (`smithy_query(query="doc",
+/// shape="ListCostCategoryDefinitionsRequest", member="SupportedResourceTypes")`: "The
+/// valid values are billing:rispgroupsharing, billing:billingview, billing:creditsharing,
+/// billing:benefitlevelsharing, and billing:benefitgroupsharing.") — the same catalog
+/// `CostCategoryReference$SupportedResourceTypes` documents for the member a read reports.
+const DOCUMENTED_RESOURCE_TYPES: &[&str] = &[
+    "billing:rispgroupsharing",
+    "billing:billingview",
+    "billing:creditsharing",
+    "billing:benefitlevelsharing",
+    "billing:benefitgroupsharing",
+];
+
+/// RULE: `SupportedResourceTypes` accepts exactly the resource types the member documents
+/// — every one of them, and nothing else; a value outside that catalog is refused with a
+/// sentence advertising the whole catalog, and a well-formed filter the emulator cannot
+/// decide is answered with 501 rather than an empty page.
+///
+/// The table spans the class along the value (each documented resource type on its own,
+/// and all of them at once — the list's modelled `@length` maximum) and along the ways a
+/// value falls outside it (a near miss on a documented value, a documented value in the
+/// wrong case, the right type under the wrong namespace, and a type of another service).
 #[tokio::test]
 async fn the_supported_resource_types_filter_takes_only_documented_values() {
     let emulator = Emulator::start();
@@ -870,32 +890,46 @@ async fn the_supported_resource_types_filter_takes_only_documented_values() {
         .ok("CreateCostCategoryDefinition", &create_body("resourceTypes"))
         .await;
 
-    // Catalog source: `ListCostCategoryDefinitionsRequest$SupportedResourceTypes` —
-    // "The valid values are billing:rispgroupsharing, billing:billingview, and
-    // billing:creditsharing."
-    for documented in [
-        "billing:rispgroupsharing",
-        "billing:billingview",
-        "billing:creditsharing",
-    ] {
+    let admitted: Vec<Value> = DOCUMENTED_RESOURCE_TYPES
+        .iter()
+        .map(|documented| json!([documented]))
+        .chain([json!(DOCUMENTED_RESOURCE_TYPES)])
+        .collect();
+    for filter in &admitted {
         let (status, body) = emulator
             .call(
                 "ListCostCategoryDefinitions",
-                &json!({"SupportedResourceTypes": [documented]}),
+                &json!({"SupportedResourceTypes": filter}),
             )
             .await;
         // What makes a cost category support a resource type is the resource-association
         // surface, which is still a stub, so the filter cannot be decided from state.
-        // It is answered as unimplemented, never as a successful empty page.
+        // It is answered as unimplemented, never as a successful empty page — and never
+        // as a refusal of a value the member documents as valid.
         assert_eq!(
             (status, error_code(&body).as_str()),
             (501, "NotImplemented"),
-            "case {documented:?} (a documented value the emulator cannot filter on): \
+            "case {filter} (documented values the emulator cannot filter on): \
              expected 501 NotImplemented, got {status}: {body}"
+        );
+        // And it is THAT 501: the one for the filter this operation cannot decide, not
+        // some other unimplemented path (the absent-store branch answers 501 too).
+        let message = error_message(&body);
+        assert!(
+            message.contains("ListCostCategoryDefinitions with SupportedResourceTypes"),
+            "case {filter}: the 501 must name the filter it cannot serve, got {message:?}"
         );
     }
 
-    for outside in ["billing:notareal_type", "ec2:instance"] {
+    for (label, outside) in [
+        ("a near miss on a documented value", "billing:benefitsharing"),
+        (
+            "a documented value in the wrong case",
+            "billing:BenefitGroupSharing",
+        ),
+        ("the right type under another namespace", "ce:billingview"),
+        ("a type of another service", "ec2:instance"),
+    ] {
         let (status, body) = emulator
             .call(
                 "ListCostCategoryDefinitions",
@@ -905,9 +939,19 @@ async fn the_supported_resource_types_filter_takes_only_documented_values() {
         assert_eq!(
             (status, error_code(&body).as_str()),
             (400, "ValidationException"),
-            "case {outside:?} (outside the documented catalog): expected a 400 \
+            "case {label:?} ({outside:?}, outside the documented catalog): expected a 400 \
              ValidationException, got {status}: {body}"
         );
+        // The refusal advertises the catalog, so it has to advertise all of it: a
+        // sentence missing a documented value tells the caller a valid filter is invalid.
+        let message = error_message(&body);
+        for documented in DOCUMENTED_RESOURCE_TYPES {
+            assert!(
+                message.contains(documented),
+                "case {label:?} ({outside:?}): the refusal must name every valid resource \
+                 type, and names no {documented:?}, got {message:?}"
+            );
+        }
     }
 
     // No filter means no filtering, so the definition is still reported.

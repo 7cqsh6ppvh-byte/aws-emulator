@@ -33,9 +33,9 @@ fn request(context: Option<&str>) -> Value {
 /// operation-scoped sentence — which names the admissible values and neither echoes the
 /// rejected value nor enumerates the enum shape.
 ///
-/// Here that member is `GetDimensionValuesRequest$Context`: documented as "This can be
-/// RESERVATIONS or COST_AND_USAGE. The default value is COST_AND_USAGE", while the
-/// `Context` enum it targets also carries `SAVINGS_PLANS`.
+/// Here that member is `GetDimensionValuesRequest$Context`: refused by the service with a
+/// fixed sentence naming `RESERVATIONS` and `COST_AND_USAGE` (recorded wire behaviour),
+/// while the `Context` enum it targets also carries `SAVINGS_PLANS`.
 ///
 /// The table spans the class the rule generalises over: both admissible values and the
 /// absent (defaulted) case, the enum value this operation does NOT admit, and values
@@ -49,8 +49,8 @@ async fn context_admits_only_the_values_this_operation_documents() {
         refused: bool,
     }
 
-    // Admissible set source: `GetDimensionValuesRequest$Context`'s own documentation
-    // (`smithy_query(query="doc", shape="GetDimensionValuesRequest", member="Context")`).
+    // Admissible set source: the fixed sentence the service answers a `context` it does
+    // not take with, which names these two values and no third (recorded wire behaviour).
     let cases = [
         Case {
             label: "absent (the documented COST_AND_USAGE default)",

@@ -76,10 +76,12 @@ pub const GRANULARITY_REJECTION_MESSAGE: &str = "Granularity can only be MONTHLY
 /// silently inherit this service's sentence; the value-set test declines it instead.
 fn service_enum_refusal(violation: &Violation) -> Option<Refused> {
     let (code, message) = match (violation.path.as_str(), &violation.kind) {
-        // `GetDimensionValuesRequest$Context`: documented as "This can be RESERVATIONS or
-        // COST_AND_USAGE", while the `Context` enum also carries `SAVINGS_PLANS`. A value
-        // in the enum but outside the operation's set never reaches here (the shape
-        // accepts it); the handler refuses that one with the SAME sentence.
+        // `GetDimensionValuesRequest$Context`: the service refuses a context this
+        // operation does not take with a fixed sentence naming `RESERVATIONS` and
+        // `COST_AND_USAGE` (recorded wire behaviour), while the `Context` enum also
+        // carries `SAVINGS_PLANS`. A value in the enum but outside the operation's set
+        // never reaches here (the shape accepts it); the handler refuses that one with
+        // the SAME sentence.
         ("context", ViolationKind::EnumValue(checked))
             if narrows(
                 &crate::ops::get_dimension_values::ADMISSIBLE_CONTEXTS,

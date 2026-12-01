@@ -69,15 +69,18 @@
 //!   Management features. The BillingViewArn can be retrieved by calling the ListBillingViews
 //!   API.
 //! * `Context` (Context, one of: COST_AND_USAGE | RESERVATIONS | SAVINGS_PLANS) — The context
-//!   for the call to GetDimensionValues. This can be RESERVATIONS or COST_AND_USAGE. The
-//!   default value is COST_AND_USAGE. If the context is set to RESERVATIONS, the resulting
-//!   dimension values can be used in the GetReservationUtilization operation. If the context
-//!   is set to COST_AND_USAGE, the resulting dimension values can be used in the
-//!   GetCostAndUsage operation. If you set the context to COST_AND_USAGE, you can use the
-//!   following dimensions for searching: AZ - The Availability Zone. An example is
-//!   us-east-1a. BILLING_ENTITY - The Amazon Web Services seller that your account is with.
-//!   Possible values are the following: - Amazon Web Services(Amazon Web Services): The
-//!   entity that sells …
+//!   for the call to GetDimensionValues. This can be COST_AND_USAGE, RESERVATIONS, or
+//!   SAVINGS_PLANS. The default value is COST_AND_USAGE. If the context is set to
+//!   RESERVATIONS, the resulting dimension values can be used in the
+//!   GetReservationUtilization operation. GetReservationCoverage filters match cost and usage
+//!   data, so use COST_AND_USAGE values for them. If the context is set to SAVINGS_PLANS, the
+//!   resulting dimension values can be used in the GetSavingsPlansUtilization and
+//!   GetSavingsPlansUtilizationDetails operations. If the context is set to COST_AND_USAGE,
+//!   the resulting dimension values can be used in the GetCostAndUsage operation. If you set
+//!   the context to COST_AND_USAGE, you can use the following dimensions for searching: AZ -
+//!   The Availability Zone. An example is us-east-1a. BILLING_ENTITY - The Amazon Web
+//!   Services seller that your account is with. Possible values are the following: - Amazon
+//!   Web Services(Amazon Web Services): The entity that sells …
 //! * `Dimension` (Dimension, one of: AGREEMENT_END_DATE_TIME_AFTER |
 //!   AGREEMENT_END_DATE_TIME_BEFORE | ANOMALY_TOTAL_IMPACT_ABSOLUTE |
 //!   ANOMALY_TOTAL_IMPACT_PERCENTAGE | AZ | BILLING_ENTITY | CACHE_ENGINE | DATABASE_ENGINE |
@@ -165,15 +168,16 @@ use super::types::*;
 /// The `Context` values THIS operation admits — a proper subset of the modelled
 /// `com.amazonaws.costexplorer#Context` enum, which also carries `SAVINGS_PLANS`.
 ///
-/// Source: the model's own documentation for `GetDimensionValuesRequest$Context` —
-/// "The context for the call to `GetDimensionValues`. This can be `RESERVATIONS` or
-/// `COST_AND_USAGE`. The default value is `COST_AND_USAGE`." (`smithy_query(query="doc",
-/// shape="GetDimensionValuesRequest", member="Context")`). `SAVINGS_PLANS` is modelled on
-/// the shared enum for the Savings Plans consumers, not for this operation, so it is
-/// refused here even though the enum-set validator at the boundary accepts it.
+/// Source: RECORDED wire behaviour. Cost Explorer refuses a `context` this operation does
+/// not take with the fixed sentence [`CONTEXT_REJECTION_MESSAGE`], which names these two
+/// values and no third. The member's own documentation lists the whole enum instead — it
+/// describes what each context's dimension values are good for, including the Savings Plans
+/// consumers — so where the two disagree on the set this OPERATION accepts, the response the
+/// service actually sends is what the admissible set is read from.
 pub const ADMISSIBLE_CONTEXTS: [&str; 2] = ["COST_AND_USAGE", "RESERVATIONS"];
 
-/// What Cost Explorer answers for a `Context` outside [`ADMISSIBLE_CONTEXTS`].
+/// What Cost Explorer answers for a `Context` outside [`ADMISSIBLE_CONTEXTS`] — the
+/// service's own sentence, as recorded.
 ///
 /// A FIXED sentence naming the admissible values: it neither echoes the rejected value
 /// nor enumerates the modelled enum, so it cannot advertise `SAVINGS_PLANS` as valid for
