@@ -31,19 +31,19 @@ const T0: i64 = 1_700_000_000;
 
 /// The Region every call below is signed for, and so the Region of the resource ARNs the
 /// decisions are taken against.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The access-key id the IAM and STS setup calls present: neither service holds a record for
 /// it, so it resolves to the account's own ambient identity, which holds no IAM policies.
-const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
+pub(crate) const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
 
 /// The namespace SageMaker publishes this service's actions under, which is also its SigV4
 /// signing name and the namespace of the resource ARNs a decision is taken against.
-const ACTION_PREFIX: &str = "sagemaker";
+pub(crate) const ACTION_PREFIX: &str = "sagemaker";
 
 /// The code and the status an authorization refusal carries.
-const ACCESS_DENIED: &str = "AccessDeniedException";
-const ACCESS_DENIED_STATUS: u16 = 403;
+pub(crate) const ACCESS_DENIED: &str = "AccessDeniedException";
+pub(crate) const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The `RoleSessionName` every `AssumeRole` below asks for — the last segment of the
 /// assumed-role ARN a refusal names as the principal.
@@ -55,7 +55,11 @@ const COMPONENT: &str = "tc-envelope-authz";
 /// A SigV4 `Authorization` header whose credential scope names `access_key_id`, `region` and
 /// `signing_name`. Request authentication is off in these tests, so the signature is not
 /// checked; the scope is what the caller's identity and the ARN Region are read from.
-fn authorization_header(access_key_id: &str, region: &str, signing_name: &str) -> String {
+pub(crate) fn authorization_header(
+    access_key_id: &str,
+    region: &str,
+    signing_name: &str,
+) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential={access_key_id}/20261029/{region}/{signing_name}/\
          aws4_request, SignedHeaders=host, Signature=not-verified"
@@ -65,7 +69,7 @@ fn authorization_header(access_key_id: &str, region: &str, signing_name: &str) -
 /// One emulator with this service mounted beside the two services a CALLER's own identity is
 /// made with — IAM, which holds the principals and the documents in force on them, and STS,
 /// which mints the sessions — all on ONE shared engine, as the assembled emulator mounts them.
-fn emulator_with_identity_services() -> MultiServiceRouter {
+pub(crate) fn emulator_with_identity_services() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signatures are the framework's business and are not what these tests pin.
@@ -84,29 +88,29 @@ fn emulator_with_identity_services() -> MultiServiceRouter {
 
 /// What one call answered: the status, the error code (the restJson1 `__type` and the
 /// `x-amzn-errortype` header, which must agree) and the parsed body.
-struct Answer {
-    status: u16,
-    error_type: Option<String>,
-    header_error_type: Option<String>,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) error_type: Option<String>,
+    pub(crate) header_error_type: Option<String>,
+    pub(crate) body: Value,
 }
 
 impl Answer {
     /// A body member as text, or `None` when the body does not carry it. Case matters: the
     /// member a refusal states its sentence in is part of the contract.
-    fn member(&self, name: &str) -> Option<&str> {
+    pub(crate) fn member(&self, name: &str) -> Option<&str> {
         self.body.get(name).and_then(Value::as_str)
     }
 
     /// The `message` member of an error body, or the empty string when it carries none.
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         self.member("message").unwrap_or("")
     }
 }
 
 /// Dispatch one restJson1 request, with `body` sent exactly as written and `access_key_id` in
 /// its SigV4 credential scope — which is where the caller's identity is read from.
-async fn call_as(
+pub(crate) async fn call_as(
     router: &MultiServiceRouter,
     access_key_id: &str,
     method: &str,
@@ -157,7 +161,7 @@ async fn call_as(
 /// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
 /// unreserved characters literal — so a policy document's braces and quotes survive the round
 /// trip.
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -170,7 +174,7 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of the first `<name>…</name>` element of an awsQuery response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
@@ -180,7 +184,7 @@ fn xml_element(body: &str, name: &str) -> Option<String> {
 
 /// One awsQuery call to IAM or STS, made with the account's own credential, that must be
 /// served.
-async fn aws_query(
+pub(crate) async fn aws_query(
     router: &MultiServiceRouter,
     signing_name: &str,
     version: &str,
@@ -216,14 +220,14 @@ async fn aws_query(
 }
 
 /// A caller: the access key id its requests present, and the principal a refusal names.
-struct Principal {
-    access_key_id: String,
-    arn: String,
+pub(crate) struct Principal {
+    pub(crate) access_key_id: String,
+    pub(crate) arn: String,
 }
 
 /// Create an IAM role carrying `policies` as its inline policies, assume it through STS, and
 /// answer the session's access key id with the session ARN.
-async fn assumed_role(
+pub(crate) async fn assumed_role(
     router: &MultiServiceRouter,
     role_name: &str,
     policies: &[String],
@@ -283,7 +287,7 @@ async fn assumed_role(
 }
 
 /// One identity-based policy document carrying one statement.
-fn statement(effect: &str, actions: &[&str], resource: &str) -> String {
+pub(crate) fn statement(effect: &str, actions: &[&str], resource: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{"Effect": effect, "Action": actions, "Resource": resource}],
@@ -294,7 +298,7 @@ fn statement(effect: &str, actions: &[&str], resource: &str) -> String {
 /// The ARN of a trial component of THIS account, spelled here rather than read off the crate
 /// under test — as SageMaker's Service Authorization Reference spells the
 /// `experiment-trial-component` resource type.
-fn component_arn(component: &str) -> String {
+pub(crate) fn component_arn(component: &str) -> String {
     format!(
         "arn:aws:{ACTION_PREFIX}:{REGION}:{}:experiment-trial-component/{component}",
         engine::emulator_account_id()
@@ -305,7 +309,12 @@ fn component_arn(component: &str) -> String {
 /// test: who was refused, which action, on which resource, and which of IAM's rules refused
 /// it. A request that addresses no resource of its own carries no resource clause, because
 /// there is nothing to name.
-fn denial(principal: &str, operation: &str, resource: Option<&str>, explicit_deny: bool) -> String {
+pub(crate) fn denial(
+    principal: &str,
+    operation: &str,
+    resource: Option<&str>,
+    explicit_deny: bool,
+) -> String {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let on_resource = match resource {
         Some(resource) => format!(" on resource: {resource}"),
@@ -344,25 +353,25 @@ fn query() -> Value {
 /// service derives from the request itself — its status, its error code, and the body member
 /// its constant sentence travels in (or no detail member at all).
 #[derive(Debug, Clone, Copy)]
-struct Served {
-    status: u16,
-    code: &'static str,
-    detail: Option<(&'static str, &'static str)>,
+pub(crate) struct Served {
+    pub(crate) status: u16,
+    pub(crate) code: &'static str,
+    pub(crate) detail: Option<(&'static str, &'static str)>,
 }
 
 /// The three constant sentences and the three codes the envelope refusals carry, as a caller
 /// reads them off the wire.
-const INVALID_RESOURCE: Served = Served {
+pub(crate) const INVALID_RESOURCE: Served = Served {
     status: 400,
     code: "ValidationException",
     detail: Some(("message", "Invalid resource.")),
 };
-const UNHANDLED: Served = Served {
+pub(crate) const UNHANDLED: Served = Served {
     status: 500,
     code: "InternalFailure",
     detail: Some(("message", "Unhandled internal failure")),
 };
-const NO_DETAIL: Served = Served {
+pub(crate) const NO_DETAIL: Served = Served {
     status: 500,
     code: "InternalFailure",
     detail: None,

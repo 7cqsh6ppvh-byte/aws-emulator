@@ -231,27 +231,22 @@ fn submitted_text<'a>(
         .unwrap_or_default()
 }
 
-/// The value the request carried for the member of `shape` spelled `member_name`, found under
-/// the wire name the codec reads that member under
-/// (`service_common::json_wire_values::member_by_wire_name`, the workspace's one reading of a
-/// submitted key), so a member the model gives a `@jsonName` to is read under that name.
+/// The value the request carried for the member of `shape` spelled `member_name`, read
+/// through the envelope layer's one reading of a submitted member
+/// (`crate::service::envelope::submitted_value`): the key is paired to the member under the
+/// wire name the codec reads that member under, so a member the model gives a `@jsonName` to
+/// is read under that name, and a member the body declares more than once is the value the
+/// codec assigns it.
 ///
-/// The body is the document it arrived as (`service_common::ordered_json`), the one reading of
-/// it this service's request layers share (`crate::service::envelope`), so this decision is
-/// taken on the values that layer judges.
+/// One reading rather than a second one here, because this decision has to be taken on the
+/// values that layer judges and the operation receives: the body is the document it arrived
+/// as (`service_common::ordered_json`), which both layers share.
 fn submitted<'a>(
     shape: &::aws_smithy_schema::Schema,
     members: &'a ::service_common::ordered_json::Document,
     member_name: &str,
 ) -> Option<&'a ::service_common::ordered_json::Document> {
-    members
-        .members()
-        .unwrap_or_default()
-        .iter()
-        .find_map(|(key, held)| {
-            let member = ::service_common::json_wire_values::member_by_wire_name(shape, key)?;
-            (member.member_name() == Some(member_name)).then_some(held)
-        })
+    super::envelope::submitted_value(shape, members, member_name)
 }
 
 /// `Some(message)` when IAM does not allow `sagemaker:<operation>` on one of the resources

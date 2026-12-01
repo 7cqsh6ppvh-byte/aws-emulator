@@ -421,6 +421,11 @@ fn refusal_of(input: &Schema, members: &Document) -> Option<Refusal> {
 /// Read off the ALREADY PARSED body, so counting costs nothing a request did not already
 /// spend, and read for every list member the input declares an item shape for — so the bound
 /// holds for whichever batch an operation takes.
+///
+/// A member the body declares twice is counted for EACH declaration, because the codec reads
+/// the items of each one: what this bound is about is the work one call asks this service for,
+/// which is what the body states and not only what the member ends up holding
+/// ([`submitted_value`]).
 fn asks_for_more_items_than_served(input: &Schema, members: &Document) -> bool {
     declared_members(input, members).any(|(member, held)| {
         member
@@ -585,10 +590,10 @@ fn unreadable_item_member(input: &Schema, members: &Document) -> Option<Refusal>
 /// name is its `@jsonName` when the model gives one, else its Smithy member name — is the
 /// workspace's single statement of it (`service_common::json_wire_values`), so every pass
 /// of this layer reads a key the way the codec reads it.
-fn declared_members<'a>(
-    shape: &'a Schema,
+fn declared_members<'s, 'a>(
+    shape: &'s Schema,
     submitted: &'a Document,
-) -> impl Iterator<Item = (&'a Schema, &'a Document)> {
+) -> impl DoubleEndedIterator<Item = (&'s Schema, &'a Document)> {
     submitted
         .members()
         .unwrap_or_default()
@@ -601,20 +606,31 @@ fn declared_members<'a>(
         })
 }
 
-/// The value the request carries for the member of `shape` the model names `member_name`,
-/// or `None` when it carries no key naming that member.
+/// The value the request carries for the member of `shape` the model names `member_name` —
+/// the one value the CODEC assigns that member — or `None` when the body states none.
+///
+/// A body may declare a member's wire name MORE THAN ONCE, and the codec assigns the member
+/// once per declaration it reads a value from, so what the operation is handed is the LAST
+/// declaration carrying a value: a declaration whose value is JSON `null` carries nothing and
+/// leaves whatever an earlier one assigned in place, which is how this service reads a `null`
+/// member at every depth ([`super::unset_members`]). Reading a repeated key that way is what
+/// keeps this layer judging the value the operation receives — a layer that judged another
+/// declaration would refuse a call the operation would serve, or admit one it would not.
 ///
 /// Paired through [`declared_members`], so WHICH key names a member is read one way in this
 /// module: a member found here is the same member the unreadable passes above judge, and a
 /// member the model later gives another wire name is followed by both or by neither.
-fn submitted_value<'a>(
-    shape: &'a Schema,
+pub(super) fn submitted_value<'a>(
+    shape: &Schema,
     submitted: &'a Document,
     member_name: &str,
 ) -> Option<&'a Document> {
     declared_members(shape, submitted)
-        .find(|(member, _)| member.member_name() == Some(member_name))
-        .map(|(_, held)| held)
+        .filter_map(|(member, held)| {
+            (member.member_name() == Some(member_name) && !matches!(held, Document::Null))
+                .then_some(held)
+        })
+        .next_back()
 }
 
 /// The refusal earned by the first member of `input` that
@@ -628,9 +644,10 @@ fn unset_member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
     })
 }
 
-/// Whether the request carries NO value for a member: the key is absent, its value is JSON
-/// `null`, or it is an empty collection or blank text — a list with no element and a name
-/// with no non-blank character state no more than an absent member does.
+/// Whether the request carries NO value for a member: the body declares no key carrying one
+/// ([`submitted_value`]), its value is JSON `null`, or it is an empty collection or blank
+/// text — a list with no element and a name with no non-blank character state no more than an
+/// absent member does.
 ///
 /// Blank text is read by [`super::member_text::states_no_value`], this service's one
 /// reading of that question, so every layer that judges a string reads one of these the
@@ -987,6 +1004,125 @@ mod tests {
             None,
             "a put carrying both is served, however little the point says"
         );
+    }
+
+    /// RULE: a member a body declares more than once states ONE value — the value the codec
+    /// assigns it, which is the LAST declaration carrying a value, a declaration of JSON
+    /// `null` carrying none — so every pass of this layer judges the value the operation
+    /// receives.
+    ///
+    /// The rows span what the rule generalises over: which member repeats and what it holds
+    /// (a name, either batch), which declaration states a value (each order of the pair, so
+    /// a pass reading the first declaration answers the other way round on at least one
+    /// row), how many declarations there are, and a key that names no member at all.
+    #[test]
+    fn a_member_declared_more_than_once_states_the_value_the_codec_assigns() {
+        let get = crate::ops::types::BATCH_GET_METRICS_INPUT_SCHEMA;
+        let put = crate::ops::types::BATCH_PUT_METRICS_INPUT_SCHEMA;
+        // (case, the addressed input, the body as its text, the member, the value it states)
+        let rows: &[(&str, &Schema, &str, &str, Option<&str>)] = &[
+            (
+                "one declaration",
+                put,
+                r#"{"TrialComponentName": "tc-1"}"#,
+                "TrialComponentName",
+                Some(r#""tc-1""#),
+            ),
+            (
+                "no declaration at all",
+                put,
+                r#"{"MetricData": []}"#,
+                "TrialComponentName",
+                None,
+            ),
+            (
+                "a key naming no member of the shape",
+                put,
+                r#"{"trialComponentName": "tc-1"}"#,
+                "TrialComponentName",
+                None,
+            ),
+            (
+                "a name stating nothing declared last",
+                put,
+                r#"{"TrialComponentName": "tc-1", "TrialComponentName": ""}"#,
+                "TrialComponentName",
+                Some(r#""""#),
+            ),
+            (
+                "a name declared after one stating nothing",
+                put,
+                r#"{"TrialComponentName": "", "TrialComponentName": "tc-1"}"#,
+                "TrialComponentName",
+                Some(r#""tc-1""#),
+            ),
+            (
+                "three declarations",
+                put,
+                r#"{"TrialComponentName": "tc-1", "TrialComponentName": "   ",
+                    "TrialComponentName": "tc-2"}"#,
+                "TrialComponentName",
+                Some(r#""tc-2""#),
+            ),
+            (
+                "a null declared last carries nothing",
+                put,
+                r#"{"TrialComponentName": "tc-1", "TrialComponentName": null}"#,
+                "TrialComponentName",
+                Some(r#""tc-1""#),
+            ),
+            (
+                "a name declared after a null one",
+                put,
+                r#"{"TrialComponentName": null, "TrialComponentName": "tc-1"}"#,
+                "TrialComponentName",
+                Some(r#""tc-1""#),
+            ),
+            (
+                "every declaration is null",
+                put,
+                r#"{"TrialComponentName": null, "TrialComponentName": null}"#,
+                "TrialComponentName",
+                None,
+            ),
+            (
+                "an empty batch declared last",
+                put,
+                r#"{"MetricData": [{"Value": 1.0}], "MetricData": []}"#,
+                "MetricData",
+                Some("[]"),
+            ),
+            (
+                "a batch declared after an empty one",
+                put,
+                r#"{"MetricData": [], "MetricData": [{"Value": 1.0}]}"#,
+                "MetricData",
+                Some(r#"[{"Value":1.0}]"#),
+            ),
+            (
+                "a null batch declared last carries nothing",
+                get,
+                r#"{"MetricQueries": [{"MetricName": "loss"}], "MetricQueries": null}"#,
+                "MetricQueries",
+                Some(r#"[{"MetricName":"loss"}]"#),
+            ),
+            (
+                "an empty batch of queries declared last",
+                get,
+                r#"{"MetricQueries": [{"MetricName": "loss"}], "MetricQueries": []}"#,
+                "MetricQueries",
+                Some("[]"),
+            ),
+        ];
+        for (case, input, body, member, expected) in rows {
+            let submitted = as_body(body);
+            let actual = submitted_value(input, &submitted, member).map(Document::compact);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected the member to state {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a body carrying SEVERAL values their members cannot be read from is refused for
