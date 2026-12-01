@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateInstanceProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateInstanceProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateInstanceProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints the instance profile's ARN, resolves the subnet group it names
+//! against the groups the account holds, defaults the members whose docs publish a default,
+//! and persists the profile in [`crate::state`] so `DescribeInstanceProfiles` reports the
+//! same record. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -101,6 +96,12 @@
 //!   Amazon S3 object.
 //! * `S3ResourceNotFoundFault` (HTTP 400) — A specified Amazon S3 bucket, bucket folder, or
 //!   other object can't be found.
+//!
+//! `Description` is taken as the request wrote it. The member the REQUEST carries is
+//! documented as "a user-friendly description of the instance profile" with no constraint on
+//! it, so there is none to enforce; the identifier grammar the `InstanceProfile$Description`
+//! doc repeats is the one that governs the profile's NAME, which is the handle a later
+//! `InstanceProfileIdentifier` resolves, and it is enforced there.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -181,18 +182,176 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateInstanceProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateInstanceProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateInstanceProfile"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A profile's name is one of the two handles an `InstanceProfileIdentifier`
+        // resolves ("the instance profile name or ARN",
+        // `DescribeInstanceProfiles$Filters`), so it has to be written as an identifier:
+        // "Identifiers must begin with a letter and must contain only ASCII letters,
+        // digits, and hyphens. They can't end with a hyphen, or contain two consecutive
+        // hyphens" (`CreateMigrationProject$InstanceProfileIdentifier`, where this model
+        // publishes the grammar). The doc gives no maximum length for it.
+        if let Some(name) = &input.instance_profile_name {
+            if let Some(refusal) =
+                crate::state::identifier_refusal("InstanceProfileName", name, None)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+
+        // `NetworkType` has to name one of the three addressings its member doc publishes;
+        // the model's plain `String` expresses no catalog, so the value is read against the
+        // one in `crate::state`.
+        if let Some(network_type) = &input.network_type {
+            if let Some(refusal) = crate::state::network_type_refusal(network_type) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(refusal));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // "A subnet group to associate with the instance profile"
+        // (`SubnetGroupIdentifier`) names ANOTHER resource, so it is resolved against the
+        // replication subnet groups the account holds and an identifier that resolves to
+        // nothing is the absent resource this operation models. The group's identifier "is
+        // stored as a lowercase string"
+        // (`CreateReplicationSubnetGroup$ReplicationSubnetGroupIdentifier`), so the lookup
+        // folds the request's value the same way.
+        let placement: Option<(String, Option<String>)> = match &input.subnet_group_identifier {
+            Some(requested) => {
+                let identifier = requested.to_lowercase();
+                let Some(group) = store.replication_subnet_groups.get(&identifier) else {
+                    return Err(CreateInstanceProfileErrorModeled::ResourceNotFoundFault(
+                        ResourceNotFoundFault {
+                            message: Some(crate::state::subnet_group_absent_message(requested)),
+                        },
+                    )
+                    .into());
+                };
+                // A profile placed in a group runs inside that group's network, so the zone
+                // defaulted below is one of the zones the group actually covers rather than
+                // an unrelated zone of the Region.
+                let zone = group
+                    .subnets
+                    .first()
+                    .map(|subnet| subnet.availability_zone.clone());
+                Some((identifier, zone))
+            }
+            None => None,
+        };
+
+        // A name names ONE profile of the account — it is what a later
+        // `InstanceProfileIdentifier` resolves — so a second profile cannot take one
+        // another already holds.
+        if let Some(name) = &input.instance_profile_name {
+            if let Some(existing) = store
+                .instance_profiles
+                .values()
+                .find(|record| record.named_by(name))
+            {
+                return Err(CreateInstanceProfileErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(crate::state::instance_profile_name_in_use_message(
+                            name,
+                            &existing.arn,
+                        )),
+                        resource_arn: Some(existing.arn.clone()),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The emulator keeps every profile in memory for the life of the process and this
+        // is the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.instance_profiles.len() >= crate::state::MAX_INSTANCE_PROFILES {
+            return Err(CreateInstanceProfileErrorModeled::ResourceQuotaExceededFault(
+                ResourceQuotaExceededFault {
+                    message: Some(format!(
+                        "this emulator already holds the maximum of {} instance profiles",
+                        crate::state::MAX_INSTANCE_PROFILES
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let resource_id = store.mint_resource_id(crate::state::INSTANCE_PROFILE_RESOURCE_TYPE);
+        let arn = crate::state::dms_arn(
+            &region,
+            crate::state::INSTANCE_PROFILE_RESOURCE_TYPE,
+            &resource_id,
+        );
+        let sequence = store.next_sequence();
+        let (subnet_group_identifier, group_zone) = match placement {
+            Some((identifier, zone)) => (Some(identifier), zone),
+            None => (None, None),
+        };
+
+        let record = crate::state::InstanceProfileRecord {
+            arn: arn.clone(),
+            name: input.instance_profile_name,
+            description: input.description,
+            // "The default value is a random, system-chosen Availability Zone in the Amazon
+            // Web Services Region where your data provider is created, for examplem
+            // us-east-1d" (`AvailabilityZone`): the emulator models no random choice, so it
+            // picks one deterministically in the same form — the zone of the profile's own
+            // subnet group where it has one, and the Region's first zone otherwise.
+            availability_zone: input
+                .availability_zone
+                .or(group_zone)
+                .unwrap_or_else(|| crate::state::availability_zone_for(&region, 0)),
+            // "If you don't specify a value for the KmsKeyArn parameter, then DMS uses an
+            // Amazon Web Services owned encryption key to encrypt your resources"
+            // (`KmsKeyArn`), which is the account's key for the Region.
+            kms_key_arn: input
+                .kms_key_arn
+                .unwrap_or_else(|| crate::state::default_kms_key_arn(&region)),
+            // "A value of true represents an instance profile with a public IP address ...
+            // The default value is true" (`PubliclyAccessible`).
+            publicly_accessible: input
+                .publicly_accessible
+                .unwrap_or(crate::state::DEFAULT_PUBLICLY_ACCESSIBLE),
+            // The doc publishes no default addressing, so the profile reports the one the
+            // request asked for and nothing where it asked for none.
+            network_type: input.network_type,
+            subnet_group_identifier,
+            vpc_security_groups: input.vpc_security_groups.unwrap_or_default(),
+            create_time: now,
+            // A tag reports the ARN of the resource it was attached to
+            // (`Tag$ResourceArn`), which for these is the profile's own.
+            tags: crate::state::tags_for(&arn, input.tags),
+            sequence,
+        };
+
+        // DMS provisions nothing for an instance profile — the modelled shape declares no
+        // status member — so it is created complete: there is no transient status the clock
+        // owes a transition out of.
+        let instance_profile = record.to_shape();
+        store.instance_profiles.insert(arn, record);
+
+        Ok(CreateInstanceProfileOutput {
+            instance_profile: Some(instance_profile),
+        })
     }
 }
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the state error
+/// the operation does model rather than a 501, which would claim the operation is
+/// unimplemented.
+fn store_unavailable() -> CreateInstanceProfileError {
+    CreateInstanceProfileErrorModeled::InvalidResourceStateFault(InvalidResourceStateFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
+}
+

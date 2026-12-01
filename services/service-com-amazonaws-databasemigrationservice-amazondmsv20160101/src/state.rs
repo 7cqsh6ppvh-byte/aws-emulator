@@ -26,6 +26,11 @@ pub mod filters;
 /// endpoint already holds, which is what `ExactSettings` selects between.
 pub mod endpoint_settings;
 
+/// The instance profiles the account holds: the network placement a schema-conversion
+/// workload runs in, which `CreateInstanceProfile` persists and `DescribeInstanceProfiles`
+/// reports.
+pub mod instance_profiles;
+
 /// The RUN of a replication task: the full load it performs between the endpoints' own
 /// data planes, the per-task and per-table accounting that load records, and the stop a
 /// task with no phase after it arrives at.
@@ -40,6 +45,10 @@ pub use arn_members::{
     REPLICATION_TASK_ARN_MEMBER,
 };
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
+pub use instance_profiles::{
+    instance_profile_name_in_use_message, network_type_refusal, InstanceProfileRecord,
+    INSTANCE_PROFILE_RESOURCE_TYPE, MAX_INSTANCE_PROFILES,
+};
 pub use task_run::{advance_task_runs, TaskRun, FULL_LOAD_ONLY_FINISHED, STOPPED_NORMALLY};
 pub use task_settings::{
     default_task_settings, resolve_task_settings, validation_enabled, LOG_COMPONENTS,
@@ -271,6 +280,15 @@ pub const NETWORK_TYPE_IPV4: &str = "IPV4";
 /// gets: "A value of DUAL represents an instance profile with dual network type that
 /// supports IPv4 and IPv6 addressing" (same member).
 pub const NETWORK_TYPE_DUAL: &str = "DUAL";
+
+/// The network type a resource placed in a subnet group of IPv6-only subnets would get:
+/// "A value of IPV6 represents an instance profile with IPv6 network type and only supports
+/// IPv6 addressing" (same member).
+pub const NETWORK_TYPE_IPV6: &str = "IPV6";
+
+/// Every value the `NetworkType` doc publishes, in the order it publishes them: a request
+/// naming anything else names no IP addressing DMS offers.
+pub const NETWORK_TYPES: &[&str] = &[NETWORK_TYPE_IPV4, NETWORK_TYPE_IPV6, NETWORK_TYPE_DUAL];
 
 /// The status one subnet of a replication subnet group carries
 /// (`Subnet$SubnetStatus`). As with the group status, the model publishes no value
@@ -1112,6 +1130,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     pub endpoints: BTreeMap<String, EndpointRecord>,
     /// `EndpointIdentifier` -> ARN, so a duplicate create is refused.
     pub endpoint_arn_by_identifier: BTreeMap<String, String>,
+    /// Every instance profile this emulator holds, keyed by ARN. `CreateInstanceProfile`
+    /// is the operation that persists one and `DescribeInstanceProfiles` the one that
+    /// reports them, so every operation that resolves an `InstanceProfileIdentifier` reads
+    /// the one place profiles are held.
+    pub instance_profiles: BTreeMap<String, InstanceProfileRecord>,
     /// Every replication task this emulator holds, keyed by ARN.
     pub replication_tasks: BTreeMap<String, ReplicationTaskRecord>,
     /// `ReplicationTaskIdentifier` -> ARN, so a duplicate create is refused.
@@ -1267,6 +1290,17 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// against.
     pub fn ordered_subnet_groups(&self) -> Vec<&ReplicationSubnetGroupRecord> {
         self.replication_subnet_groups.values().collect()
+    }
+
+    /// The instance profiles this emulator holds, oldest first.
+    ///
+    /// An instance profile carries a creation sequence for the same reason an endpoint
+    /// does: two readings of an unchanged account have to list the same profiles in the
+    /// same order, which is what a paged describe resumes against.
+    pub fn ordered_instance_profiles(&self) -> Vec<&InstanceProfileRecord> {
+        let mut records: Vec<&InstanceProfileRecord> = self.instance_profiles.values().collect();
+        records.sort_by_key(|record| record.sequence);
+        records
     }
 
     /// The replication tasks this emulator holds, oldest first.

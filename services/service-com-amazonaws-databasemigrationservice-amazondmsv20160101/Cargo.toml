@@ -49,6 +49,9 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` from the single integration-test root
+# `tests/all/main.rs`, so a suite needs no hand-written declaration.
+automod = { workspace = true }
 # The AWS SDK for IAM, used by the test harness to CREATE the roles an endpoint names,
 # over the same in-process callback the handler resolves them through.
 aws-sdk-iam = { version = "1", default-features = false }
