@@ -2651,6 +2651,11 @@ pub struct InstanceTypeRecord {
     /// it starts above its step: the counts below that floor are not offered on the type's
     /// hardware, so neither the report nor a request may name one.
     pub valid_core_minimum: i32,
+    /// The cores ONE compute complex of the type's processor carries, where its cores are
+    /// enabled a core at a time inside one complex and a whole complex at a time beyond it:
+    /// every count up to a complex's cores can be configured as well as the multiples of them,
+    /// and [`NO_CORE_COMPLEX`] says the type's cores are not grouped that way.
+    pub cores_per_complex: i32,
     /// Does it run on the AWS Nitro System?
     pub nitro: bool,
     /// The processor architecture, one value of the modelled `ArchitectureValues`.
@@ -2670,12 +2675,17 @@ impl InstanceTypeRecord {
     /// that can be configured for the instance type"
     /// (`VCpuInfo$ValidCores`) — up to the type's own default, in the steps its cores are
     /// configured in ([`InstanceTypeRecord::valid_core_step`]) and from the smallest count
-    /// its hardware is offered with ([`InstanceTypeRecord::valid_core_minimum`]).
+    /// its hardware is offered with ([`InstanceTypeRecord::valid_core_minimum`]), plus every
+    /// count up to the cores of one compute complex where the type's processor enables those
+    /// individually ([`InstanceTypeRecord::cores_per_complex`]).
     pub fn valid_cores(&self) -> Vec<i32> {
         let step = self.valid_core_step.max(EVERY_CORE_COUNT);
         let minimum = self.valid_core_minimum.max(EVERY_CORE_COUNT);
+        let complex = self.cores_per_complex.max(NO_CORE_COMPLEX);
         let counts: Vec<i32> = (1..=self.default_cores)
-            .filter(|cores| cores % step == 0 && *cores >= minimum)
+            .filter(|cores| {
+                *cores <= complex || (cores % step == 0 && *cores >= minimum)
+            })
             .collect();
         // A type with fewer cores than its own step takes them all or none, so the one count
         // it can be configured with is its default.
@@ -2696,6 +2706,11 @@ impl InstanceTypeRecord {
 /// The step the core counts of a type whose cores are configured one at a time go up in:
 /// every count from one up to the type's default is valid.
 pub(super) const EVERY_CORE_COUNT: i32 = 1;
+
+/// The [`InstanceTypeRecord::cores_per_complex`] of a type whose cores are not grouped into
+/// compute complexes that are enabled whole: no count is offered for being inside one, so the
+/// counts the type publishes are its step's alone.
+pub(super) const NO_CORE_COMPLEX: i32 = 0;
 
 /// The micro-dollars one vCPU of an instance costs for one hour at the On-Demand rate.
 ///
@@ -2809,6 +2824,9 @@ pub fn instance_type_record(instance_type: &str) -> Option<InstanceTypeRecord> {
         valid_core_minimum: facts
             .and_then(|facts| facts.valid_core_minimum)
             .unwrap_or(EVERY_CORE_COUNT),
+        cores_per_complex: facts
+            .and_then(|facts| facts.cores_per_complex)
+            .unwrap_or(NO_CORE_COMPLEX),
         nitro: name.nitro(),
         architecture,
         instance_storage,

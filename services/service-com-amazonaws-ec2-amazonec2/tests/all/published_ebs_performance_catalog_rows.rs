@@ -119,7 +119,9 @@ const ROWS: [Row; 18] = [
     },
     Row {
         instance_type: "c5ad.4xlarge",
-        ebs: (1_580, 6_320, 3_170, 13_300),
+        // HALF the dedicated figures of the `8xlarge`, bandwidth and IOPS alike, rather than
+        // the four IOPS per sustained Mbps the three narrower sizes carry.
+        ebs: (1_580, 6_600, 3_170, 13_300),
         ebs_attachments: (25, "shared"),
         instance_store: Some((2, 300)),
         network_performance: "Up to 10 Gigabit",

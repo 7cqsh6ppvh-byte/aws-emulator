@@ -356,6 +356,11 @@ pub struct PublishedInstanceTypeFacts {
     /// The smallest core count AWS publishes for the type, where its published list starts
     /// above its step rather than at it.
     pub valid_core_minimum: Option<i32>,
+    /// The cores ONE compute complex of the type's processor carries, where its cores are
+    /// enabled core by core inside a complex and a whole complex at a time beyond one: the
+    /// published counts of such a type are every count up to a complex's cores, and then the
+    /// multiples of them (`VCpuInfo$ValidCores`), rather than every count up to its default.
+    pub cores_per_complex: Option<i32>,
     /// Its EBS-optimized performance.
     pub ebs_performance: Option<PublishedEbsPerformance>,
     /// How many Amazon EBS volumes it can hold attached.
@@ -518,6 +523,7 @@ impl PublishedInstanceTypeFacts {
             usage_classes: None,
             valid_core_step: None,
             valid_core_minimum: None,
+            cores_per_complex: None,
             ebs_performance: None,
             maximum_ebs_attachments: None,
             attachment_limit_type: None,
@@ -751,6 +757,16 @@ impl PublishedInstanceTypeFacts {
     /// [`super::InstanceTypeRecord::valid_cores`] reports that default alone for.
     const fn cores_all_at_once(mut self) -> Self {
         self.valid_core_step = Some(i32::MAX);
+        self
+    }
+
+    /// The `cores` of one compute complex of the type's processor, for a type whose cores are
+    /// enabled core by core inside one complex and a whole complex at a time beyond it: the
+    /// counts up to a complex's own are each published, and above it the multiples of them
+    /// are, which is the step the counts then go up in.
+    const fn cores_in_complexes_of(mut self, cores: i32) -> Self {
+        self.valid_core_step = Some(cores);
+        self.cores_per_complex = Some(cores);
         self
     }
 
@@ -1161,6 +1177,12 @@ const C5N_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// directly, included.
 const C5N_FULL_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
+/// The cores one compute complex of the 2nd generation AMD EPYC (7R32) carries: the processor
+/// enables the cores of ONE complex individually and whole complexes beyond it, so the core
+/// counts published for a size built on it are every count up to four and then the multiples of
+/// four up to its own ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]).
+const EPYC_ROME_CORES_PER_COMPLEX: i32 = 4;
+
 /// "The network performance" every size of the T3 family publishes: the sizes share one host's
 /// adapter, so the column reads the same at every step of the ladder.
 const T3_NETWORK_PERFORMANCE: &str = "Up to 5 Gigabit";
@@ -1182,13 +1204,19 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // 3.3 GHz, with local NVMe SSD devices. The family's EBS figures are DEDICATED from
     // `8xlarge` up — 3,170 Mbps and 13,300 IOPS there, then its own figure per size — and the
     // four sizes below it burst to that dedicated figure from a baseline that is their share
-    // of the figures the family's largest size carries. The devices come out of the shared attachment pool, so the EBS volume limit each
+    // of the figures the family's largest size carries; the `4xlarge` publishes HALF the
+    // dedicated figures of the `8xlarge`, bandwidth and IOPS alike, rather than the four IOPS
+    // per Mbps the three smaller sizes carry, exactly as the family's sibling with no local
+    // store does. The devices come out of the shared attachment pool, so the EBS volume limit each
     // size reports is what the pool leaves and these rows leave it unset. Dedicated Hosts are
     // not offered on the family, hibernation is not (a local instance store cannot be carried
     // over one), and neither reboot migration nor a PTP hardware clock is on this hardware
     // generation. The whole family's cores sit on ONE processor socket — its largest size
-    // carries the 48 of an EPYC 7R32 — so they are configured one at a time.
+    // carries the 48 of an EPYC 7R32 — and that processor enables them a core at a time within
+    // one compute complex and a whole complex beyond it, so the counts published for a size are
+    // every one up to a complex's four and then the multiples of four up to its own.
     PublishedInstanceTypeFacts::of("c5ad.large")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(200, 800, 3_170, 13_300)
         .instance_store(1, 75)
         .network("Up to 10 Gigabit")
@@ -1197,6 +1225,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(400, 1_600, 3_170, 13_300)
         .instance_store(1, 150)
         .network("Up to 10 Gigabit")
@@ -1205,6 +1234,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.2xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(800, 3_200, 3_170, 13_300)
         .instance_store(1, 300)
         .network("Up to 10 Gigabit")
@@ -1213,7 +1243,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.4xlarge")
-        .ebs(1_580, 6_320, 3_170, 13_300)
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
+        .ebs(1_580, 6_600, 3_170, 13_300)
         .instance_store(2, 300)
         .network("Up to 10 Gigabit")
         .processor("AMD", 3.3)
@@ -1221,6 +1252,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.8xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(3_170, 13_300, 3_170, 13_300)
         .instance_store(2, 600)
         .network("10 Gigabit")
@@ -1229,6 +1261,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.12xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .instance_store(2, 900)
         .network("12 Gigabit")
@@ -1237,6 +1270,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.16xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(6_300, 26_700, 6_300, 26_700)
         .instance_store(2, 1_200)
         .network("20 Gigabit")
@@ -1245,6 +1279,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c5ad.24xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(2, 1_900)
         .network("20 Gigabit")
