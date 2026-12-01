@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! How this service words the boundary refusal of a request, and the one sentence it
-//! states for a read of a resource it does not hold.
+//! states for a read of a BOT-SCOPED resource it does not hold.
 //!
 //! Two rules, each asserted over a TABLE of inputs rather than one case:
 //!
@@ -9,8 +9,11 @@
 //!   value — not the one submitted and not the `null` of an absent member — quotes a
 //!   `@pattern` requirement as the model declares it, anchors included, and states a
 //!   member's expression requirement before that member's other requirements;
-//! * a read of a resource the service does not hold answers one fixed sentence, which
-//!   names neither the kind of resource nor the identifier the request carried.
+//! * a read of a bot-scoped resource the service does not hold answers one fixed sentence,
+//!   which names neither the kind of resource nor the identifier the request carried. A read
+//!   of a resource that has a sentence of its OWN states that one instead — the import read
+//!   is one, asserted in the import suite — so this rule is the bot-scoped reads', not every
+//!   read's.
 //!
 //! The rows span the operations and the constraint classes of this service's model — a
 //! numeric `range`, a string `@length` and `@pattern`, an absent required member, a value
@@ -163,7 +166,7 @@ async fn a_constraint_refusal_states_the_member_and_the_requirement_and_no_value
 }
 
 #[tokio::test]
-async fn a_read_of_a_resource_the_service_does_not_hold_states_one_sentence() {
+async fn a_read_of_a_bot_scoped_resource_the_service_does_not_hold_states_one_sentence() {
     let router = emulator();
     let bot_id = host_bot(&router, "NotFoundWordingBot").await;
     let (status, created) = call(
@@ -175,8 +178,9 @@ async fn a_read_of_a_resource_the_service_does_not_hold_states_one_sentence() {
     .await;
     assert_eq!(status, 202, "the host locale must be created, got {created:?}");
 
-    // One row per read this slice serves, each naming a resource the store holds nothing
-    // under: the sentence is the same whatever the resource and whatever identified it.
+    // One row per bot-scoped read this slice serves, each naming a resource the store holds
+    // nothing under: the sentence is the same whatever the bot-scoped resource is and
+    // whatever identified it.
     let reads: Vec<(&str, String)> = vec![
         ("a bot", "/bots/ABCDEFGHIJ".to_string()),
         (
@@ -214,7 +218,7 @@ async fn a_read_of_a_resource_the_service_does_not_hold_states_one_sentence() {
         assert_eq!(
             message,
             state::RESOURCE_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the service's one not-found sentence, got {message:?}"
+            "case {case:?}: expected the bot-scoped reads' not-found sentence, got {message:?}"
         );
         // The sentence has no variable part, so nothing the request carried reaches it.
         assert!(

@@ -40,6 +40,9 @@
 //!   overwrites nothing and the job reports why, `Overwrite` replaces the definition;
 //! * an `importId` this service never issued, or one an import has already consumed, is
 //!   refused as the resource it is not, and nothing is created for it;
+//! * a READ of an import this store holds no job under is refused with the sentence that
+//!   read states for an import it cannot find, which is this read's own rather than the
+//!   sentence the bot-scoped reads state;
 //! * an import that cannot be applied leaves the store exactly as it was and reports the
 //!   reasons on the job.
 //!
@@ -2015,6 +2018,102 @@ async fn start_import_refuses_an_import_id_this_service_did_not_issue() {
             );
         }
     }
+}
+
+/// A READ of an import this store holds no job under is refused with the sentence that read
+/// states for an import it cannot find, and that sentence is not the one the bot-scoped
+/// reads state.
+///
+/// The rows differ in the FORM of the well-formed id the read names — the modelled `Id` is
+/// `@length` 10..10 and `@pattern` `^[0-9a-zA-Z]+$`
+/// (`smithy_query(query="operation",operation="DescribeImport")`), so digits only, lower
+/// case only, upper case only and a mixture are all ids that reach the lookup rather than
+/// the boundary — and in WHY the store holds no job under the id: one nothing ever issued,
+/// and one this service issued a write URL for that no import was started under. The last
+/// of them is then started, and the SAME read serves it, so what the rows assert is the
+/// lookup finding nothing rather than a route that refuses every id.
+#[tokio::test]
+async fn describe_import_refuses_an_import_id_no_job_is_recorded_under() {
+    let router = emulator();
+    // The sentence itself, stated here as the wire text a client branches on, so a drift of
+    // the constant away from what the service words this refusal with fails here too.
+    assert_eq!(
+        state::IMPORT_NOT_FOUND_MESSAGE,
+        "Unable to describe the specified Resource because it couldn't be found",
+        "the import read's sentence is fixed text, got {:?}",
+        state::IMPORT_NOT_FOUND_MESSAGE
+    );
+    // An id this service DID issue a write URL for. Until an import is started under it, it
+    // names an upload rather than a job, so a read of it is a read of an import that is not
+    // there.
+    let (issued, _) = issued_upload(&router, "an issued id no import was started under").await;
+
+    let cases: [(&str, String); 5] = [
+        ("ten digits", "0123456789".to_string()),
+        ("ten lower-case letters", "abcdefghij".to_string()),
+        ("ten upper-case letters", "ABCDEFGHIJ".to_string()),
+        ("digits and both cases", "A1b2C3d4E5".to_string()),
+        ("an issued id no import was started under", issued.clone()),
+    ];
+
+    for (case, import_id) in cases {
+        let (status, refused) =
+            call(&router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the modelled 404 refusal, got {status} {refused:?}"
+        );
+        let message = text(&refused, "message");
+        assert_eq!(
+            message,
+            state::IMPORT_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected this read's sentence for an import it cannot find, got \
+             {message:?}"
+        );
+        // It is the IMPORT read's own sentence, not the crate-wide one the bot-scoped reads
+        // state.
+        assert_ne!(
+            message, state::RESOURCE_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the import read's own sentence, got {message:?}"
+        );
+        // Fixed text in its entirety: nothing the request carried reaches it.
+        assert!(
+            !message.contains(&import_id),
+            "case {case:?}: the sentence names no identifier, got {message:?}"
+        );
+    }
+
+    // A bot-scoped read of the same store, for contrast: that one states the crate-wide
+    // sentence, so the two refusals are told apart by their text and not only by their
+    // status.
+    let (status, bot) = call(&router, "GET", "/bots/ABCDEFGHIJ", None).await;
+    assert_eq!(
+        (status, text(&bot, "message")),
+        (404, state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+        "a bot-scoped read states the crate-wide not-found sentence, got {status} {bot:?}"
+    );
+
+    // The same read serves the import once one IS recorded under that issued id. Nothing was
+    // uploaded to the address the id was issued with, so the recorded job reports why — and a
+    // job a read reports is exactly what the rows above found nothing of.
+    let (status, started) = start_import(
+        &router,
+        &issued,
+        bot_import("DescribedImportBot"),
+        state::MERGE_STRATEGY_OVERWRITE,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "the start under an issued id must be accepted, got {status} {started:?}"
+    );
+    let (status, described) = call(&router, "GET", &format!("{IMPORTS_URI}/{issued}"), None).await;
+    assert_eq!(
+        (status, text(&described, "importId")),
+        (200, issued.clone()),
+        "the recorded import must be served by the same read, got {status} {described:?}"
+    );
 }
 
 /// An import that cannot be applied leaves the store exactly as it was and reports the
