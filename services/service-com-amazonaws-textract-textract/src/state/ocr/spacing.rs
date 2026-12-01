@@ -21,7 +21,8 @@
 //! page set at any size. Another sans-serif face leaves bearings a shade different from
 //! these, which is why what a space has to cover is a part of the face's own space advance
 //! rather than the whole of it ([`SPACE_SHARE`]), and why what the line's own gaps stand
-//! wider than their letterforms by is read off the line itself ([`Letterforms`]).
+//! wider — or narrower — than their letterforms by is read off the line itself
+//! ([`Letterforms`]).
 
 use std::sync::OnceLock;
 
@@ -130,30 +131,35 @@ fn space() -> Option<f32> {
 /// and breaks a word in two.
 const SPACE_SHARE: f32 = 0.6;
 
-/// How much of what a WORD SPACE covers a line's own marks may have lost off their
-/// letterforms' ink: the anti-aliased edge of every stroke that fell under the floor telling
-/// ink from ground, which widens EVERY gap of the line by the same column or two.
+/// How much of what a WORD SPACE covers a line's own marks may stand away from their
+/// letterforms' ink, either way: the anti-aliased edge of every stroke, which the floor
+/// telling ink from ground either takes off both sides of every mark — widening EVERY gap of
+/// the line by the same column or two — or keeps on both sides of it, NARROWING every gap by
+/// that same column or two. The two are one quantity with two signs, because they are the
+/// same edge: where the floor falls decides which way the whole line's gaps moved, and a page
+/// set a handful of pixels to the line carries that edge as a ramp pixels wide either way.
 ///
 /// Held as a share of the space advance rather than of a capital height, because that is what
 /// the bound is FOR: the gap a space leaves is the space's own advance give or take that same
-/// erosion, so the width a gap has to cover to be a space ([`SPACE_SHARE`] of a space past the
-/// allowance) has to stay under it. Half leaves it there whatever the page's own ink lost,
-/// which is as many columns as the page was enlarged by: a page drawn a handful of pixels to
-/// the line and resampled larger carries every stroke as a ramp pixels wide, and the floor
-/// takes the foot of that ramp off both sides of every mark on it.
-const MAX_INK_EROSION: f32 = 0.5;
+/// edge, so the width a gap has to cover to be a space ([`SPACE_SHARE`] of a space past the
+/// allowance) has to stay under it. Half leaves it there whichever way the page's own ink
+/// moved.
+const MAX_INK_EDGE: f32 = 0.5;
 
-/// Which of a line's own gaps measure what its marks lost off their letterforms: a low
-/// quantile of them, since most neighbouring pairs of a line of text stand INSIDE a word.
-const EROSION_QUANTILE: f32 = 0.25;
+/// Which of a line's own gaps measure where its marks' ink stands against their letterforms:
+/// a low quantile of them, since most neighbouring pairs of a line of text stand INSIDE a
+/// word.
+const INK_EDGE_QUANTILE: f32 = 0.25;
 
 /// How much wider than what its two letterforms leave the gap between `before` and `after`
 /// is, in pixels, where the two marks were named as `before_ch` and `after_ch` on a line
 /// whose capitals are `cap` pixels tall.
 ///
-/// This is what a word space measures: nothing, give or take the ink the line lost, for two
-/// characters the face set side by side, and the space's own advance where one stands
-/// between them.
+/// This is what a word space measures: nothing, give or take where the line's own ink stands
+/// against its letterforms, for two characters the face set side by side, and the space's own
+/// advance where one stands between them. NEGATIVE for a pair whose marks stand closer than
+/// their letterforms leave room for, which is every pair of a line whose strokes kept their
+/// anti-aliased edge.
 fn excess(
     before: &super::GlyphBox,
     before_ch: char,
@@ -169,16 +175,17 @@ fn excess(
 /// How the line whose marks were named as these characters separates its words: what each
 /// of its gaps has to cover past the letterforms around it.
 ///
-/// Measured off the line itself, like every other width here: what a line's marks lost off
-/// their own ink is read off its own gaps, since the floor that tells ink from ground takes
-/// the same column or two off every stroke of one page.
+/// Measured off the line itself, like every other width here: where a line's marks' own ink
+/// stands against their letterforms is read off its own gaps, since the floor that tells ink
+/// from ground moves every stroke of one page by the same column or two.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Letterforms {
     /// The height of this line's capitals, in pixels.
     cap: f32,
     /// What a word space adds to a gap of this line, in pixels.
     space: f32,
-    /// What the gaps of this line stand wider than their letterforms by, in pixels.
+    /// What the gaps of this line stand wider than their letterforms by, in pixels — negative
+    /// where they stand narrower, which is the same edge the other way about.
     allowance: f32,
 }
 
@@ -201,9 +208,15 @@ impl Letterforms {
             }
             previous = Some((mark.glyph, named.ch));
         }
-        let allowance = super::quantile(&excesses, EROSION_QUANTILE)
+        // Either way about: a line whose strokes LOST their anti-aliased edge to the floor
+        // leaves every gap wider than its letterforms do, and one whose strokes KEPT that edge
+        // leaves every gap narrower by as much. Reading the allowance off the line's own gaps
+        // in one direction only would hold the boundary for a word space a whole edge above
+        // the gaps of a line of the second kind, which reads its spaces as bearings and runs
+        // two of its words into one.
+        let allowance = super::quantile(&excesses, INK_EDGE_QUANTILE)
             .unwrap_or(0.0)
-            .clamp(0.0, MAX_INK_EROSION * space);
+            .clamp(-MAX_INK_EDGE * space, MAX_INK_EDGE * space);
         Some(Self {
             cap: line.cap,
             space,

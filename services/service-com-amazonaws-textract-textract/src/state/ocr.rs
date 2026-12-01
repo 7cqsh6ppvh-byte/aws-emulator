@@ -3223,6 +3223,33 @@ fn is_figure(named: &[(char, f32)], step: usize) -> bool {
         .is_some_and(|(ch, _)| ch.is_ascii_digit())
 }
 
+/// Whether the line sets its `step`-th named mark on the advance it sets its FIGURES on.
+///
+/// A face sets every figure on one advance, so a mark the line sets on that advance leaves the
+/// empty part of its own cell beside it whatever it inks inside it. Which marks those are is
+/// what the mark was read as — a figure — and also WHERE it stands: a mark between two figures
+/// of one number stands in a cell of that number, so it is set on the same advance as the
+/// figures either side of it even where the ink named it something else. Without that second
+/// case a narrow figure the recogniser named a letter leaves the gap of its own empty cell
+/// beside it with nothing to measure that gap against, and the number it stands in is read as
+/// two words.
+fn set_on_figure_advance(
+    named: &[(char, f32)],
+    separated: &[(usize, Separation)],
+    step: usize,
+) -> bool {
+    if is_figure(named, step) {
+        return true;
+    }
+    let joined_to_the_one_before = separated
+        .get(step)
+        .is_some_and(|(_, separation)| *separation == Separation::None);
+    joined_to_the_one_before
+        && step > 0
+        && is_figure(named, step - 1)
+        && is_figure(named, step + 1)
+}
+
 /// The advance this line sets its FIGURES on, in pixels, or `None` for a line that sets no
 /// two figures side by side.
 ///
@@ -3330,8 +3357,9 @@ fn separate(marks: &[Settled], line: glyphs::Line) -> Separated {
     // own cell is as wide as a space's: where the line shows that advance, a mark that
     // FOLLOWS a figure is separated by what its step covers past that advance as well as by
     // the gap the figure's empty cell left (see [`Separators::between_set_on`]). It is the
-    // left mark that has to be the figure, since what the step covers is the advance of the
-    // mark it starts from — which is why the point of an amount stays part of it.
+    // LEFT mark that has to be set on that advance ([`set_on_figure_advance`]), since what the
+    // step covers is the advance of the mark it starts from — which is why the point of an
+    // amount stays part of it.
     //
     // The LESSER of the two separations, because each of them measures one space and each
     // carries what the other cannot see: the gap carries the empty part of a narrow figure's
@@ -3346,7 +3374,7 @@ fn separate(marks: &[Settled], line: glyphs::Line) -> Separated {
         None => named,
         Some(advance) => {
             for step in 1..separated.len() {
-                if !is_figure(&named, step - 1) {
+                if !set_on_figure_advance(&named, &separated, step - 1) {
                     continue;
                 }
                 let before = marks[separated[step - 1].0].glyph;
@@ -3873,6 +3901,11 @@ mod tokens;
 #[cfg(test)]
 #[path = "ocr/scratch.rs"]
 mod figures;
+
+/// Reading a page whose strokes kept their anti-aliased edge.
+#[cfg(test)]
+#[path = "ocr/zdiag.rs"]
+mod spread_ink;
 
 #[cfg(test)]
 mod tests {
