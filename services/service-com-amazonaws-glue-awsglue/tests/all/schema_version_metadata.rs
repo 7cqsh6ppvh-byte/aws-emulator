@@ -172,8 +172,9 @@ async fn query(router: &MultiServiceRouter, address: &Value, extra: Value) -> Va
 // ---------------------------------------------------------------------------
 
 /// A pair put on a version is readable back off THAT version, whichever of the three forms
-/// the request addressed it by — and each answer reports the same identity of the version it
-/// acted on, read off the stored records rather than off the request.
+/// the request addressed it by — and each answer reports the same identity of the RECORD it
+/// acted on, read off the stored records rather than off the request, beside the version
+/// ADDRESS the request itself carried.
 #[tokio::test]
 async fn a_pair_put_on_a_version_reads_back_through_every_way_of_addressing_it() {
     let router = emulator();
@@ -185,14 +186,25 @@ async fn a_pair_put_on_a_version_reads_back_through_every_way_of_addressing_it()
     let version_id = text("staging", &created, "SchemaVersionId");
     let schema_arn = text("staging", &created, "SchemaArn");
 
-    let rows: Vec<(&str, Value)> = vec![
-        ("by the version's own id", json!({ "SchemaVersionId": version_id })),
+    // (case, the members addressing the version, the `VersionNumber` and `LatestVersion` the
+    // answer echoes back off that address)
+    let rows: Vec<(&str, Value, i64, bool)> = vec![
+        (
+            "by the version's own id",
+            json!({ "SchemaVersionId": version_id }),
+            // The address carries no `SchemaVersionNumber`, so both echoed members come back
+            // at their primitive defaults.
+            0,
+            false,
+        ),
         (
             "by the schema set and a version number",
             json!({
                 "SchemaId": { "SchemaName": schema, "RegistryName": DEFAULT_REGISTRY_NAME },
                 "SchemaVersionNumber": { "VersionNumber": 1 },
             }),
+            1,
+            false,
         ),
         (
             "by the schema set's ARN and the latest version",
@@ -200,10 +212,12 @@ async fn a_pair_put_on_a_version_reads_back_through_every_way_of_addressing_it()
                 "SchemaId": { "SchemaArn": schema_arn },
                 "SchemaVersionNumber": { "LatestVersion": true },
             }),
+            0,
+            true,
         ),
     ];
 
-    for (index, (case, address)) in rows.iter().enumerate() {
+    for (index, (case, address, echoed_number, echoed_latest)) in rows.iter().enumerate() {
         // One key per row, so the rows' pairs do not collide on the one version.
         let key = format!("owner-{index}");
         let value = "data.platform@example.com";
@@ -220,7 +234,8 @@ async fn a_pair_put_on_a_version_reads_back_through_every_way_of_addressing_it()
             (key.clone(), value.to_string()),
             "case {case}: the put reports the pair it stored, got {answer}"
         );
-        // The identity of the version written to is the same whichever form addressed it.
+        // The identity of the record written to is the same whichever form addressed it, and
+        // the two version members report the address the request carried.
         assert_eq!(
             (
                 text(case, &answer, "SchemaVersionId"),
@@ -235,10 +250,11 @@ async fn a_pair_put_on_a_version_reads_back_through_every_way_of_addressing_it()
                 schema_arn.clone(),
                 DEFAULT_REGISTRY_NAME.to_string(),
                 schema.to_string(),
-                Some(1),
-                true,
+                Some(*echoed_number),
+                *echoed_latest,
             ),
-            "case {case}: the answer reports the version it wrote to, got {answer}"
+            "case {case}: the answer reports the record it wrote to and the address it was \
+             given, got {answer}"
         );
 
         // Read back through a DIFFERENT form than the put used: the pair is on the version,

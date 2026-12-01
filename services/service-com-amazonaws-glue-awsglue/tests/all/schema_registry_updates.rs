@@ -13,11 +13,11 @@
 //!    none of is the modelled miss (`EntityNotFoundException`, HTTP 400).
 //! 2. An update of a schema set writes the members it carries — the new `Compatibility`, the
 //!    new `Description` — onto the stored schema set, so every later read reports them, and
-//!    CHECK-POINTS the set at the `SchemaVersionNumber` it names; an update that names neither
-//!    a `Compatibility` nor a `SchemaVersionNumber` asks for nothing and is refused, a version
-//!    number naming a version the set does not hold is refused as well, and a `Compatibility`
-//!    change is refused unless it names the version to check-point it at and asks for a mode
-//!    the set does not already carry.
+//!    CHECK-POINTS the set at the version NUMBER its `SchemaVersionNumber` carries; an update
+//!    that names neither a `Compatibility` nor a `SchemaVersionNumber` asks for nothing and is
+//!    refused, a version number naming a version the set does not hold is refused as well, and
+//!    a `Compatibility` change is refused unless it names the version to check-point it at and
+//!    asks for a mode the set does not already carry.
 //! 3. A version NUMBER is assigned once and never reused: `LatestSchemaVersion` is the number
 //!    the last registration took and `NextSchemaVersion` is one past it, so deleting versions
 //!    frees neither their numbers nor the numbers above them.
@@ -377,26 +377,32 @@ async fn an_update_a_schema_set_cannot_act_on_is_refused() {
     }
 }
 
-/// The `SchemaCheckpoint` a schema set carries MOVES to the version an update names: the
-/// update validates that number against the versions the set holds, writes it as the
-/// checkpoint, and a later read reports it — which is also the version the delete of a
-/// version then refuses to remove.
+/// The `SchemaCheckpoint` a schema set carries MOVES to the version NUMBER an update's
+/// `SchemaVersionNumber` carries: the update validates that number against the versions the
+/// set holds, writes it as the checkpoint, and a later read reports it — which is also the
+/// version the delete of a version then refuses to remove. A wrapper carrying no number —
+/// one naming "the latest version available for the schema" — moves the checkpoint nowhere.
 ///
 /// RECORDED behaviour: `UpdateSchema(SchemaId, SchemaVersionNumber={VersionNumber: n})`
 /// check-points the schema set at `n`, `GetSchema` then reports `SchemaCheckpoint = n`, and
 /// `DeleteSchemaVersions` refuses that version with `InvalidInputException` while a
-/// non-checkpoint version deletes with no `SchemaVersionErrors`.
+/// non-checkpoint version deletes with no `SchemaVersionErrors`; an update naming the latest
+/// version of a set whose checkpoint is an earlier version leaves `SchemaCheckpoint` at that
+/// earlier version ("if the value for the VersionNumber (checkpoint) is provided … this can
+/// be used to set/reset a checkpoint for the schema").
 ///
 /// The rows differ along how the version is named — "the latest version available for the
 /// schema" and an explicit version number — and along which version of the set that is.
 #[tokio::test]
-async fn an_update_moves_the_checkpoint_to_the_version_it_names() {
-    // (case, the SchemaVersionNumber the update names, the checkpoint it moves to)
+async fn an_update_moves_the_checkpoint_to_the_version_number_it_names() {
+    // (case, the SchemaVersionNumber the update names, the checkpoint it leaves the set at)
     let rows: Vec<(&str, Value, i64)> = vec![
         (
+            // The wrapper carries no VersionNumber, so there is no number to check-point at:
+            // the set keeps the checkpoint its create set.
             "the latest version available for the schema",
             json!({ "LatestVersion": true }),
-            3,
+            1,
         ),
         (
             "an explicit version number",
@@ -450,7 +456,8 @@ async fn an_update_moves_the_checkpoint_to_the_version_it_names() {
         assert_eq!(
             read["SchemaCheckpoint"],
             json!(moved_to),
-            "case {case}: the update check-points the set at the version it named, got {read}"
+            "case {case}: the update check-points the set at the version number it named, got \
+             {read}"
         );
         // Two reads report the same thing, so the read serves what the update stored.
         let again = schema_read(&router, &schema).await;

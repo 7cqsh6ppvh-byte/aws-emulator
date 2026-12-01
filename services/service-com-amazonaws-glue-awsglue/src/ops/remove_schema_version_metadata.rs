@@ -15,6 +15,10 @@
 //! what is left. A pair the version does not hold removes nothing and is refused with
 //! `EntityNotFoundException`.
 //!
+//! The answer's `LatestVersion` and `VersionNumber` report the version ADDRESS the request
+//! carried, exactly as a put's do ([`crate::state::AddressedSchemaVersion`]), so a client
+//! that strips metadata from an older version is not told it stripped the head.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -239,17 +243,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             metadata_key,
             "removed a metadata key value pair from a Glue schema version"
         );
-        // The pair removed is what the answer reports, beside the identity of the version it
-        // was removed from — read off the stored records rather than off the request.
+        // The pair removed is what the answer reports, beside the identity of the RECORD it
+        // was removed from — read off the stored records rather than off the request — and
+        // the version ADDRESS the request itself carried
+        // ([`crate::state::AddressedSchemaVersion`]).
+        let addressed =
+            crate::state::AddressedSchemaVersion::of(input.schema_version_number.as_ref());
         Ok(RemoveSchemaVersionMetadataOutput {
             metadata_key: Some(metadata_key.to_string()),
             metadata_value: Some(metadata_value.to_string()),
             schema_arn: Some(schema_arn),
             registry_name: Some(located.registry_name.clone()),
             schema_name: Some(located.schema_name.clone()),
-            version_number: Some(located.version_number),
+            version_number: Some(addressed.version_number),
             schema_version_id: Some(located.version_id.clone()),
-            latest_version: located.latest_version,
+            latest_version: addressed.latest_version,
         })
     }
 }

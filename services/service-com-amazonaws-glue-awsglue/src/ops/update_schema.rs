@@ -5,10 +5,14 @@
 //! Writes what this request asks to change onto the stored schema set
 //! ([`crate::state::SchemaEntry`]) the `SchemaId` names — its `Compatibility` and its
 //! `Description` — so `GetSchema` serves the new settings afterwards, and CHECK-POINTS the
-//! schema set at the `SchemaVersionNumber` the request names: the stored `SchemaCheckpoint`
+//! schema set at the `VersionNumber` the request's `SchemaVersionNumber` carries: "if the
+//! value for the VersionNumber (checkpoint) is provided, Compatibility is optional and this
+//! can be used to set/reset a checkpoint for the schema", so the stored `SchemaCheckpoint`
 //! becomes that version, which is what `GetSchema` then reports and what
-//! `DeleteSchemaVersions` then refuses to delete. A number naming a version the set does not
-//! hold is refused and nothing is written.
+//! `DeleteSchemaVersions` then refuses to delete. A wrapper naming "the latest version
+//! available for the schema" instead carries no such number: it names the version the request
+//! is check-pointed AGAINST and leaves the stored checkpoint where it was. A value naming a
+//! version the set does not hold is refused and nothing is written.
 //!
 //! A `Compatibility` change is gated on that checkpoint: "Version number required for check
 //! pointing", so a change submitted with NO `SchemaVersionNumber` is refused with
@@ -243,29 +247,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // checkpoint version number for consistency": the version a request NAMES — "the
         // latest version available for the schema" or "the version number of the schema",
         // exactly one of the two, as every other read of that wrapper resolves it — has to be
-        // a version this schema set holds, so a number naming one it does not is refused and
-        // nothing is written. The version it resolves to is the set's new `SchemaCheckpoint`:
-        // "this can be used to set/reset a checkpoint for the schema".
+        // a version this schema set holds, so a value naming one it does not is refused and
+        // nothing is written. What the set is CHECK-POINTED at is the VERSION NUMBER the
+        // wrapper carries: "if the value for the VersionNumber (checkpoint) is provided,
+        // Compatibility is optional and this can be used to set/reset a checkpoint for the
+        // schema". A wrapper naming the set's latest version carries no such number, so it
+        // names the version the change is check-pointed against without moving the stored
+        // checkpoint anywhere.
         let checkpoint = match input.schema_version_number.as_ref() {
-            Some(named) => {
-                let held = match (named.latest_version, named.version_number) {
-                    (true, None) => {
-                        schema.latest_version().map(|version| version.version_number)
+            Some(named) => match (named.latest_version, named.version_number) {
+                (true, None) => {
+                    if schema.latest_version().is_none() {
+                        return Err(version_not_found());
                     }
-                    (false, Some(number)) => {
-                        schema.version(number).map(|version| version.version_number)
-                    }
-                    _ => {
-                        return Err(invalid_input(
-                            crate::state::SCHEMA_VERSION_NUMBER_REQUIRES_ONE.to_string(),
-                        ))
-                    }
-                };
-                let Some(held) = held else {
-                    return Err(version_not_found());
-                };
-                Some(held)
-            }
+                    None
+                }
+                (false, Some(number)) => {
+                    let Some(held) = schema.version(number) else {
+                        return Err(version_not_found());
+                    };
+                    Some(held.version_number)
+                }
+                _ => {
+                    return Err(invalid_input(
+                        crate::state::SCHEMA_VERSION_NUMBER_REQUIRES_ONE.to_string(),
+                    ))
+                }
+            },
             None => None,
         };
 

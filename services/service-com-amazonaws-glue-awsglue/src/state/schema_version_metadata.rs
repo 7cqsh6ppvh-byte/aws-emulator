@@ -18,8 +18,9 @@
 //!
 //! All three operations address the version the same way — by its own `SchemaVersionId`, or
 //! by a `SchemaId` plus which of that schema set's versions is meant — and all three report
-//! the same identity of what they acted on (the schema set's ARN and names, the version's
-//! id and number, and whether it is the set's latest). That resolution is
+//! the same identity of the RECORD they acted on (the schema set's ARN and names and the
+//! version's id), beside the version ADDRESS the request itself carried
+//! ([`AddressedSchemaVersion`]). That resolution is
 //! [`ComAmazonawsGlueAwsglueState::locate_schema_version`], so no two of them can disagree
 //! about what a request addressed, and the location it hands back is what a write then
 //! reaches mutably ([`ComAmazonawsGlueAwsglueState::schema_version_mut`]).
@@ -99,6 +100,41 @@ pub fn metadata_pair_members(pair: &MetadataKeyValuePair) -> Option<(&str, &str)
     let key = non_empty(pair.metadata_key.as_deref())?;
     let value = non_empty(pair.metadata_value.as_deref())?;
     Some((key, value))
+}
+
+/// The version ADDRESS a metadata write reports back: the two members of the
+/// `SchemaVersionNumber` the REQUEST carried.
+///
+/// Both metadata writes answer with a `LatestVersion` (`LatestSchemaVersionBoolean`,
+/// `@default false`) and a `VersionNumber` (`VersionLongNumber`), and both fill them from the
+/// wrapper the request addressed the version with rather than from anything the schema set
+/// holds — so a write onto a version the set no longer heads is not reported as a write onto
+/// its head. A request that addresses the version by its own `SchemaVersionId`, or by a
+/// wrapper naming only "the latest version available for the schema", carries no version
+/// number at all, and is answered with the number at [`NO_SCHEMA_VERSION`] — the value below
+/// the member's own `@range` (1..100000), i.e. the number of no version.
+///
+/// The ONE place either write reads it, so a put and a remove cannot disagree about what a
+/// request addressed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AddressedSchemaVersion {
+    /// `LatestVersion` as the answer reports it: the flag the request's own wrapper carried.
+    pub latest_version: bool,
+    /// `VersionNumber` as the answer reports it: the number the request's own wrapper
+    /// carried, and [`NO_SCHEMA_VERSION`] for a request whose address carried none.
+    pub version_number: i64,
+}
+
+impl AddressedSchemaVersion {
+    /// The address a request carrying the `SchemaVersionNumber` `asked` reports back.
+    pub fn of(asked: Option<&SchemaVersionNumber>) -> Self {
+        Self {
+            latest_version: asked.is_some_and(|asked| asked.latest_version),
+            version_number: asked
+                .and_then(|asked| asked.version_number)
+                .unwrap_or(NO_SCHEMA_VERSION),
+        }
+    }
 }
 
 /// What ONE metadata key of a schema version holds, as a read reports it: the value the key
@@ -205,12 +241,14 @@ pub enum SchemaVersionFault {
     Missing(String),
 }
 
-/// WHERE a schema version this store holds lives, and what an operation over it reports
-/// about the version it acted on.
+/// WHERE a schema version this store holds lives, and the identity of the RECORD an
+/// operation over it acted on.
 ///
 /// Every member is read off the stored records rather than off the request, so a call that
 /// addressed the version by its own id reports the same identity as one that addressed it by
-/// the schema set and a version number.
+/// the schema set and a version number. What a metadata write reports about the ADDRESS it
+/// was given is a different thing and comes from the request
+/// ([`AddressedSchemaVersion`]).
 #[derive(Debug, Clone)]
 pub struct SchemaVersionLocation {
     /// The `RegistryName` of the registry holding the schema set.
@@ -221,9 +259,6 @@ pub struct SchemaVersionLocation {
     pub version_number: i64,
     /// The version's `SchemaVersionId`.
     pub version_id: String,
-    /// `LatestVersion`: whether this version is the latest the schema set holds, which a
-    /// later registration against the set moves onto that registration.
-    pub latest_version: bool,
 }
 
 impl SchemaVersionLocation {
@@ -317,9 +352,6 @@ impl ComAmazonawsGlueAwsglueState {
             schema_name: schema.name.clone(),
             version_number: version.version_number,
             version_id: version.version_id.clone(),
-            latest_version: schema
-                .latest_version()
-                .is_some_and(|latest| latest.version_id == version.version_id),
         })
     }
 

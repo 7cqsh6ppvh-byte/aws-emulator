@@ -11,6 +11,12 @@
 //! stored on that version ([`crate::state::SchemaVersionEntry::put_metadata`]), so a later
 //! `QuerySchemaVersionMetadata` observes exactly what was put.
 //!
+//! The answer's `LatestVersion` and `VersionNumber` report the version ADDRESS the request
+//! carried — the members of its own `SchemaVersionNumber`, each at its primitive default for
+//! a request that carried none, as one addressing the version by `SchemaVersionId` does
+//! ([`crate::state::AddressedSchemaVersion`]) — and never the schema set's current head, so
+//! a client that annotates an older version is not told it annotated the head.
+//!
 //! A pair is addressed by BOTH its members, so the same key takes further values — "a
 //! maximum of 10 key value pairs will be allowed per schema version. They can be added over
 //! one or more calls" — and the value a key REPORTS is the one most recently put under it,
@@ -259,19 +265,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         version.put_metadata(metadata_key, metadata_value, now);
+        // `LatestVersion` and `VersionNumber` report the version ADDRESS the request carried,
+        // not the schema set's head, so a put onto a version the set no longer heads is not
+        // reported as a put onto its head ([`crate::state::AddressedSchemaVersion`]).
+        let addressed = crate::state::AddressedSchemaVersion::of(input.schema_version_number.as_ref());
         let output = PutSchemaVersionMetadataOutput {
             // The pair stored is what the answer reports.
             metadata_key: Some(metadata_key.to_string()),
             metadata_value: Some(metadata_value.to_string()),
-            // The identity of what was written to, read off the stored records rather than
+            // The identity of the RECORD written to, read off the stored records rather than
             // off the request: a put that addressed the version by its own id reports the
             // same schema set as one that addressed it by name.
             schema_arn: Some(schema_arn),
             registry_name: Some(located.registry_name.clone()),
             schema_name: Some(located.schema_name.clone()),
-            version_number: Some(located.version_number),
+            version_number: Some(addressed.version_number),
             schema_version_id: Some(located.version_id.clone()),
-            latest_version: located.latest_version,
+            latest_version: addressed.latest_version,
         };
         ::tracing::info!(
             operation = "PutSchemaVersionMetadata",
