@@ -78,6 +78,19 @@ pub const INVESTMENT_RESOURCE_TYPE: &str = "investment";
 /// The `resourceType` an error reports for a submitted attestation.
 pub const ATTESTATION_RESOURCE_TYPE: &str = "attestation";
 
+/// The sentence the modeled `ResourceNotFoundException` carries for one of
+/// these identifiers resolving to nothing: "The specified `<kind>` in the
+/// request doesn't exist.", where `kind` names what did not resolve (an
+/// investment summary, an investment, an attestation).
+///
+/// Stated once, beside the resource types the same error reports, so the
+/// operations that resolve the same identifier cannot word its refusal two
+/// ways — the reason [`super::ARN_NOT_FOUND_MESSAGE`] is stated once for a
+/// contract ARN.
+pub fn not_found_message(kind: &str) -> String {
+    format!("The specified {kind} in the request doesn't exist.")
+}
+
 /// What a recorded multiplier does to the attested quantity it applies to — the
 /// modeled `MultiplierType`, whose two values the
 /// `InvestmentMultiplier$multiplierType` doc defines: "A value of `PERCENTAGE`

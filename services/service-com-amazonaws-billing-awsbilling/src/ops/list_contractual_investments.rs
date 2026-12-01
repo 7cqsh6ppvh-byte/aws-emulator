@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListContractualInvestments
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListContractualInvestments`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: every answer is computed from
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::contractual_investments`] —
+//! the investments of the ONE investment summary the request names under the
+//! contract it names, in the order the contract lists them and paged by
+//! `maxResults`/`nextToken`. Each investment is reported as the modeled
+//! `Investment` union member its recorded terms are, with its amounts rendered
+//! from the minor units this service holds money in, so what this reports
+//! changes only when a recorded investment term does. This is a pure read: it
+//! writes nothing, so a later caller sees exactly what it saw.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListContractualInvestments::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A contract and its investment terms are negotiated with Amazon Web Services
+//! outside this API, so the store holds none on a fresh emulator and a
+//! `contractArn` or an `investmentSummaryId` that resolves to nothing is
+//! refused with the modeled 404 rather than served an empty page; a summary
+//! recorded with no investment at all answers the empty list the required
+//! `items` member still carries.
 //!
 //! ## Shape of an operation
 //!
@@ -122,6 +129,246 @@ impl From<ListContractualInvestmentsErrorModeled> for ListContractualInvestments
     }
 }
 
+/// The smallest and largest page size the model's `maxResults` range allows
+/// (1..100, from the member's own `@range`), used to clamp a size that reached
+/// this handler anyway.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 100;
+
+/// The page size used when the request omits `maxResults`.
+///
+/// The `maxResults` doc ("The maximum number of investments to return in a
+/// single call. Minimum value of 1, maximum value of 100.") names no default,
+/// so an omitted page size is the largest page this read serves at all —
+/// [`MAX_MAX_RESULTS`] — rather than every investment the summary holds, the
+/// reading of an undefaulted page size this service's other paginated reads
+/// already take.
+const DEFAULT_MAX_RESULTS: usize = MAX_MAX_RESULTS;
+
+/// The `nextToken` member name, as the modeled `ValidationExceptionField`
+/// reports it.
+const NEXT_TOKEN_FIELD: &str = "nextToken";
+
+/// What the two members that choose the sequence this read walks name — the
+/// contract and the investment summary whose investments are paged — as the
+/// refusal of a token minted for another one words it.
+const SCOPE_CONTRACT: &str = "contract";
+const SCOPE_INVESTMENT_SUMMARY: &str = "investment summary";
+
+/// The modeled 404 `ResourceNotFoundException` for an identifier this read
+/// could not resolve, naming what kind of resource did not resolve in the
+/// sentence ([`crate::state::not_found_message`], the crate's one wording for
+/// it) and which one in the error's own members — so this read and
+/// `CreateContractualInvestmentAttestation` refuse the same two identifiers
+/// alike.
+fn resource_not_found(
+    kind: &str,
+    resource_id: &str,
+    resource_type: &str,
+) -> ListContractualInvestmentsError {
+    ListContractualInvestmentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::not_found_message(kind),
+        resource_id: resource_id.to_string(),
+        resource_type: resource_type.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 404 for a `contractArn` this store holds no private pricing
+/// contract under: the sentence the model documents for the error class
+/// ([`crate::state::ARN_NOT_FOUND_MESSAGE`]), which names nothing of the
+/// request, beside the ARN and resource type the error's own members report.
+fn contract_not_found(contract_arn: &str) -> ListContractualInvestmentsError {
+    ListContractualInvestmentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+        resource_id: contract_arn.to_string(),
+        resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// Refuse a request member as invalid, in the modeled `ValidationException`
+/// shape (HTTP 400) this operation declares.
+fn invalid_field(member: &str, why: &str) -> ListContractualInvestmentsError {
+    ListContractualInvestmentsErrorModeled::ValidationException(ValidationException {
+        message: format!("{member}: {why}"),
+        reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: why.to_string(),
+        }]),
+    })
+    .into()
+}
+
+/// The sequence a request selects: the contract and the investment summary
+/// whose investments this walk is over.
+fn scope<'request>(
+    contract_arn: &'request str,
+    investment_summary_id: &'request str,
+) -> [(&'static str, &'request str); 2] {
+    [
+        (SCOPE_CONTRACT, contract_arn),
+        (SCOPE_INVESTMENT_SUMMARY, investment_summary_id),
+    ]
+}
+
+/// The investment id a `nextToken` says this walk has already reported, or a
+/// `ValidationException` when the token is not one this service issued for this
+/// very walk: one it cannot read back under its own key, one a caller
+/// assembled, one it minted for another of its paginated reads, and one minted
+/// while walking another contract or another investment summary, which is a cut
+/// point in THAT summary's investments and not in this one's.
+///
+/// Both selection members travel in the token as its SCOPE, through the crate's
+/// one page-token codec ([`crate::state::encode_scoped_page_token`]) — so the
+/// minting rule, the acceptance rule and the unusable-token wording each live in
+/// one place and read the same whichever read answered them. `maxResults` is not
+/// among them: a page size is how much of one walk a caller takes, not which
+/// investments the walk is over.
+fn resume_key(
+    key: &crate::state::PageTokenKey,
+    read_by: &str,
+    token: &str,
+    contract_arn: &str,
+    investment_summary_id: &str,
+) -> Result<String, ListContractualInvestmentsError> {
+    match crate::state::decode_scoped_page_token(
+        key,
+        read_by,
+        token,
+        &scope(contract_arn, investment_summary_id),
+    ) {
+        // Every token this read mints carries the investment id its page ended
+        // on, so a cursor naming none is not one it minted.
+        crate::state::ScopedPageToken::Cursor(cursor) if !cursor.is_empty() => Ok(cursor),
+        crate::state::ScopedPageToken::OtherSequence(names) => Err(invalid_field(
+            NEXT_TOKEN_FIELD,
+            &format!("the pagination token was issued for another {names}"),
+        )),
+        _ => Err(
+            ListContractualInvestmentsErrorModeled::ValidationException(ValidationException {
+                message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
+                reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: NEXT_TOKEN_FIELD.to_string(),
+                    message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
+                }]),
+            })
+            .into(),
+        ),
+    }
+}
+
+/// An amount of minor units as the modeled `Amount` shape, in the currency the
+/// investment is denominated in: this service holds every amount in minor units
+/// of the record's own currency, and [`crate::state::amount`] is the one
+/// rendering of that scale as the modeled decimal string.
+fn amount(currency_code: &str, minor: i64) -> Amount {
+    Amount {
+        currency_code: currency_code.to_string(),
+        currency_amount: crate::state::amount(minor),
+    }
+}
+
+/// A stored list as an optional modeled list: absent when nothing is recorded,
+/// which is what the model's optional `investmentRestrictions` and
+/// `investmentMultipliers` members say about an investment that carries none.
+fn optional_list<Entry>(entries: Vec<Entry>) -> Option<Vec<Entry>> {
+    if entries.is_empty() {
+        None
+    } else {
+        Some(entries)
+    }
+}
+
+/// The investments of `investments` this walk has yet to report: the ones the
+/// summary lists AFTER the investment the previous page ended on, in the order
+/// the contract lists them.
+///
+/// The cut point is the investment's own ID rather than a position, so an
+/// investment term recorded before it cannot shift the boundary and make the
+/// walk skip or repeat another one. An id the summary no longer lists ENDS the
+/// walk instead of restarting it: the entries behind a withdrawn cut point
+/// cannot be placed again, and reporting the summary from the top would hand a
+/// caller the investments it has already seen.
+fn investments_after<'summary>(
+    investments: &'summary [crate::state::ContractualInvestment],
+    after: Option<&str>,
+) -> impl Iterator<Item = &'summary crate::state::ContractualInvestment> {
+    let resume_at = match after {
+        None => 0,
+        Some(cursor) => investments
+            .iter()
+            .position(|investment| investment.investment_id == cursor)
+            .map_or(investments.len(), |reported| reported + 1),
+    };
+    investments[resume_at..].iter()
+}
+
+/// One stored investment as the modeled `Investment` union the wire carries.
+///
+/// The union member is the KIND of investment the recorded terms are, so an
+/// investment Amazon Web Services disburses on the contract's schedule is
+/// reported as `milestoneBasedInvestment` and one claimed by attesting an
+/// outcome as `outcomeBasedInvestment`; no stored record can be reported as
+/// both.
+fn investment(stored: &crate::state::ContractualInvestment) -> Investment {
+    match &stored.terms {
+        crate::state::ContractualInvestmentTerms::MilestoneBased(terms) => {
+            Investment::milestoneBasedInvestment(MilestoneBasedInvestment {
+                investment_id: stored.investment_id.clone(),
+                investment_value: amount(&stored.currency_code, terms.investment_value_minor),
+                investment_disbursed_at: crate::state::timestamp(terms.disbursed_at),
+            })
+        }
+        crate::state::ContractualInvestmentTerms::OutcomeBased(terms) => {
+            Investment::outcomeBasedInvestment(OutcomeBasedInvestment {
+                investment_id: stored.investment_id.clone(),
+                outcome_description: terms.outcome_description.clone(),
+                // "an interval with an inclusive start date and an inclusive
+                // end date": the window an outcome can be attested in.
+                attestation_window: Interval {
+                    start_date_inclusive: crate::state::timestamp(terms.attestation_window_start),
+                    end_date_inclusive: crate::state::timestamp(terms.attestation_window_end),
+                },
+                investment_restrictions: optional_list(
+                    terms
+                        .restriction_caps_minor
+                        .iter()
+                        .map(|cap| InvestmentRestriction {
+                            amount: amount(&stored.currency_code, *cap),
+                        })
+                        .collect(),
+                ),
+                investment_multipliers: optional_list(
+                    terms
+                        .multipliers
+                        .iter()
+                        .map(|multiplier| InvestmentMultiplier {
+                            // "The multiplier value, expressed as a decimal
+                            // string to preserve precision." Both readings of a
+                            // multiplier are held on this service's hundredths
+                            // scale — money per unit of input for
+                            // `CURRENCY_AMOUNT`, and hundredths of one percent
+                            // for the `PERCENTAGE` that "applies a percentage of
+                            // a value" — so the one rendering of that scale
+                            // states the money of the first and the percentage
+                            // of the second.
+                            value: crate::state::amount(multiplier.value_minor),
+                            investment_attestation_input_unit: multiplier
+                                .attestation_input_unit
+                                .clone(),
+                            multiplier_type: multiplier.kind.wire_value().to_string(),
+                        })
+                        .collect(),
+                ),
+                disbursed_value: amount(&stored.currency_code, terms.disbursed_value_minor),
+            })
+        }
+    }
+}
+
 /// The `ListContractualInvestments` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -158,18 +405,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListContractualInvestments` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListContractualInvestmentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Every modeled constraint (the `contractArn` and `investmentSummaryId`
+        // patterns and lengths, `maxResults` 1..100, the `nextToken` pattern and
+        // length) is refused by the request boundary before this runs; what is
+        // left to decide is which summary the request names and which slice of
+        // its investments the page carries.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListContractualInvestments"))
+        // The account boundary comes first, as it does for every operation of
+        // this service that identifies a resource by ARN: a well-formed ARN
+        // outside the caller's own account is refused before the store is
+        // consulted, so the answer never depends on what another account holds.
+        if !crate::state::is_caller_account_arn(&input.contract_arn) {
+            return Err(
+                ListContractualInvestmentsErrorModeled::AccessDeniedException(
+                    crate::state::cross_account_access_denied(
+                        Self::NAME,
+                        &input.contract_arn,
+                        &*self.engine,
+                        ctx,
+                    ),
+                )
+                .into(),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListContractualInvestmentsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the private pricing contract store is unavailable".to_string(),
+                },
+            )
+        })?;
+        // A reporting operation (`@readonly`): the guard is only read through, so
+        // two callers reading the same investments see the same answer.
+        let state = state.lock();
+
+        // The contract is resolved before the summary inside it, so a
+        // `contractArn` that names no contract of this account is reported as
+        // the ARN that resolved to nothing rather than as a missing summary.
+        if !state
+            .private_pricing_contracts
+            .contains_key(&input.contract_arn)
+        {
+            return Err(contract_not_found(&input.contract_arn));
+        }
+        let summary = state
+            .contractual_investment_summary(&input.contract_arn, &input.investment_summary_id)
+            .ok_or_else(|| {
+                resource_not_found(
+                    "investment summary",
+                    &input.investment_summary_id,
+                    crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
+                )
+            })?;
+
+        // The key the store's tokens are authenticated under, taken off the
+        // store by value so the walk below can borrow the records it reports.
+        let page_key = state.page_token_key();
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(resume_key(
+                &page_key,
+                Self::NAME,
+                token,
+                &input.contract_arn,
+                &input.investment_summary_id,
+            )?),
+            None => None,
+        };
+        let limit = crate::state::page_limit(
+            input.max_results,
+            DEFAULT_MAX_RESULTS,
+            MIN_MAX_RESULTS,
+            MAX_MAX_RESULTS,
+        );
+
+        // The page resumes after the investment the previous page ended on, so
+        // an investment term recorded or withdrawn between pages cannot make the
+        // walk skip or repeat another one. One extra investment is read to learn
+        // whether a further page exists.
+        let mut remaining = investments_after(&summary.investments, resume_after.as_deref());
+        let page: Vec<&crate::state::ContractualInvestment> =
+            remaining.by_ref().take(limit).collect();
+        let next_token = match (remaining.next(), page.last()) {
+            (Some(_), Some(last)) => Some(crate::state::encode_scoped_page_token(
+                &page_key,
+                Self::NAME,
+                &scope(&input.contract_arn, &input.investment_summary_id),
+                &last.investment_id,
+            )),
+            _ => None,
+        };
+
+        Ok(ListContractualInvestmentsOutput {
+            items: page.into_iter().map(investment).collect(),
+            next_token,
+        })
     }
 }

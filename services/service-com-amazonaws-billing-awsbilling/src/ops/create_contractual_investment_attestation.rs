@@ -755,7 +755,8 @@ fn not_authorized<Eng: Send + Sync + 'static>(
 
 /// The modeled 404 `ResourceNotFoundException` for an identifier the contract
 /// records nothing under, naming what kind of resource did not resolve in the
-/// sentence and which one in the error's own members.
+/// sentence ([`crate::state::not_found_message`], the crate's one wording for
+/// it) and which one in the error's own members.
 fn resource_not_found(
     kind: &str,
     resource_id: &str,
@@ -763,7 +764,7 @@ fn resource_not_found(
 ) -> CreateContractualInvestmentAttestationError {
     CreateContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
-            message: format!("The specified {kind} in the request doesn't exist."),
+            message: crate::state::not_found_message(kind),
             resource_id: resource_id.to_string(),
             resource_type: resource_type.to_string(),
         },
