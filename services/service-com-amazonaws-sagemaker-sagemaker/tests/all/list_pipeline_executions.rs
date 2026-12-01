@@ -26,6 +26,9 @@ use super::inference_deployment_lifecycle::{
     error_code, message, str_field, Emulator, ACCOUNT, CREATE_SPACING,
 };
 use super::pipeline_lifecycle::{create_body, definition, step, token};
+// The wording of a constraint refusal is this service's own, stated once for every suite
+// that asserts one.
+use super::rejection_fidelity::{clause, pattern_requirement};
 
 /// How long a listing may be polled for a run's clock-owed move before the test gives up.
 /// Generous on purpose: the test waits for the CONDITION (the run left `Executing`), not
@@ -786,5 +789,228 @@ async fn a_listing_of_a_pipeline_nothing_holds_is_refused() {
         listing.get("PipelineExecutionSummaries"),
         Some(&json!([])),
         "case recreated: the deleted pipeline's runs stay gone, got {listing}"
+    );
+}
+
+/// The expression the model declares for `PipelineName`'s `PipelineNameOrArn`, as a
+/// refusal clause reports it: the expression WITHOUT the `^`/`$` the model spells the
+/// whole-value match with. Source:
+/// `smithy_query(query="operation",operation="ListPipelineExecutions")`, which states
+/// `PipelineName` **required** with `@length 1..2048`, `MaxResults` with `@range 1..100`,
+/// `NextToken` with `@length 0..8192` and `PipelineVersionAlias` with `@length 1..128` and
+/// its own expression ([`VERSION_ALIAS_EXPRESSION`]).
+const PIPELINE_NAME_EXPRESSION: &str = r"(arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:([0-9]{12}|aws):pipeline/.*)?([a-zA-Z0-9](-*[a-zA-Z0-9]){0,255})";
+
+/// The expression the model declares for `PipelineVersionAlias` (`^[a-zA-Z0-9._\-]{1,128}$`),
+/// read the same way. See [`PIPELINE_NAME_EXPRESSION`] for the source.
+const VERSION_ALIAS_EXPRESSION: &str = r"[a-zA-Z0-9._\-]{1,128}";
+
+/// One constraint clause from the MEMBER onward, for a row whose value is too long to
+/// spell out in the expectation: the requirement is what the row is about, and the value
+/// the clause echoes is the one the request wrote either way. The whole clause, value
+/// included, is [`clause`]'s.
+fn clause_at_member(member: &str, requirement: &str) -> String {
+    format!("at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// RULE: every member of this listing's request is held to the MODEL's own constraint, and
+/// a value outside one is refused with HTTP 400 `ValidationException` naming that member,
+/// its value and the requirement it failed — never served with a silently corrected value,
+/// and never reported as the modelled `ResourceNotFound`, which states a RESOLVABLE name
+/// nothing holds. A value ON a published bound is served, and a refused listing writes
+/// nothing.
+#[tokio::test]
+async fn the_requests_members_are_held_to_the_models_own_constraints() {
+    let emulator = Emulator::new();
+    pipeline(&emulator, "bounded").await;
+
+    // Two runs, so a page can be capped below the result set. Nothing here asserts their
+    // order, so they need no spacing between them.
+    let mut runs: Vec<String> = Vec::new();
+    for index in 0..2 {
+        let started = emulator
+            .ok(
+                "StartPipelineExecution",
+                &json!({
+                    "PipelineName": "bounded",
+                    "ClientRequestToken": token(&format!("bounded-run-{index}")),
+                }),
+            )
+            .await;
+        runs.push(str_field(&started, "PipelineExecutionArn"));
+    }
+
+    // Rows differ along WHICH member is outside its constraint and along WHICH constraint
+    // that is: a required member absent, a length bound at either end, a range bound at
+    // either end, and an expression a well-sized value still fails.
+    let over_long_name = "a".repeat(2049);
+    let over_long_token = "a".repeat(8193);
+    let over_long_alias = "a".repeat(129);
+    let refused: Vec<(&str, Value, Option<String>)> = vec![
+        ("no-pipeline-named", json!({}), None),
+        (
+            "pipeline-name-below-its-length-bound",
+            json!({ "PipelineName": "" }),
+            Some(clause_at_member(
+                "pipelineName",
+                "Member must have length greater than or equal to 1",
+            )),
+        ),
+        (
+            "pipeline-name-past-its-length-bound",
+            json!({ "PipelineName": over_long_name }),
+            Some(clause_at_member(
+                "pipelineName",
+                "Member must have length less than or equal to 2048",
+            )),
+        ),
+        (
+            "pipeline-name-outside-its-expression",
+            json!({ "PipelineName": "not a name" }),
+            Some(clause(
+                "not a name",
+                "pipelineName",
+                &pattern_requirement(PIPELINE_NAME_EXPRESSION),
+            )),
+        ),
+        (
+            // The expression ends the name on an alphanumeric, so a trailing separator
+            // fails it while the length bounds are both satisfied.
+            "pipeline-name-ending-outside-its-expression",
+            json!({ "PipelineName": "trailing-" }),
+            Some(clause(
+                "trailing-",
+                "pipelineName",
+                &pattern_requirement(PIPELINE_NAME_EXPRESSION),
+            )),
+        ),
+        (
+            "max-results-below-its-range",
+            json!({ "PipelineName": "bounded", "MaxResults": 0 }),
+            Some(clause(
+                "0",
+                "maxResults",
+                "Member must have value greater than or equal to 1",
+            )),
+        ),
+        (
+            "max-results-negative",
+            json!({ "PipelineName": "bounded", "MaxResults": -1 }),
+            Some(clause(
+                "-1",
+                "maxResults",
+                "Member must have value greater than or equal to 1",
+            )),
+        ),
+        (
+            "max-results-past-its-range",
+            json!({ "PipelineName": "bounded", "MaxResults": 101 }),
+            Some(clause(
+                "101",
+                "maxResults",
+                "Member must have value less than or equal to 100",
+            )),
+        ),
+        (
+            "next-token-past-its-length-bound",
+            json!({ "PipelineName": "bounded", "NextToken": over_long_token }),
+            Some(clause_at_member(
+                "nextToken",
+                "Member must have length less than or equal to 8192",
+            )),
+        ),
+        (
+            "version-alias-below-its-length-bound",
+            json!({ "PipelineName": "bounded", "PipelineVersionAlias": "" }),
+            Some(clause_at_member(
+                "pipelineVersionAlias",
+                "Member must have length greater than or equal to 1",
+            )),
+        ),
+        (
+            "version-alias-past-its-length-bound",
+            json!({ "PipelineName": "bounded", "PipelineVersionAlias": over_long_alias }),
+            Some(clause_at_member(
+                "pipelineVersionAlias",
+                "Member must have length less than or equal to 128",
+            )),
+        ),
+        (
+            "version-alias-outside-its-expression",
+            json!({ "PipelineName": "bounded", "PipelineVersionAlias": "not an alias" }),
+            Some(clause(
+                "not an alias",
+                "pipelineVersionAlias",
+                &pattern_requirement(VERSION_ALIAS_EXPRESSION),
+            )),
+        ),
+    ];
+    for (case, request, expected) in refused {
+        let (status, body) = emulator.call("ListPipelineExecutions", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case}: a value outside a modelled constraint is refused in the \
+             envelope AWS words a constraint violation in, got {status} {body}"
+        );
+        if let Some(expected) = expected {
+            let reported = message(&body);
+            assert!(
+                reported.contains(&expected),
+                "case {case}: the refusal states {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    // An alias WITHIN its constraints that no version of the pipeline holds is the
+    // modelled `ResourceNotFound` instead: the value is resolvable and resolves to
+    // nothing, which is not a constraint violation.
+    let (status, body) = emulator
+        .call(
+            "ListPipelineExecutions",
+            &json!({ "PipelineName": "bounded", "PipelineVersionAlias": "nightly" }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ResourceNotFound"),
+        "case alias-no-version-holds: expected the modelled ResourceNotFound, got \
+         {status} {body}"
+    );
+
+    // Each published bound of `MaxResults` is itself served: the lower one caps the page
+    // below the result set, and the upper one reports every stored run.
+    for (case, max_results, expected) in [
+        ("max-results-at-its-lower-bound", 1, 1),
+        ("max-results-at-its-upper-bound", 100, runs.len()),
+    ] {
+        let listing = emulator
+            .ok(
+                "ListPipelineExecutions",
+                &json!({ "PipelineName": "bounded", "MaxResults": max_results }),
+            )
+            .await;
+        assert_eq!(
+            summaries(&listing).len(),
+            expected,
+            "case {case}: a value ON the published bound is served, got {listing}"
+        );
+    }
+
+    // Every refusal above read the store and wrote none of it: the two stored runs are
+    // still the pipeline's runs, and no more.
+    let mut listed = listed_arns(
+        &emulator
+            .ok(
+                "ListPipelineExecutions",
+                &json!({ "PipelineName": "bounded" }),
+            )
+            .await,
+    );
+    listed.sort();
+    runs.sort();
+    assert_eq!(
+        listed, runs,
+        "case after-the-refusals: a refused listing changes no state"
     );
 }
