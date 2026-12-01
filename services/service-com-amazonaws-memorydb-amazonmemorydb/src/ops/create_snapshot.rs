@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: copies the cluster the request names — its configuration, its shard
+//! layout and the DATA its own clients wrote — into a snapshot record of
+//! [`crate::state::snapshots`], keyed by its FOLDED `SnapshotName` (a MemoryDB resource
+//! name is a case-insensitive identifier, refused outright when it breaks the service's
+//! name rule), and answers with that record, so `DescribeSnapshots` reports exactly what
+//! was persisted. The snapshot is taken `creating` and the clock owes it `available`.
 //!
 //! ## Shape of an operation
 //!
@@ -83,6 +80,16 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// How this service refuses taking a snapshot of a cluster that is not `available`.
+///
+/// Wholly fixed text — neither the cluster's name nor the status it carries now appears
+/// in it, because the refusal states the status this class of call ADMITS:
+/// `InvalidClusterStateFault` is "the cluster is not in a valid state for the requested
+/// operation". The sibling Valkey / Redis OSS cache service words the same refusal the
+/// same way.
+const SOURCE_CLUSTER_NOT_AVAILABLE_MESSAGE: &str =
+    "Cluster must be in available state in order to create a snapshot.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -159,18 +166,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSnapshot"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in a mounted emulator (the router hands every service the
+            // one shared `InMemoryEngine`); this operation models no server fault, so
+            // the request is refused rather than answered with a fabricated snapshot.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        let region = crate::state::request_region(ctx);
+        // A snapshot name is the same case-insensitive identifier a cluster name is,
+        // bounded by the same rule, so it is checked and folded before anything is read
+        // or persisted.
+        if let Some(message) = crate::state::resource_name_rejection(
+            crate::state::ResourceKind::Snapshot,
+            &input.snapshot_name,
+        ) {
+            return Err(CreateSnapshotErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // The request's tag keys are refused before the snapshot is taken: `Tag$Key` may
+        // not be null, and the `aws:` prefix is reserved for AWS. The COUNT needs no
+        // check here: `Tags` is modelled `len 0..200`, which is also this service's
+        // per-resource tag quota, so a longer list is refused before this handler runs.
+        if let Some(message) = crate::state::tags_rejection(input.tags.as_ref()) {
+            return Err(CreateSnapshotErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        let snapshot_name = crate::state::fold_name(&input.snapshot_name);
+        // `ClusterName` names a resource, so it is folded the way the cluster store is
+        // keyed: the snapshot is taken of the same cluster whatever letter case the
+        // request spelled it in.
+        let cluster_name = crate::state::fold_name(&input.cluster_name);
+        let now = std::time::Instant::now();
+        let taken_at = std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.settle(now);
+        state.ensure_builtins(&region);
+
+        // The snapshot's NAME is resolved against the store before the cluster is read:
+        // a name already taken is refused whatever it was asked of, and nothing of the
+        // source is captured for a call that cannot be served.
+        if state.snapshots.contains_key(&snapshot_name) {
+            return Err(CreateSnapshotErrorModeled::SnapshotAlreadyExistsFault(
+                SnapshotAlreadyExistsFault {
+                    message: Some(crate::state::already_exists_message(
+                        crate::state::ResourceKind::Snapshot,
+                        &snapshot_name,
+                    )),
+                },
+            )
+            .into());
+        }
+        // The store itself is bounded: one caller cannot grow it without end, which is
+        // what the modelled snapshot quota fault refuses past.
+        if state.snapshots.len() >= crate::state::MAX_SNAPSHOTS {
+            return Err(CreateSnapshotErrorModeled::SnapshotQuotaExceededFault(
+                SnapshotQuotaExceededFault {
+                    message: Some(format!(
+                        "The maximum number of snapshots ({}) has been reached.",
+                        crate::state::MAX_SNAPSHOTS
+                    )),
+                },
+            )
+            .into());
+        }
+        // The DATA SET this snapshot captures: a copy of what the source cluster holds
+        // at this instant, taken before the cluster record is borrowed so the store is
+        // not borrowed twice. The live keyspace is only READ, so taking a snapshot
+        // changes nothing a client of the source cluster sees.
+        let data = crate::state::captured_cluster_data(&state, &cluster_name, taken_at);
+        let Some(cluster) = state.clusters.get(&cluster_name) else {
+            return Err(CreateSnapshotErrorModeled::ClusterNotFoundFault(
+                ClusterNotFoundFault {
+                    message: Some(crate::state::not_found_message(
+                        crate::state::ResourceKind::Cluster,
+                        &cluster_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        // A cluster can only be copied once it is serving: one still `creating`, or
+        // `updating` from a change the clock has not settled, is refused with the
+        // modelled state fault, whose sentence states the status this class of call
+        // ADMITS rather than the one the cluster carries now.
+        if cluster.status != crate::state::cluster_status::AVAILABLE {
+            return Err(CreateSnapshotErrorModeled::InvalidClusterStateFault(
+                InvalidClusterStateFault {
+                    message: Some(SOURCE_CLUSTER_NOT_AVAILABLE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // The VPC the snapshot reports is the source cluster's SUBNET GROUP's, which is
+        // another record of this store rather than something this call invents.
+        let vpc_id = crate::state::vpc_of_cluster(&state, cluster);
+        let snapshot = crate::state::snapshot_of_cluster(
+            cluster,
+            data,
+            crate::state::NewSnapshot {
+                name: snapshot_name.clone(),
+                region,
+                // A snapshot a caller asked for by name is a MANUAL one; the automated
+                // source is MemoryDB's own backup window, which nothing here runs.
+                source: crate::state::snapshot_source::MANUAL,
+                kms_key_id: input.kms_key_id,
+                vpc_id,
+                now,
+                taken_at,
+            },
+        );
+
+        // The request's tags, under the ARN the tagging operations resolve this resource
+        // by. An empty set leaves NO entry, so the snapshot starts with exactly the tags
+        // this request gave it.
+        state.set_tags(&snapshot.arn, crate::state::tag_map(input.tags.as_ref()));
+        // `CreateSnapshot` has no `ShowDetail` member, so the shards it just captured are
+        // reported here; `DescribeSnapshots` gates them on that flag.
+        let response = snapshot.to_api(true);
+        state.snapshots.insert(snapshot_name, snapshot);
+        // No event is recorded: `Event$SourceType`'s value set (the generated
+        // `crate::ops::types::SOURCE_TYPE_VALUES` catalog `DescribeEvents` validates
+        // against) has no token for a snapshot, so this change belongs to no source type
+        // this service's event log can report it under.
+        Ok(CreateSnapshotOutput {
+            snapshot: Some(response),
+        })
     }
 }

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes the snapshot the request names out of [`crate::state`] — keyed by
+//! its FOLDED `SnapshotName` — and answers with the record it removed, in the terminal
+//! `deleting` status, so no later call reports it. Its tags go with it.
 //!
 //! ## Shape of an operation
 //!
@@ -75,6 +69,15 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The `Snapshot$Status` a deleted snapshot answers with: one of that member's own
+/// values ("creating | available | restoring | copying | deleting"), and the terminal one
+/// for a snapshot MemoryDB "immediately begins deleting".
+///
+/// Held here rather than beside the statuses a snapshot's own lifecycle moves through
+/// ([`crate::state::snapshot_status`]), because it is the status of a record that is
+/// already out of the store: nothing can read it back.
+const SNAPSHOT_DELETING: &str = "deleting";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -148,18 +151,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteSnapshot"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in a mounted emulator (the router hands every service the
+            // one shared `InMemoryEngine`); the request is refused rather than answered
+            // as if a snapshot had been deleted.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        let region = crate::state::request_region(ctx);
+        // A snapshot name is a case-insensitive identifier, so the name this request
+        // deletes by is folded exactly as the store is keyed.
+        let snapshot_name = crate::state::fold_name(&input.snapshot_name);
+        let now = std::time::Instant::now();
+        let mut state = state.lock();
+        state.settle(now);
+        state.ensure_builtins(&region);
+
+        let Some(snapshot) = state.snapshots.get(&snapshot_name) else {
+            return Err(DeleteSnapshotErrorModeled::SnapshotNotFoundFault(
+                SnapshotNotFoundFault {
+                    message: Some(crate::state::not_found_message(
+                        crate::state::ResourceKind::Snapshot,
+                        &snapshot_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        // A snapshot is deletable only from its settled status: one still `creating`, and
+        // one being `restored` from, has work in flight over it — which is what
+        // `InvalidSnapshotStateFault` ("the snapshot is not in a valid state for the
+        // requested operation") refuses, rather than deleting a snapshot part-way
+        // through being written or while a cluster is being created from it.
+        if snapshot.status != crate::state::snapshot_status::AVAILABLE {
+            return Err(DeleteSnapshotErrorModeled::InvalidSnapshotStateFault(
+                InvalidSnapshotStateFault {
+                    message: Some(format!(
+                        "Snapshot {snapshot_name} is in {} state, not {}.",
+                        snapshot.status,
+                        crate::state::snapshot_status::AVAILABLE
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let mut snapshot = state
+            .snapshots
+            .remove(&snapshot_name)
+            .expect("the snapshot was just resolved under the same lock");
+        // The snapshot is gone from state, so no later call reports it; the response
+        // describes it as the caller last had it, in the terminal `deleting` status —
+        // "MemoryDB immediately begins deleting the snapshot". Nothing settles a removed
+        // snapshot, so it carries no due transition.
+        snapshot.status = SNAPSHOT_DELETING.to_string();
+        snapshot.settles_at = None;
+        // Its tags go with it: a tag store keyed by an ARN nothing resolves would be read
+        // by a later `ListTags` for a resource that no longer exists.
+        state.tags.remove(&snapshot.arn);
+        // `DeleteSnapshot` has no `ShowDetail` member, so the shards the snapshot
+        // captured are reported here, exactly as the create reported them.
+        Ok(DeleteSnapshotOutput {
+            snapshot: Some(snapshot.to_api(true)),
+        })
     }
 }

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeSnapshots
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeSnapshots`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeSnapshots::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: answers from the snapshots [`crate::state`] holds, in name order, with
+//! the `ClusterName`, `SnapshotName` and `Source` selections the request names applied to
+//! them and the shard configuration of each reported only when `ShowDetail` asked for it,
+//! paged by `MaxResults`/`NextToken` over this surface's page-size window.
 //!
 //! ## Shape of an operation
 //!
@@ -107,6 +102,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-memorydb-amazonmemorydb
 // here — hence the `DescribeSnapshotsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
+// `InvalidParameterValueException` is already modelled for this operation, and it is
+// what every listing in this service answers a bad page size or an unreadable page token
+// with.
 #[smithy_macros::operation_error("com.amazonaws.memorydb#DescribeSnapshots")]
 #[derive(Debug)]
 pub enum DescribeSnapshotsErrorModeled {
@@ -167,18 +165,123 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeSnapshots` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeSnapshotsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeSnapshots"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in a mounted emulator (the router hands every service the
+            // one shared `InMemoryEngine`); the request is refused rather than answered
+            // with a canned snapshot list.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        if let Some(message) = crate::state::CLUSTER_PAGE_SIZE_WINDOW.rejection(input.max_results)
+        {
+            // A page size outside the window this surface serves names no page: refused
+            // with the modelled invalid-value error, the same one every other listing in
+            // this service answers with, rather than served as an empty page.
+            return Err(
+                DescribeSnapshotsErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        // `Source` selects by PROVENANCE ("system" for the snapshots MemoryDB took,
+        // "user" for the ones a caller asked for), which is not the vocabulary
+        // `Snapshot$Source` reports, so the selection is mapped onto the stored value
+        // through the one rule both sides read. A token outside the two the member offers
+        // selects nothing, so it is refused with the modelled invalid-value error rather
+        // than served as an empty page.
+        let source = match input.source.as_deref() {
+            Some(selection) => match crate::state::source_selection(selection) {
+                Some(source) => Some(source),
+                None => {
+                    return Err(
+                        DescribeSnapshotsErrorModeled::InvalidParameterValueException(
+                            InvalidParameterValueException {
+                                message: Some(
+                                    crate::state::INVALID_SNAPSHOT_SOURCE_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+            None => None,
+        };
+        // Both names are case-insensitive identifiers, so each is folded exactly as the
+        // store it selects over is keyed.
+        let snapshot_name = input.snapshot_name.as_deref().map(crate::state::fold_name);
+        let cluster_name = input.cluster_name.as_deref().map(crate::state::fold_name);
+        // "A Boolean value which if true, the shard configuration is included in the
+        // snapshot description", so the shards are reported only when asked for.
+        let show_detail = input.show_detail.unwrap_or(false);
+        let region = crate::state::request_region(ctx);
+        let mut state = state.lock();
+        // The writes a describe makes, neither of them asked for by this caller: the
+        // status transitions the clock already owed the stored resources at this instant,
+        // and the resources the account ALREADY HAD before any call, which this store
+        // materialises on first touch because the engine hands every service an empty one.
+        state.settle(std::time::Instant::now());
+        state.ensure_builtins(&region);
+
+        // `SnapshotName` names ONE snapshot ("if this parameter is specified, only this
+        // named snapshot is described"), so a name no snapshot carries is the modelled
+        // not-found fault rather than an empty page; the other selections are then
+        // applied to it, exactly as they are to the whole set.
+        let selected: Vec<&crate::state::StoredSnapshot> = match snapshot_name.as_deref() {
+            Some(name) => {
+                let Some(snapshot) = state.snapshots.get(name) else {
+                    return Err(DescribeSnapshotsErrorModeled::SnapshotNotFoundFault(
+                        SnapshotNotFoundFault {
+                            message: Some(crate::state::not_found_message(
+                                crate::state::ResourceKind::Snapshot,
+                                name,
+                            )),
+                        },
+                    )
+                    .into());
+                };
+                vec![snapshot]
+            }
+            None => state.snapshots.values().collect(),
+        };
+        let entries: Vec<(String, Snapshot)> = selected
+            .into_iter()
+            .filter(|snapshot| {
+                // "If this parameter is specified, only snapshots associated with that
+                // specific cluster are described": the SOURCE cluster each snapshot
+                // captured, which is part of the snapshot's own record — so a snapshot of
+                // a cluster that has since been deleted is still selected by its name.
+                cluster_name
+                    .as_deref()
+                    .is_none_or(|name| snapshot.cluster_configuration.name == name)
+                    && source.is_none_or(|source| snapshot.source == source)
+            })
+            .map(|snapshot| (snapshot.name.clone(), snapshot.to_api(show_detail)))
+            .collect();
+
+        let (snapshots, next_token) = crate::state::paginate(
+            entries,
+            crate::state::page_limit(input.max_results),
+            input.next_token.as_deref(),
+        )
+        .ok_or_else(|| {
+            DescribeSnapshotsError::from(
+                DescribeSnapshotsErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(
+                            "NextToken does not name a position in this listing.".to_string(),
+                        ),
+                    },
+                ),
+            )
+        })?;
+        Ok(DescribeSnapshotsOutput {
+            snapshots: Some(snapshots),
+            next_token,
+        })
     }
 }

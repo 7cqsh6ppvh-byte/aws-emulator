@@ -31,6 +31,15 @@ pub use subnet_placement::{Placement, StoredSubnet, SubnetPlacement, SubnetRefus
 pub mod network_types;
 pub use network_types::{group_network_types, reported_network_types, subnet_network_types};
 
+/// The snapshots a cluster's copies are kept as, and what one captures of its source.
+pub mod snapshots;
+pub use snapshots::{
+    captured_cluster_data, restore_cluster_data, snapshot_arn, snapshot_of_cluster,
+    snapshot_source, snapshot_status, source_selection, vpc_of_cluster, NewSnapshot,
+    StoredClusterConfiguration, StoredShardDetail, StoredSnapshot,
+    INVALID_SNAPSHOT_SOURCE_MESSAGE, MAX_SNAPSHOTS,
+};
+
 /// The socket a cluster's own clients speak RESP on, and the address the control plane
 /// publishes for it.
 pub mod cluster_data_plane;
@@ -204,8 +213,9 @@ pub const ACCESS_CONTROL_PAGE_SIZE_WINDOW: PageSizeWindow = PageSizeWindow {
     noun: "max results",
 };
 
-/// The window the CLUSTER-side listings serve — `DescribeClusters`, `DescribeEvents` and
-/// `DescribeEngineVersions`.
+/// The window the CLUSTER-side listings serve — `DescribeClusters`, `DescribeEvents`,
+/// `DescribeEngineVersions` and `DescribeSnapshots`, whose items are the copies of a
+/// cluster.
 ///
 /// Their refusal names the page size "max records", the noun every `MaxResults` member's
 /// own documentation uses ("The maximum number of records to include in the response").
@@ -1896,6 +1906,12 @@ pub struct ComAmazonawsMemorydbAmazonmemorydbState {
     /// whole life. Held separately from `events.len()` so that dropping an event the
     /// retention window has passed never re-uses a pagination key.
     pub next_event_sequence: u64,
+    /// Snapshots by `SnapshotName`, in name order like the maps above, so a listing over
+    /// them pages stably.
+    ///
+    /// A snapshot is a copy of a cluster as it stood when the snapshot was taken, so a
+    /// record here outlives the cluster it was taken of ([`snapshots`]).
+    pub snapshots: BTreeMap<String, StoredSnapshot>,
     /// The sockets this emulator serves its clusters' data planes on, one per cluster
     /// ([`cluster_data_plane`]).
     ///
@@ -1934,6 +1950,12 @@ impl ComAmazonawsMemorydbAmazonmemorydbState {
             if user.settles_at.is_some_and(|due| now >= due) {
                 user.status = user_status::ACTIVE.to_string();
                 user.settles_at = None;
+            }
+        }
+        for snapshot in self.snapshots.values_mut() {
+            if snapshot.settles_at.is_some_and(|due| now >= due) {
+                snapshot.status = snapshot_status::AVAILABLE.to_string();
+                snapshot.settles_at = None;
             }
         }
     }
@@ -2224,12 +2246,14 @@ impl ComAmazonawsMemorydbAmazonmemorydbState {
                 .subnet_groups
                 .get(name)
                 .map(|group| group.arn.as_str()),
-            // Snapshots and the multi-Region resources have no store in this service yet
-            // (their creates are still scaffolded), so no ARN of those kinds can name a
-            // resource that exists — which is exactly what their not-found faults say.
-            ResourceKind::Snapshot
-            | ResourceKind::MultiRegionCluster
-            | ResourceKind::MultiRegionParameterGroup => None,
+            ResourceKind::Snapshot => self
+                .snapshots
+                .get(name)
+                .map(|snapshot| snapshot.arn.as_str()),
+            // The multi-Region resources have no store in this service yet (their creates
+            // are still scaffolded), so no ARN of those kinds can name a resource that
+            // exists — which is exactly what their not-found faults say.
+            ResourceKind::MultiRegionCluster | ResourceKind::MultiRegionParameterGroup => None,
         };
         if stored == Some(resource_arn) {
             return Ok(resource_arn.to_string());

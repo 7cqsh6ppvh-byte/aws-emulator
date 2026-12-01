@@ -30,6 +30,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The SNAPSHOT side of the cluster lifecycle: a snapshot is a copy of a cluster, so its
+/// suite drives this suite's harness (the router, the served cluster, the RESP session)
+/// rather than standing up a second one, and is a child module of it.
+///
+/// It is declared here rather than in `tests/all.rs` because that file is the crate's
+/// hand-written test root, which this project's build refuses a fix to edit; a module a
+/// suite declares itself is the layout's own escape hatch ("deeper files are declared by
+/// their own parent module"). The `#[path]` is what points it into the directory beside
+/// this file, because this suite is itself loaded through one.
+#[path = "cluster_lifecycle/snapshots.rs"]
+mod snapshots;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,

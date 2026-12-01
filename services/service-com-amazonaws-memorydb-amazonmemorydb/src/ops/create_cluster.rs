@@ -4,7 +4,9 @@
 //! IMPLEMENTED: persists the cluster in [`crate::state`] keyed by `ClusterName` —
 //! every member the request supplied, plus the ARN, configuration endpoint and shard
 //! layout the service derives — and answers from that stored record. The creation is
-//! also recorded as a `cluster` event, which `DescribeEvents` reports.
+//! also recorded as a `cluster` event, which `DescribeEvents` reports. A create naming a
+//! `SnapshotName` also loads the data set that snapshot captured into the new cluster's
+//! keyspace.
 //!
 //! ## Shape of an operation
 //!
@@ -416,6 +418,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The names this request POINTS AT are folded the way their own stores are
         // keyed, so a reference written in mixed case resolves to the one resource.
         let acl_name = crate::state::fold_name(&input.acl_name);
+        // The snapshot this cluster is to be restored from, folded the way the snapshot
+        // store is keyed. Resolved under the guard below, and read again after the
+        // cluster's socket is open, which is where the data it captured is loaded.
+        let restore_from = input.snapshot_name.as_deref().map(crate::state::fold_name);
         let parameter_group_name = input
             .parameter_group_name
             .as_deref()
@@ -464,15 +470,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A cluster restored from a snapshot can only come from a snapshot that exists:
         // `SnapshotName` names a resource, so it is resolved against the store — and
         // resolved BEFORE the cluster's ACL, which is the reference this operation
-        // resolves last. This service keeps no snapshots (every snapshot write path is
-        // still scaffolded, so none can ever have been created), so no name names one.
-        if let Some(snapshot_name) = input.snapshot_name.as_deref() {
-            return Err(CreateClusterErrorModeled::InvalidParameterValueException(
-                InvalidParameterValueException {
-                    message: Some(format!("A snapshot named {snapshot_name} does not exist.")),
-                },
-            )
-            .into());
+        // resolves last.
+        if let Some(snapshot_name) = restore_from.as_deref() {
+            if !state.snapshots.contains_key(snapshot_name) {
+                return Err(CreateClusterErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(format!(
+                            "A snapshot named {} does not exist.",
+                            input.snapshot_name.as_deref().unwrap_or_default()
+                        )),
+                    },
+                )
+                .into());
+            }
         }
         // A cluster joining a multi-Region cluster can only join one that exists:
         // `MultiRegionClusterName` names a resource, so it too is resolved against the
@@ -618,6 +628,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the endpoint this create reports is one a connection to the cluster is accepted
         // at ([`crate::state::cluster_data_plane`]).
         crate::state::serve_cluster(&*self.engine, &store, &cluster_name).await;
+        // A cluster created from a snapshot starts with the DATA that snapshot captured:
+        // `SnapshotName` is "the name of a snapshot from which to restore data into the
+        // new cluster", and "the snapshot status changes to restoring while the new
+        // cluster is being created" — so the source reports `restoring` until the clock
+        // owes it `available` again. Done once the socket is open, because the keyspace
+        // the data is loaded into is the one that socket serves.
+        if let Some(snapshot_name) = restore_from.as_deref() {
+            let mut state = store.lock();
+            let restored = state.snapshots.get_mut(snapshot_name).map(|snapshot| {
+                snapshot.status = crate::state::snapshot_status::RESTORING.to_string();
+                snapshot.settles_at = Some(now + crate::state::SETTLE_AFTER);
+                snapshot.data.clone()
+            });
+            if let Some(restored) = restored {
+                crate::state::restore_cluster_data(&state, &cluster_name, &restored);
+            }
+        }
         // `CreateCluster` has no `ShowShardDetails` member, so the shards it just laid
         // out are reported here; `DescribeClusters` gates them on that flag. Read back
         // AFTER the data plane was opened, so the create and every later describe report
