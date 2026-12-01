@@ -380,9 +380,9 @@ async fn a_started_job_ends_in_the_modelled_failure_naming_what_was_unreadable()
         .await;
     let job_id = output["JobId"].as_str().unwrap_or_default().to_string();
 
-    // The run this emulator does not perform for this family, so the job ends in the
-    // modelled failure state with a Message that names both locations and says the
-    // analysis was not performed, rather than reporting a COMPLETED run.
+    // No object storage answers this suite's emulator, so the run's own listing of
+    // the input documents is what failed: the job reports that, naming the location
+    // it could not read, rather than a COMPLETED run nothing performed.
     let started = Instant::now();
     loop {
         let properties = describe(&comprehend, &job_id).await;
@@ -393,7 +393,7 @@ async fn a_started_job_ends_in_the_modelled_failure_naming_what_was_unreadable()
         );
         if status == "FAILED" {
             let message = properties["Message"].as_str().unwrap_or_default();
-            for expected in ["s3://bucket/in/", "s3://bucket/out/", "not performed"] {
+            for expected in ["s3://bucket/in/", "Could not list the input documents"] {
                 assert!(
                     message.contains(expected),
                     "case \"lifecycle\": expected the failure Message to mention \

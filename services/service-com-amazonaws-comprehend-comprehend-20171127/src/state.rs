@@ -393,30 +393,6 @@ fn grants_supported_action(action: &str) -> bool {
         .any(|supported| pattern.is_match(supported))
 }
 
-/// Why a job whose batch run this emulator does not perform ends in the modelled
-/// `FAILED` state, naming the analysis that was not carried out and both S3
-/// locations the submission pointed at.
-///
-/// Running one of these jobs means reading the documents from the Amazon S3 location
-/// `InputDataConfig` names, analysing each one and writing the analysed output back
-/// to `OutputDataConfig`. The families whose run this emulator DOES perform —
-/// dominant-language detection, key-phrase extraction and sentiment analysis — record
-/// what their run actually did ([`run_analysis_job`]); a family whose per-document
-/// analysis this emulator cannot carry out ends with this reason instead of reporting
-/// a `COMPLETED` run that nothing performed. `analysis` names the family's work
-/// ("PII entity detection", …).
-pub fn unperformed_run_message(
-    analysis: &str,
-    input: &InputDataConfig,
-    output: &OutputDataConfig,
-) -> String {
-    format!(
-        "{analysis} of the documents at {} was not performed by this emulator, so no \
-         document was analyzed and no output was written to {}.",
-        input.s3_uri, output.s3_uri,
-    )
-}
-
 /// The statuses an analysis job can never leave, out of
 /// `ops::types::JOB_STATUS_VALUES`.
 ///

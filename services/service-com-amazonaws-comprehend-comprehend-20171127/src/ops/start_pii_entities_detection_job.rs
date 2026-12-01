@@ -7,6 +7,14 @@
 //! [`crate::state`] and answers `SUBMITTED`. A repeated `ClientRequestToken`
 //! resolves to the job it already created instead of creating a second one.
 //!
+//! The job's RUN is the batch pass every family shares,
+//! [`crate::state::run_analysis_job`]: every input document is read from the Amazon
+//! S3 location `InputDataConfig` names, analysed in process by the one PII
+//! recognizer this service has, and what the submitted `Mode` asks for — the
+//! entities' offsets, or the document with those entities redacted — is written back
+//! under the prefix `OutputDataConfig` names. What the run could not do is the job's
+//! modelled `FAILED` state and its `Message`, never a failure of this request.
+//!
 //! A refused request mints NOTHING: the record is only inserted once every
 //! precondition holds, so a rejected submission leaves no job for
 //! `DescribePiiEntitiesDetectionJob` or `ListPiiEntitiesDetectionJobs` to report.
@@ -114,22 +122,164 @@ use super::types::*;
 
 use std::time::SystemTime;
 
+use super::contains_pii_entities::{detect_pii_spans, PiiSpan};
+
 use crate::state::{
-    enum_value_set_refusal, AnalysisJob, JobFamily, JobOutcome, JobSubmission, SubmissionKey,
-    LANGUAGE_CODE_PATH, PII_LANGUAGES, PROCESSING_SPAN, QUEUE_SPAN,
+    enum_value_set_refusal, run_analysis_job, AnalysisJob, Document, JobFamily, JobSubmission,
+    RunOutcomeRecorder, SubmissionKey, LANGUAGE_CODE_PATH, PII_LANGUAGES, PROCESSING_SPAN,
+    QUEUE_SPAN,
 };
 
 /// The family every job this operation creates belongs to.
 const FAMILY: JobFamily = JobFamily::PiiEntitiesDetection;
 
-/// The analysis a PII entities detection job's run would carry out, for the reason a
-/// job of a family this emulator does not run ends `FAILED`
-/// ([`crate::state::unperformed_run_message`]).
-const ANALYSIS: &str = "PII entity detection";
-
 /// The `Mode` whose output is a redacted copy of each document, and which therefore
 /// needs a `RedactionConfig` saying what to redact and how.
 const REDACTION_MODE: &str = "ONLY_REDACTION";
+
+/// The `PiiEntityType` that stands for every type rather than for one of them, so a
+/// `RedactionConfig` naming it redacts whatever the recognizer found
+/// (`smithy_query(query="shape", shape="PiiEntityType")`).
+const ALL_ENTITY_TYPES: &str = "ALL";
+
+/// The `MaskMode` that replaces an entity with its TYPE rather than with the mask
+/// character (`smithy_query(query="shape", shape="PiiEntitiesDetectionMaskMode")`).
+const REPLACE_WITH_TYPE: &str = "REPLACE_WITH_PII_ENTITY_TYPE";
+
+/// The character a redaction masks with when `RedactionConfig$MaskCharacter` names
+/// none: the member is optional, and the one the service's own redaction examples
+/// show is the asterisk, which `MaskCharacter`'s pattern admits.
+const DEFAULT_MASK_CHARACTER: char = '*';
+
+/// How a `ONLY_REDACTION` job rewrites a document, read ONCE from the job's
+/// `RedactionConfig`.
+struct Redaction {
+    /// The entity types to redact — [`ALL_ENTITY_TYPES`] stands for every one of
+    /// them — as `RedactionConfig$PiiEntityTypes` names them.
+    types: Vec<String>,
+    /// Whether an entity is replaced with its type ([`REPLACE_WITH_TYPE`]) rather
+    /// than masked character by character, as `RedactionConfig$MaskMode` says.
+    replace_with_type: bool,
+    /// The character each character of a masked entity is replaced with.
+    mask_character: char,
+}
+
+impl Redaction {
+    /// Read the configuration the submission carried.
+    fn of(config: Option<&RedactionConfig>) -> Self {
+        let types = config
+            .and_then(|config| config.pii_entity_types.clone())
+            .unwrap_or_default();
+        let replace_with_type = config
+            .and_then(|config| config.mask_mode.as_deref())
+            .is_some_and(|mode| mode == REPLACE_WITH_TYPE);
+        let mask_character = config
+            .and_then(|config| config.mask_character.as_deref())
+            .and_then(|character| character.chars().next())
+            .unwrap_or(DEFAULT_MASK_CHARACTER);
+        Self {
+            types,
+            replace_with_type,
+            mask_character,
+        }
+    }
+
+    /// Whether an entity of `entity_type` is one this configuration redacts.
+    fn redacts(&self, entity_type: &str) -> bool {
+        self.types
+            .iter()
+            .any(|wanted| wanted == ALL_ENTITY_TYPES || wanted == entity_type)
+    }
+
+    /// `text` with every entity this configuration redacts replaced.
+    ///
+    /// The recognizer reports a span in zero-based CHARACTER offsets, so the rewrite
+    /// walks characters: an entity holding text outside ASCII is replaced as a whole
+    /// rather than cut in the middle of one.
+    fn apply(&self, text: &str, spans: &[PiiSpan]) -> String {
+        let characters: Vec<char> = text.chars().collect();
+        let mut redacted = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for span in spans {
+            if !self.redacts(span.entity_type) {
+                continue;
+            }
+            let begin = span.begin.clamp(cursor, characters.len());
+            let end = span.end.clamp(begin, characters.len());
+            redacted.extend(&characters[cursor..begin]);
+            if self.replace_with_type {
+                redacted.push('[');
+                redacted.push_str(span.entity_type);
+                redacted.push(']');
+            } else {
+                for _ in begin..end {
+                    redacted.push(self.mask_character);
+                }
+            }
+            cursor = end;
+        }
+        redacted.extend(&characters[cursor.min(characters.len())..]);
+        redacted
+    }
+}
+
+/// What the submitted `Mode` asks the run to report for each document
+/// (`smithy_query(query="shape", shape="PiiEntitiesDetectionMode")`).
+enum Report {
+    /// `ONLY_OFFSETS`: where each detected entity begins and ends, as the modelled
+    /// `PiiEntity` reports it.
+    Offsets,
+    /// `ONLY_REDACTION`: the document itself, with the entities the submitted
+    /// `RedactionConfig` names replaced.
+    Redaction(Redaction),
+}
+
+impl Report {
+    /// What `mode` asks for. Membership of the modelled `PiiEntitiesDetectionMode`
+    /// enum is enforced at the boundary, so the other value is the offsets one.
+    fn of(mode: &str, redaction_config: Option<&RedactionConfig>) -> Self {
+        if mode == REDACTION_MODE {
+            Self::Redaction(Redaction::of(redaction_config))
+        } else {
+            Self::Offsets
+        }
+    }
+}
+
+/// The output line for one analysed document: the file it came from, its line for a
+/// `ONE_DOC_PER_LINE` input, and what the job's `Mode` asked for.
+///
+/// The entities are found by `super::contains_pii_entities::detect_pii_spans`, the
+/// ONE PII recognizer this service has, so a document analysed by this job carries
+/// the same entities `DetectPiiEntities` reports for it, and a redaction covers
+/// exactly those.
+fn output_entry(document: &Document<'_>, report: &Report) -> ::serde_json::Value {
+    let spans = detect_pii_spans(document.text);
+    let mut entry = ::serde_json::json!({ "File": document.file });
+    if let Some(line) = document.line {
+        entry["Line"] = ::serde_json::json!(line);
+    }
+    match report {
+        Report::Offsets => {
+            let entities: Vec<::serde_json::Value> = spans
+                .iter()
+                .map(|span| {
+                    ::serde_json::json!({
+                        "Type": span.entity_type,
+                        "Score": span.score,
+                        "BeginOffset": span.begin,
+                        "EndOffset": span.end,
+                    })
+                })
+                .collect();
+            entry["Entities"] = ::serde_json::json!(entities);
+        }
+        Report::Redaction(redaction) => {
+            entry["RedactedText"] = ::serde_json::json!(redaction.apply(document.text, &spans));
+        }
+    }
+    entry
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -324,84 +474,126 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             redaction_config: input.redaction_config.as_ref(),
         }
         .digest();
-        let mut store = state.lock();
+        // The guard is scoped so the store lock is released before this handler
+        // awaits the job's own object-storage work below.
+        let (job_id, job_arn) = {
+            let mut store = state.lock();
 
-        // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
-        // with the same request names the job it already created, which is what an
-        // SDK retrying a submission needs to make "did my first attempt land?"
-        // answerable. A request that carries none is a fresh submission, as the
-        // member's documentation says, and so is the same token carrying a
-        // DIFFERENT request: the pair identifies the submission, and the model
-        // declares no error for a token reused on another request.
-        if let Some(token) = input.client_request_token.as_ref() {
-            let key = SubmissionKey {
-                family: FAMILY,
-                client_request_token: token.clone(),
-                request_digest: request_digest.clone(),
-            };
-            if let Some(existing) = store.replayed_job_id(&key) {
-                if let Some(job) = store.analysis_jobs.get_mut(&(FAMILY, existing)) {
-                    // Report the status the clock already owed this job, so a
-                    // retried token and a Describe an instant apart cannot disagree.
-                    job.settle(now);
-                    return Ok(StartPiiEntitiesDetectionJobOutput {
-                        job_id: Some(job.job_id.clone()),
-                        job_arn: Some(job.job_arn.clone()),
-                        job_status: Some(job.job_status.clone()),
-                    });
+            // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
+            // with the same request names the job it already created, which is what an
+            // SDK retrying a submission needs to make "did my first attempt land?"
+            // answerable. A request that carries none is a fresh submission, as the
+            // member's documentation says, and so is the same token carrying a
+            // DIFFERENT request: the pair identifies the submission, and the model
+            // declares no error for a token reused on another request.
+            if let Some(token) = input.client_request_token.as_ref() {
+                let key = SubmissionKey {
+                    family: FAMILY,
+                    client_request_token: token.clone(),
+                    request_digest: request_digest.clone(),
+                };
+                if let Some(existing) = store.replayed_job_id(&key) {
+                    if let Some(job) = store.analysis_jobs.get_mut(&(FAMILY, existing)) {
+                        // Report the status the clock already owed this job, so a
+                        // retried token and a Describe an instant apart cannot
+                        // disagree.
+                        job.settle(now);
+                        return Ok(StartPiiEntitiesDetectionJobOutput {
+                            job_id: Some(job.job_id.clone()),
+                            job_arn: Some(job.job_arn.clone()),
+                            job_status: Some(job.job_status.clone()),
+                        });
+                    }
                 }
             }
-        }
 
-        let (seq, job_id) = store.mint_job_id(now);
-        let job_arn = ::emulator_server::emulator_arn(
-            "comprehend",
+            let (seq, job_id) = store.mint_job_id(now);
+            let job_arn = ::emulator_server::emulator_arn(
+                "comprehend",
+                &region,
+                &format!("{}/{job_id}", FAMILY.arn_resource_type()),
+            );
+            // The record is persisted BEFORE the run starts, so the job exists (and
+            // its token is claimed) from the instant the submission is accepted. Its
+            // terminal outcome is unknown until the run reports, which is exactly
+            // what a job still being processed has.
+            store.insert_analysis_job(
+                FAMILY,
+                AnalysisJob {
+                    seq,
+                    job_id: job_id.clone(),
+                    job_arn: job_arn.clone(),
+                    job_name: input.job_name.clone(),
+                    job_status: "SUBMITTED".to_string(),
+                    message: None,
+                    submit_time: now,
+                    end_time: None,
+                    in_progress_due_at: now + QUEUE_SPAN,
+                    terminal_due_at: now + QUEUE_SPAN + PROCESSING_SPAN,
+                    stopped_due_at: None,
+                    terminal_outcome: None,
+                    input_data_config: input.input_data_config.clone(),
+                    output_data_config: input.output_data_config.clone(),
+                    language_code: Some(input.language_code.clone()),
+                    data_access_role_arn: input.data_access_role_arn.clone(),
+                    // The PII family's input models neither a volume key nor a VPC
+                    // configuration, so this record carries neither.
+                    volume_kms_key_id: None,
+                    vpc_config: None,
+                    tags,
+                    client_request_token: input.client_request_token.clone(),
+                    mode: Some(input.mode.clone()),
+                    redaction_config: input.redaction_config.clone(),
+                    request_digest,
+                },
+            );
+            (job_id, job_arn)
+        };
+
+        // From here on the job exists, so whatever the run does — including this
+        // handler never getting to report it — is recorded against the record by the
+        // recorder's `Drop`.
+        let mut recorder = RunOutcomeRecorder::new(state.clone(), FAMILY, job_id.clone());
+        // What the submitted `Mode` asks the run to report, read ONCE for the whole
+        // run.
+        let report = Report::of(&input.mode, input.redaction_config.as_ref());
+        let outcome = run_analysis_job(
+            ctx,
             &region,
-            &format!("{}/{job_id}", FAMILY.arn_resource_type()),
-        );
-        // The run this emulator cannot perform: reading the documents from Amazon S3
-        // and writing the redacted copy or the offsets back. The outcome is recorded
-        // with the job, so `settle` reveals the modelled failure and its reason once
-        // the clock owes the transition, rather than a status nothing earned.
-        let terminal_outcome = JobOutcome::failed(crate::state::unperformed_run_message(
-            ANALYSIS,
+            FAMILY,
+            &job_id,
             &input.input_data_config,
             &input.output_data_config,
-        ));
-        let job = AnalysisJob {
-            seq,
-            job_id: job_id.clone(),
-            job_arn: job_arn.clone(),
-            job_name: input.job_name,
-            job_status: "SUBMITTED".to_string(),
-            message: None,
-            submit_time: now,
-            end_time: None,
-            in_progress_due_at: now + QUEUE_SPAN,
-            terminal_due_at: now + QUEUE_SPAN + PROCESSING_SPAN,
-            stopped_due_at: None,
-            terminal_outcome: Some(terminal_outcome),
-            input_data_config: input.input_data_config,
-            output_data_config: input.output_data_config,
-            language_code: Some(input.language_code),
-            data_access_role_arn: input.data_access_role_arn,
-            // The PII family's input models neither a volume key nor a VPC
-            // configuration, so this record carries neither.
-            volume_kms_key_id: None,
-            vpc_config: None,
-            tags,
-            client_request_token: input.client_request_token,
-            mode: Some(input.mode),
-            redaction_config: input.redaction_config,
-            request_digest,
-        };
-        let job_status = job.job_status.clone();
-        store.insert_analysis_job(FAMILY, job);
+            |document| output_entry(document, &report),
+        )
+        .await;
+        // The outcome is RECORDED, not revealed: the clock owes the terminal status
+        // (and, with it, the archive's location in `OutputDataConfig$S3Uri`) only
+        // once the job's processing span is over, which `AnalysisJob::settle` applies.
+        recorder.report(outcome);
+        drop(recorder);
 
+        let store = state.lock();
+        // The record can only be missing if the store's own bound evicted it while
+        // the run was in flight — a job no later Describe can report, so the
+        // submission cannot be answered as accepted: the store could not keep it.
+        let Some(job) = store.analysis_jobs.get(&(FAMILY, job_id.clone())) else {
+            return Err(
+                StartPiiEntitiesDetectionJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "The job {job_id} ({job_arn}) could not be retained. Retry your \
+                             request."
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
         Ok(StartPiiEntitiesDetectionJobOutput {
-            job_id: Some(job_id),
-            job_arn: Some(job_arn),
-            job_status: Some(job_status),
+            job_id: Some(job.job_id.clone()),
+            job_arn: Some(job.job_arn.clone()),
+            job_status: Some(job.job_status.clone()),
         })
     }
 }
