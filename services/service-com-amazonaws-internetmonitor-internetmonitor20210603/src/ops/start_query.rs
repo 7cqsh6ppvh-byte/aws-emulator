@@ -12,6 +12,11 @@
 //! and nothing is recorded. What the monitor has COLLECTED decides nothing about the start:
 //! a monitor that monitors no resource still serves a query, whose result reports no row.
 //!
+//! A `StartTime` that lies after the `EndTime` is a window that selects no instant, which
+//! every operation of this service that bounds data by a window the request carries refuses
+//! alike — the rule and its wording live in [`crate::state::ordered_time_window`] — with the
+//! `ValidationException` (400) this operation's own model declares.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -97,8 +102,6 @@
 //!
 //! * `AccessDeniedException` (HTTP 403) — You don't have sufficient permission to perform
 //!   this action.
-//! * `BadRequestException` (HTTP 400) — widened in through `extra_errors` (see below): the
-//!   shape this service answers an input-validation failure with.
 //! * `InternalServerException` (HTTP 500) — An internal error occurred.
 //! * `LimitExceededException` (HTTP 403) — The request exceeded a service quota.
 //! * `ThrottlingException` (HTTP 429) — The request was denied due to request throttling.
@@ -119,18 +122,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-internetmonitor-interne
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `BadRequestException` is widened in through `extra_errors`: this SERVICE models it
-// (`TagResource` lists it, "A bad request was received", HTTP 400) and it is the shape
-// this service answers an input-validation failure of a request with — here, a time
-// period that ends before it starts.
-#[smithy_macros::operation_error(
-    "com.amazonaws.internetmonitor#StartQuery",
-    extra_errors = ["BadRequestException"]
-)]
+// Every refusal this handler decides for itself is worded with a shape the model declares
+// for THIS operation, so nothing is widened in through `extra_errors` here.
+#[smithy_macros::operation_error("com.amazonaws.internetmonitor#StartQuery")]
 #[derive(Debug)]
 pub enum StartQueryErrorModeled {
     AccessDeniedException(AccessDeniedException),
-    BadRequestException(BadRequestException),
     InternalServerException(InternalServerException),
     LimitExceededException(LimitExceededException),
     ThrottlingException(ThrottlingException),
@@ -236,17 +233,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = monitor;
 
         // "Specify a time period for the data that you want returned by using StartTime
-        // and EndTime": a period that ends before it starts is no period, so the request
-        // is refused as an input-validation failure rather than recording a query that can
-        // return nothing.
+        // and EndTime": a period whose start lies after its end selects no instant at all,
+        // so it is refused with the one shape and the one wording every operation of this
+        // service that carries a window refuses that class with (the rule lives in
+        // `crate::state`) rather than recording a query that can return nothing.
         let start_time = input.start_time.as_secs_f64();
         let end_time = input.end_time.as_secs_f64();
-        if end_time < start_time {
-            return Err(StartQueryErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::INVALID_REQUEST_BODY_MESSAGE.to_string()),
-            })
-            .into());
-        }
+        crate::state::ordered_time_window(Some(start_time), Some(end_time))
+            .map_err(StartQueryErrorModeled::ValidationException)?;
 
         let query_id = crate::state::mint_query_id(store.take_query_seq());
         let record = crate::state::QueryRecord::new(

@@ -12,7 +12,9 @@
 //!   serves a start too, and the query it records reports the repository's columns with no
 //!   rows.
 //! * A `MonitorName` this account does not hold, and a time period that ends before it
-//!   starts, are refused (400) and record no query.
+//!   starts, are refused (400) and record no query. Each refusal carries a shape
+//!   `StartQuery`'s own model declares, and a window that selects no instant carries the
+//!   one wording every window-carrying operation of this service refuses that class with.
 //! * A `QueryId` no query of the named monitor carries is refused by both readers with the
 //!   modelled `ValidationException` (400) — `StopQuery` never succeeds as a no-op for one.
 //!
@@ -30,7 +32,8 @@ use service_com_amazonaws_internetmonitor_internetmonitor20210603::ops::types::{
 };
 use service_com_amazonaws_internetmonitor_internetmonitor20210603::state::{
     invalid_resource_id_message, monitor_resource_path, service_state, QueryRecord,
-    INVALID_QUERY_ID_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, MONITOR_STATE_ACTIVE,
+    INVALID_QUERY_ID_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_TIME_WINDOW_MESSAGE,
+    MONITOR_STATE_ACTIVE,
     QUERY_STATUS_CANCELED, QUERY_STATUS_QUEUED, QUERY_STATUS_RUNNING, QUERY_STATUS_SUCCEEDED,
     QUERY_STEP_DELAY,
 };
@@ -381,8 +384,8 @@ async fn start_query_refuses_a_request_it_cannot_serve() {
             case: "a time period that ends before it starts",
             monitor: "queryable-monitor",
             body: inverted,
-            code: "BadRequestException",
-            message: INVALID_REQUEST_BODY_MESSAGE.to_string(),
+            code: "ValidationException",
+            message: INVALID_TIME_WINDOW_MESSAGE.to_string(),
         },
         StartCase {
             case: "a monitor this account does not hold",
@@ -443,6 +446,163 @@ async fn start_query_refuses_a_request_it_cannot_serve() {
             "case {case:?}: expected message {message:?}, got {refused}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// One shape and one wording for a window that selects no instant
+// ---------------------------------------------------------------------------------------
+
+/// One operation that bounds the data it answers by a time window the request carries, and
+/// where that window travels.
+struct WindowOperation {
+    /// Names the row in every assertion message.
+    case: &'static str,
+    /// The path the window is sent to.
+    path: String,
+    /// `true` when the window travels in the request body (`StartQuery`, whose `StartTime`
+    /// and `EndTime` are required members), `false` when it travels in the query string
+    /// (the two listings, where both bounds are optional).
+    in_body: bool,
+}
+
+/// Send `operation` the window `start`..`end`, as (status, body).
+async fn send_window(
+    router: &MultiServiceRouter,
+    operation: &WindowOperation,
+    start: SystemTime,
+    end: SystemTime,
+) -> (u16, Value) {
+    if operation.in_body {
+        call(
+            router,
+            "POST",
+            &operation.path,
+            Some(json!({
+                "StartTime": wire_time(start),
+                "EndTime": wire_time(end),
+                "QueryType": QUERY_TYPE_VALUES[0],
+                "FilterParameters": [],
+            })),
+        )
+        .await
+    } else {
+        call(
+            router,
+            "GET",
+            &format!(
+                "{}?StartTime={}&EndTime={}",
+                operation.path,
+                wire_time(start),
+                wire_time(end)
+            ),
+            None,
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn an_inverted_window_is_refused_alike_by_every_operation_that_carries_one() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(Arc::clone(&engine));
+    monitor_with_resources(&router, "windowed-monitor").await;
+
+    // Every operation of this service whose request carries a time window
+    // (`smithy_query(query="operation",operation="StartQuery"|"ListHealthEvents"|
+    // "ListInternetEvents")` reports `StartTime` and `EndTime` on each of them, and on no
+    // other), so a shape or a wording only one of them uses is caught here.
+    let operations = vec![
+        WindowOperation {
+            case: "StartQuery",
+            path: "/v20210603/Monitors/windowed-monitor/Queries".to_string(),
+            in_body: true,
+        },
+        WindowOperation {
+            case: "ListHealthEvents",
+            path: "/v20210603/Monitors/windowed-monitor/HealthEvents".to_string(),
+            in_body: false,
+        },
+        WindowOperation {
+            case: "ListInternetEvents",
+            path: "/v20210603/InternetEvents".to_string(),
+            in_body: false,
+        },
+    ];
+
+    let now = SystemTime::now();
+    // The rows differ in the operation that carries the window and in how far the end
+    // precedes the start: one second is as impossible a window as a day. The shape is one
+    // every one of these operations models, so none of them has to answer with a code its
+    // own model does not declare.
+    for operation in &operations {
+        for inverted_by in [1_u64, 60, 3_600, 86_400] {
+            let (status, refused) =
+                send_window(&router, operation, now, now - Duration::from_secs(inverted_by)).await;
+            assert_eq!(
+                status, 400,
+                "case {:?} inverted by {inverted_by}s: expected 400, got {status} with {refused}",
+                operation.case
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ValidationException",
+                "case {:?} inverted by {inverted_by}s: expected ValidationException, got {refused}",
+                operation.case
+            );
+            assert_eq!(
+                error_message(&refused),
+                INVALID_TIME_WINDOW_MESSAGE,
+                "case {:?} inverted by {inverted_by}s: unexpected message in {refused}",
+                operation.case
+            );
+        }
+    }
+
+    // A refused start recorded nothing: the store holds no query at all yet.
+    {
+        let state = service_state(&*engine).expect("the service's own store");
+        let store = state.lock();
+        let recorded: Vec<String> = store.queries.keys().cloned().collect();
+        assert!(
+            recorded.is_empty(),
+            "a refused start must record no query, got {recorded:?}"
+        );
+    }
+
+    // The positive controls: a window that holds an instant — including one of a single
+    // instant — is served by each of them, and the served start mints the `QueryId` its
+    // output requires.
+    for operation in &operations {
+        for (control, start, end) in [
+            ("start before end", now - Duration::from_secs(3_600), now),
+            ("one instant", now, now),
+        ] {
+            let (status, served) = send_window(&router, operation, start, end).await;
+            assert_eq!(
+                status, 200,
+                "case {:?} with {control:?}: expected 200, got {status} with {served}",
+                operation.case
+            );
+            if operation.in_body {
+                assert!(
+                    served["QueryId"].as_str().is_some_and(|id| !id.is_empty()),
+                    "case {:?} with {control:?}: expected a minted QueryId, got {served}",
+                    operation.case
+                );
+            }
+        }
+    }
+
+    // Both served starts are backed by a recorded query, so the controls prove a start
+    // rather than an empty success.
+    let state = service_state(&*engine).expect("the service's own store");
+    let store = state.lock();
+    let recorded: Vec<String> = store.queries.keys().cloned().collect();
+    assert_eq!(
+        recorded.len(),
+        2,
+        "every served start must record its query, got {recorded:?}"
+    );
 }
 
 #[tokio::test]

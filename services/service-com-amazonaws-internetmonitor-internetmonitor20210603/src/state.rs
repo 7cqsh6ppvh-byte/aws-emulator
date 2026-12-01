@@ -966,11 +966,12 @@ pub const INVALID_TIME_WINDOW_MESSAGE: &str = "Invalid time window specified";
 /// instant at all.
 ///
 /// One rule — and so one wording, [`INVALID_TIME_WINDOW_MESSAGE`] — for every operation
-/// that bounds instants by a window the request carries (`ListInternetEvents`,
-/// `ListHealthEvents`), so none of them can word the same refusal differently. Both bounds
-/// are optional in the model: a window with only one bound, or with neither, holds instants
-/// and is not refused. The caller lifts the returned exception into its own operation's
-/// error channel, the only part that differs between them.
+/// that bounds the data it answers by a window the request carries (`ListInternetEvents`,
+/// `ListHealthEvents` and `StartQuery`), so none of them can word the same refusal
+/// differently. Both bounds are optional where the model makes them so: a window with only
+/// one bound, or with neither, holds instants and is not refused; `StartQuery` requires
+/// both and so always passes two. The caller lifts the returned exception into its own
+/// operation's error channel, the only part that differs between them.
 pub fn ordered_time_window(start: Option<f64>, end: Option<f64>) -> Result<(), ValidationException> {
     match (start, end) {
         (Some(start), Some(end)) if start > end => Err(ValidationException {
