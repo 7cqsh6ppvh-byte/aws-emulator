@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDataQualityResultV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDataQualityResultV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDataQualityResultV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE data quality result a client published
+//! ([`crate::state::PublishedDataQualityResultEntry`]): every member served is the one that
+//! publish carried, under the `ResultId` it minted — the whole address of a published result,
+//! with no run id, no ruleset name and no catalog member, so the namespace is per account.
+//! Nothing is computed here; the evaluation ran wherever the publisher ran it.
+//!
+//! An id no publish of this account minted is this operation's modelled
+//! `EntityNotFoundException`, worded as every other data quality miss is, and a `ResultId`
+//! outside the `@pattern` its member declares is a MALFORMED request rather than a miss, so it
+//! is refused with the modelled `InvalidInputException` — carrying AWS's constraint envelope
+//! for the clause that fired — BEFORE the store is read at all
+//! ([`crate::service::hash_string_pattern_refusal`]), exactly as the V1 result read refuses
+//! one.
 //!
 //! ## Shape of an operation
 //!
@@ -110,6 +115,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The member path a constraint clause names `ResultId` by: the member as the wire spells
+/// it, lower-camel-cased, which is how the boundary validator's own clauses read.
+const RESULT_ID_MEMBER_PATH: &str = "resultId";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -181,18 +190,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDataQualityResultV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDataQualityResultV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDataQualityResultV2"))
+        // A published result lives in one per-account namespace, so nothing here depends on
+        // the request's Region.
+        let _ = ctx;
+        // A malformed address is refused BEFORE anything is read: a `ResultId` outside the
+        // `@pattern` its member declares is a bad request, and no result could ever have been
+        // published under it, so answering "no such result" would tell the caller the request
+        // was well-formed.
+        if let Some(message) =
+            crate::service::hash_string_pattern_refusal(RESULT_ID_MEMBER_PATH, &input.result_id)
+        {
+            return Err(GetDataQualityResultV2ErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                GetDataQualityResultV2ErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue data quality store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let store = state.lock();
+        // `ResultId` is `@required` with `length 1..255`, and its `@pattern` was applied above,
+        // so reaching here the only question is whether this account holds a published result
+        // under it. A read writes nothing: a published result is complete from the instant it
+        // was published, so the clock owes it nothing.
+        let Some(published) = store.published_data_quality_result(&input.result_id) else {
+            return Err(GetDataQualityResultV2ErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::data_quality_result_not_found(
+                        &input.result_id,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        Ok(GetDataQualityResultV2Output {
+            result_id: Some(published.id.clone()),
+            dimensions: Some(published.dimensions.clone()),
+            tags: published.tags.clone(),
+            descriptors: published.descriptors.clone(),
+            evaluation_context: Some(published.evaluation_context.clone()),
+            ruleset_name: published.ruleset_name.clone(),
+            score: Some(published.score),
+            execution_started_on: published.execution_started_on,
+            execution_completed_on: published.execution_completed_on,
+            result_published_on: Some(crate::state::to_date_time(published.published_on)),
+            rule_results: Some(published.rule_results.clone()),
+            analyzer_results: published.analyzer_results.clone(),
+            observations: published.observations.clone(),
+            aggregated_metrics: published.aggregated_metrics.clone(),
+            // "The table associated with the data quality result, IF ANY": a publish names no
+            // data source, so a published result is associated with no catalog table.
+            data_source: None,
+            // `ProfileId` is the profile of a dataset this service MEASURED: a published result
+            // came out of an evaluation that ran elsewhere, so this service profiled no dataset
+            // for it and reports no profile of its own. The statistics the publish carried name
+            // the publisher's own profiles, and are kept on the record.
+            profile_id: None,
+        })
     }
 }

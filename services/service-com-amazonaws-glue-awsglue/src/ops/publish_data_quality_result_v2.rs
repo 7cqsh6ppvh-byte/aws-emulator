@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PublishDataQualityResultV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PublishDataQualityResultV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PublishDataQualityResultV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records ONE data quality result a client publishes
+//! ([`crate::state::PublishedDataQualityResultEntry`]) and answers with the `ResultId` it
+//! minted for it — the whole address of a published result, which
+//! `GetDataQualityResultV2`, `BatchGetDataQualityResultV2` and `ListDataQualityResultsV2`
+//! read it back by.
+//!
+//! The evaluation this result is OF ran outside this service — "AWS Glue Data Quality uses
+//! this operation to publish a data quality result", one later read reports as "published from
+//! any supported data platform" — so nothing of the answer is computed here: the publish stores
+//! what it was handed, the `Score` the publisher measured included, and every read serves
+//! exactly that. Which is why the score is not recomputed from the `RuleResults`: it is the
+//! publisher's own measurement of its own run.
+//!
+//! The publish is IDEMPOTENT over its `ClientToken` (`@idempotencyToken`): a repeat carrying a
+//! token an earlier publish used is answered with the id that publish minted and records
+//! nothing, and the same token carrying a different result earns this operation's modelled
+//! `IdempotentParameterMismatchException` — "the same unique identifier was associated with two
+//! different records" — decided by the digest of everything the request carries apart from the
+//! token ([`crate::state::published_data_quality_result_fingerprint`]).
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +186,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PublishDataQualityResultV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PublishDataQualityResultV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PublishDataQualityResultV2"))
+        // A published result lives in one per-account namespace — `GetDataQualityResultV2`
+        // addresses one by `ResultId` alone — so nothing here depends on the request's Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                PublishDataQualityResultV2ErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue data quality store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Every modelled constraint — the required members, the map and list lengths, the
+        // `Score` range and each name's pattern — is refused at the request boundary, so
+        // reaching here the request is one this service records. The digest of it is taken
+        // before the store is locked, because it reads only the request.
+        let fingerprint = crate::state::published_data_quality_result_fingerprint(&input);
+        let published_on = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A `ClientToken` stands for ONE publish: a repeat carrying a token an earlier publish
+        // used is that publish's retry, answered with the id it minted and recording nothing,
+        // unless it carries a DIFFERENT result — the one case
+        // `IdempotentParameterMismatchException` ("the same unique identifier was associated
+        // with two different records") states.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(published) = store.published_data_quality_result_of_client_token(token) {
+                if published.request_fingerprint != fingerprint {
+                    return Err(
+                        PublishDataQualityResultV2ErrorModeled::IdempotentParameterMismatchException(
+                            IdempotentParameterMismatchException {
+                                message: Some(
+                                    crate::state::messages::data_quality_result_published_with_different_configuration(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                // The STORED id, read off the record this publish is a retry of, so the answer
+                // names what is in the store rather than a second id for one result.
+                let result_id = published.id.clone();
+                ::tracing::info!(
+                    operation = "PublishDataQualityResultV2",
+                    result = %result_id,
+                    "a repeat PublishDataQualityResultV2 carried the token of a published \
+                     result, so nothing was recorded"
+                );
+                return Ok(PublishDataQualityResultV2Output { result_id });
+            }
+        }
+
+        // The id is minted only once the request is going to be served, so a refusal above
+        // hands out none.
+        let published =
+            crate::state::PublishedDataQualityResultEntry::of(&input, fingerprint, published_on);
+        let result_id = published.id.clone();
+        store.record_published_data_quality_result(published);
+        ::tracing::info!(
+            operation = "PublishDataQualityResultV2",
+            result = %result_id,
+            rules = input.rule_results.len(),
+            "published a Glue data quality result"
+        );
+
+        Ok(PublishDataQualityResultV2Output {
+            // "The ID of the result": the id this publish minted, which every read of the
+            // result addresses it by.
+            result_id,
+        })
     }
 }

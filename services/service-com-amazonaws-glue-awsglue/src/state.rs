@@ -287,6 +287,7 @@ mod data_assets;
 mod data_catalog_export;
 mod data_quality_profiles;
 mod data_quality_results;
+mod data_quality_results_v2;
 mod data_quality_rules;
 mod dynamodb_crawl_source;
 mod glue_etl;
@@ -353,6 +354,7 @@ pub use data_assets::*;
 pub use data_catalog_export::*;
 pub use data_quality_profiles::*;
 pub use data_quality_results::*;
+pub use data_quality_results_v2::*;
 pub use data_quality_rules::*;
 pub use dynamodb_crawl_source::*;
 pub use glue_etl::*;
@@ -1376,6 +1378,15 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// out of are recorded ON the result ([`DataQualityResultEntry`]). Kept in the order the
     /// runs produced them and bounded by [`MAX_DATA_QUALITY_RESULTS`].
     pub data_quality_results: Vec<DataQualityResultEntry>,
+    /// Every data quality result a client PUBLISHED, oldest first.
+    ///
+    /// Beside the results the runs of this account produced rather than among them, for the
+    /// reason [`PublishedDataQualityResultEntry`] gives: a published result and a run's result
+    /// carry disjoint members, so each family is read back through its own surface.
+    /// `GetDataQualityResultV2` addresses one by `ResultId` alone, so the namespace is per
+    /// account and everything the publish carried is recorded ON the result. Kept in publish
+    /// order and bounded by [`MAX_PUBLISHED_DATA_QUALITY_RESULTS`].
+    pub published_data_quality_results: Vec<PublishedDataQualityResultEntry>,
     /// Every data quality PROFILE this emulator holds, oldest first.
     ///
     /// A profile lives beside the results, for the reason a result lives beside the runs:

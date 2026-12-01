@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDataQualityResultsV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDataQualityResultsV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDataQualityResultsV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the data quality results this account has PUBLISHED
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::published_data_quality_results`]), the
+//! records `PublishDataQualityResultV2` recorded and `GetDataQualityResultV2` reads back: one
+//! `MaxResults`-sized page at a time, newest published result first, with a `NextToken` that
+//! resumes the walk, narrowed to the results every member of the `Filter` admits
+//! ([`crate::state::PublishedDataQualityResultEntry::matches`]). Reporting only; nothing is
+//! written.
+//!
+//! A `Filter` whose `DataSource` addresses neither kind of table is bad input — the filter
+//! documents `DatabaseName` and `TableName` as required of it — so it earns this operation's
+//! modelled `InvalidInputException`, the same refusal the V1 listing gives such a data source.
 //!
 //! ## Shape of an operation
 //!
@@ -73,6 +76,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The largest page `MaxResults` accepts, from the member's own range
+/// (`ListDataQualityResultsV2Request$MaxResults`, `PageSize` range 1..1000) — and so the page
+/// size for a request that names none.
+const MAX_PAGE_SIZE: i32 = 1_000;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -144,18 +152,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDataQualityResultsV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDataQualityResultsV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDataQualityResultsV2"))
+        // Published results live in one per-account namespace, so nothing here depends on the
+        // request's Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                ListDataQualityResultsV2ErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue data quality store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The data source used to filter the results … `DatabaseName` and `TableName` are
+        // required": the member is optional, so criteria that name none narrow by no data
+        // source at all, but one that IS named has to address a table — both members of a
+        // `DataSource` are optional — which is the same reading, and the same refusal, the V1
+        // listing gives a `DataSource` addressing neither kind of table.
+        if let Some(data_source) = input.filter.as_ref().and_then(|filter| filter.data_source.as_ref())
+        {
+            if crate::state::data_source_table(data_source).is_none() {
+                return Err(
+                    ListDataQualityResultsV2ErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::DATA_SOURCE_REQUIRES_A_TABLE.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // "The maximum number of results to return" (`MaxResults`, range 1..1000). Absent, the
+        // page is the largest the model accepts for it; the clamp re-states that range here so
+        // the page size is never 0 even if the boundary validator ever stops enforcing it.
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        let store = state.lock();
+        // Each admitted result is paired with its ordering key ONCE, so neither the sort nor
+        // the cursor comparison below rebuilds a key per probe.
+        let mut ordered: Vec<(String, &crate::state::PublishedDataQualityResultEntry)> = store
+            .published_data_quality_results
+            .iter()
+            .filter(|published| {
+                // A request naming no criteria narrows nothing, so every published result this
+                // account holds is listed, and which results criteria admit is the store's own
+                // reading of them.
+                input
+                    .filter
+                    .as_ref()
+                    .is_none_or(|filter| published.matches(filter))
+            })
+            .map(|published| (published.page_cursor(), published))
+            .collect();
+        // The model states no order for this listing, so the results are reported newest
+        // published first — the order this service's histories document ("GetJobRuns returns the
+        // job runs in chronological order, with the newest jobs returned first") — with the
+        // result's own id breaking a tie between two published in the same nanosecond, so the
+        // order is total and the same on every call.
+        ordered.sort_by(|(left, _), (right, _)| right.cmp(left));
+
+        // The token is the ordering key of the last result of the previous page, so the page
+        // resumes at the first result published strictly before it — which stays correct across
+        // results published or dropped between two calls, exactly as this crate's other
+        // histories resume. A token this service never issued is DELIBERATELY a position in
+        // that order rather than a refusal, for the same reason: the cursor is a key in the
+        // listing's own order, so every string names one.
+        let start = match input.next_token.as_deref() {
+            Some(cursor) => ordered.partition_point(|(key, _)| key.as_str() >= cursor),
+            None => 0,
+        };
+        let end = start.saturating_add(page_size).min(ordered.len());
+        let page = &ordered[start..end];
+
+        Ok(ListDataQualityResultsV2Output {
+            // "A list of DataQualityResultsV2Description objects": element for element what the
+            // store holds, as the single-result read projects it. The member is `@required`,
+            // and an account holding no published result has an EMPTY listing rather than an
+            // absent one.
+            results: page
+                .iter()
+                .map(|(_, published)| published.to_results_v2_description())
+                .collect(),
+            // "A pagination token, if more results are available": it names the last entry of
+            // the page, taken from the page itself so there is no index arithmetic to underflow
+            // on an empty page, and is absent once the page reaches the end of the listing.
+            next_token: if end < ordered.len() {
+                page.last().map(|(key, _)| key.clone())
+            } else {
+                None
+            },
+        })
     }
 }

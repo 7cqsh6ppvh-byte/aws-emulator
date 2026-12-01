@@ -2571,6 +2571,17 @@ pub fn data_quality_result_not_found(result_id: &str) -> String {
     data_quality_not_found(DATA_QUALITY_RESULT, result_id)
 }
 
+/// `PublishDataQualityResultV2` whose `ClientToken` an earlier publish of this account
+/// already used for a DIFFERENT result.
+///
+/// The template every create that treats an identifier as its idempotency token words that
+/// case with ([`already_submitted_with_different_configuration`]), under the resource class a
+/// data quality result miss names ([`DATA_QUALITY_RESULT`]) — so one spelling of the class
+/// serves both the miss and the mismatch.
+pub fn data_quality_result_published_with_different_configuration() -> String {
+    already_submitted_with_different_configuration(DATA_QUALITY_RESULT)
+}
+
 /// The two reads of the anomaly-detection model (`GetDataQualityModel`,
 /// `GetDataQualityModelResult`) for an address they can resolve no model result at: a
 /// `ProfileId` no statistics run of this account minted, a `StatisticId` the addressed

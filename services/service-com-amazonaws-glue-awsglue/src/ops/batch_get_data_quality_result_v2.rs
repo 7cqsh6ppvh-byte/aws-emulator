@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetDataQualityResultV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetDataQualityResultV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetDataQualityResultV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the published data quality results a batch of `ResultIds` addresses
+//! ([`crate::state::PublishedDataQualityResultEntry`]): one answer per REQUESTED id, in the
+//! order the request listed them — the result where this account holds one under the id, and
+//! the id itself in `ResultsNotFound` where it holds none. Reporting only; nothing is written.
+//!
+//! Every member of a reported result is the one its publish carried, projected exactly as the
+//! single-result read projects it ([`crate::state::PublishedDataQualityResultEntry::to_result_v2_item`]),
+//! so a batch cannot report a result the single read reports differently.
+//!
+//! A `ResultIds` element outside the `@pattern` its member declares is a MALFORMED request
+//! rather than a miss, so ONE such element refuses the whole batch with the modelled
+//! `InvalidInputException` — what is malformed is the request's `ResultIds`, not one answer
+//! within it — exactly as the batch read of evaluation runs beside this one refuses one.
 //!
 //! ## Shape of an operation
 //!
@@ -72,6 +77,14 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The member path a constraint clause names ONE element of `ResultIds` by: the list member as
+/// the wire spells it, lower-camel-cased, then the element's index and the list's own member
+/// step — the spelling the request walk gives a list element's leaf, so a clause this operation
+/// states itself reads exactly like one the boundary states for a pattern it CAN compile.
+fn result_ids_member_path(index: usize) -> String {
+    format!("resultIds.{index}.member")
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -143,18 +156,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetDataQualityResultV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetDataQualityResultV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetDataQualityResultV2"))
+        // Published results live in one per-account namespace, so nothing here depends on the
+        // request's Region.
+        let _ = ctx;
+        // A malformed address is refused BEFORE anything is read: an element outside the
+        // `@pattern` its member declares names no result that could ever have been published,
+        // so reporting it in `ResultsNotFound` would tell the caller the request was
+        // well-formed and that the result simply does not exist.
+        for (index, result_id) in input.result_ids.iter().enumerate() {
+            if let Some(message) = crate::service::hash_string_pattern_refusal(
+                &result_ids_member_path(index),
+                result_id,
+            ) {
+                return Err(
+                    BatchGetDataQualityResultV2ErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(message),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                BatchGetDataQualityResultV2ErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the Glue data quality store is unavailable".into()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `ResultIds` is `@required` with `length 1..100`, and each element `length 1..255`, so
+        // a batch too large to serve and an id too long or too short to address a result are
+        // both refused at the request boundary, and each element's pattern was applied above:
+        // reaching here, the only question per id is whether this account holds a published
+        // result under it. The walk keeps the request's order and its repeats — one answer per
+        // REQUESTED id, not per distinct id — in a critical section scoped to the lookups
+        // alone, bounded above by that modelled list length.
+        let (results, results_not_found) = {
+            let store = state.lock();
+            let mut results = Vec::new();
+            let mut results_not_found = Vec::new();
+            for result_id in &input.result_ids {
+                match store.published_data_quality_result(result_id) {
+                    Some(published) => results.push(published.to_result_v2_item()),
+                    None => results_not_found.push(result_id.clone()),
+                }
+            }
+            (results, results_not_found)
+        };
+
+        ::tracing::info!(
+            operation = "BatchGetDataQualityResultV2",
+            requested = input.result_ids.len(),
+            found = results.len(),
+            not_found = results_not_found.len(),
+            "read published Glue data quality results in a batch"
+        );
+
+        Ok(BatchGetDataQualityResultV2Output {
+            // "A list of DataQualityResultV2 objects": `@required`, and a batch that resolved
+            // none of its ids answers an EMPTY list rather than an absent one.
+            results,
+            // "The list of result IDs for which no data quality results were found": reported
+            // where some id missed, and left out where none did — the member's own
+            // `length 1..100` admits no empty list, so "none missed" is the absent member.
+            results_not_found: (!results_not_found.is_empty()).then_some(results_not_found),
+        })
     }
 }
