@@ -357,6 +357,15 @@ pub const POD_PHASE_FAILED: &str = "Failed";
 /// which the pod carries beside it.
 pub const POD_START_ERROR_REASON: &str = "StartError";
 
+/// The `state.waiting.reason` of a container the node has not CREATED yet: the
+/// reason a container runtime reports while it is creating one.
+///
+/// One source for the state a read of the pod reports and for the sentence a read of
+/// that container's log is refused with
+/// ([`super::kubernetes_pod_logs`]), so the two cannot name the container
+/// differently.
+pub const WAITING_REASON_CONTAINER_CREATING: &str = "ContainerCreating";
+
 /// The `reason` the `PodScheduled` condition of a pod no node can take carries, and
 /// the sentence Kubernetes words it in — one source for the condition the pod
 /// reports and the event the scheduler recorded ([`scheduling_event`]).
@@ -788,7 +797,7 @@ impl PodObject {
                     ),
                     _ => (
                         ::serde_json::json!({
-                            "waiting": { "reason": "ContainerCreating" }
+                            "waiting": { "reason": WAITING_REASON_CONTAINER_CREATING }
                         }),
                         false,
                         false,

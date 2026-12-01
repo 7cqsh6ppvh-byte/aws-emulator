@@ -12,6 +12,19 @@ Issue-Commit: 1aa0f142fcc01b0e354e6520426c02d260d3074c
 
 # eks: 5 net-new root causes in the served cluster data plane — pods/log GET and pods/exec POST are 405 for two more flows, add-on controller pods get no pod-identity credential environment, and the add-on pin and IRSA in-pod flows never converge
 
+> _RESOLVED FOR CAUSE 1 ONLY. Cause 1 — the core/v1 pod `log` subresource accepting no
+> GET — is fixed: the served cluster Kubernetes API routes `GET
+> /api/v1/namespaces/{namespace}/pods/{name}/log` and answers the bytes the node's log
+> file holds for the container asked for
+> (`services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_logs.rs`,
+> with `tests/all/kubernetes_pod_logs.rs`), and the check it was grounded in
+> (`eks.eks-managed-nodegroup-node-joins-and-runs-a-targeted-pod`) replays clean. Causes
+> 2, 3, 4 and 5 are NOT fixed by that change and were SPLIT OUT, unchanged, into
+> `issues/things-that-do-not-work/20261129T213620Z-eks-4-root-causes-still-open-in-the-served-cluster-data-plane.md`,
+> which carries their four `Issue-Key` lines and stays open; cause 4's asserted end state
+> is pinned there by `tests/all/addon_version_pin_in_cluster.rs`. This report is filed
+> here for cause 1 so a later scan does not re-file it._
+
 > _Note: this issue was identified against the code base at commit `1aa0f142fcc01b0e354e6520426c02d260d3074c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

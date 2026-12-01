@@ -1536,6 +1536,17 @@ pub struct ShellSession {
     /// API reports the two streams SEPARATELY ([`Self::errors`]) reads this one, and nothing
     /// is kept at all for a session whose configuration asks for no output.
     errors: Vec<String>,
+    /// Whether the last write KEPT on standard output ended with a newline, and the same for
+    /// standard error.
+    ///
+    /// The lines alone cannot say: a program that wrote `value\n` and one that wrote `value`
+    /// (`printf '%s' value`, `echo -n value`) keep the same one line, and a caller whose API
+    /// is the FILE those writes came to — a container's log, read as the bytes it holds —
+    /// answers the two differently. False for a stream nothing was kept on, which holds no
+    /// bytes at all.
+    output_ended_line: bool,
+    /// See [`Self::output_ended_line`].
+    errors_ended_line: bool,
     /// The programs the environment this session runs in provides, asked for a command
     /// neither catalog names; `None` for a session whose environment provides none.
     programs: Option<Box<dyn EnvironmentPrograms>>,
@@ -1832,6 +1843,8 @@ impl ShellSession {
             exit_status: None,
             output: Vec::new(),
             errors: Vec::new(),
+            output_ended_line: false,
+            errors_ended_line: false,
             programs: None,
             volume: None,
             captures: Vec::new(),
@@ -2177,6 +2190,19 @@ impl ShellSession {
     #[must_use]
     pub fn errors(&self) -> &[String] {
         &self.errors
+    }
+
+    /// Whether the last write kept on standard output ended with a NEWLINE, for a caller
+    /// whose API is the file those writes came to ([`Self::output_ended_line`]).
+    #[must_use]
+    pub fn output_ends_with_newline(&self) -> bool {
+        self.output_ended_line
+    }
+
+    /// [`Self::output_ends_with_newline`] for standard ERROR.
+    #[must_use]
+    pub fn errors_end_with_newline(&self) -> bool {
+        self.errors_ended_line
     }
 
     /// How long this session's `sleep` commands stated the program took
@@ -4033,6 +4059,11 @@ impl ShellSession {
             // bytes at all is not one that wrote an empty line.
             return;
         }
+        // Whether the bytes this write ended with a newline, which the lines below cannot
+        // say ([`Self::output_ended_line`]) — recorded only for a write at least one line of
+        // which is KEPT, so a write the line ceiling drops entirely says nothing about what
+        // the stream holds.
+        let ends_line = text.ends_with('\n');
         for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
             if self.output.len() >= limits.lines {
                 return;
@@ -4046,6 +4077,7 @@ impl ShellSession {
                 line.truncate(cut);
             }
             self.output.push(line);
+            self.output_ended_line = ends_line;
         }
     }
 
@@ -4058,6 +4090,9 @@ impl ShellSession {
         if text.is_empty() {
             return;
         }
+        // See [`Self::errors_ended_line`]: recorded only for a write at least one line of
+        // which is KEPT.
+        let ends_line = text.ends_with('\n');
         for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
             if self.errors.len() >= limits.lines {
                 return;
@@ -4071,6 +4106,7 @@ impl ShellSession {
                 line.truncate(cut);
             }
             self.errors.push(line);
+            self.errors_ended_line = ends_line;
         }
     }
 

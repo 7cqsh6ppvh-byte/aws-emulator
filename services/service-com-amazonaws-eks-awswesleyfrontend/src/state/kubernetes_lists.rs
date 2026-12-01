@@ -315,12 +315,9 @@ impl ListRequest {
                     if value.is_empty() {
                         continue;
                     }
-                    let limit: usize = value.parse().map_err(|_| ApiRefusal {
-                        status: 400,
-                        reason: "BadRequest",
-                        message: format!("unable to parse query parameter \"limit\": {value}"),
-                        resource: None,
-                    })?;
+                    let limit: usize = value
+                        .parse()
+                        .map_err(|_| unparsable_parameter(name, value))?;
                     parsed.limit = (limit > 0).then_some(limit);
                 }
                 // An empty token is the unset value of the parameter, as a client
@@ -430,6 +427,23 @@ impl ListRequest {
             requirement.addressing(member);
         }
         Ok(())
+    }
+}
+
+/// The `Status` the API server refuses a query parameter whose value it could not
+/// read as that parameter's own type with: `400 BadRequest`, naming the parameter and
+/// what was written for it.
+///
+/// The ONE wording of that refusal for every parameter of this API server, so a
+/// number this server cannot read is refused alike wherever a request carries one
+/// ([`super::kubernetes_pod_logs::LogRequest::from_query`] reads its own by it).
+#[must_use]
+pub(super) fn unparsable_parameter(name: &str, value: &str) -> ApiRefusal {
+    ApiRefusal {
+        status: 400,
+        reason: "BadRequest",
+        message: format!("unable to parse query parameter \"{name}\": {value}"),
+        resource: None,
     }
 }
 

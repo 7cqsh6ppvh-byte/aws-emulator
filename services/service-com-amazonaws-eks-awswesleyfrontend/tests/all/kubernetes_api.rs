@@ -75,6 +75,12 @@ pub(crate) const TARGET_ROLE_REFUSAL: &str =
 pub(crate) struct ApiAnswer {
     pub(crate) status: u16,
     pub(crate) body: serde_json::Value,
+    /// The `Content-Type` the answer was written with, which is what tells an answer
+    /// written as an object from one written as text (a container's log).
+    pub(crate) content_type: Option<String>,
+    /// The answer's body as the TEXT it was written in, for the answers of this API
+    /// that are not objects at all.
+    pub(crate) text: String,
 }
 
 /// The emulator under test: the EKS control plane and the EKS Auth plane over ONE
@@ -451,9 +457,16 @@ pub(crate) async fn dial_bytes_with_headers(
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or_else(|| panic!("case {case:?}: expected a status line, got {head:?}"));
+    let content_type = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.trim().to_string());
     ApiAnswer {
         status,
         body: serde_json::from_str(answered).unwrap_or(serde_json::Value::Null),
+        content_type,
+        text: answered.to_string(),
     }
 }
 

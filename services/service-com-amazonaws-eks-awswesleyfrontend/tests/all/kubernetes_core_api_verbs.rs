@@ -56,6 +56,10 @@ struct ResourceProbe {
     list_path: &'static str,
     /// Where the verbs that address ONE object are addressed.
     object_path: &'static str,
+    /// Whether a COLLECTION of this resource is addressable apart from the one
+    /// object's address. A subresource has none: its only address is the one it is
+    /// addressed under.
+    collection: bool,
 }
 
 impl ResourceProbe {
@@ -101,6 +105,7 @@ fn probes() -> Vec<ResourceProbe> {
             manifest: json!({ "metadata": { "name": "verb-probe" } }),
             list_path: "/api/v1/namespaces",
             object_path: "/api/v1/namespaces/verb-probe",
+            collection: true,
         },
         ResourceProbe {
             resource: "nodes",
@@ -110,6 +115,7 @@ fn probes() -> Vec<ResourceProbe> {
             // A cluster with no node group registered none, so the node this
             // addresses is one the cluster does not hold.
             object_path: "/api/v1/nodes/verb-probe-node",
+            collection: true,
         },
         ResourceProbe {
             resource: "pods",
@@ -125,6 +131,20 @@ fn probes() -> Vec<ResourceProbe> {
             }),
             list_path: "/api/v1/namespaces/default/pods",
             object_path: "/api/v1/namespaces/default/pods/verb-probe-pod",
+            collection: true,
+        },
+        ResourceProbe {
+            // The LOG of one container of a pod: a subresource of one object, which
+            // is why it has no collection of its own. The pod the pods row above
+            // created has been deleted again by the time this row runs, so the one
+            // verb this resource advertises answers the API server's not-found
+            // `Status` rather than a log.
+            resource: "pods/log",
+            create_path: "/api/v1/namespaces/default/pods/verb-probe-pod/log",
+            manifest: json!({}),
+            list_path: "/api/v1/namespaces/default/pods/verb-probe-pod/log",
+            object_path: "/api/v1/namespaces/default/pods/verb-probe-pod/log",
+            collection: false,
         },
         ResourceProbe {
             resource: "configmaps",
@@ -135,6 +155,7 @@ fn probes() -> Vec<ResourceProbe> {
             }),
             list_path: "/api/v1/namespaces/default/configmaps",
             object_path: "/api/v1/namespaces/default/configmaps/verb-probe-settings",
+            collection: true,
         },
         ResourceProbe {
             resource: "services",
@@ -148,6 +169,7 @@ fn probes() -> Vec<ResourceProbe> {
             }),
             list_path: "/api/v1/namespaces/default/services",
             object_path: "/api/v1/namespaces/default/services/verb-probe-service",
+            collection: true,
         },
         ResourceProbe {
             resource: "endpoints",
@@ -160,6 +182,7 @@ fn probes() -> Vec<ResourceProbe> {
             // No Service of this namespace is named this, so the cluster publishes
             // no endpoints under it.
             object_path: "/api/v1/namespaces/default/endpoints/verb-probe-endpoints",
+            collection: true,
         },
         ResourceProbe {
             resource: "resourcequotas",
@@ -170,6 +193,7 @@ fn probes() -> Vec<ResourceProbe> {
             }),
             list_path: "/api/v1/namespaces/default/resourcequotas",
             object_path: "/api/v1/namespaces/default/resourcequotas/verb-probe-quota",
+            collection: true,
         },
         ResourceProbe {
             resource: "events",
@@ -179,6 +203,7 @@ fn probes() -> Vec<ResourceProbe> {
             // The cluster's own components record events; nothing recorded one
             // about an object of this name.
             object_path: "/api/v1/namespaces/default/events/verb-probe-event",
+            collection: true,
         },
         ResourceProbe {
             resource: "serviceaccounts",
@@ -186,6 +211,7 @@ fn probes() -> Vec<ResourceProbe> {
             manifest: json!({ "metadata": { "name": "verb-probe-account" } }),
             list_path: "/api/v1/namespaces/default/serviceaccounts",
             object_path: "/api/v1/namespaces/default/serviceaccounts/verb-probe-account",
+            collection: true,
         },
         ResourceProbe {
             resource: "serviceaccounts/token",
@@ -193,6 +219,7 @@ fn probes() -> Vec<ResourceProbe> {
             manifest: json!({ "spec": { "audiences": [PODS_AUDIENCE] } }),
             list_path: "/api/v1/namespaces/default/serviceaccounts/default/token",
             object_path: "/api/v1/namespaces/default/serviceaccounts/default/token",
+            collection: false,
         },
     ]
 }
@@ -268,6 +295,21 @@ async fn every_verb_the_core_api_advertises_is_served() {
         for verb in PROBED_VERBS {
             if verb == "create" && creatable {
                 continue;
+            }
+            // A subresource with no collection of its own whose single address
+            // SERVES `get` has no second address a `list` could be refused at: the
+            // `get` probe above already asks for that address, so a `list` of it is
+            // not a request a client can make. The invariant is asserted rather than
+            // assumed, so a future row cannot skip a verb that really is unserved.
+            if verb == "list" && !probe.collection {
+                assert_eq!(
+                    probe.list_path, probe.object_path,
+                    "case {case:?}: a resource with no collection of its own has one \
+                     address, so its list path is its object path"
+                );
+                if advertises("get") {
+                    continue;
+                }
             }
             let (method, path) = probe.addressed(verb);
             let answered = dial(&config, case, method, path, probe.body(verb)).await;

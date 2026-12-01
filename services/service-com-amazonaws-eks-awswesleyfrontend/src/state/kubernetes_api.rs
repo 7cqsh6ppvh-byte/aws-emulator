@@ -107,6 +107,7 @@ use super::kubernetes_objects::{
 use super::kubernetes_objects::{ApiRefusal, ClusterObjects};
 use super::kubernetes_openapi;
 use super::kubernetes_pod_addressing;
+use super::kubernetes_pod_logs::{self, LogRequest};
 use super::kubernetes_protobuf;
 use super::kubernetes_rbac::{self as rbac, RbacResource};
 use super::kubernetes_self_subject_review as self_review;
@@ -1140,8 +1141,11 @@ fn answered(
     });
     // The one surface of this API whose encoding the client chooses: a published
     // OpenAPI document the request asked for in another encoding is written in that
-    // encoding rather than in JSON.
+    // encoding rather than in JSON. Beside it, the one answer of this API that is not
+    // an object at all — the lines a container of a pod wrote, which the `log`
+    // subresource answers as text ([`kubernetes_pod_logs::text_body`]).
     let body = kubernetes_openapi::negotiated_body(request.path, request.accept, status, &document)
+        .or_else(|| kubernetes_pod_logs::text_body(request.path, status, &document))
         .map(|(content_type, bytes)| NegotiatedBody {
             content_type,
             bytes,
@@ -1556,6 +1560,19 @@ fn route(
             if method == ::http::Method::DELETE.as_str() =>
         {
             Ok((200, objects.delete_pod(namespace, name, now)?))
+        }
+        // The LOG of one container of a pod: the lines the node's log file holds for
+        // it ([`super::kubernetes_pod_logs`]). GET is the verb this subresource
+        // routes, and the answer is the text a client reads rather than an object.
+        (method, ["namespaces", namespace, "pods", name, subresource])
+            if *subresource == kubernetes_pod_logs::LOG_SUBRESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            let asked_for = LogRequest::from_query(query)?;
+            Ok((
+                200,
+                ::serde_json::Value::String(objects.pod_log(namespace, name, &asked_for)?),
+            ))
         }
         (method, ["namespaces", namespace, "configmaps"])
             if method == ::http::Method::POST.as_str() =>
@@ -2068,6 +2085,16 @@ fn core_api_resource_list() -> ::serde_json::Value {
             resource("namespaces", "Namespace", false, &["ns"], &read_create_delete),
             resource("nodes", "Node", false, &["no"], &read),
             resource("pods", "Pod", true, &["po"], &read_create_delete),
+            // The LOG of one container of a pod, addressed under the pod it belongs
+            // to ([`super::kubernetes_pod_logs`]): a client READS it, which is the one
+            // verb the subresource serves.
+            resource(
+                &format!("pods/{}", kubernetes_pod_logs::LOG_SUBRESOURCE),
+                "Pod",
+                true,
+                &[],
+                &["get"],
+            ),
             resource(
                 "configmaps",
                 "ConfigMap",
@@ -2102,8 +2129,8 @@ fn core_api_resource_list() -> ::serde_json::Value {
                 &["sa"],
                 &read_create_delete,
             ),
-            // The one subresource this server serves, addressed under the service
-            // account it mints a token for.
+            // The subresource a client CREATES to mint a token, addressed under the
+            // service account it mints one for.
             resource(
                 "serviceaccounts/token",
                 "TokenRequest",

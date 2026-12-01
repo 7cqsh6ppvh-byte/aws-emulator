@@ -48,15 +48,15 @@
 //!
 //! # What a program WROTE
 //!
-//! Nothing of it is kept in this store: this server serves no pod log endpoint, so there is
-//! no read of this service those lines would answer. They are kept only where something
-//! DELIVERS them — a pod on AWS Fargate capacity, whose log router delivers what its
+//! The node keeps a LOG FILE for every container it starts, which is what a client reads
+//! back through the pod's `log` subresource ([`super::kubernetes_pod_logs`]): the lines the
+//! session reported are recorded on the pod beside what each container's program did,
+//! bounded by [`MAX_LOG_LINES_PER_CONTAINER`], [`MAX_LOG_LINE_BYTES`] and
+//! [`MAX_LOG_BYTES_PER_POD`] across the whole pod. What something else DELIVERS is that
+//! same recording — a pod on AWS Fargate capacity, whose log router delivers what its
 //! containers wrote to the destination the cluster's `aws-logging` ConfigMap names
-//! ([`super::kubernetes_fargate_logging`]) — and then only for as long as the delivery
-//! takes: the session is asked for the lines of a pod that has such a destination, bounded
-//! by [`MAX_ROUTED_LINES_PER_CONTAINER`], [`MAX_ROUTED_LINE_BYTES`] and
-//! [`MAX_ROUTED_BYTES_PER_POD`] across the whole pod, and is not asked for them at all for a
-//! pod that has none.
+//! ([`super::kubernetes_fargate_logging`]) — so a client reading the log and a destination
+//! receiving it cannot disagree about what a container wrote.
 //!
 //! # A container nothing performed CLAIMS NOTHING
 //!
@@ -111,7 +111,9 @@ use super::kubernetes_events::{
 };
 use super::kubernetes_fargate_logging::{
     self as fargate_logging, CloudWatchOutput, ContainerOutput, PodLogDelivery,
-    MAX_ROUTED_BYTES_PER_POD, MAX_ROUTED_LINES_PER_CONTAINER, MAX_ROUTED_LINE_BYTES,
+};
+use super::kubernetes_pod_logs::{
+    MAX_LOG_BYTES_PER_POD, MAX_LOG_LINES_PER_CONTAINER, MAX_LOG_LINE_BYTES,
 };
 use super::kubernetes_image_pull::{PullRegistries, PULL_REASON_FAILED};
 use super::kubernetes_objects::{
@@ -263,6 +265,28 @@ pub struct PodRunRecord {
     /// What each container's program did, by container name, in the order the pod's spec
     /// declares them.
     pub containers: Vec<(String, ContainerRun)>,
+    /// The node's LOG FILE for each container that wrote anything, by container name —
+    /// what a read of the pod's `log` subresource answers
+    /// ([`super::kubernetes_pod_logs`]) and what the cluster's log router delivers. A
+    /// container that wrote nothing has no entry.
+    pub output: Vec<(String, ContainerLogFile)>,
+}
+
+/// The log file a node keeps for ONE container: what it holds, as the bytes a read of it
+/// answers.
+///
+/// The LINES rather than one text, because a read asks for a count of them
+/// (`tailLines`) and each one is bounded on its own; and whether the last of them is
+/// NEWLINE-TERMINATED, because a program that ended its output with a newline and one
+/// that did not (`printf '%s'`) wrote different bytes, and the bytes are what a client
+/// reads.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerLogFile {
+    /// The lines the file holds, in the order the container wrote them: standard output
+    /// first and then standard error, which is what one log file of a container carries.
+    pub lines: Vec<String>,
+    /// Whether the last of those lines is newline-terminated.
+    pub newline_terminated: bool,
 }
 
 impl PodRunRecord {
@@ -274,6 +298,16 @@ impl PodRunRecord {
             .iter()
             .find(|(held, _)| held == name)
             .map(|(_, run)| run)
+    }
+
+    /// The node's log file for the container `name`, and `None` for a container that wrote
+    /// nothing — and for a name this pod declares no container of.
+    #[must_use]
+    pub fn wrote(&self, name: &str) -> Option<&ContainerLogFile> {
+        self.output
+            .iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, file)| file)
     }
 
     /// Whether every container of the pod was STARTED, which is what decides whether the
@@ -827,27 +861,27 @@ pub fn performable_program(program: &[String]) -> Option<&str> {
 /// host file and reaches no network, and the work it performs is bounded by that
 /// session's own bounds.
 ///
-/// `keeps_output` says whether the lines the program wrote are wanted: they are kept only
-/// for a container whose pod has somewhere to DELIVER them
-/// ([`super::kubernetes_fargate_logging`]), bounded by
-/// [`MAX_ROUTED_LINES_PER_CONTAINER`] and [`MAX_ROUTED_LINE_BYTES`] — a session that is not
-/// asked for them does not grow with them, and the answer is then empty.
+/// The lines are always kept, because the node keeps a log file for every container it
+/// starts and that file is what a client reads back ([`super::kubernetes_pod_logs`]) and
+/// what the cluster's log router delivers. What one container's file holds is bounded by
+/// [`MAX_LOG_LINES_PER_CONTAINER`] and [`MAX_LOG_LINE_BYTES`], and what one POD's
+/// containers hold together by [`MAX_LOG_BYTES_PER_POD`], applied as the outcome is
+/// recorded ([`within_pod_log_budget`]).
 #[must_use]
 pub fn run_declared_program(
     program: &[String],
     variables: &BTreeMap<String, String>,
-    keeps_output: bool,
-) -> (ContainerRun, Vec<String>) {
+) -> (ContainerRun, ContainerLogFile) {
     let Some(name) = performable_program(program) else {
-        return (ContainerRun::NotPerformed, Vec::new());
+        return (ContainerRun::NotPerformed, ContainerLogFile::default());
     };
     let mut words: Vec<&str> = vec![name];
     words.extend(program.iter().skip(1).map(String::as_str));
     let line = ::shell_words::join(words);
     let config = SessionConfig {
-        output: keeps_output.then_some(OutputLimits {
-            lines: MAX_ROUTED_LINES_PER_CONTAINER,
-            line_bytes: MAX_ROUTED_LINE_BYTES,
+        output: Some(OutputLimits {
+            lines: MAX_LOG_LINES_PER_CONTAINER,
+            line_bytes: MAX_LOG_LINE_BYTES,
         }),
         ..SessionConfig::default()
     };
@@ -859,28 +893,42 @@ pub fn run_declared_program(
     // An `exit` the program performed is the status it ended with, the way a shell takes
     // it.
     let status = session.exit_status().unwrap_or(status);
-    // Standard ERROR is delivered beside standard output: a log router follows the log file
-    // the node keeps for the container, which carries both of the container's streams. The
-    // two together are held to the per-container line ceiling, since it bounds what is KEPT
-    // rather than either stream on its own.
+    // Standard ERROR is kept beside standard output: the log file the node keeps for a
+    // container carries both of its streams, which is what a read of it answers and what a
+    // log router follows. The two together are held to the per-container line ceiling,
+    // since it bounds what is KEPT rather than either stream on its own.
     let mut written: Vec<String> = session.output().to_vec();
-    written.extend(session.errors().iter().cloned());
-    written.truncate(MAX_ROUTED_LINES_PER_CONTAINER);
+    let errors = session.errors();
+    // Whether the file's last byte is a newline is the last write's answer, which is the
+    // last write of the stream that wrote last.
+    let newline_terminated = if errors.is_empty() {
+        session.output_ends_with_newline()
+    } else {
+        session.errors_end_with_newline()
+    };
+    written.extend(errors.iter().cloned());
+    let truncated = written.len() > MAX_LOG_LINES_PER_CONTAINER;
+    written.truncate(MAX_LOG_LINES_PER_CONTAINER);
     (
         ContainerRun::Performed {
             status,
             slept: session.slept(),
         },
-        written,
+        ContainerLogFile {
+            lines: written,
+            // A file that holds only the leading lines of what the container wrote ends at
+            // the end of a line, whatever the write that was cut off ended with.
+            newline_terminated: newline_terminated || truncated,
+        },
     )
 }
 
-/// The leading lines of `lines` that fit in what is `left` of one pod's delivery budget,
-/// taking what they weigh out of it ([`MAX_ROUTED_BYTES_PER_POD`]).
+/// The leading lines of `lines` that fit in what is `left` of one pod's log budget,
+/// taking what they weigh out of it ([`MAX_LOG_BYTES_PER_POD`]).
 ///
 /// Once the budget is spent nothing more of that pod is kept: a manifest declaring many
 /// containers therefore cannot multiply the per-container ceiling.
-fn within_pod_budget(lines: Vec<String>, left: &mut usize) -> Vec<String> {
+fn within_pod_log_budget(lines: Vec<String>, left: &mut usize) -> Vec<String> {
     let mut kept = Vec::new();
     for line in lines {
         if line.len() > *left {
@@ -899,20 +947,19 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
     let mut record = PodRunRecord::default();
     let mut events = Vec::new();
     let mut written = Vec::new();
-    // The lines are kept only for a pod whose output something delivers (see
-    // [`run_declared_program`]), and only as many bytes as one pod's whole delivery may
-    // carry.
-    let keeps_output = run.logs.is_some();
-    let mut budget = MAX_ROUTED_BYTES_PER_POD;
+    // What the node's log file for each container of this pod holds, which is what a read
+    // of the pod's log answers and what a delivery carries: as many bytes as one pod's
+    // files hold together, and no more.
+    let mut budget = MAX_LOG_BYTES_PER_POD;
     for container in &run.containers {
         // A container of an add-on's own workload is started by the node and keeps
         // running: there is no caller's vector to perform for it, so none is
         // performed and nothing of a run is claimed beyond the fact that it was
         // started ([`ContainerRun::Shipped`]).
-        let (outcome, lines) = if run.shipped_software {
-            (ContainerRun::Shipped, Vec::new())
+        let (outcome, file) = if run.shipped_software {
+            (ContainerRun::Shipped, ContainerLogFile::default())
         } else {
-            run_declared_program(&container.program, &container.variables, keeps_output)
+            run_declared_program(&container.program, &container.variables)
         };
         match outcome {
             ContainerRun::Performed { .. } | ContainerRun::Shipped => {
@@ -940,11 +987,26 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
             )),
         }
         record.containers.push((container.name.clone(), outcome));
-        let lines = within_pod_budget(lines, &mut budget);
-        if !lines.is_empty() {
+        let ContainerLogFile {
+            lines,
+            newline_terminated,
+        } = file;
+        let lines_held = lines.len();
+        let held = within_pod_log_budget(lines, &mut budget);
+        if !held.is_empty() {
+            // The ONE recording of what this container wrote: the pod carries it, so a
+            // read of its log answers it, and the delivery below carries the same lines.
+            record.output.push((
+                container.name.clone(),
+                ContainerLogFile {
+                    lines: held.clone(),
+                    // A file cut short by the pod's budget ends at the end of a line.
+                    newline_terminated: newline_terminated || held.len() < lines_held,
+                },
+            ));
             written.push(ContainerOutput {
                 name: container.name.clone(),
-                lines,
+                lines: held,
             });
         }
     }

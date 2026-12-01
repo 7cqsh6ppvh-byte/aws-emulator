@@ -185,6 +185,7 @@ async fn the_core_api_group_lists_the_resources_the_server_serves() {
         ("namespaces", "Namespace", false, "create"),
         ("nodes", "Node", false, "list"),
         ("pods", "Pod", true, "create"),
+        ("pods/log", "Pod", true, "get"),
         ("serviceaccounts", "ServiceAccount", true, "create"),
         ("serviceaccounts/token", "TokenRequest", true, "create"),
     ];

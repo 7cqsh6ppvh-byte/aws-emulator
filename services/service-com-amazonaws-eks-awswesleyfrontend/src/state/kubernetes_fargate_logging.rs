@@ -43,16 +43,16 @@
 //!
 //! # Bounds
 //!
-//! Delivery is bounded by this emulator rather than by AWS: at most
-//! [`MAX_ROUTED_LINES_PER_CONTAINER`] lines of one container's run are delivered, each at
-//! most [`MAX_ROUTED_LINE_BYTES`] bytes, at most [`MAX_ROUTED_BYTES_PER_POD`] bytes across
-//! every container of ONE pod — the bound that dominates, so a manifest declaring many
-//! containers cannot multiply the per-container ceiling — and at most
-//! [`MAX_ROUTER_OUTPUTS`] outputs of one configuration are read. So a pod whose program
-//! writes without end cannot grow the log store or this process without end, and a ConfigMap
-//! carrying arbitrarily many sections cannot make one pod's run arbitrarily expensive.
-//! Nothing of what a container wrote is kept in this service's store: the log group is where
-//! a pod's output is read from.
+//! Delivery carries what the node's LOG FILE for that container holds, which is what
+//! bounds it: [`super::kubernetes_pod_logs::MAX_LOG_LINES_PER_CONTAINER`] lines of one
+//! container's run, each at most [`super::kubernetes_pod_logs::MAX_LOG_LINE_BYTES`] bytes,
+//! at most [`super::kubernetes_pod_logs::MAX_LOG_BYTES_PER_POD`] bytes across every
+//! container of ONE pod — the bound that dominates, so a manifest declaring many containers
+//! cannot multiply the per-container ceiling. Those are the figures a read of the pod's log
+//! answers, so one recording bounds both. Beside them, at most [`MAX_ROUTER_OUTPUTS`]
+//! outputs of one configuration are read. So a pod whose program writes without end cannot
+//! grow the log store or this process without end, and a ConfigMap carrying arbitrarily many
+//! sections cannot make one pod's run arbitrarily expensive.
 //!
 //! # Where it happens
 //!
@@ -130,33 +130,6 @@ pub const MAX_ROUTER_OUTPUTS: usize = 8;
 /// [`super::kubernetes_config_maps::MAX_CONFIG_MAP_BYTES`], and reading it is work this
 /// bounds.
 const MAX_CONFIG_LINES: usize = 4_096;
-
-/// How many lines of ONE container's run are delivered, counting both of the streams the
-/// node's log file for that container carries.
-///
-/// EMULATOR ceiling: the lines are held in this process until they are delivered and then by
-/// the emulated log service, and a program that writes without end would otherwise grow both
-/// without end.
-pub const MAX_ROUTED_LINES_PER_CONTAINER: usize = 2_048;
-
-/// How many bytes ONE delivered line carries. A longer line is truncated to it on a character
-/// boundary rather than dropped, so what the program wrote is still delivered.
-///
-/// EMULATOR ceiling, and deliberately far below the longest message one log event may hold
-/// (256 KB less the 26 bytes `PutLogEvents` counts beside a message): the lines are a caller's
-/// program's own output held in this process, so what bounds them is what this process can
-/// absorb rather than what CloudWatch Logs would accept. It is the figure the sibling crates
-/// keep one line of a workload's output under.
-pub const MAX_ROUTED_LINE_BYTES: usize = 16 * 1024;
-
-/// How many bytes of output ONE POD's delivery carries, across every container of it.
-///
-/// EMULATOR ceiling, and the one that dominates: a pod may declare many containers
-/// ([`super::kubernetes_container_run::MAX_CONTAINERS_PERFORMED_PER_POD`]), so bounding each
-/// container alone would let a manifest multiply the per-container ceiling. Once this is spent
-/// nothing more of that pod's output is kept at all, which is what keeps one pod's run from
-/// growing this process past a stated figure.
-pub const MAX_ROUTED_BYTES_PER_POD: usize = 4 * 1024 * 1024;
 
 /// The longest text a `region` key is read as naming a Region. An AWS Region name is a short,
 /// lower-case, hyphenated code (`us-west-2`), and this bounds what a caller's configuration
@@ -507,7 +480,7 @@ impl FargateLogRouter {
         let at = super::control_plane_logs::epoch_millis(delivery.at);
         let events: Vec<(i64, String)> = lines
             .iter()
-            .take(MAX_ROUTED_LINES_PER_CONTAINER)
+            .take(super::kubernetes_pod_logs::MAX_LOG_LINES_PER_CONTAINER)
             .map(|line| (at, line.clone()))
             .collect();
         // The group is the router's to create only where the configuration asked for it; a
