@@ -41,14 +41,22 @@ use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 /// client to dial is the address this process answers on — so a case that reads an
 /// announced endpoint has a served address to compare it with.
 fn harness() -> MultiServiceRouter {
+    harness_with_engine().1
+}
+
+/// [`harness`] together with the engine it is built on, for a case that has to put a
+/// stored record into a status directly: the statuses this surface refuses for are
+/// transient by design, so a case that waited for one to arrive would be racing the span
+/// the clock owes instead of stating the rule.
+fn harness_with_engine() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.set_url_base(
         EndpointUrl::parse(SERVED_BASE).unwrap_or_else(|| panic!("{SERVED_BASE} must parse")),
     );
-    router.register_service(kvs::EmulatedService::new(engine));
-    router
+    router.register_service(kvs::EmulatedService::new(Arc::clone(&engine)));
+    (engine, router)
 }
 
 /// The emulator endpoint every case addresses: one of AWS's own regional hosts, which is
@@ -212,6 +220,36 @@ async fn describe_channel(router: &MultiServiceRouter, name: &str) -> serde_json
 /// created channel its move to `ACTIVE`.
 fn wait_for_activation() {
     std::thread::sleep(kvs::state::CHANNEL_ACTIVATION_SPAN + Duration::from_millis(150));
+}
+
+/// How many times a case looks for a channel to reach `ACTIVE` before failing, at
+/// [`ACTIVE_POLL_INTERVAL`] apart: a budget far above the span the control plane owes the
+/// transition, and bounded so a case whose channel never activates fails instead of
+/// hanging.
+const ACTIVE_POLL_ATTEMPTS: usize = 1_200;
+
+/// How long a case waits between looks; see [`ACTIVE_POLL_ATTEMPTS`].
+const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Poll `DescribeSignalingChannel` until `name` reports `ACTIVE`, as a client waiting on
+/// the asynchronous create or update does, and answer the `Version` it carries then.
+/// Waits for the CONDITION, never for a fixed time.
+///
+/// Each suite module of this target owns its own view of an answer and its own `call`
+/// (see this file's header), so this is that poll for THIS module's helpers rather than a
+/// second copy of a shared one.
+async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> String {
+    for _ in 0..ACTIVE_POLL_ATTEMPTS {
+        let info = describe_channel(router, name).await;
+        if info["ChannelStatus"] == "ACTIVE" {
+            return info["Version"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {name:?}: ChannelInfo carries a Version"))
+                .to_string();
+        }
+        tokio::time::sleep(ACTIVE_POLL_INTERVAL).await;
+    }
+    panic!("case {name:?}: the channel must reach ACTIVE within {ACTIVE_POLL_ATTEMPTS} looks");
 }
 
 /// RULE: a created signaling channel is persisted, and every reader reports the record
@@ -2259,6 +2297,10 @@ async fn a_duplicate_create_names_the_resource_kind_and_the_requested_name() {
 async fn a_webrtc_request_without_media_storage_names_the_configuration_it_requires() {
     let router = harness();
     let arn = create_channel(&router, "webrtc-precondition").await;
+    // Endpoints are announced only for a channel in `ACTIVE` status, so the cases below —
+    // which are about the channel's media-storage configuration and about the protocols
+    // that need none — start from a channel that has reached it.
+    wait_until_active(&router, "webrtc-precondition").await;
 
     // Rows differ along where `WEBRTC` sits among the requested protocols, how many
     // protocols are asked for, and the `Role` the request names — the refusal is the
@@ -2344,5 +2386,217 @@ async fn a_webrtc_request_without_media_storage_names_the_configuration_it_requi
             "case {case:?}: expected the endpoints {expected:?}, got {:?}",
             answer.body
         );
+    }
+}
+
+/// One endpoint request for `arn`, asking for `protocols` in the caller's `role`.
+async fn endpoint_request(
+    router: &MultiServiceRouter,
+    arn: &str,
+    protocols: &[&str],
+    role: &str,
+) -> Answer {
+    call(
+        router,
+        "/getSignalingChannelEndpoint",
+        serde_json::json!({
+            "ChannelARN": arn,
+            "SingleMasterChannelEndpointConfiguration": {
+                "Protocols": protocols, "Role": role
+            }
+        }),
+    )
+    .await
+}
+
+/// Put the stored channel `name` into `status`, and leave it there by clearing the instant
+/// the clock would otherwise settle: the statuses this surface refuses for are the
+/// transient ones, so a case states the rule from the status itself rather than from how
+/// much real time has passed since a create.
+fn set_channel_status(engine: &engine::InMemoryEngine, name: &str, status: &str) {
+    let state = kvs::state::service_state(engine)
+        .unwrap_or_else(|| panic!("case {name:?}: the service store must be reachable"));
+    let mut store = state.lock();
+    let channel = store
+        .signaling_channels
+        .get_mut(name)
+        .unwrap_or_else(|| panic!("case {name:?}: the created channel must be in the store"));
+    channel.status = status.to_string();
+    channel.activates_at = None;
+}
+
+/// RULE: an endpoint is announced only for a signaling channel in `ACTIVE` status — an
+/// address a client goes on to dial is not handed out for a record whose move out of a
+/// transient status the clock still owes — so a channel in any other status the modeled
+/// `Status` enum carries is refused with the modeled `ResourceInUseException` (HTTP 400),
+/// the error whose documentation names that very condition, and the same request is served
+/// once the channel is `ACTIVE`.
+#[tokio::test]
+async fn endpoints_are_announced_only_for_a_channel_in_active_status() {
+    let (engine, router) = harness_with_engine();
+    let name = "endpoint-status";
+    let arn = create_channel(&router, name).await;
+    let version = wait_until_active(&router, name).await;
+
+    // The rows differ in what the request ASKS for — the protocol values, how many of
+    // them, and which end of the `SINGLE_MASTER` pair asks — because the rule is about the
+    // channel's status and about nothing in the request.
+    let requests: Vec<(&str, Vec<&str>, &str, Vec<&str>)> = vec![
+        (
+            "one HTTPS endpoint for the master",
+            vec!["HTTPS"],
+            "MASTER",
+            vec!["HTTPS"],
+        ),
+        (
+            "one websocket endpoint for a viewer",
+            vec!["WSS"],
+            "VIEWER",
+            vec!["WSS"],
+        ),
+        (
+            "both signaling protocols at once",
+            vec!["WSS", "HTTPS"],
+            "MASTER",
+            vec!["HTTPS", "WSS"],
+        ),
+        (
+            "the same two named in the other order",
+            vec!["HTTPS", "WSS"],
+            "VIEWER",
+            vec!["HTTPS", "WSS"],
+        ),
+    ];
+
+    // Every value of the modeled `Status` enum — `kvs::ops::types::STATUS_VALUES`, from
+    // `smithy_query(query="shape", shape="Status")` — so the one served status is shown
+    // against each of the others, including the two a channel of this service really
+    // passes through (`CREATING` after its create, `UPDATING` after an update).
+    for status in kvs::ops::types::STATUS_VALUES {
+        set_channel_status(&engine, name, status);
+
+        for (case, protocols, role, expected) in &requests {
+            let answer = endpoint_request(&router, &arn, protocols, role).await;
+            if *status == "ACTIVE" {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?} on a channel in {status}: expected HTTP 200, got {} {:?}",
+                    answer.status, answer.body
+                );
+                let reported: Vec<String> = answer.body["ResourceEndpointList"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|item| item["Protocol"].as_str().unwrap_or_default().to_string())
+                    .collect();
+                assert_eq!(
+                    reported, *expected,
+                    "case {case:?} on a channel in {status}: expected the endpoints \
+                     {expected:?}, got {reported:?}"
+                );
+            } else {
+                assert_eq!(
+                    (answer.status, answer.error_code().as_str()),
+                    (400, "ResourceInUseException"),
+                    "case {case:?} on a channel in {status}: expected HTTP 400 \
+                     ResourceInUseException, got {} {:?}",
+                    answer.status,
+                    answer.body
+                );
+                let actual = answer.message();
+                assert_eq!(
+                    actual,
+                    kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE,
+                    "case {case:?} on a channel in {status}: expected Message {:?}, got \
+                     {actual:?}",
+                    kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE
+                );
+                assert_eq!(
+                    answer.error_type, "ResourceInUseException",
+                    "case {case:?} on a channel in {status}: a restJson1 error names its \
+                     shape in x-amzn-errortype, got {:?}",
+                    answer.error_type
+                );
+            }
+
+            // Announcing an endpoint reports state, so neither the answer above nor the
+            // refusal moved the record: the status a case set is the status the next
+            // caller reads, and the version the create minted is untouched.
+            let info = describe_channel(&router, name).await;
+            assert_eq!(
+                info["ChannelStatus"], *status,
+                "case {case:?} on a channel in {status}: an endpoint request must leave the \
+                 stored status alone, got {info:?}"
+            );
+            assert_eq!(
+                info["Version"], version,
+                "case {case:?} on a channel in {status}: an endpoint request must mint no \
+                 version, got {info:?}"
+            );
+        }
+    }
+}
+
+/// RULE, over the statuses the SERVICE itself produces: the asynchronous create leaves a
+/// channel in `CREATING` and the asynchronous update leaves it in `UPDATING`, so an
+/// endpoint request issued before the clock owes the channel `ACTIVE` is refused as in
+/// use, and the very same request is served once the channel has reached `ACTIVE`.
+#[tokio::test]
+async fn an_endpoint_request_before_a_channel_is_active_is_refused_as_in_use() {
+    let router = harness();
+    let name = "endpoint-activation-window";
+    let arn = create_channel(&router, name).await;
+
+    // The window ends at an instant the clock owes, which no case may assert the timing of:
+    // what holds at EVERY instant is the pair — either the channel was still in a
+    // transient status and the request was refused as in use, or it had already reached
+    // `ACTIVE`, which is the case the row below the wait states.
+    for case in ["inside the create's window", "inside the update's window"] {
+        let answer = endpoint_request(&router, &arn, &["HTTPS", "WSS"], "MASTER").await;
+        let reported = describe_channel(&router, name).await["ChannelStatus"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let refused = answer.status == 400
+            && answer.error_code() == "ResourceInUseException"
+            && answer.message() == kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE;
+        assert!(
+            refused || reported == "ACTIVE",
+            "case {case:?}: a channel the service left in {reported:?} must be refused HTTP \
+             400 ResourceInUseException {:?}, got {} {:?}",
+            kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE,
+            answer.status,
+            answer.body
+        );
+
+        // Once the status the clock owed has arrived, the same request is served.
+        let version = wait_until_active(&router, name).await;
+        let answer = endpoint_request(&router, &arn, &["HTTPS", "WSS"], "MASTER").await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: an ACTIVE channel must be served, got {} {:?}",
+            answer.status, answer.body
+        );
+
+        if case == "inside the create's window" {
+            // The update is what puts the channel back into a transient status, for the
+            // second pass of this loop.
+            let answer = call(
+                &router,
+                "/updateSignalingChannel",
+                serde_json::json!({
+                    "ChannelARN": arn.clone(),
+                    "CurrentVersion": version,
+                    "SingleMasterConfiguration": { "MessageTtlSeconds": 90 }
+                }),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: UpdateSignalingChannel must answer 200, got {} {:?}",
+                answer.status, answer.body
+            );
+        }
     }
 }

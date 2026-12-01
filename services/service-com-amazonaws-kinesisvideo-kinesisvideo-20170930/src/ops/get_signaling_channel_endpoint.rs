@@ -10,7 +10,10 @@
 //! ([`crate::state::announced_channel_endpoint_authority`]), and the socket the channels'
 //! WebSocket data plane is served on for `WSS`. `WEBRTC` is refused with the
 //! modeled `InvalidArgumentException` on a channel that is not configured for ingestion,
-//! as the operation's docs state.
+//! as the operation's docs state. A channel that is NOT in `ACTIVE` status has no endpoint
+//! to announce — nothing is dialable while the clock still owes the record its move out of
+//! a transient status — so it is refused with the modeled `ResourceInUseException`, the
+//! error that shape documents for a `ChannelARN` "not in Active status".
 //!
 //! ## Shape of an operation
 //!
@@ -191,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is read under one guard in this block and the guard is dropped with it:
         // an address below is resolved by opening a listener, which is awaited, and a
         // guard may not be held across an await.
-        let (ingestion_enabled, channel_type) = {
+        let (ingestion_enabled, channel_type, channel_active) = {
             let mut store = state.lock();
             store.settle_clock();
 
@@ -211,6 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (
                 channel.media_storage_status == crate::state::MEDIA_STORAGE_ENABLED,
                 channel.channel_type.clone(),
+                channel.is_active(),
             )
         };
 
@@ -266,6 +270,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             "Role is required for {channel_type} channels requests for \
                              {protocol} protocol."
                         )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Whether the channel can be acted on at all is read AFTER the members of the
+        // request itself, which name no endpoint to resolve whatever the stored record
+        // says, and BEFORE the record's media-storage configuration is consulted: "if the
+        // provided input StreamARN or ChannelARN is not in Active status, try one of the
+        // following … The DescribeStream or DescribeSignalingChannel API to determine the
+        // status of the resource" is what `ResourceInUseException` is modeled for, and an
+        // endpoint is an address a client goes on to dial, so a channel whose move out of a
+        // transient status the clock still owes announces none. Reported with the
+        // channel-shaped sentence this condition carries on this surface.
+        if !channel_active {
+            return Err(
+                GetSignalingChannelEndpointErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::CHANNEL_NOT_ACTIVE_MESSAGE.to_string()),
                     },
                 )
                 .into(),

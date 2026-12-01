@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         let channel_name = channel.channel_name.clone();
         let channel_arn = channel.channel_arn.clone();
-        let channel_status = channel.status.clone();
+        let channel_active = channel.is_active();
 
         let enabling = input.media_storage_configuration.status
             == crate::state::MEDIA_STORAGE_ENABLED;
@@ -246,9 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resource, or if the provided input StreamARN or ChannelARN is not in
             // Active status"), and both carry that class's one fixed sentence — which
             // names neither resource, so this refusal discloses nothing of the store.
-            if stream.status != crate::state::STATUS_ACTIVE
-                || channel_status != crate::state::STATUS_ACTIVE
-            {
+            // The status is read through each record's own `is_active`, so this
+            // operation and the readers of a channel's availability state the rule once.
+            if !stream.is_active() || !channel_active {
                 return Err(
                     UpdateMediaStorageConfigurationErrorModeled::ResourceInUseException(
                         ResourceInUseException {

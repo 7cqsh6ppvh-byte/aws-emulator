@@ -213,7 +213,10 @@ pub const STREAM_NOT_FOUND_MESSAGE: &str = "The requested stream is not found or
 /// The failure class `UpdateMediaStorageConfiguration` declares it for — the stream is
 /// already mapped to another channel, or either resource is not `ACTIVE` — carries ONE
 /// sentence, entirely fixed: the pair it refuses about is named by kind and not by ARN,
-/// so the refusal discloses neither the stream nor the channel holding it.
+/// so the refusal discloses neither the stream nor the channel holding it. It is that
+/// OPERATION's sentence rather than the failure class's: a channel refused for not being
+/// `ACTIVE` elsewhere carries [`CHANNEL_NOT_ACTIVE_MESSAGE`], so the two are not
+/// interchangeable.
 pub const MEDIA_STORAGE_IN_USE_MESSAGE: &str =
     "The channel/stream is currently not available for this operation because it is being updated.";
 
@@ -268,6 +271,18 @@ pub fn resource_not_found_message(resource_arn: &str) -> &'static str {
 /// the absent stream [`STREAM_NOT_FOUND_MESSAGE`] reports. Fixed text: the condition
 /// is the stream's status, so no request value belongs in it.
 pub const STREAM_NOT_ACTIVE_MESSAGE: &str = "The requested stream is not active.";
+
+/// How this service words a `ResourceInUseException` for a signaling channel that EXISTS
+/// but is not in `ACTIVE` status — the channel-shaped companion of
+/// [`STREAM_NOT_ACTIVE_MESSAGE`], for the one condition the shape documents for either
+/// resource ("if the provided input StreamARN or ChannelARN is not in Active status … The
+/// DescribeStream or DescribeSignalingChannel API to determine the status of the
+/// resource"), as against the absent channel [`CHANNEL_NOT_FOUND_MESSAGE`] reports. Fixed
+/// text: the condition is the channel's status, so no request value belongs in it. The
+/// media-storage update words its own refusal of the same condition with
+/// [`MEDIA_STORAGE_IN_USE_MESSAGE`], the sentence that operation carries for the pair it
+/// maps, so the two are not interchangeable.
+pub const CHANNEL_NOT_ACTIVE_MESSAGE: &str = "The requested channel is not active.";
 
 /// How this service words the `InvalidArgumentException` for a request that did not name
 /// EXACTLY one identifier of the stream it addresses — it named neither, or it named both.
@@ -546,6 +561,20 @@ pub struct SignalingChannel {
 }
 
 impl SignalingChannel {
+    /// Whether this record is in the ONE status in which the channel is available to be
+    /// acted on: [`STATUS_ACTIVE`].
+    ///
+    /// Every other status a channel record carries is transient — the asynchronous
+    /// create's `CREATING`, the asynchronous update's `UPDATING` — and a channel in one
+    /// of them is the condition `ResourceInUseException` is modeled for ("if the provided
+    /// input StreamARN or ChannelARN is not in Active status … The DescribeSignalingChannel
+    /// API to determine the status of the resource"), reported with
+    /// [`CHANNEL_NOT_ACTIVE_MESSAGE`]. The companion of [`Stream::is_active`], stated once
+    /// here so every operation that acts on a channel reads the status one way.
+    pub fn is_active(&self) -> bool {
+        self.status == STATUS_ACTIVE
+    }
+
     /// This record as the modeled `ChannelInfo` every reader returns.
     pub fn to_channel_info(&self) -> ChannelInfo {
         ChannelInfo {
