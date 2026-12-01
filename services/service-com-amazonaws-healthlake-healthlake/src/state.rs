@@ -274,9 +274,14 @@ pub enum DatastoreRefusal {
     /// [`datastore_in_transition_message`].
     InTransition(String),
     /// The record has reached the terminal `DELETED` status. That is no
-    /// transition — the data store is gone — so the refusal is this service's
-    /// not-found answer, [`DATASTORE_NOT_FOUND_MESSAGE`].
-    Gone(String),
+    /// transition, and it is no MISSING record either — the registry still holds
+    /// it and `DescribeFHIRDatastore` still reports it — so the refusal says the
+    /// data store is not in the settled, usable state the action needs:
+    /// [`DATASTORE_NOT_ACTIVE_MESSAGE`], the same sentence
+    /// [`Datastore::gate_active`] states. `ResourceNotFoundException` and
+    /// [`DATASTORE_NOT_FOUND_MESSAGE`] stay for a `DatastoreId` the registry
+    /// holds no record of at all.
+    NotActive(String),
 }
 
 /// The sentence this service refuses an operation with when the record exists
@@ -993,16 +998,20 @@ impl Datastore {
     /// crate: only a settled, usable (`ACTIVE`) record takes an action, a record
     /// in a lifecycle transition refuses it as a transition conflict worded by
     /// [`datastore_in_transition_message`], and a record that has reached the
-    /// terminal `DELETED` status refuses it as gone
-    /// ([`DATASTORE_NOT_FOUND_MESSAGE`]). The caller wraps the answer in the
-    /// modelled error shape ITS operation declares — which is all that differs
-    /// between them — so the statuses, the two classifications and the sentences
-    /// cannot drift apart operation by operation.
+    /// terminal `DELETED` status refuses it as a data store that is not ACTIVE
+    /// ([`DATASTORE_NOT_ACTIVE_MESSAGE`]) — never as a missing one, because the
+    /// registry still holds it and `DescribeFHIRDatastore` still reports it. The
+    /// caller wraps the answer in the modelled error shape ITS operation
+    /// declares — which is all that differs between them — so the statuses, the
+    /// two classifications and the sentences cannot drift apart operation by
+    /// operation.
     ///
     /// `UpdateFHIRDatastore` deliberately does NOT come through here: it draws a
-    /// different line (anything other than `ACTIVE` is simply not active, stated
-    /// with [`DATASTORE_NOT_ACTIVE_MESSAGE`]), which is why
-    /// [`DatastoreAction`] has no variant for it.
+    /// different line (EVERY status other than `ACTIVE`, the transitions
+    /// included, is simply not active, stated with
+    /// [`DATASTORE_NOT_ACTIVE_MESSAGE`]), which is why [`DatastoreAction`] has
+    /// no variant for it. The two gates agree on the terminal status and differ
+    /// only over the transitions.
     ///
     /// Reads the status only, and writes nothing: call
     /// [`ComAmazonawsHealthlakeHealthlakeState::settle_lifecycle`] first, so the
@@ -1015,8 +1024,13 @@ impl Datastore {
                     datastore_in_transition_message(self.status, action),
                 ))
             }
-            DatastoreStatus::Deleted => Err(DatastoreRefusal::Gone(
-                DATASTORE_NOT_FOUND_MESSAGE.to_string(),
+            // The terminal record is still in the registry and still described,
+            // so the action is refused over the record's STATE, not over its
+            // existence — the answer [`Self::gate_active`] gives for the same
+            // status, so the two gates of this resource cannot disagree about
+            // what a `DELETED` data store earns.
+            DatastoreStatus::Deleted => Err(DatastoreRefusal::NotActive(
+                DATASTORE_NOT_ACTIVE_MESSAGE.to_string(),
             )),
         }
     }
@@ -1034,7 +1048,9 @@ impl Datastore {
     /// depend on which stage of the lifecycle the record sits at. It is NOT a
     /// not-found: the record is still there and still reported by
     /// `DescribeFHIRDatastore`, so `ResourceNotFoundException` stays for a
-    /// `DatastoreId` the registry holds no record of.
+    /// `DatastoreId` the registry holds no record of. For the terminal `DELETED`
+    /// status that is what [`Self::gate_action`] answers too, as
+    /// [`DatastoreRefusal::NotActive`].
     ///
     /// Reads the status only, and writes nothing: call
     /// [`ComAmazonawsHealthlakeHealthlakeState::settle_lifecycle`] first, so the

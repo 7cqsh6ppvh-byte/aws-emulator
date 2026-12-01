@@ -1063,7 +1063,9 @@ async fn delete_moves_the_stored_record_through_deleting_to_deleted() {
         described["DatastoreProperties"]["DatastoreStatus"], "DELETED",
         "Describe must show the completed deletion, got {described}"
     );
-    // Once deleted the data store is gone, not in transition.
+    // Once deleted the record is no longer in transition, and it is not missing
+    // either: the registry still holds it (Describe answered above), so the
+    // delete is refused over the record's state rather than as a not-found.
     let (status, payload) = service
         .call("DeleteFHIRDatastore", &json!({ "DatastoreId": &id }))
         .await;
@@ -1073,8 +1075,8 @@ async fn delete_moves_the_stored_record_through_deleting_to_deleted() {
     );
     assert_eq!(
         error_code(&payload),
-        "ResourceNotFoundException",
-        "deleting a DELETED data store must answer ResourceNotFoundException, got {payload}"
+        "AccessDeniedException",
+        "deleting a DELETED data store must answer AccessDeniedException, got {payload}"
     );
 }
 

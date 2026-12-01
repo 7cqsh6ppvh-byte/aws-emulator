@@ -248,29 +248,38 @@ impl HealthLake {
     /// Look at `DescribeFHIRDatastore` until the data store `id` reports `ACTIVE`, and
     /// answer the `DatastoreProperties` of that read.
     ///
+    /// The ACTIVE case of [`HealthLake::poll_until_status`], which states why a
+    /// transition is waited for by LOOKING rather than by waiting for a span.
+    pub(crate) async fn poll_until_active(&self, id: &str) -> Value {
+        self.poll_until_status(id, "ACTIVE").await
+    }
+
+    /// Look at `DescribeFHIRDatastore` until the data store `id` reports
+    /// `DatastoreStatus` `status`, and answer the `DatastoreProperties` of that read.
+    ///
     /// A lifecycle transition this service owes is materialised by whichever call reads
     /// the record next, so waiting for one means LOOKING again until it holds — never
     /// waiting for a span, which would tie the outcome to how fast the host runs. The
     /// deadline is the one every suite waits by
     /// ([`crate::fhir_datastore_lifecycle::SETTLING_DEADLINE`]).
-    pub(crate) async fn poll_until_active(&self, id: &str) -> Value {
+    pub(crate) async fn poll_until_status(&self, id: &str, status: &str) -> Value {
         let deadline =
             std::time::Instant::now() + crate::fhir_datastore_lifecycle::SETTLING_DEADLINE;
         loop {
-            let (status, described) = self
+            let (http_status, described) = self
                 .rpc("DescribeFHIRDatastore", &json!({ "DatastoreId": id }))
                 .await;
             assert_eq!(
-                status, 200,
-                "DescribeFHIRDatastore must answer 200, got {status}: {described}"
+                http_status, 200,
+                "DescribeFHIRDatastore must answer 200, got {http_status}: {described}"
             );
             let properties = &described["DatastoreProperties"];
-            if properties["DatastoreStatus"] == "ACTIVE" {
+            if properties["DatastoreStatus"] == status {
                 return properties.clone();
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the data store {id} did not reach ACTIVE within the settling deadline, \
+                "the data store {id} did not reach {status} within the settling deadline, \
                  last read {described}"
             );
             tokio::task::yield_now().await;

@@ -769,8 +769,11 @@ async fn a_restore_outside_the_rules_is_refused_and_mints_nothing() {
         "case \"a DELETING source\": a source on its way out is a transition-state conflict, \
          got {payload}"
     );
-    // Once the delete has settled the data store is gone, not in transition.
-    tokio::time::sleep(PAST_TRANSITION).await;
+    // Once the delete has settled the record is no longer in transition, and it
+    // is not missing either: the registry still holds it, so the restore is
+    // refused over the source's state. The transition is waited for by LOOKING
+    // for the status the clock owes, never by sleeping for its span.
+    service.poll_until_status(&deleting.id, "DELETED").await;
     let (status, payload) = service
         .rpc("RestoreFHIRDatastore", &restore_request(&deleting.id, None))
         .await;
@@ -780,9 +783,9 @@ async fn a_restore_outside_the_rules_is_refused_and_mints_nothing() {
     );
     assert_eq!(
         error_code(&payload),
-        "ResourceNotFoundException",
-        "case \"a DELETED source\": a deleted data store is gone rather than in transition, \
-         got {payload}"
+        "AccessDeniedException",
+        "case \"a DELETED source\": a deleted data store is not active rather than in \
+         transition, got {payload}"
     );
 
     // Not one of those refusals minted a data store: the registry holds exactly

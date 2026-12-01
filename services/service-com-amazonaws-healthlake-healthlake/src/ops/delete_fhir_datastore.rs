@@ -191,13 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(message),
                     })
                 }
-                // A deleted data store is not in transition — it is gone.
-                crate::state::DatastoreRefusal::Gone(message) => {
-                    DeleteFHIRDatastoreErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: Some(message),
-                        },
-                    )
+                // A deleted data store is not in transition, and it is not
+                // missing either: the registry still holds the record and
+                // `DescribeFHIRDatastore` still reports it as `DELETED`, so the
+                // refusal says the data store is not in the usable state this
+                // action needs, on the `AccessDeniedException` this operation
+                // models.
+                crate::state::DatastoreRefusal::NotActive(message) => {
+                    DeleteFHIRDatastoreErrorModeled::AccessDeniedException(AccessDeniedException {
+                        message: Some(message),
+                    })
                 }
             }
             .into());

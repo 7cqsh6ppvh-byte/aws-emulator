@@ -9,11 +9,14 @@
 //! answers the minted `JobId` with the `SUBMITTED` status the record holds.
 //!
 //! Only a settled, usable (`ACTIVE`) data store can be exported from: a
-//! `DatastoreId` the service holds no record for, or holds a `DELETED` one for,
-//! is the modelled `ResourceNotFoundException`, and one in a lifecycle
-//! transition (`CREATING` / `DELETING`) is the modelled `ValidationException` —
-//! this operation models no `ConflictException` — stated in the same sentence
-//! every other operation on this resource refuses a transition state with.
+//! `DatastoreId` the service holds no record for is the modelled
+//! `ResourceNotFoundException`, a record that has reached the terminal
+//! `DELETED` status — one the registry still holds and `DescribeFHIRDatastore`
+//! still reports — is the modelled `AccessDeniedException` stating the data
+//! store is not active, and one in a lifecycle transition (`CREATING` /
+//! `DELETING`) is the modelled `ValidationException` — this operation models no
+//! `ConflictException` — stated in the same sentence every other operation on
+//! this resource refuses a transition state with.
 //!
 //! `ClientToken` is this operation's `@idempotencyToken`: a repeat of the SAME
 //! call carrying a token already seen answers out of the job that token started
@@ -364,17 +367,16 @@ fn gate_datastore(
                     message: Some(message),
                 })
             }
-            // A deleted data store is not in transition — it is gone, and there
-            // is nothing left to export from it. (A recorded run shows AWS
-            // answering this case as a store that is not ACTIVE instead; that
-            // classification is shared by every action gate of this resource, so
-            // changing it belongs to an issue that owns the whole partition.)
-            crate::state::DatastoreRefusal::Gone(message) => {
-                StartFHIRExportJobErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(message),
-                    },
-                )
+            // A deleted data store is not in transition, and it is not missing
+            // either: the registry still holds the record and
+            // `DescribeFHIRDatastore` still reports it as `DELETED`. So the
+            // refusal is about the record not being usable, carried on the
+            // `AccessDeniedException` this operation models — the shape every
+            // gate of this resource states a non-`ACTIVE` target on.
+            crate::state::DatastoreRefusal::NotActive(message) => {
+                StartFHIRExportJobErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: Some(message),
+                })
             }
         }
         .into());

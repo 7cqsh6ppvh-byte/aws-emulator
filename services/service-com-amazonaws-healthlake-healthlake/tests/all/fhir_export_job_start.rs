@@ -15,8 +15,11 @@
 //!    clock then settles the job `COMPLETED` — with `EndTime` stamped once, when
 //!    the job ends; a destination that cannot be written ends the job in the
 //!    modelled `FAILED` with the `Message` saying so;
-//! 3. only a settled, usable (`ACTIVE`) data store can be exported from: an
-//!    unknown or `DELETED` one is `ResourceNotFoundException`, one in a
+//! 3. only a settled, usable (`ACTIVE`) data store can be exported from: a
+//!    `DatastoreId` the registry holds no record for is
+//!    `ResourceNotFoundException`, a record at the terminal `DELETED` status —
+//!    one the registry still holds and `DescribeFHIRDatastore` still reports —
+//!    is `AccessDeniedException` stating the data store is not active, one in a
 //!    lifecycle transition is `ValidationException`, and a refused start mints
 //!    nothing;
 //! 4. one `ClientToken` starts one export job: a repeat of the same request
@@ -40,10 +43,11 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_healthlake_healthlake::state::{
     datastore_in_transition_message, DatastoreAction, DatastoreStatus,
-    DATASTORE_NOT_FOUND_MESSAGE, EXPORT_JOB_NOT_FOUND_MESSAGE, EXPORT_NOT_WRITTEN_MESSAGE,
+    DATASTORE_NOT_ACTIVE_MESSAGE, DATASTORE_NOT_FOUND_MESSAGE, EXPORT_JOB_NOT_FOUND_MESSAGE,
+    EXPORT_NOT_WRITTEN_MESSAGE,
 };
 
-use crate::fhir_datastore_lifecycle::{error_code, error_message, PAST_TRANSITION, SETTLING_DEADLINE};
+use crate::fhir_datastore_lifecycle::{error_code, error_message, SETTLING_DEADLINE};
 use crate::fhir_rest_and_validate_source::{created, HealthLake};
 
 /// The `DataAccessRoleArn` every start below carries, satisfying the modelled
@@ -678,7 +682,8 @@ async fn an_export_is_refused_for_a_data_store_that_cannot_serve_it() {
 
     // A data store that has only just been deleted is still DELETING, and once
     // that transition falls due the record is terminally DELETED: in transition
-    // first, then gone.
+    // first, then a record the registry still holds but that is no longer
+    // usable.
     let (deleting, _path) = service.active_datastore("deleting store").await;
     ok(
         &service,
@@ -695,13 +700,15 @@ async fn an_export_is_refused_for_a_data_store_that_cannot_serve_it() {
     )
     .await;
 
-    tokio::time::sleep(PAST_TRANSITION).await;
+    // The DELETING -> DELETED transition is waited for by LOOKING for the status
+    // the clock owes, never by sleeping for its span.
+    service.poll_until_status(&deleting, "DELETED").await;
     assert_start_refused(
         &service,
         "a DELETED data store",
         &deleting,
-        "ResourceNotFoundException",
-        DATASTORE_NOT_FOUND_MESSAGE,
+        "AccessDeniedException",
+        DATASTORE_NOT_ACTIVE_MESSAGE,
     )
     .await;
 

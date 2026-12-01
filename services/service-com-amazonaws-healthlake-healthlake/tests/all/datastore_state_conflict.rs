@@ -8,13 +8,18 @@
 //! operation's modelled resource-state error — the `ConflictException` the model
 //! documents as "The data store is in a transition state and the user requested
 //! action cannot be performed." while the record is in a non-terminal transition
-//! (`CREATING`, `UPDATING`, `DELETING`), and `ResourceNotFoundException` once it
-//! has reached the terminal `DELETED`.
+//! (`CREATING`, `UPDATING`, `DELETING`), and the `AccessDeniedException` stating
+//! the data store is not active once it has reached the terminal `DELETED` — a
+//! record the registry still holds and `DescribeFHIRDatastore` still reports, so
+//! it is refused over its STATE and never as a missing resource.
 //!
 //! What `UpdateFHIRDatastore` answers for a target that is not `ACTIVE` is a
-//! DIFFERENT classification, pinned over every status and every shape of update
-//! in `tests/all/datastore_update_not_active.rs`: the two operations are not
-//! required to agree, and neither suite may be changed to match the other.
+//! DIFFERENT classification over the TRANSITIONS, pinned over every status and
+//! every shape of update in `tests/all/datastore_update_not_active.rs`: the two
+//! operations are not required to agree there, and neither suite may be changed
+//! to match the other. On the terminal status they do agree, which is the rule
+//! the terminal-status tests in `tests/all/datastore_action_gate.rs` span over
+//! every operation that gates on a data store at all.
 //!
 //! The rows span the axis the rule generalises over: the data store's status
 //! (every state this slice reaches, including `ACTIVE` as the positive control).
@@ -26,7 +31,8 @@
 
 use serde_json::json;
 use service_com_amazonaws_healthlake_healthlake::state::{
-    datastore_in_transition_message, DatastoreAction, DatastoreStatus, DATASTORE_NOT_FOUND_MESSAGE,
+    datastore_in_transition_message, DatastoreAction, DatastoreStatus,
+    DATASTORE_NOT_ACTIVE_MESSAGE,
 };
 
 use crate::fhir_datastore_lifecycle::{error_code, error_message, HealthLake, PAST_TRANSITION};
@@ -155,7 +161,7 @@ async fn a_delete_of_a_data_store_in_transition_answers_its_resource_state_error
         let code = error_code(&payload);
         let message = error_message(&payload);
         let expected_code = if status == DatastoreStatus::Deleted {
-            "ResourceNotFoundException"
+            "AccessDeniedException"
         } else {
             "ConflictException"
         };
@@ -165,7 +171,7 @@ async fn a_delete_of_a_data_store_in_transition_answers_its_resource_state_error
         );
 
         let expected_message = if status == DatastoreStatus::Deleted {
-            DATASTORE_NOT_FOUND_MESSAGE.to_string()
+            DATASTORE_NOT_ACTIVE_MESSAGE.to_string()
         } else {
             // Read from the crate rather than retyped, so the test and the
             // service cannot drift.

@@ -28,7 +28,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_healthlake_healthlake::state::{
     datastore_in_transition_message, transformation_profile_not_found_message, DatastoreAction,
-    DatastoreStatus, DATASTORE_NOT_FOUND_MESSAGE,
+    DatastoreStatus, DATASTORE_NOT_ACTIVE_MESSAGE,
 };
 
 use crate::fhir_datastore_lifecycle::{
@@ -110,9 +110,10 @@ fn rows() -> Vec<Row> {
 /// What a FIRST start — one under a token no held job carries — must answer for
 /// a data store in `status`, as the operation's own gate states it: only a
 /// settled, usable data store can be exported from, a transition is the modelled
-/// `ValidationException` in this resource's one transition sentence, and a
-/// deleted or unheld one is `ResourceNotFoundException`. `None` means the start
-/// is served.
+/// `ValidationException` in this resource's one transition sentence, and a record
+/// at the terminal `DELETED` status — one the registry still holds — is the
+/// modelled `AccessDeniedException` stating the data store is not active. `None`
+/// means the start is served.
 fn expected_first_start(status: DatastoreStatus) -> Option<(&'static str, String)> {
     match status {
         DatastoreStatus::Active => None,
@@ -121,8 +122,8 @@ fn expected_first_start(status: DatastoreStatus) -> Option<(&'static str, String
             datastore_in_transition_message(status, DatastoreAction::ExportFrom),
         )),
         DatastoreStatus::Deleted => Some((
-            "ResourceNotFoundException",
-            DATASTORE_NOT_FOUND_MESSAGE.to_string(),
+            "AccessDeniedException",
+            DATASTORE_NOT_ACTIVE_MESSAGE.to_string(),
         )),
     }
 }

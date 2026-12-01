@@ -21,7 +21,10 @@
 //!    `ResourceNotFoundException` the data store surface raises carries
 //!    [`DATASTORE_NOT_FOUND_MESSAGE`] and nothing built from the request, however the
 //!    request addressed the data store (`DatastoreId` or `ResourceARN`); a profile's
-//!    carries the sentence that names the profile.
+//!    carries the sentence that names the profile. A record the registry still HOLDS is
+//!    never answered that way: an action on a data store that has reached the terminal
+//!    `DELETED` status is refused over its state instead, with
+//!    [`DATASTORE_NOT_ACTIVE_MESSAGE`], and quotes nothing from the request either.
 //!
 //! Every call below goes through [`MultiServiceRouter::dispatch`][d] by way of the
 //! shared harness in `fhir_datastore_lifecycle` — the same entry point `core/router`
@@ -33,10 +36,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_healthlake_healthlake::scaffolded::wire_http_status;
 use service_com_amazonaws_healthlake_healthlake::state::{
-    profile_not_found_message, DATASTORE_NOT_FOUND_MESSAGE,
+    profile_not_found_message, DATASTORE_NOT_ACTIVE_MESSAGE, DATASTORE_NOT_FOUND_MESSAGE,
 };
 
-use crate::fhir_datastore_lifecycle::{error_code, HealthLake, PAST_TRANSITION};
+use crate::fhir_datastore_lifecycle::{error_code, HealthLake};
 
 /// This service's Smithy model, as it ships beside the crate under test: the SOURCE of
 /// the `@httpError` catalog the status table below is built from, so no status is
@@ -419,8 +422,9 @@ async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelle
 /// another account, another partition, and a `dataTransformationProfile` ARN — a
 /// different resource this slice never holds), across every operation that resolves a
 /// data store. A data store that existed and has since reached its terminal status is
-/// asserted separately, below: it is still READABLE for its retention, so only the
-/// operation that acts on it refuses.
+/// asserted separately, below: it is still READABLE for its retention and the registry
+/// still holds it, so the operation that acts on it refuses over the record's STATE
+/// rather than as a resource that was not found.
 #[tokio::test]
 async fn a_not_found_refusal_states_one_fixed_sentence_that_quotes_nothing_from_the_request() {
     let service = HealthLake::new();
@@ -531,24 +535,41 @@ async fn a_not_found_refusal_states_one_fixed_sentence_that_quotes_nothing_from_
     );
 
     // A data store that existed and has reached its terminal status is still READABLE
-    // for its retention, so Describe answers it; the operation that would ACT on it
-    // refuses with the same one fixed sentence as an id nothing was ever minted under.
+    // for its retention, so Describe answers it; the operation that would ACT on it is
+    // refused over that state — not as a resource the service could not find — and its
+    // sentence quotes nothing from the request either. Each transition the clock owes is
+    // waited for by LOOKING for the status it owes, never by sleeping for its span.
     let (gone, _) = service.create(&a_data_store()).await;
-    tokio::time::sleep(PAST_TRANSITION).await;
+    service.poll_until_status(&gone, "ACTIVE").await;
     service
         .ok("DeleteFHIRDatastore", &json!({ "DatastoreId": &gone }))
         .await;
-    tokio::time::sleep(PAST_TRANSITION).await;
+    let described = service.poll_until_status(&gone, "DELETED").await;
+    assert_eq!(
+        described["DatastoreProperties"]["DatastoreStatus"], "DELETED",
+        "a terminal data store must still be readable, got {described}"
+    );
+    let case = "a data store already at its terminal status";
     let (status, payload) = service
         .call("DeleteFHIRDatastore", &json!({ "DatastoreId": &gone }))
         .await;
-    assert_not_found(
-        "a data store already at its terminal status",
-        "DeleteFHIRDatastore",
-        status,
-        &payload,
-        &gone,
-        DATASTORE_NOT_FOUND_MESSAGE,
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status}: {payload}"
+    );
+    assert_eq!(
+        error_code(&payload),
+        "AccessDeniedException",
+        "case {case:?}: expected __type AccessDeniedException, got {payload}"
+    );
+    assert_eq!(
+        modelled_message(&payload),
+        Some(DATASTORE_NOT_ACTIVE_MESSAGE),
+        "case {case:?}: expected Message {DATASTORE_NOT_ACTIVE_MESSAGE:?}, got {payload}"
+    );
+    assert!(
+        !payload.to_string().contains(gone.as_str()),
+        "case {case:?}: a refusal must carry nothing built from the request, got {payload}"
     );
 }
 
