@@ -64,3 +64,33 @@ Fixed vs variable text: 'The specified CloudFront public key does not exist.' is
 2. Cause 1: replay fixture cloudfront-distribution-tenant-lifecycle and observe step task#4 -- POST /2020-05-31/distribution-tenants after the tenant has been created and read earlier in the fixture. Compare DistributionTenantSummary.ETag in the list entry with the ETag the tenant's own create/get returned for the same tenant id: they differ. Then take the listed ETag and send it as If-Match on UpdateDistributionTenant/DeleteDistributionTenant for that tenant -- it must be accepted, and today it is not the stored version.
 3. Cause 2: replay fixture cloudfront-public-key-duplicate-and-notfound-errors and observe step task#3 -- GET /2020-05-31/public-key/{Id} with a readable CloudFront public-key id that names no public key. Expect 404 with Message 'The specified CloudFront public key does not exist.'; the emulator answers 404 with 'Id format is invalid'. Fixture cloudfront-public-key-error-paths#task#2 reproduces it.
 4. For cause 2 compare only $.ErrorResponse.Error.Message -- the status (404) and the error Code already match -- and when fixing, re-replay the fixtures graded by the resolved issue 20261125T014453Z (cloudfront-get-public-key-wrong-resource-type-id-rejected, cloudfront-public-key-and-key-group-lifecycle) to confirm the malformed-id branch still answers 'Id format is invalid' while the readable-but-absent branch answers the absent-record sentence.
+
+## Resolution
+
+Cause 2 FIXED (both of its fixtures replay green); cause 1 DECLINED as a per-run generated
+value, with the rule it is about pinned over the one leg no suite reached.
+
+- Cause 2: the public key routes admit an `Id` exactly as the cause asks. The one admission
+  check the four `Id`-addressed public key operations go through
+  (`src/state/path_identifiers.rs::unresolved_public_key`) refuses on FORM only a value that
+  IS an identifier issued for another kind of this service — the id alphabet at the issued
+  width under another kind's namespace letter — and carries every other value through to the
+  store, where a miss answers `NoSuchPublicKey` under the absent-record sentence. The two
+  branches are pinned apart, over all four operations, by
+  `tests/all/public_key_absent_id_one_sentence.rs` and
+  `tests/all/public_key_id_is_resolved_against_the_store.rs`. Both fixtures of this cluster
+  (cloudfront-public-key-duplicate-and-notfound-errors, cloudfront-public-key-error-paths)
+  replay green, and the replay reports this issue key `fixed`.
+- Cause 1: the equality the cause states holds in this tree. A tenant's version token lives
+  in ONE field of its record, minted only by the calls that change the tenant, and every
+  projection that reports an `ETag` — both listings' summary (through
+  `store::distribution_tenant_summary`), the tenant's own read, its create, its update and
+  its web ACL association — reads that field. What remains is the TEXT of the token, which
+  this service generates per run and no rule derives from the request, so the recorded
+  literal cannot be reproduced without fitting that one recording. Beside the existing
+  `tests/all/tenant_listing_version_token.rs` (which pins the listed token against the
+  tenant's own read and against `UpdateDistributionTenant`'s `If-Match`), this change adds
+  `tests/all/tenant_listed_version_token_is_the_delete_precondition.rs`: the published token
+  is the precondition `DeleteDistributionTenant` is satisfied by — the delete leg the issue
+  names and no suite reached — while the version it superseded is refused
+  `PreconditionFailed` and removes nothing.
