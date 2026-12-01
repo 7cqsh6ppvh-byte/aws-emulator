@@ -19,6 +19,7 @@ pub mod create_custom_domain_association_types;
 pub mod create_endpoint_access_types;
 pub mod create_namespace_types;
 pub mod create_reservation_types;
+pub mod create_role_association_types;
 pub mod create_scheduled_action_types;
 pub mod create_snapshot_copy_configuration_types;
 pub mod create_snapshot_types;
@@ -28,6 +29,7 @@ pub mod delete_custom_domain_association_types;
 pub mod delete_endpoint_access_types;
 pub mod delete_namespace_types;
 pub mod delete_resource_policy_types;
+pub mod delete_role_association_types;
 pub mod delete_scheduled_action_types;
 pub mod delete_snapshot_copy_configuration_types;
 pub mod delete_snapshot_types;
@@ -36,6 +38,7 @@ pub mod delete_workgroup_types;
 pub mod get_credentials_types;
 pub mod get_custom_domain_association_types;
 pub mod get_endpoint_access_types;
+pub mod get_express_configuration_types;
 pub mod get_identity_center_auth_token_types;
 pub mod get_namespace_types;
 pub mod get_recovery_point_types;
@@ -55,6 +58,7 @@ pub mod list_namespaces_types;
 pub mod list_recovery_points_types;
 pub mod list_reservation_offerings_types;
 pub mod list_reservations_types;
+pub mod list_role_associations_types;
 pub mod list_scheduled_actions_types;
 pub mod list_snapshot_copy_configurations_types;
 pub mod list_snapshots_types;
@@ -73,6 +77,7 @@ pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_custom_domain_association_types;
 pub mod update_endpoint_access_types;
+pub mod update_express_configuration_types;
 pub mod update_lakehouse_configuration_types;
 pub mod update_namespace_types;
 pub mod update_scheduled_action_types;
@@ -80,9 +85,10 @@ pub mod update_snapshot_copy_configuration_types;
 pub mod update_snapshot_types;
 pub mod update_usage_limit_types;
 pub mod update_workgroup_types;
-// Declared against the local model extension in `smithy-model/local-additions.json`, not
-// from the published snapshot: see `usage_limit_types` and
-// `smithy-model/LOCAL-ADDITIONS.md`.
+// `UsageLimit` is declared by hand, from `smithy-model/local-additions.json`, because AWS
+// answers with two members the model snapshot does not declare — see that module and
+// `smithy-model/LOCAL-ADDITIONS.md`. The declaration cannot live in `shared_types`, which
+// is rendered from the snapshot alone.
 pub mod usage_limit_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -95,6 +101,8 @@ pub use create_endpoint_access_types::*;
 pub use create_namespace_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_reservation_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_role_association_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_scheduled_action_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -114,6 +122,8 @@ pub use delete_namespace_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_role_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_scheduled_action_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_snapshot_copy_configuration_types::*;
@@ -129,6 +139,8 @@ pub use get_credentials_types::*;
 pub use get_custom_domain_association_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_endpoint_access_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_express_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_identity_center_auth_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -168,6 +180,8 @@ pub use list_reservation_offerings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_reservations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_role_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_scheduled_actions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_snapshot_copy_configurations_types::*;
@@ -203,6 +217,8 @@ pub use untag_resource_types::*;
 pub use update_custom_domain_association_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_endpoint_access_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_express_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_lakehouse_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

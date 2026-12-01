@@ -50,6 +50,33 @@ pub struct ValidationException {
     pub message: String,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.redshiftserverless#PrincipalInput")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum PrincipalInput {
+    Iam(IamPrincipalInput),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#IamPrincipalInput")]
+#[derive(Debug, Clone, Default)]
+pub struct IamPrincipalInput {
+    pub arn: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.redshiftserverless#PrincipalOutput")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum PrincipalOutput {
+    Iam(IamPrincipalOutput),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#IamPrincipalOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct IamPrincipalOutput {
+    pub arn: String,
+    pub resolved_unique_id: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#DryRunException")]
 #[derive(Debug, Clone, Default)]
 pub struct DryRunException {
@@ -142,6 +169,50 @@ pub struct NetworkInterface {
     pub private_ip_address: Option<String>,
     pub availability_zone: Option<String>,
     pub ipv6_address: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#ExpressConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ExpressConfiguration {
+    pub workgroup_arn: Option<String>,
+    pub workgroup_name: Option<String>,
+    pub config_parameters: Option<Vec<ConfigParameter>>,
+    pub max_capacity: Option<i32>,
+    pub endpoint: Option<Endpoint>,
+    pub db_name: Option<String>,
+    pub logging_configuration: Option<LoggingConfigurationStatus>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#ConfigParameter")]
+#[derive(Debug, Clone, Default)]
+pub struct ConfigParameter {
+    pub parameter_key: Option<String>,
+    pub parameter_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#Endpoint")]
+#[derive(Debug, Clone, Default)]
+pub struct Endpoint {
+    pub address: Option<String>,
+    pub port: Option<i32>,
+    pub vpc_endpoints: Option<Vec<VpcEndpoint>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#LoggingConfigurationStatus")]
+#[derive(Debug, Clone, Default)]
+pub struct LoggingConfigurationStatus {
+    pub log_exports: Option<Vec<String>>,
+    pub s3_table_publish_status: Option<ExpressS3TablePublishStatus>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#ExpressS3TablePublishStatus")]
+#[derive(Debug, Clone, Default)]
+pub struct ExpressS3TablePublishStatus {
+    pub s3_tables: Option<Vec<String>>,
+    pub s3_table_namespace: Option<String>,
+    pub s3_table_granularity: Option<String>,
+    pub enabled_all: Option<bool>,
+    pub last_ingestion_times: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#IdentityConfiguration")]
@@ -330,18 +401,10 @@ pub struct SnapshotCopyConfiguration {
     pub destination_kms_key_id: Option<String>,
 }
 
-// `UsageLimit` is declared in `usage_limit_types`, against the local model extension that
-// also declares the two members AWS reports and the shipped snapshot does not.
-// `types/mod.rs` re-exports that module too, so `use super::types::*` resolves the shape
-// from here exactly as before. That module and `smithy-model/LOCAL-ADDITIONS.md` say why it
-// is declared there.
-
-#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#ConfigParameter")]
-#[derive(Debug, Clone, Default)]
-pub struct ConfigParameter {
-    pub parameter_key: Option<String>,
-    pub parameter_value: Option<String>,
-}
+// `UsageLimit` is NOT declared here. AWS answers with two members this module's model —
+// the published snapshot — does not declare (`featureType`, `limitType`), so the shape is
+// declared in `usage_limit_types`, from the overlay `smithy-model/local-additions.json`
+// that does declare them. See `smithy-model/LOCAL-ADDITIONS.md`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#PerformanceTarget")]
 #[derive(Debug, Clone, Default)]
@@ -381,14 +444,6 @@ pub struct Workgroup {
     pub extra_compute_for_automatic_optimization: Option<bool>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#Endpoint")]
-#[derive(Debug, Clone, Default)]
-pub struct Endpoint {
-    pub address: Option<String>,
-    pub port: Option<i32>,
-    pub vpc_endpoints: Option<Vec<VpcEndpoint>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#InsufficientCapacityException")]
 #[derive(Debug, Clone, Default)]
 pub struct InsufficientCapacityException {
@@ -400,6 +455,10 @@ pub struct InsufficientCapacityException {
 pub struct Ipv6CidrBlockNotFoundException {
     pub message: String,
 }
+
+/// The values `ExpressS3TableGranularity` accepts on the wire.
+pub const EXPRESS_S3_TABLE_GRANULARITY_VALUES: &[&str] = &["account", "workgroup"];
+
 
 /// The values `IdentityFederationMode` accepts on the wire.
 pub const IDENTITY_FEDERATION_MODE_VALUES: &[&str] = &["DEFAULT", "FEDERATED", "FEDERATED_WITH_GROUPS"];
