@@ -211,6 +211,16 @@ async fn account_credential(router: &MultiServiceRouter) -> Principal {
     }
 }
 
+/// The policy every principal below carries: the WRITE these rows make, allowed on the
+/// parameters they write.
+///
+/// A write is decided against the caller's identity-based policies before it is made
+/// (`ssm:PutParameter` on the parameter's own ARN), so a principal carrying no grant is
+/// refused and writes nothing — and these rows are about WHICH principal a served write
+/// records, not about who may make one.
+const ALLOW_THE_WRITE: &str = r#"{"Version":"2012-10-17","Statement":[
+    {"Effect":"Allow","Action":"ssm:PutParameter","Resource":"*"}]}"#;
+
 /// Create an IAM user, mint a long-term access key for it, and answer that key beside the
 /// ARN a caller-identity read reports for it.
 async fn user(router: &MultiServiceRouter, user_name: &str) -> Principal {
@@ -221,6 +231,19 @@ async fn user(router: &MultiServiceRouter, user_name: &str) -> Principal {
         "2010-05-08",
         "CreateUser",
         &[("UserName", user_name.to_string())],
+    )
+    .await;
+    query(
+        router,
+        ACCOUNT_KEY,
+        "iam",
+        "2010-05-08",
+        "PutUserPolicy",
+        &[
+            ("UserName", user_name.to_string()),
+            ("PolicyName", "inline".to_string()),
+            ("PolicyDocument", ALLOW_THE_WRITE.to_string()),
+        ],
     )
     .await;
     let minted = query(
@@ -259,6 +282,19 @@ async fn assumed_role(router: &MultiServiceRouter, role_name: &str) -> Principal
         &[
             ("RoleName", role_name.to_string()),
             ("AssumeRolePolicyDocument", trust),
+        ],
+    )
+    .await;
+    query(
+        router,
+        ACCOUNT_KEY,
+        "iam",
+        "2010-05-08",
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyName", "inline".to_string()),
+            ("PolicyDocument", ALLOW_THE_WRITE.to_string()),
         ],
     )
     .await;

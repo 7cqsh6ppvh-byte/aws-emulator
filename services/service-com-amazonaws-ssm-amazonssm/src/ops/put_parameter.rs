@@ -59,6 +59,16 @@
 //! that sends an array replaces it. `KeyId` is the same: an update of a `SecureString`
 //! that names none seals the new value under the key the parameter already carries.
 //!
+//! ## Who may write it
+//!
+//! The write is decided against the calling principal's identity-based policies and the
+//! parameter's own resource policy, about the ARN the NAMED parameter carries, before
+//! anything is read or written ([`crate::state::identity_authorization::parameter_refusal`]):
+//! a caller no readable document allows is refused `AccessDeniedException` and the name keeps
+//! its value, its versions and its tags. The action asked about is this operation's own, so a
+//! grant written over a pattern covers the write only where the pattern matches
+//! `ssm:PutParameter`.
+//!
 //! ## Tags belong to the parameter
 //!
 //! A parameter's tag set is the PARAMETER's, not a version's: nothing in the model ties one
@@ -219,6 +229,10 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to write the named parameter, and a put addressing the hierarchy AWS
+//!   reserves for its own published parameters, are refused with.
 //! * `HierarchyLevelLimitExceededException` (HTTP 400) — A hierarchy can have a maximum of 15
 //!   levels. For more information, see Requirements and constraints for parameter names in
 //!   the Amazon Web Services Systems Manager User Guide.
@@ -561,6 +575,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = crate::state::trimmed_name(&input.name)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let region = crate::state::request_region(ctx.parts());
+        // The caller's own identity-based policies decide this write before anything is read
+        // or written, the way AWS settles a signed call at the IAM layer ahead of the
+        // service's own code: the decision is about the ARN the parameter the request NAMES
+        // would carry, so a caller holding no grant is refused whether or not the parameter
+        // exists and the name keeps its value, its versions and its tags. The action asked
+        // about is this operation's own, so a grant written over a pattern covers it only
+        // where the pattern matches `ssm:PutParameter` — a `Get*`-shaped grant does not.
+        if let Some(message) = crate::state::identity_authorization::parameter_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &region,
+            name,
+        ) {
+            return Err(
+                PutParameterErrorModeled::AccessDeniedException(AccessDeniedException { message })
+                    .into(),
+            );
+        }
         // The `/aws` hierarchy holds AWS's own published parameters and no parameter of
         // this account ([`crate::state::public_parameters`]), so a put addressing a name in
         // it asks to write data that is not the account's: the refusal is a DENIAL, as it
@@ -574,7 +608,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 AccessDeniedException {
                     message: crate::state::public_parameters::reserved_name_refusal_message(
                         &*self.engine,
-                        &crate::state::request_region(ctx.parts()),
+                        &region,
                         name,
                     ),
                 },
@@ -649,7 +683,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let region = crate::state::request_region(ctx.parts());
         // A parameter POLICY that came due ACTED at that instant whether or not anybody
         // called — an expiry removed its parameter, and every action announced itself — so
         // what the clock owes Parameter Store is performed and announced before this put

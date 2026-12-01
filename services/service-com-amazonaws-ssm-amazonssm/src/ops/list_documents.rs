@@ -89,6 +89,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to list the Region's documents is refused with.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
 //! * `InvalidFilterKey` (HTTP 400) — The specified key isn't valid.
 //! * `InvalidNextToken` (HTTP 400) — The specified token isn't valid.
@@ -107,9 +110,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `ListDocumentsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#ListDocuments")]
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and this
+// operation's own `errors` list omits it, so the refusal a caller holding no grant for the
+// listing gets is that shape rather than some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#ListDocuments",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum ListDocumentsErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalServerError(InternalServerError),
     InvalidFilterKey(InvalidFilterKey),
     InvalidNextToken(InvalidNextToken),
@@ -181,6 +192,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The caller's own identity-based policies decide this listing before anything is read,
+        // the way AWS settles a signed call at the IAM layer ahead of the service's own code.
+        // `ssm:ListDocuments` is published with NO resource type, so the resource it is decided
+        // against is every resource of this service in the Region
+        // ([`crate::state::identity_authorization::account_wide_resource`]) rather than any one
+        // document: a statement scoped to one document's ARN cannot authorize a listing of the
+        // Region's documents, and only one covering them all can.
+        let region = request_region(ctx.parts());
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::identity_authorization::account_wide_resource(&region),
+        ) {
+            return Err(ListDocumentsErrorModeled::AccessDeniedException(
+                AccessDeniedException { message },
+            )
+            .into());
+        }
 
         // Both filter members narrow the same walk, so a request carrying both is served
         // the documents satisfying all of them.
@@ -290,7 +321,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Nothing this listing reports moves with the clock — a `DocumentIdentifier`
         // carries no status — so it writes nothing at all: what it reports is what the
         // store already holds.
-        let region = request_region(ctx.parts());
         let page = state
             .lock()
             .list_documents(&region, &filters, resume_from, page_size);

@@ -144,6 +144,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to list the account's parameters is refused with.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
 //! * `InvalidFilterKey` (HTTP 400) — The specified key isn't valid.
 //! * `InvalidFilterOption` (HTTP 400) — The specified filter option isn't valid. Valid
@@ -167,9 +170,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `DescribeParametersError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#DescribeParameters")]
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and this
+// operation's own `errors` list omits it, so the refusal a caller holding no grant for the
+// listing gets is that shape rather than some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#DescribeParameters",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DescribeParametersErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalServerError(InternalServerError),
     InvalidFilterKey(InvalidFilterKey),
     InvalidFilterOption(InvalidFilterOption),
@@ -252,6 +263,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The caller's own identity-based policies decide this listing before anything is read,
+        // the way AWS settles a signed call at the IAM layer ahead of the service's own code.
+        // `ssm:DescribeParameters` is published with NO resource type, so the resource it is
+        // decided against is every resource of this service in the Region
+        // ([`crate::state::identity_authorization::account_wide_resource`]) rather than any one
+        // parameter: a statement scoped to one parameter's ARN cannot authorize a listing of
+        // the account's parameters, and only one covering them all can.
+        let region = request_region(ctx.parts());
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::identity_authorization::account_wide_resource(&region),
+        ) {
+            return Err(DescribeParametersErrorModeled::AccessDeniedException(
+                AccessDeniedException { message },
+            )
+            .into());
+        }
 
         // One filter as the walk below applies it: the attribute it names, the
         // comparison it asks for, and the values it searches for. The deprecated
@@ -378,12 +409,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is keyed by that Region and the parameter's name — never by the credential the
         // put was signed with — so this listing reports what any principal of the account
         // wrote, and yields it in ascending canonical-name order, which is what makes the
-        // resume cursor total.
-        let region = request_region(ctx.parts());
-        // A parameter POLICY that came due ACTED at that instant whether or not anybody
-        // called — an expiry removed its parameter, and every action announced itself — so
-        // what the clock owes Parameter Store is performed and announced before this request
-        // reads the store, with no guard held (`crate::state::parameter_policies`).
+        // resume cursor total. A parameter POLICY that came due ACTED at that instant whether
+        // or not anybody called — an expiry removed its parameter, and every action announced
+        // itself — so what the clock owes Parameter Store is performed and announced before
+        // this request reads the store, with no guard held
+        // (`crate::state::parameter_policies`).
         crate::state::parameter_policies::advance_parameter_policies(
             &*self.engine,
             ctx.callback(),

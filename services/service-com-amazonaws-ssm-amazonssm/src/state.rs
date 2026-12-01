@@ -1896,6 +1896,19 @@ impl ParameterQuery<'_> {
 /// `arn:aws:ssm:us-east-2:111122223333:document/MyDocument`.
 pub const ARN_DOCUMENT_RESOURCE_PREFIX: &str = "document/";
 
+/// The ARN of the document `name` names in `region` — the one spelling of it, for a caller
+/// that holds no record to ask ([`DocumentRecord::arn`] is the same ARN).
+///
+/// Built from the NAME alone, so an authorization decision about a call addressing a document
+/// is made before anything is looked up and does not depend on whether the document exists.
+pub fn document_arn(region: &str, name: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{ARN_DOCUMENT_RESOURCE_PREFIX}{name}"),
+    )
+}
+
 /// `DocumentStatus` values, from the modelled enum
 /// (`crate::ops::types::DOCUMENT_STATUS_VALUES`): a document Systems Manager is still
 /// registering is `Creating`, and a registered one is `Active`.

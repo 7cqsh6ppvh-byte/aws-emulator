@@ -560,6 +560,7 @@ pub const ACTIONS_WITHOUT_RESOURCE_TYPES: &[&str] = &[
     "sns:ListTopics",
     "sqs:ListQueues",
     "ssm:DescribeParameters",
+    "ssm:ListDocuments",
     "sts:DecodeAuthorizationMessage",
     "sts:GetCallerIdentity",
     "sts:GetSessionToken",

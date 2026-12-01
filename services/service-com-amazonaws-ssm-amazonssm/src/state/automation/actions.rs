@@ -63,6 +63,21 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
     function_sdk_access, AwsAccess, INIT_PHASE_LIMIT,
 };
 
+/// The name the session of an execution's `AutomationAssumeRole` is opened under: the fixed
+/// prefix `Automation-` followed by the execution's own `AutomationExecutionId`.
+///
+/// RECORDED BEHAVIOUR: a parameter a role-run step writes reports `LastModifiedUser`
+/// `arn:aws:sts::<account>:assumed-role/<role name>/Automation-<AutomationExecutionId>`. The
+/// prefix is what makes a write an automation performed tellable from one a human made — it
+/// is the session name `aws:PrincipalArn` conditions and audit queries are written against —
+/// so it is fixed text here and the id is the execution's own.
+fn assume_role_session_name(execution_id: &str) -> String {
+    format!("{AUTOMATION_SESSION_NAME_PREFIX}{execution_id}")
+}
+
+/// The fixed text [`assume_role_session_name`] opens an execution's session with.
+const AUTOMATION_SESSION_NAME_PREFIX: &str = "Automation-";
+
 /// The API call an `aws:executeAwsApi` step makes.
 pub mod aws_api_step;
 
@@ -357,6 +372,10 @@ async fn run_action<Eng: Send + Sync + 'static>(
 /// The seam this step's work reaches the rest of this emulator through: the in-process
 /// callback, signing every call as the session of the role the automation runs as.
 ///
+/// That session is opened under the name Systems Manager Automation opens one under —
+/// [`assume_role_session_name`] — so a write the step makes is attributed to the EXECUTION
+/// that made it rather than to the role alone.
+///
 /// An automation whose runbook declares no `AutomationAssumeRole` has no role of its own, so
 /// its calls are signed with the credential the framework hands this emulator's handlers, as
 /// every other in-process call between two emulated services is. `None` where there is no
@@ -368,7 +387,13 @@ fn sdk_access<Eng: Send + Sync + 'static>(
     claimed: &ClaimedAction,
 ) -> Option<AwsAccess> {
     match claimed.assume_role.as_deref() {
-        Some(role) => function_sdk_access(engine, ctx, region, role, &claimed.execution_id),
+        Some(role) => function_sdk_access(
+            engine,
+            ctx,
+            region,
+            role,
+            &assume_role_session_name(&claimed.execution_id),
+        ),
         None => AwsAccess::new(ctx.callback().clone(), region)
             .map(|access| access.addressed_at(ctx.endpoint())),
     }

@@ -19,6 +19,12 @@
 //! latest one. A `VersionName` no version of the document carries addresses no document,
 //! so it is refused as a missing document rather than as an invalid version.
 //!
+//! WHO may read it is decided first, against the calling principal's identity-based policies
+//! and the document's own resource policy, about the ARN the NAMED document carries
+//! ([`crate::state::identity_authorization::document_refusal`]): a caller no readable document
+//! allows, and one an explicit `Deny` on that ARN covers, is refused `AccessDeniedException`
+//! and told nothing about the document — not its content, not whether it exists.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -118,6 +124,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to read the document it names is refused with.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
 //! * `InvalidDocument` (HTTP 400) — The specified SSM document doesn't exist.
 //! * `InvalidDocumentVersion` (HTTP 400) — The document version isn't valid or doesn't exist.
@@ -136,9 +145,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `GetDocumentError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#GetDocument")]
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and this
+// operation's own `errors` list omits it, so the refusal a caller IAM does not allow to read
+// the document gets is that shape rather than some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#GetDocument",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum GetDocumentErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalServerError(InternalServerError),
     InvalidDocument(InvalidDocument),
     InvalidDocumentVersion(InvalidDocumentVersion),
@@ -211,6 +228,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
+        // The caller's own identity-based policies decide this read before anything is
+        // resolved, the way AWS settles a signed call at the IAM layer ahead of the service's
+        // own code: the decision is about the ARN the document the request NAMES would carry,
+        // so the refusal does not depend on whether that document exists, and an explicit
+        // `Deny` on that ARN refuses the read however much else the caller is allowed.
+        // `Name` is "the name of the SSM document … the name can be an Amazon Resource Name
+        // (ARN)", so both spellings name the same document and are decided alike.
+        let region = crate::state::request_region(ctx.parts());
+        let addressed = crate::state::parse_document_query(&input.name)
+            .map_or(input.name.as_str(), |query| query.name);
+        if let Some(message) = crate::state::identity_authorization::document_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &region,
+            addressed,
+        ) {
+            return Err(
+                GetDocumentErrorModeled::AccessDeniedException(AccessDeniedException { message })
+                    .into(),
+            );
+        }
+
         // "Returns the document in the specified format … JSON is the default format",
         // so a request that names no format asks for the default one. `DocumentFormat` is
         // a modelled enum and the walk has already refused a value outside its value set;
@@ -233,7 +273,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the clock already owed. The account holds the documents a caller created here
         // AND the ones Systems Manager publishes, so a name the catalogue carries resolves
         // without any create; only a name neither holds is a miss.
-        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let Some(record) = state
             .lock()

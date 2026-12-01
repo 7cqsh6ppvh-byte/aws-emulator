@@ -138,12 +138,12 @@ fn error_message(body: &Value) -> String {
 }
 
 /// A string member of a response body.
-fn text(body: &Value, member: &str) -> String {
+pub(crate) fn text(body: &Value, member: &str) -> String {
     body[member].as_str().unwrap_or("<unset>").to_string()
 }
 
 /// Create an Automation runbook of `name` with `content`, asserting it succeeded.
-async fn runbook(router: &MultiServiceRouter, name: &str, content: &Value) {
+pub(crate) async fn runbook(router: &MultiServiceRouter, name: &str, content: &Value) {
     let (status, created) = call(
         router,
         "CreateDocument",
@@ -161,7 +161,7 @@ async fn runbook(router: &MultiServiceRouter, name: &str, content: &Value) {
 }
 
 /// Start an automation, asserting it succeeded, and answering the id it minted.
-async fn started(router: &MultiServiceRouter, case: &str, body: &Value) -> String {
+pub(crate) async fn started(router: &MultiServiceRouter, case: &str, body: &Value) -> String {
     let (status, response) = call(router, "StartAutomationExecution", body).await;
     assert_eq!(
         status, 200,
@@ -195,7 +195,7 @@ const READS_UNTIL_AT_REST: usize = 200;
 
 /// Read `execution_id` until it has come to rest, and answer the execution it came to rest
 /// as.
-async fn at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
+pub(crate) async fn at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
     let mut last = Value::Null;
     for _ in 0..READS_UNTIL_AT_REST {
         last = read(router, case, execution_id).await;
@@ -217,7 +217,7 @@ fn long_ago() -> SystemTime {
 /// The service owes a started automation ONE transition, a span after the start
 /// (`automation::PICKUP_DELAY`); a case that asserts what the walk does moves the clock to it
 /// through the store rather than sleeping for it.
-fn pick_up(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn pick_up(engine: &Arc<engine::InMemoryEngine>) {
     let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
     let mut store = state.lock();
     for ((held, _), execution) in store.automation_executions.iter_mut() {
@@ -228,7 +228,7 @@ fn pick_up(engine: &Arc<engine::InMemoryEngine>) {
 }
 
 /// One step of an execution, by name.
-fn step(execution: &Value, name: &str) -> Value {
+pub(crate) fn step(execution: &Value, name: &str) -> Value {
     execution["StepExecutions"]
         .as_array()
         .cloned()
@@ -260,7 +260,7 @@ async fn parameter(router: &MultiServiceRouter, name: &str) -> Option<Value> {
 }
 
 /// A runbook of one step, with the document-level outputs the case declares.
-fn one_step_runbook(step: Value, outputs: Vec<&str>, parameters: Value) -> Value {
+pub(crate) fn one_step_runbook(step: Value, outputs: Vec<&str>, parameters: Value) -> Value {
     let mut content = json!({
         "schemaVersion": "0.3",
         "parameters": parameters,

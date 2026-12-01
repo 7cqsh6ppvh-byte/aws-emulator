@@ -5,10 +5,16 @@
 //!
 //! AWS decides a signed call at the IAM layer before the service evaluates the resource, so a
 //! caller holding no grant is told it is not authorized rather than told whether the resource
-//! it named exists, and a refused write changes nothing. The operations whose model declares
-//! `AccessDeniedException` ("The requester doesn't have permissions to perform the requested
-//! operation") are the ones that can carry that refusal, and each of them asks [`refusal`] —
-//! or, for a call that addresses one parameter, [`parameter_refusal`] — first.
+//! it named exists, and a refused write changes nothing. The refusal this service carries it
+//! with is the `AccessDeniedException` it models ("The requester doesn't have permissions to
+//! perform the requested operation"), and every operation asks [`refusal`] — or, for a call
+//! that addresses one resource able to carry a policy of its own, [`parameter_refusal`] /
+//! [`document_refusal`] — first.
+//!
+//! WHICH resource the decision is made about is the operation's own: the record the request
+//! names, or — for an action the Service Authorization Reference publishes with no resource
+//! type at all — every resource of this service in the Region ([`account_wide_resource`]),
+//! which a statement can only cover by covering them all.
 //!
 //! A call another AWS service makes on a workload's behalf is decided by the same three
 //! pieces, with the ROLE that service acts as in place of the signing principal
@@ -100,6 +106,21 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 /// such a call addresses the account's resources rather than one record, so a statement
 /// scoped to one resource cannot allow it while one covering the account's resources can.
 pub const ANY_RESOURCE: &str = "*";
+
+/// The resource an action of this service that takes NO resource type is decided against:
+/// every resource of this service in the Region the request was signed for, spelled with
+/// IAM's own wildcard in the resource field —
+/// `arn:aws:ssm:<region>:<account>:*`.
+///
+/// An action the Service Authorization Reference publishes with no resource type "does not
+/// support resource-level permissions", so a statement can only cover it by covering every
+/// resource: a statement naming ONE resource of this service does not authorize it, and the
+/// refusal names this ARN as the resource the request addressed. Built from the Region alone,
+/// before anything is looked up.
+#[must_use]
+pub fn account_wide_resource(region: &str) -> String {
+    ::engine::emulator_arn(super::ARN_SERVICE, region, ANY_RESOURCE)
+}
 
 /// The ARN namespace Amazon EC2 mints an instance under, and the resource type an instance
 /// carries in it: an EC2 instance is `arn:aws:ec2:<region>:<account>:instance/<id>`, which is
@@ -238,6 +259,36 @@ pub fn parameter_refusal_as_role<Eng: Send + Sync + 'static>(
     )
 }
 
+/// `Some(message)` when IAM does not allow `ssm:<operation>` on the DOCUMENT `name` for the
+/// calling principal, and `None` when it does — the decision taken about the one resource a
+/// document call addresses, over BOTH kinds of document in force on it.
+///
+/// The resource is that document's own ARN ([`super::document_arn`]), computed from the name
+/// the request carries and the Region it was signed for and before anything is looked up, so a
+/// caller holding no grant is refused whether or not the store holds the document. The
+/// resource-based policies attached to the document take part in the decision
+/// ([`attached_policies`]), exactly as a parameter's do for a Parameter Store call.
+pub fn document_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    region: &str,
+    name: &str,
+) -> Option<String> {
+    let attached = attached_policies(
+        engine,
+        super::resource_policies::PolicyResourceKind::Document,
+        region,
+        name,
+    );
+    decide(
+        &caller(engine, ctx),
+        operation,
+        &super::document_arn(region, name),
+        &attached,
+    )
+}
+
 /// The resource-based policies attached to the parameter `name` names at `region`'s
 /// endpoint: the documents `PutResourcePolicy` stored for it, in attachment order, and none
 /// for a parameter carrying none.
@@ -251,12 +302,33 @@ fn attached_parameter_policies<Eng: Send + Sync + 'static>(
     region: &str,
     name: &str,
 ) -> Vec<String> {
+    attached_policies(
+        engine,
+        super::resource_policies::PolicyResourceKind::Parameter,
+        region,
+        super::canonical_name(name),
+    )
+}
+
+/// The resource-based policies attached to the `kind` resource `name` names at `region`'s
+/// endpoint — the documents `PutResourcePolicy` stored for it, in attachment order.
+///
+/// ONE lookup for every kind of resource of this service that can carry such a policy, so
+/// the decision about a parameter and the decision about a document read the same store the
+/// same way. Copied out under a guard taken and released here, so the decision itself is
+/// still taken with no store of this service held.
+fn attached_policies<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    kind: super::resource_policies::PolicyResourceKind,
+    region: &str,
+    name: &str,
+) -> Vec<String> {
     let Some(state) = super::service_state(engine) else {
         return Vec::new();
     };
     let held_under = super::resource_policies::PolicyResource {
-        kind: super::resource_policies::PolicyResourceKind::Parameter,
-        name: super::canonical_name(name),
+        kind,
+        name,
         account: "",
         region: "",
     }

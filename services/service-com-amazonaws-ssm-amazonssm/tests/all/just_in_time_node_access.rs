@@ -76,7 +76,12 @@ pub(crate) struct Principal {
 /// `parameter_read_authorization.rs` makes principals the same way, and one spelling of "this
 /// service beside the stores its callers live in" keeps the two from drifting.
 pub(crate) fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    emulator_on(Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// [`emulator`] on an engine the CALLER holds too — what a suite that also moves the clock
+/// through this service's own state needs, since that handle is how the state is reached.
+pub(crate) fn emulator_on(engine: Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     // The suite signs nothing: the `Authorization` header carries only the credential scope,
     // which is where a service reads the caller's access key id and Region from.

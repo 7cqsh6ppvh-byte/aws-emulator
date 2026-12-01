@@ -1391,11 +1391,7 @@ pub enum DocumentVersionRejection {
 impl DocumentRecord {
     /// This document's ARN: `arn:aws:ssm:<region>:<account>:document/<name>`.
     pub fn arn(&self) -> String {
-        ::engine::emulator_arn(
-            ARN_SERVICE,
-            &self.region,
-            &format!("{ARN_DOCUMENT_RESOURCE_PREFIX}{}", self.name),
-        )
+        super::document_arn(&self.region, &self.name)
     }
 
     /// Materialise the status move the clock already owes every version at `now` — the
