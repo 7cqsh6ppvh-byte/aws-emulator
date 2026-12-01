@@ -14,6 +14,7 @@ members = [
     "services/service-com-amazonaws-amp-amazonprometheusservice",
     "services/service-com-amazonaws-amplify-amplify",
     "services/service-com-amazonaws-amplifybackend-amplifybackend",
+    "services/service-com-amazonaws-amplifygen3-omega",
     "services/service-com-amazonaws-amplifyuibuilder-amplifyuibuilder",
     "services/service-com-amazonaws-apigateway-backplanecontrolservice",
     "services/service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi",
@@ -501,6 +502,7 @@ service-com-amazonaws-aiops-aiops = { path = "services/service-com-amazonaws-aio
 service-com-amazonaws-amp-amazonprometheusservice = { path = "services/service-com-amazonaws-amp-amazonprometheusservice" }
 service-com-amazonaws-amplify-amplify = { path = "services/service-com-amazonaws-amplify-amplify" }
 service-com-amazonaws-amplifybackend-amplifybackend = { path = "services/service-com-amazonaws-amplifybackend-amplifybackend" }
+service-com-amazonaws-amplifygen3-omega = { path = "services/service-com-amazonaws-amplifygen3-omega" }
 service-com-amazonaws-amplifyuibuilder-amplifyuibuilder = { path = "services/service-com-amazonaws-amplifyuibuilder-amplifyuibuilder" }
 service-com-amazonaws-apigateway-backplanecontrolservice = { path = "services/service-com-amazonaws-apigateway-backplanecontrolservice" }
 service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi = { path = "services/service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi" }

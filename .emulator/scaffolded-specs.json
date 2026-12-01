@@ -57,6 +57,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/amplifybackend/service/2020-08-11/amplifybackend-2020-08-11.json"
     },
     {
+      "shape_id": "com.amazonaws.amplifygen3#Omega",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/af28e49ad417154714d7255ab058535ea19889c1/models/amplifygen3/service/2025-09-18/amplifygen3-2025-09-18.json"
+    },
+    {
       "shape_id": "com.amazonaws.amplifyuibuilder#AmplifyUIBuilder",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/amplifyuibuilder/service/2021-08-11/amplifyuibuilder-2021-08-11.json"
     },

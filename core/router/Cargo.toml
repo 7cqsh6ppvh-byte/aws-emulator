@@ -25,6 +25,7 @@ service-com-amazonaws-aiops-aiops = { workspace = true }
 service-com-amazonaws-amp-amazonprometheusservice = { workspace = true }
 service-com-amazonaws-amplify-amplify = { workspace = true }
 service-com-amazonaws-amplifybackend-amplifybackend = { workspace = true }
+service-com-amazonaws-amplifygen3-omega = { workspace = true }
 service-com-amazonaws-amplifyuibuilder-amplifyuibuilder = { workspace = true }
 service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
 service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi = { workspace = true }
