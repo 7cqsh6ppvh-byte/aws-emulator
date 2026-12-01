@@ -1,0 +1,51 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudformation__location.deploy-location-map-and-apikey-restricted-to-map-round-trip-and-delete
+Issue-Key: cloudformation__location.deploy-location-map-and-apikey-restricted-to-map-round-trip-and-delete|run#10|AssertionError|assert status == "CREATE_COMPLETE", (
+Issue-Commit: 61907eab4af0e1af0f5d4e00306861f8752da170
+
+# cloudformation__location: an AWS::Location::APIKey restricted to a map ARN ends CREATE_FAILED and rolls the stack back, so a Map+APIKey stack AWS deploys is undeployable
+
+> _Note: this issue was identified against the code base at commit `61907eab4af0e1af0f5d4e00306861f8752da170`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateKey
+
+## Description
+One net-new root cause under the suite heading `### cloudformation__location`. Cause 1 of 1: a CloudFormation stack whose two resources are an `AWS::Location::Map` and an `AWS::Location::APIKey` restricted to that map's ARN cannot be created — the APIKey resource goes CREATE_FAILED and the whole stack rolls back, although the Map in the same template reaches CREATE_COMPLETE.
+
+AWS: Smithy `com.amazonaws.location#CreateKey` (POST /metadata/v0/keys, host prefix cp.metadata., 200) takes `KeyName` **required** (ResourceName, @length 1..100, @pattern ^[-._\w]+$), `Restrictions` **required** (ApiKeyRestrictions), optional `ExpireTime` (Timestamp, @timestampFormat date-time, sensitive), optional `NoExpiry` (Boolean), optional `Description` (@length 0..1000) and optional `Tags` (TagMap, @length max 50). `ApiKeyRestrictions.AllowActions` is **required** (@length 1..24) and its documentation names `geo:GetMap*` — "Allows all actions needed for map rendering" — as a valid map action; `AllowResources` is **required** (@length 1..8) and its documentation says "The ARN must be the correct ARN for a map, place, or route ARN" and must be "in the same partition, region, and account-id as the key that is being created"; `AllowReferers` is optional (@length 0..5) and admits a value such as `https://example.com/*`. The only client-side refusals the operation models are ValidationException (400), ConflictException (409), AccessDeniedException (403) and ServiceQuotaExceededException (402). The recorded behavior for this template: the stack reaches CREATE_COMPLETE, `Ref` on each resource returns the declared MapName/KeyName, `Fn::GetAtt Map.Arn` and `Fn::GetAtt Key.KeyArn` resolve to the ARNs Location reports, DescribeKey echoes the declared AllowActions, AllowResources (the map ARN), AllowReferers and ExpireTime, both resources carry the stack's and the template's tags, and DeleteStack removes both (DescribeMap/DescribeKey then answer ResourceNotFoundException). Nothing in the model or the recording makes any of these declared property values refusable.
+
+Emulator: the `Key` resource is refused by its handler. The stack settles ROLLBACK_COMPLETE with the decisive rows `[('Map','CREATE_COMPLETE'), ('Key','CREATE_FAILED'), ('Key','DELETE_COMPLETE'), ('Map','DELETE_COMPLETE'), (<stack>,'ROLLBACK_COMPLETE')]`. The check asserts on the stack status before it reads any reason, so the replay output carries only the (logical id, status) pairs above and not the `ResourceStatusReason`/HandlerErrorCode of the CREATE_FAILED row — the divergence that is established is that the APIKey resource is refused at all where AWS creates it, and that the refusal happens only for the APIKey (the sibling Map in the same stack, with the same stack tags, completes).
+
+Hypothesis (neither the model nor the recording states this; it is the reading of the emulator's own code that fits the evidence): the refusal comes from one of the three things only this resource carries — (a) the `ForceDelete` property, which `AWS::Location::APIKey` declares but `CreateKey` has no input member for, so a resource provider that validates template properties against the operation's input shape would refuse it; (b) the `aws:cloudformation:*` system tags the stack propagates to taggable resources, which `CreateKey` refuses outright because `services/service-com-amazonaws-location-locationservice/src/ops/create_key.rs` (lines 194-198) runs `crate::state::validate_tag_keys` over every tag key and rejects the `aws:` prefix; or (c) the `AllowResources` entry resolved from `Fn::GetAtt [Map, Arn]`. The handler itself (same file) is otherwise permissive — it validates no restriction member and models no refusal for the declared values — so the refusal is produced either before `handle` or by that tag-key check.
+
+Why: a client relying on AWS's behavior cannot deploy the documented Map + restricted API key pair at all. This is the canonical shape of an Amazon Location front-end stack (a map plus an expiring, referer- and resource-restricted key for the browser), so every such template fails and takes the whole stack down with it; the rollback also deletes the Map that had already been created, so the deploy leaves nothing behind and the client has no key to authorize map rendering.
+
+Fix: the CloudFormation `AWS::Location::APIKey` resource provider in the cloudformation crate's provisioning path (the component that maps the template's properties onto `CreateKey` and that propagates the stack's system tags), together with the `CreateKey` handler's tag-key validation, so a template declaring KeyName/ExpireTime/ForceDelete/Restrictions{AllowActions, AllowResources, AllowReferers}/Tags provisions the key and the stack reaches CREATE_COMPLETE; the CFN-only `ForceDelete` property must be consumed by the provider rather than forwarded to the API, and CloudFormation's own `aws:`-prefixed system tags must not be judged by the caller-facing tag-key reservation.
+
+Traces: cloudformation__location.deploy-location-map-and-apikey-restricted-to-map-round-trip-and-delete. Code cited: services/service-com-amazonaws-location-locationservice/src/ops/create_key.rs lines 194-198 (tag-key reservation) and 239-258 (the stored key record). No open issue covers this: the open Location issues concern refusal bodies and the geofence/device-position surface (e.g. 20261029T234705Z-location-refusal-bodies-are-emulator-authored-and-omit.md, 20261127T194142Z-location-deletes-never-purge-state-so-reads-of.md) and none names an `AWS::Location::*` CloudFormation resource.
+
+## Evidence
+Behavioral suite replay against the emulator built from this checkout (overall 1567/2813; bootstrap_signal=false, so the emulator was serving). This check is listed under `### cloudformation__location` with verdict [mismatch] and is NOT marked ALREADY FILED and NOT marked OWNED by any open issue.
+
+cloudformation__location.deploy-location-map-and-apikey-restricted-to-map-round-trip-and-delete [mismatch]
+  File check_cloudformation__location_deploy_location_map_and_apikey_restricted_to_map_round_trip_and_delete.py, line 213, in run:
+    assert status == "CREATE_COMPLETE", (...)
+  AssertionError: stack 'sim2real-locmapkey-<id>' ended 'ROLLBACK_COMPLETE': [('Map', 'CREATE_COMPLETE'), ('Key', 'CREATE_FAILED'), ('Key', 'DELETE_COMPLETE'), ('Map', 'DELETE_COMPLETE'), ('sim2real-locmapkey-<id>', 'ROLLBACK_COMPLETE')]
+
+Expected: stack CREATE_COMPLETE; then Ref Map == the declared MapName, Ref Key == the declared KeyName, DescribeMap.MapArn == Fn::GetAtt Map.Arn with Configuration.Style 'VectorEsriStreets', DescribeKey.KeyArn == Fn::GetAtt Key.KeyArn with Restrictions.AllowActions ['geo:GetMap*'], Restrictions.AllowResources [the map ARN], Restrictions.AllowReferers ['https://example.com/*'] and ExpireTime equal to the declared instant, and both resources tagged with the stack tag plus the template tag; after DeleteStack, DescribeMap answers ResourceNotFoundException 'Map not found: <map name>.' and DescribeKey answers ResourceNotFoundException 'Api key not found: <key name>.'
+Actual:   the Key resource is CREATE_FAILED and the stack is ROLLBACK_COMPLETE, so none of the read-backs is reached.
+
+The stack name, map name, key name and expiry instant above are this run's values (the names are generated per run and the expiry is "now + 1 day"); the requirement is that a Map + restricted APIKey template deploys, not that these literals appear. The CREATE_FAILED row's ResourceStatusReason is not in the replay output because the check asserts on the stack status first.
+
+## Steps to Reproduce
+1. Clone the repo and boot the emulator built from it, then replay the behavioral check cloudformation__location.deploy-location-map-and-apikey-restricted-to-map-round-trip-and-delete.
+2. Equivalently, by hand: CreateStack with a template whose Resources are
+   - `Map` : `AWS::Location::Map` with Properties { MapName: <name>, Configuration: { Style: "VectorEsriStreets" }, Tags: [{Key: sim2real-check, Value: <v>}] }
+   - `Key` : `AWS::Location::APIKey` with Properties { KeyName: <name>, ExpireTime: <now+1day as YYYY-MM-DDThh:mm:ss.000Z>, ForceDelete: true, Restrictions: { AllowActions: ["geo:GetMap*"], AllowResources: [{"Fn::GetAtt": ["Map","Arn"]}], AllowReferers: ["https://example.com/*"] }, Tags: [{Key: sim2real-check, Value: <v>}] }
+   and Outputs MapName/MapArn/KeyName/KeyArn built from Ref and Fn::GetAtt.
+3. Poll DescribeStacks by StackId until terminal. Expect CREATE_COMPLETE; the emulator settles ROLLBACK_COMPLETE after the `Key` resource records CREATE_FAILED.
+4. To see the refusal the stack hides, read DescribeStackEvents for the stack and take the single CREATE_FAILED row for LogicalResourceId 'Key'; its ResourceStatusReason names the call that was refused. Then narrow the cause by calling location CreateKey directly with the same KeyName/ExpireTime/Restrictions and no tags (expect 200), then again with a tag whose key begins `aws:cloudformation:` (the handler's validate_tag_keys reservation), and then with the template's `ForceDelete` property included.
+5. After the fix, re-replay the check and confirm the stack reaches CREATE_COMPLETE, DescribeKey echoes the declared Restrictions and ExpireTime and the stack+template tags, and DeleteStack leaves DescribeMap/DescribeKey answering ResourceNotFoundException.
