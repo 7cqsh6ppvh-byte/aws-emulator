@@ -295,15 +295,20 @@ fn output_suffix(output_format: &str) -> Option<&'static str> {
 }
 
 /// Where this task's output is written inside the bucket: the key prefix the request asked
-/// for, the task's own identifier and the suffix of the requested format.
+/// for, the task's own identifier and the suffix of the requested format, each part
+/// separated from the next by a single `.`.
 ///
-/// The prefix is taken as the request spelled it — `OutputS3KeyPrefix` is a KEY PREFIX, so
-/// the identifier and the suffix follow it with nothing inserted — and a request that names
-/// no prefix gets the object at the root of the bucket.
+/// The prefix is taken as the request spelled it — it is a KEY PREFIX and not a folder, so
+/// nothing is appended to it and nothing is trimmed off it — and the identifier follows it
+/// after the `.` that separates the two parts of the name. A request that names no prefix,
+/// or names the empty one, has no first part, so its object sits at the root of the bucket
+/// under the identifier alone, with no leading separator.
 fn output_key(key_prefix: Option<&str>, task_id: &str, output_format: &str) -> String {
     let suffix = output_suffix(output_format).unwrap_or(output_format);
-    let prefix = key_prefix.unwrap_or_default();
-    format!("{prefix}{task_id}.{suffix}")
+    match key_prefix.unwrap_or_default() {
+        "" => format!("{task_id}.{suffix}"),
+        prefix => format!("{prefix}.{task_id}.{suffix}"),
+    }
 }
 
 /// The `StartSpeechSynthesisTask` operation.
@@ -556,5 +561,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reported as the empty list rather than as an absent member.
             synthesis_task: Some(StartedSynthesisTask::reporting(reported, Vec::new())),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{output_key, OUTPUT_SUFFIXES};
+
+    /// RULE: the output key is the request's key prefix, the task's identifier and the
+    /// format's suffix, joined by a single `.` each, and a request naming no prefix (or the
+    /// empty one) leaves the identifier first, with no leading separator.
+    #[test]
+    fn the_key_joins_the_prefix_the_task_id_and_the_suffix_with_dots() {
+        let task_id = "11111111-2222-3333-4444-555555555555";
+        // The prefixes span what the member's pattern allows: none at all, the empty one,
+        // a bare prefix, one spelling a folder, a deep one, and one already carrying dots.
+        for (case, prefix, expected_head) in [
+            ("no prefix at all", None, String::new()),
+            ("the empty prefix", Some(""), String::new()),
+            ("a bare prefix", Some("marks"), "marks.".to_string()),
+            (
+                "a folder-like prefix",
+                Some("narration-drafts/"),
+                "narration-drafts/.".to_string(),
+            ),
+            (
+                "a deep prefix",
+                Some("deep/nested/path/"),
+                "deep/nested/path/.".to_string(),
+            ),
+            (
+                "a prefix that already carries dots",
+                Some("a.b.c"),
+                "a.b.c.".to_string(),
+            ),
+        ] {
+            // Every modelled `OutputFormat` names its own suffix, so the table spans the
+            // whole enum rather than the one format a trace quotes.
+            for (format, suffix) in OUTPUT_SUFFIXES {
+                let expected = format!("{expected_head}{task_id}.{suffix}");
+                let actual = output_key(prefix, task_id, format);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?} with format {format:?}: expected {expected:?}, \
+                     got {actual:?}"
+                );
+            }
+        }
     }
 }

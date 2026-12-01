@@ -13,6 +13,13 @@
 //! written does not report a completion: it reaches `failed`, with a reason naming the
 //! bucket it could not write to.
 //!
+//! RULE: that key is the request's `OutputS3KeyPrefix`, the task's own `TaskId` and the
+//! format's suffix, joined by a single `.` each — so a request naming a prefix gets
+//! `<prefix>.<TaskId>.<suffix>` and a request naming none (or the empty one) gets
+//! `<TaskId>.<suffix>` at the root of the bucket, with no leading separator. The prefix is a
+//! KEY PREFIX: nothing is appended to it and nothing is trimmed off it, so one spelling a
+//! folder keeps its delimiter and the separator follows it.
+//!
 //! RULE: `ListSpeechSynthesisTasks` reports the tasks newest first, so the first task of the
 //! first page is the most recently created one and the listed order agrees with the
 //! `CreationTime` each task itself reports.
@@ -345,6 +352,166 @@ async fn a_completed_task_leaves_its_output_in_the_named_bucket() {
             }
         }
     }
+}
+
+/// The key a task started with `prefix` must write its output under: the prefix, the task's
+/// own identifier and the format's suffix, each separated by a single `.`, and no leading
+/// separator when the request named no prefix.
+fn expected_key(prefix: Option<&str>, task_id: &str, suffix: &str) -> String {
+    match prefix.unwrap_or_default() {
+        "" => format!("{task_id}.{suffix}"),
+        prefix => format!("{prefix}.{task_id}.{suffix}"),
+    }
+}
+
+/// RULE: the output object's key joins the request's `OutputS3KeyPrefix`, the `TaskId` the
+/// task was minted with and the format's suffix with a single `.` between each part — and a
+/// request that names no prefix, or the empty one, writes `<TaskId>.<suffix>` at the root of
+/// the bucket with no leading separator. The announced `OutputUri` names that same key.
+///
+/// Checked over a TABLE spanning the prefix forms the member's pattern
+/// (`^[0-9a-zA-Z\/\!\-_\.\*\'\(\):;\$@=+\,\?&]{0,800}$`) allows — absent, empty, bare,
+/// folder-like, deep, and one already carrying dots — crossed with an audio format and the
+/// speech-mark stream, which carry different suffixes. The tasks are all started before any
+/// is awaited, so the whole table waits out one completion span rather than one each.
+#[tokio::test]
+async fn the_output_key_separates_the_prefix_from_the_task_id() {
+    /// One row: the prefix the request names, the format it asks for and that format's
+    /// suffix.
+    struct KeyRow {
+        case: &'static str,
+        key_prefix: Option<&'static str>,
+        output_format: &'static str,
+        marks: &'static [&'static str],
+        suffix: &'static str,
+    }
+
+    let key_rows = [
+        KeyRow {
+            case: "no prefix at all",
+            key_prefix: None,
+            output_format: "mp3",
+            marks: &[],
+            suffix: "mp3",
+        },
+        KeyRow {
+            case: "the empty prefix, which names no part of its own",
+            key_prefix: Some(""),
+            output_format: "mp3",
+            marks: &[],
+            suffix: "mp3",
+        },
+        KeyRow {
+            case: "a bare prefix with speech marks",
+            key_prefix: Some("marks"),
+            output_format: "json",
+            marks: &["word"],
+            suffix: "marks",
+        },
+        KeyRow {
+            case: "a folder-like prefix, whose delimiter is kept",
+            key_prefix: Some("narration-drafts/"),
+            output_format: "mp3",
+            marks: &[],
+            suffix: "mp3",
+        },
+        KeyRow {
+            case: "a deep prefix",
+            key_prefix: Some("deep/nested/path/"),
+            output_format: "json",
+            marks: &["sentence"],
+            suffix: "marks",
+        },
+        KeyRow {
+            case: "a prefix that already carries dots",
+            key_prefix: Some("drafts.v2"),
+            output_format: "mp3",
+            marks: &[],
+            suffix: "mp3",
+        },
+    ];
+
+    let polly = Polly::with_s3();
+    let region = "us-east-1";
+    let bucket = "polly-task-output-keys";
+    create_bucket(&polly, "the key table", region, bucket).await;
+
+    // Every row starts its task first: the completion the clock owes them all falls due in
+    // the same span, so the table costs one wait rather than one per row.
+    let mut started: Vec<(&KeyRow, String)> = Vec::new();
+    for row in &key_rows {
+        let request = {
+            let row = Row {
+                case: row.case,
+                region,
+                output_format: row.output_format,
+                sample_rate: None,
+                marks: row.marks,
+                key_prefix: row.key_prefix,
+                content_type: "",
+                suffix: row.suffix,
+            };
+            request(&row, bucket)
+        };
+        let task = start(&polly, row.case, region, &request).await;
+        let task_id = task["TaskId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: no TaskId in {task}", row.case))
+            .to_string();
+        // The creation response already announces the key the task will write, so the
+        // separator is observable before anything has been written.
+        let announced = task["OutputUri"].as_str().unwrap_or_default().to_string();
+        let expected = expected_key(row.key_prefix, &task_id, row.suffix);
+        assert_eq!(
+            key_of(row.case, &announced, bucket),
+            expected,
+            "case {:?}: the created task must announce the joined key, got {announced:?}",
+            row.case
+        );
+        started.push((row, task_id));
+    }
+
+    let mut expected_keys: Vec<String> = Vec::new();
+    for (row, task_id) in &started {
+        let terminal = awaited_terminal(&polly, row.case, task_id).await;
+        assert_eq!(
+            terminal["TaskStatus"].as_str(),
+            Some("completed"),
+            "case {:?}: a task whose bucket exists must complete, got {terminal}",
+            row.case
+        );
+        let expected = expected_key(row.key_prefix, task_id, row.suffix);
+        let announced = terminal["OutputUri"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            key_of(row.case, &announced, bucket),
+            expected,
+            "case {:?}: the completed task must report the joined key, got {announced:?}",
+            row.case
+        );
+        expected_keys.push(expected);
+    }
+
+    // ... and the bucket holds exactly those keys: the object each task wrote is AT the key
+    // it announced, under the name AWS would have used.
+    let listed = polly
+        .s3(region)
+        .list_objects_v2()
+        .bucket(bucket)
+        .send()
+        .await
+        .expect("the output bucket lists");
+    let mut keys: Vec<String> = listed
+        .contents()
+        .iter()
+        .filter_map(::aws_sdk_s3::types::Object::key)
+        .map(str::to_string)
+        .collect();
+    keys.sort();
+    expected_keys.sort();
+    assert_eq!(
+        keys, expected_keys,
+        "the bucket must hold exactly the keys the tasks announced"
+    );
 }
 
 /// RULE (the other half): a task whose output cannot be written reports no completion — it

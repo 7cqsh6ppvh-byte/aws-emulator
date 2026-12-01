@@ -19,7 +19,8 @@
 //! the output speech file") is an address the CALLER follows, so it is rooted at an address
 //! this emulator is REACHED at — the emulator's own endpoint the answering request arrived
 //! on, else the address this process is served at — and never at a host AWS publishes, with
-//! the object addressed path-style beneath it, `/<bucket>/<key-prefix><task-id>.<suffix>`.
+//! the object addressed path-style beneath it, `/<bucket>/<key-prefix>.<task-id>.<suffix>`
+//! (and `/<bucket>/<task-id>.<suffix>` where the request named no prefix).
 //! Every serialization of the task envelope reports that one location, and following it
 //! reaches the object the completed task wrote. The rows differ along the address the caller
 //! reached the emulator at, the base this process is served at, the output format, the key
@@ -79,6 +80,17 @@ struct Expected {
     request_characters: i64,
 }
 
+/// The key the output object of a task started with `key_prefix` carries: the prefix, the
+/// minted id and the format's suffix, each separated from the next by a single `.`, with no
+/// leading separator where the request named no prefix.
+fn output_key(key_prefix: &str, task_id: &str, suffix: &str) -> String {
+    if key_prefix.is_empty() {
+        format!("{task_id}.{suffix}")
+    } else {
+        format!("{key_prefix}.{task_id}.{suffix}")
+    }
+}
+
 /// Assert one reported `SynthesisTask` against what the row expects, except for its
 /// status (which the clock owns) — and answer the `TaskId` it reported.
 fn assert_record(case: &str, reported: &serde_json::Value, expected: &Expected) -> String {
@@ -95,8 +107,8 @@ fn assert_record(case: &str, reported: &serde_json::Value, expected: &Expected) 
     // is the base `OperationContext::endpoint` reports. The announced-location suites below
     // are the ones that vary that address and the base this process is served at.
     let expected_uri = format!(
-        "{UNSERVED_URL_BASE}/{OUTPUT_BUCKET}/{}{task_id}.{}",
-        expected.key_prefix, expected.suffix
+        "{UNSERVED_URL_BASE}/{OUTPUT_BUCKET}/{}",
+        output_key(expected.key_prefix, &task_id, expected.suffix)
     );
     for (member, actual, want) in [
         ("OutputFormat", reported["OutputFormat"].as_str(), Some(expected.output_format)),
@@ -757,11 +769,14 @@ async fn the_announced_locations_of_an_emulator_served_at(served: &str) {
             // The one location this task has: the announced base, then the bucket and the
             // key the request's prefix, the minted id and the format's suffix spell.
             let expected = format!(
-                "{}/{}/{}{task_id}.{}",
+                "{}/{}/{}",
                 base,
                 output.bucket,
-                output.key_prefix.unwrap_or_default(),
-                output.suffix
+                output_key(
+                    output.key_prefix.unwrap_or_default(),
+                    &task_id,
+                    output.suffix
+                )
             );
             assert_eq!(
                 reported["OutputUri"].as_str(),
@@ -1222,7 +1237,10 @@ async fn the_wire_body_of_a_created_task_carries_the_toggle_list_for_every_outpu
             .unwrap_or_else(|| panic!("case {case:?}: no OutputUri in {reported:?}"))
             .to_string();
         let key_prefix = request["OutputS3KeyPrefix"].as_str().unwrap_or_default();
-        let tail = format!("/{OUTPUT_BUCKET}/{key_prefix}{task_id}.{suffix}");
+        let tail = format!(
+            "/{OUTPUT_BUCKET}/{}",
+            output_key(key_prefix, &task_id, suffix)
+        );
         assert!(
             announced.ends_with(&tail),
             "case {case:?}: the location must address {tail:?}, got {announced:?}"
