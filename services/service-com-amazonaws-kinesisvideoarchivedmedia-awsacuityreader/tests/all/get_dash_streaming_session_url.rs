@@ -17,9 +17,10 @@ use archived_media::state::{
 };
 
 use crate::archived_media_read_path::{
-    body_json, fixture_record, fragment_number, media, recorded_sessions, register_stream, seeded,
-    with_members, Harness, MkvFragment, EMULATOR_ENDPOINT, LIVE_FRAGMENTS, LIVE_STREAM,
-    NO_RETENTION_STREAM, STREAM, T0_SECS, UNSUPPORTED_MEDIA_TYPE,
+    body_json, fixture_record, fragment_number, listed_fragment_numbers, listing_document, media,
+    recorded_sessions, register_stream, seeded, with_members, Harness, MkvFragment,
+    EMULATOR_ENDPOINT, LIVE_FRAGMENTS, LIVE_STREAM, NO_RETENTION_STREAM, STREAM, T0_SECS,
+    UNSUPPORTED_MEDIA_TYPE,
 };
 
 /// The route this suite drives.
@@ -891,7 +892,7 @@ struct CollapseRow {
 /// Register `stream` in both planes and append one fragment per row of
 /// `fragments`: (the index its fragment number comes from, its producer start
 /// timestamp, its server timestamp, its duration in milliseconds).
-fn seed_fragments(
+pub(crate) fn seed_fragments(
     harness: &Harness,
     stream: &str,
     fragments: &[(u64, SystemTime, SystemTime, u64)],
@@ -979,8 +980,9 @@ fn minted_url(case: &str, response: &http::Response<bytes::Bytes>, member: &str)
 
 /// RULE: when a streaming session's fragment selector reads PRODUCER
 /// timestamps, fragments of the stream that carry the SAME start timestamp are
-/// collapsed to the one with the largest fragment number before the snapshot is
-/// capped — "the other fragments are not included" — while fragments with
+/// deduplicated to the OLDEST INGESTED of them — the one with the smallest
+/// fragment number — before the snapshot is capped, since "only the oldest
+/// ingested collection of fragments are returned", while fragments with
 /// different start timestamps are all kept, overlapping durations and all, and
 /// a selector reading server timestamps collapses nothing.
 ///
@@ -989,7 +991,7 @@ fn minted_url(case: &str, response: &http::Response<bytes::Bytes>, member: &str)
 /// the playback mode, whether the range is closed or open-ended, and whether
 /// the snapshot is capped below the size of the group.
 #[tokio::test]
-async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest() {
+async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_oldest_ingested() {
     let rows: &[CollapseRow] = &[
         CollapseRow {
             case: "a pair sharing one producer start timestamp, uncapped",
@@ -997,7 +999,7 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
             selector_type: "PRODUCER_TIMESTAMP",
             range: (499, Some(501)),
             max: None,
-            expected: &[11],
+            expected: &[10],
         },
         CollapseRow {
             case: "that pair with the snapshot capped at one fragment",
@@ -1005,7 +1007,7 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
             selector_type: "PRODUCER_TIMESTAMP",
             range: (499, Some(501)),
             max: Some(1),
-            expected: &[11],
+            expected: &[10],
         },
         CollapseRow {
             case: "a trio sharing one producer start timestamp",
@@ -1013,7 +1015,7 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
             selector_type: "PRODUCER_TIMESTAMP",
             range: (509, Some(511)),
             max: None,
-            expected: &[22],
+            expected: &[20],
         },
         CollapseRow {
             case: "every group of the archive by producer timestamp",
@@ -1021,7 +1023,7 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
             selector_type: "PRODUCER_TIMESTAMP",
             range: (499, Some(560)),
             max: None,
-            expected: &[11, 22, 30, 40, 41, 50, 51],
+            expected: &[10, 20, 30, 40, 41, 50, 51],
         },
         CollapseRow {
             case: "fragments whose durations overlap but whose timestamps differ",
@@ -1053,7 +1055,7 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
             selector_type: "PRODUCER_TIMESTAMP",
             range: (499, None),
             max: None,
-            expected: &[11, 22, 30, 40, 41],
+            expected: &[10, 20, 30, 40, 41],
         },
         CollapseRow {
             case: "LIVE_REPLAY capped at two fragments",
@@ -1061,7 +1063,7 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
             selector_type: "PRODUCER_TIMESTAMP",
             range: (499, Some(560)),
             max: Some(2),
-            expected: &[11, 22],
+            expected: &[10, 20],
         },
     ];
 
@@ -1099,17 +1101,18 @@ async fn fragments_sharing_one_producer_start_timestamp_collapse_to_the_newest()
 }
 
 /// RULE (the same one, in the mode that selects by ingestion): a LIVE session
-/// whose selector reads producer timestamps also collapses the fragments that
-/// share one start timestamp to the largest fragment number, and it does so
-/// before the snapshot is capped; a LIVE session selecting by server timestamp
-/// collapses nothing.
+/// whose selector reads producer timestamps also deduplicates the fragments
+/// that share one start timestamp to the oldest ingested of them — the smallest
+/// fragment number — and it does so before the snapshot is capped; a LIVE
+/// session selecting by server timestamp collapses nothing.
 ///
 /// The two rows differ along which timestamp the selector reads, over one
 /// freshly ingested archive in which one PAIR shares a producer start timestamp
 /// while every server timestamp is distinct, and a third row puts the newer of
-/// a sharing pair at the HEAD of the stream and its superseded twin at the
-/// oldest ingestion, where the fragment that is kept must still be ordered and
-/// capped by its own ingestion.
+/// a sharing pair at the HEAD of the stream and the oldest ingested twin at the
+/// far end of the ingestion order, where the fragment that is kept must still be
+/// ordered and capped by its own ingestion — so the one at the head is dropped
+/// with the duplicate and the playlist is filled from the rest.
 #[tokio::test]
 async fn a_live_session_collapses_a_shared_producer_start_timestamp_too() {
     // The archive one row ingests: (the index its fragment number comes from,
@@ -1123,8 +1126,8 @@ async fn a_live_session_collapses_a_shared_producer_start_timestamp_too() {
         (62, 3_000, 2_000),
     ];
     // A pair sharing one producer start timestamp at the two ENDS of the
-    // ingestion order: the superseded fragment is the oldest ingested and the
-    // one that is kept is the stream head.
+    // ingestion order: the duplicate that is dropped is the stream head and the
+    // one that is kept is the oldest ingested.
     let far_apart: LiveArchive = &[
         (70, 4_000, 9_000),
         (71, 7_000, 7_000),
@@ -1138,7 +1141,7 @@ async fn a_live_session_collapses_a_shared_producer_start_timestamp_too() {
             "a producer-timestamp selector collapses the pair",
             "PRODUCER_TIMESTAMP",
             adjacent,
-            &[60, 62],
+            &[60, 61],
         ),
         (
             "a server-timestamp selector collapses nothing",
@@ -1147,10 +1150,10 @@ async fn a_live_session_collapses_a_shared_producer_start_timestamp_too() {
             &[61, 62],
         ),
         (
-            "the fragment that is kept is the stream head",
+            "the fragment that is kept is the oldest ingested",
             "PRODUCER_TIMESTAMP",
             far_apart,
-            &[72, 73],
+            &[71, 72],
         ),
     ];
 
@@ -1194,10 +1197,11 @@ async fn a_live_session_collapses_a_shared_producer_start_timestamp_too() {
 }
 
 /// RULE (the same one, as a PLAYER sees it): the manifest the session serves
-/// names the fragment with the larger fragment number and does not name the
-/// superseded one, since "the other fragments are not included".
+/// names the fragment with the smaller fragment number — the oldest ingested of
+/// the group — and does not name the duplicate ingested after it, since "only
+/// the oldest ingested collection of fragments are returned".
 #[tokio::test]
-async fn the_served_manifest_names_only_the_newer_of_two_shared_timestamp_fragments() {
+async fn the_served_manifest_names_only_the_oldest_ingested_of_two_shared_timestamp_fragments() {
     let harness = seeded();
     seed_shared_timestamp_archive(&harness);
     let case = "a pair sharing one producer start timestamp";
@@ -1225,17 +1229,207 @@ async fn the_served_manifest_names_only_the_newer_of_two_shared_timestamp_fragme
         String::from_utf8_lossy(manifest.body())
     );
     let manifest = String::from_utf8_lossy(manifest.body()).to_string();
-    let newer = fragment_number(11);
-    let superseded = fragment_number(10);
+    let kept = fragment_number(10);
+    let duplicate = fragment_number(11);
     assert!(
-        manifest.contains(&newer),
-        "case {case}: the manifest must name the newer fragment {newer}, got {manifest:?}"
+        manifest.contains(&kept),
+        "case {case}: the manifest must name the oldest ingested fragment {kept}, got {manifest:?}"
     );
     assert!(
-        !manifest.contains(&superseded),
-        "case {case}: the manifest must not name the superseded fragment {superseded}, \
+        !manifest.contains(&duplicate),
+        "case {case}: the manifest must not name the deduplicated fragment {duplicate}, \
          got {manifest:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The same rule as the HLS media playlist a player fetches media by.
+// ---------------------------------------------------------------------------
+
+/// One archive a deduplication row ingests, in INGESTION order: the fragment's
+/// index (its number is `fragment_number(index)`, which rises with it), its
+/// producer start timestamp and its server timestamp, both as offsets in
+/// SECONDS from [`T0_SECS`].
+type DedupArchive = &'static [(u64, i64, i64)];
+
+/// One row of [`the_hls_media_playlist_lists_the_oldest_ingested_of_each_producer_timestamp`]:
+/// an archive to ingest and the `FragmentSelectorType` the session's selector
+/// reads over it.
+struct DedupRow {
+    case: &'static str,
+    archive: DedupArchive,
+    selector_type: &'static str,
+}
+
+/// The fragments the deduplication rule leaves, COMPUTED from `archive` rather
+/// than listed row by row: a selector reading producer timestamps keeps, for
+/// each distinct producer timestamp, the oldest INGESTED fragment carrying it —
+/// the smallest fragment number, since a fragment number rises with ingestion
+/// order — placed where its group first appears in the ingestion order; a
+/// selector reading server timestamps keeps every fragment.
+fn kept_by_the_rule(archive: DedupArchive, selector_type: &str) -> Vec<String> {
+    let mut kept: Vec<(i64, u64)> = Vec::new();
+    for (index, producer_secs, _) in archive.iter().copied() {
+        if selector_type != "PRODUCER_TIMESTAMP" {
+            kept.push((producer_secs, index));
+            continue;
+        }
+        match kept.iter_mut().find(|(at, _)| *at == producer_secs) {
+            Some(held) => held.1 = held.1.min(index),
+            None => kept.push((producer_secs, index)),
+        }
+    }
+    kept.into_iter()
+        .map(|(_, index)| fragment_number(index))
+        .collect()
+}
+
+/// The inclusive range that covers every timestamp of `archive` the selector
+/// reads, as offsets in seconds from [`T0_SECS`], so a row's range follows the
+/// archive it ingests instead of being written out beside it.
+fn covering_range(archive: DedupArchive, selector_type: &str) -> (i64, i64) {
+    let at = |(_, producer_secs, server_secs): (u64, i64, i64)| {
+        if selector_type == "PRODUCER_TIMESTAMP" {
+            producer_secs
+        } else {
+            server_secs
+        }
+    };
+    let offsets: Vec<i64> = archive.iter().copied().map(at).collect();
+    let lowest = offsets.iter().copied().min().unwrap_or_default();
+    let highest = offsets.iter().copied().max().unwrap_or_default();
+    (lowest - 1, highest + 1)
+}
+
+/// The fragment numbers the HLS media playlist of the session at `url` lists, in
+/// order: the suite's own playlist walk ([`listing_document`]) followed to the
+/// media playlist, read for the fragment each segment URI addresses
+/// ([`listed_fragment_numbers`]) — which is the address a player fetches that
+/// segment's media by.
+async fn played_fragment_numbers(harness: &Harness, case: &str, url: &str) -> Vec<String> {
+    listed_fragment_numbers(&listing_document(harness, case, url).await)
+}
+
+/// RULE: a streaming session whose fragment selector reads PRODUCER timestamps
+/// deduplicates the fragments sharing one producer timestamp down to the OLDEST
+/// INGESTED of them — "only the oldest ingested collection of fragments are
+/// returned" — so the media playlist a player fetches segments through lists
+/// that fragment's number and none of the duplicates ingested after it; a
+/// selector reading SERVER timestamps deduplicates nothing.
+///
+/// The rows differ along what the rule generalises over: how many fragments
+/// share one producer timestamp (two, three, four, none), where the duplicates
+/// sit in the ingestion order, how far apart they were ingested, how many
+/// groups one archive holds, and which timestamp the selector reads. The
+/// expected playlist of every row is COMPUTED from its archive by
+/// [`kept_by_the_rule`], so no row can pin a direction of its own.
+#[tokio::test]
+async fn the_hls_media_playlist_lists_the_oldest_ingested_of_each_producer_timestamp() {
+    // A pair, ingested next to each other.
+    let pair: DedupArchive = &[(10, 100, 700), (11, 100, 710), (12, 101, 720)];
+    // A trio sharing one producer timestamp, with a lone fragment after it.
+    let trio: DedupArchive = &[
+        (20, 200, 800),
+        (21, 200, 801),
+        (22, 200, 802),
+        (23, 201, 803),
+    ];
+    // Four fragments on one producer timestamp, ingested far apart, with the
+    // group's oldest ingestion first and a lone fragment interleaved.
+    let far_apart: DedupArchive = &[
+        (30, 300, 900),
+        (31, 301, 901),
+        (32, 300, 1500),
+        (33, 300, 2100),
+        (34, 300, 2700),
+    ];
+    // No two fragments share a producer timestamp.
+    let distinct: DedupArchive = &[(40, 400, 1000), (41, 401, 1001), (42, 402, 1002)];
+    // Two groups interleaved across the whole ingestion order.
+    let two_groups: DedupArchive = &[
+        (50, 500, 1100),
+        (51, 510, 1101),
+        (52, 500, 1102),
+        (53, 510, 1103),
+    ];
+
+    let rows: &[DedupRow] = &[
+        DedupRow {
+            case: "a pair sharing one producer timestamp",
+            archive: pair,
+            selector_type: "PRODUCER_TIMESTAMP",
+        },
+        DedupRow {
+            case: "a trio sharing one producer timestamp",
+            archive: trio,
+            selector_type: "PRODUCER_TIMESTAMP",
+        },
+        DedupRow {
+            case: "four fragments on one producer timestamp, ingested far apart",
+            archive: far_apart,
+            selector_type: "PRODUCER_TIMESTAMP",
+        },
+        DedupRow {
+            case: "an archive with no duplicate producer timestamp",
+            archive: distinct,
+            selector_type: "PRODUCER_TIMESTAMP",
+        },
+        DedupRow {
+            case: "two groups interleaved across the ingestion order",
+            archive: two_groups,
+            selector_type: "PRODUCER_TIMESTAMP",
+        },
+        DedupRow {
+            case: "the same pair read on server timestamps",
+            archive: pair,
+            selector_type: "SERVER_TIMESTAMP",
+        },
+        DedupRow {
+            case: "the far-apart group read on server timestamps",
+            archive: far_apart,
+            selector_type: "SERVER_TIMESTAMP",
+        },
+    ];
+
+    for row in rows {
+        let harness = seeded();
+        let fragments: Vec<(u64, SystemTime, SystemTime, u64)> = row
+            .archive
+            .iter()
+            .copied()
+            .map(|(index, producer_secs, server_secs)| {
+                (
+                    index,
+                    from_epoch_millis((T0_SECS + producer_secs) * 1000),
+                    from_epoch_millis((T0_SECS + server_secs) * 1000),
+                    1000,
+                )
+            })
+            .collect();
+        seed_fragments(&harness, SHARED_TIMESTAMP_STREAM, &fragments);
+
+        let (start, end) = covering_range(row.archive, row.selector_type);
+        let body = serde_json::json!({
+            "StreamName": SHARED_TIMESTAMP_STREAM,
+            "PlaybackMode": "ON_DEMAND",
+            "HLSFragmentSelector": {
+                "FragmentSelectorType": row.selector_type,
+                "TimestampRange": {
+                    "StartTimestamp": T0_SECS + start,
+                    "EndTimestamp": T0_SECS + end,
+                },
+            },
+        });
+        let response = harness.post("/getHLSStreamingSessionURL", &body).await;
+        let url = minted_url(row.case, &response, "HLSStreamingSessionURL");
+        let played = played_fragment_numbers(&harness, row.case, &url).await;
+        let expected = kept_by_the_rule(row.archive, row.selector_type);
+        assert_eq!(
+            played, expected,
+            "case {}: expected the media playlist to list {expected:?}, got {played:?}",
+            row.case
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

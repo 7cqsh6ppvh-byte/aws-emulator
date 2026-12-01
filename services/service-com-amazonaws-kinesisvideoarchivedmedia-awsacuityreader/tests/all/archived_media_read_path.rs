@@ -40,6 +40,12 @@ use archived_media::state::{
 #[path = "archived_media_read_path/fragment_media_chunk_tags.rs"]
 mod fragment_media_chunk_tags;
 
+/// The producer-timestamp deduplication the clip's own fragment selector
+/// documents, as the bytes `GetClip` muxes. A module of this suite for the same
+/// reason, and declared with the same `#[path]`.
+#[path = "archived_media_read_path/get_clip_deduplication.rs"]
+mod get_clip_deduplication;
+
 /// The region every request in this suite is signed for.
 const REGION: &str = "us-east-1";
 /// The endpoint every request in this suite addresses: this emulator, on
@@ -3566,7 +3572,7 @@ struct GrowthRow {
 
 /// The document that LISTS a session's fragments: the MEDIA playlist the HLS
 /// master playlist names, or the MPEG-DASH manifest, which is itself the root.
-async fn listing_document(harness: &Harness, case: &str, url: &str) -> String {
+pub(crate) async fn listing_document(harness: &Harness, case: &str, url: &str) -> String {
     let root = harness.fetch(url).await;
     assert_eq!(
         root.status().as_u16(),
@@ -3596,7 +3602,7 @@ async fn listing_document(harness: &Harness, case: &str, url: &str) -> String {
 
 /// The fragment numbers a playlist or a manifest lists, in the order it lists
 /// them: every resource it names for media addresses its fragment by number.
-fn listed_fragment_numbers(document: &str) -> Vec<String> {
+pub(crate) fn listed_fragment_numbers(document: &str) -> Vec<String> {
     referenced_resources(document)
         .iter()
         .filter_map(|resource| {

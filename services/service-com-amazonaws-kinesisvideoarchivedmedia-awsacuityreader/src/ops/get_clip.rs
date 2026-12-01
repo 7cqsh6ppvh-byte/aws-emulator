@@ -157,8 +157,9 @@ use crate::service::archived_container::{
 // streaming-session operations, which model exactly the same refusals for them.
 use crate::service::media_requirements::{self, MediaRefusal};
 use crate::state::{
-    date_time_millis, epoch_millis, range_end_refusal, service_state, ArchivedStream,
-    StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
+    collapse_shared_start_timestamps, date_time_millis, epoch_millis, range_end_refusal,
+    service_state, ArchivedStream, StoredFragment, StreamLookupError, TimestampOrigin,
+    NO_DATA_RETENTION_MESSAGE,
 };
 use std::time::SystemTime;
 
@@ -370,7 +371,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid(refusal.to_string()));
             }
 
-            let in_range = stream.fragments_in_range(origin, start_millis, end_millis);
+            // The selector's own deduplication rule, which the clip's selector
+            // states in the same words the streaming sessions' do: fragments
+            // carrying one producer timestamp are deduplicated, and "only the
+            // oldest ingested collection of fragments are returned". Applied
+            // BEFORE the ordering and the ceilings below, so the fragment that is
+            // kept takes its place in the clip by its own timestamp and the
+            // documented truncation is spent on the fragments the clip carries.
+            let in_range = collapse_shared_start_timestamps(
+                stream.fragments_in_range(origin, start_millis, end_millis),
+                origin,
+            );
             if in_range.is_empty() {
                 return Err(GetClipErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

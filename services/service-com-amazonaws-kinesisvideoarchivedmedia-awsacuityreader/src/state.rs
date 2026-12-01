@@ -365,23 +365,28 @@ pub fn fragments_in_range(
 }
 
 /// `fragments` with the fragments that share one START timestamp collapsed to
-/// the one carrying the LARGEST fragment number, in the order they were given.
+/// the one carrying the SMALLEST fragment number, in the order they were given.
 ///
-/// The rule both streaming-session operations document for the manifest or
-/// playlist they mint a session over: when the fragment selector reads producer
-/// timestamps and several fragments carry the same start timestamp, only the
-/// newest of them — the one with the largest fragment number — belongs in the
-/// snapshot, and "the other fragments are not included". Fragments with
-/// DIFFERENT start timestamps are all kept, even where their durations overlap.
+/// The rule every selector that documents deduplication states — both
+/// streaming-session selectors, for the manifest or playlist they mint a session
+/// over, and the clip's selector, in the same words: when the fragment selector
+/// reads producer timestamps and several fragments carry the same start
+/// timestamp, "fragments that have duplicate producer timestamps are
+/// deduplicated" and "only the oldest ingested collection of fragments are
+/// returned" — so the one that belongs in the answer is the oldest INGESTED of
+/// the group, which is the one with the smallest fragment number, a number that
+/// rises with ingestion order ([`StoredFragment::fragment_number`]). Fragments
+/// with DIFFERENT start timestamps are all kept, even where their durations
+/// overlap.
 ///
 /// A selector reading SERVER timestamps collapses nothing: the rule is stated
 /// for `PRODUCER_TIMESTAMP` alone, and a server timestamp is the instant the
 /// service received the fragment, which identifies it.
 ///
 /// Applied BEFORE any ordering or cap, so the fragment that is kept takes its
-/// place in the snapshot by its OWN timestamps, and a maximum-results ceiling
-/// is spent on the fragments the snapshot carries rather than on the superseded
-/// ones.
+/// place in the answer by its OWN timestamps, and a ceiling on how much is
+/// returned is spent on the fragments the answer carries rather than on the
+/// duplicates ingested after them.
 #[must_use]
 pub fn collapse_shared_start_timestamps<'a>(
     fragments: Vec<&'a StoredFragment>,
@@ -399,7 +404,7 @@ pub fn collapse_shared_start_timestamps<'a>(
         match held_at.get(&at).copied() {
             Some(index) => {
                 if numeric_order(&fragment.fragment_number, &kept[index].fragment_number)
-                    == std::cmp::Ordering::Greater
+                    == std::cmp::Ordering::Less
                 {
                     kept[index] = fragment;
                 }
@@ -554,9 +559,10 @@ impl ResolvedStream<'_> {
     /// The one selection rule both streaming-session operations use, so an HLS
     /// and an MPEG-DASH session over the same archive and the same parameters
     /// carry the same fragments. In EVERY playback mode the fragments that
-    /// share one start timestamp are collapsed to the newest of them before the
-    /// cap is applied ([`collapse_shared_start_timestamps`]), and in every mode
-    /// the cap is then spent on the end of the window [`PlaylistCap`] names.
+    /// share one start timestamp are collapsed to the oldest ingested of them
+    /// before the cap is applied ([`collapse_shared_start_timestamps`]), and in
+    /// every mode the cap is then spent on the end of the window
+    /// [`PlaylistCap`] names.
     ///
     /// SELECTION alone: whether a session over this window exists at all is
     /// [`Self::minted_session_fragment_numbers`]'s question, because the
@@ -583,10 +589,10 @@ impl ResolvedStream<'_> {
                 // its OWN server timestamp: it is the one the playlist carries,
                 // and LIVE serves the most recently ingested of what it
                 // carries.
-                let mut newest =
+                let mut deduplicated =
                     collapse_shared_start_timestamps(self.fragments.iter().collect(), origin);
-                newest.sort_by_key(|fragment| epoch_millis(fragment.server_timestamp));
-                newest
+                deduplicated.sort_by_key(|fragment| epoch_millis(fragment.server_timestamp));
+                deduplicated
             }
             // ON_DEMAND and LIVE_REPLAY take the fragments of the requested
             // range, in the order the archive holds them.

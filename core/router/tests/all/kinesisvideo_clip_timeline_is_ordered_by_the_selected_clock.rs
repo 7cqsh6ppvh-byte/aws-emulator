@@ -16,6 +16,14 @@
 //! selection on server timestamps is not a selection on the numbering either — while the
 //! offsets inside one fragment are whatever its container's own Cluster states.
 //!
+//! One clause of the selector's own documentation shapes WHICH fragments reach that
+//! timeline: "Fragments that have duplicate producer timestamps are deduplicated… only the
+//! oldest ingested collection of fragments are returned"
+//! (`smithy_query(query="doc",shape="ClipFragmentSelector")`), so a producer timestamp
+//! several fragments repeat is carried by the oldest INGESTED of them alone, while a
+//! selection on server timestamps — the instant the service received the fragment, which
+//! identifies it — carries them all.
+//!
 //! Two crates have to agree for such a call to be answered at all — the Kinesis Video
 //! Streams control plane is where a stream EXISTS (`CreateStream`), and the archived-media
 //! reader resolves the request's identifier in that registry and clips the archive held
@@ -483,13 +491,36 @@ async fn a_clip_shows_its_samples_in_the_order_the_selected_clock_puts_them_in()
             durations: vec![10_000, 10_000, 2_000],
         },
         Row {
-            case: "two fragments stamped at one instant",
-            seeds: vec![Seed::at(0, 1), Seed::at(0, 2), Seed::at(5_000, 3)],
-            origin: "PRODUCER_TIMESTAMP",
+            case: "two fragments stamped at one instant on the server clock",
+            seeds: vec![
+                Seed {
+                    producer_offset_millis: 1_000,
+                    ..Seed::at(0, 1)
+                },
+                Seed {
+                    producer_offset_millis: 2_000,
+                    ..Seed::at(0, 2)
+                },
+                Seed::at(5_000, 3),
+            ],
+            origin: "SERVER_TIMESTAMP",
             // A tie keeps the archive's own order, and the sample the next one is shown at
-            // the same instant as lasts the shortest span there is.
+            // the same instant as lasts the shortest span there is. The clock read here is
+            // the server one, which identifies the fragment, so both of the tied fragments
+            // are carried.
             order: vec![1, 2, 3],
             durations: vec![MINIMUM_SAMPLE_TICKS, 5_000, 2_000],
+        },
+        Row {
+            case: "two fragments stamped at one instant on the producer clock",
+            seeds: vec![Seed::at(0, 1), Seed::at(0, 2), Seed::at(5_000, 3)],
+            origin: "PRODUCER_TIMESTAMP",
+            // The selector's deduplication clause: of the two fragments repeating one
+            // producer timestamp "only the oldest ingested collection" is returned, which
+            // is the one holding the lower fragment number, so the clip carries two samples
+            // and the first lasts until the fragment stamped 5,000 ms later is shown.
+            order: vec![1, 3],
+            durations: vec![5_000, 2_000],
         },
         Row {
             case: "selected on the server clock, which disagrees with the producer order",
