@@ -49,8 +49,15 @@ const OTHER_REGION: &str = "eu-central-1";
 
 /// The `PlatformType` values the model's enum declares, in the order it declares them
 /// (`smithy_query(query="shape", shape="PlatformType")`), which is what a document whose
-/// body restricts it to no platform is compatible with.
+/// body restricts it to no platform — and whose TYPE is one Systems Manager runs — is
+/// compatible with.
 const PLATFORM_TYPES: &[&str] = &["Windows", "Linux", "MacOS"];
+
+/// The `DocumentType` values whose content runs nothing, so a document of one of them is
+/// compatible with no platform at all and a `PlatformTypes` filter names none of them
+/// (`crate::state::document_platforms::DOCUMENT_TYPES_WITHOUT_PLATFORMS`).
+const TYPES_WITHOUT_PLATFORMS: &[&str] =
+    service_com_amazonaws_ssm_amazonssm::state::document_platforms::DOCUMENT_TYPES_WITHOUT_PLATFORMS;
 
 /// The `DocumentType` values the published catalogue holds, which the suites below check
 /// to cover every entry of it — so a new catalogue entry has to be of a type named here.
@@ -117,11 +124,8 @@ const PUBLISHED_SESSIONS: &[&str] = &[
 
 /// The published `Command` documents whose steps restrict them to the Unix-like
 /// platforms, so they are the ones a `PlatformTypes` filter for `Windows` leaves out.
-const PUBLISHED_COMMANDS_WITHOUT_WINDOWS: &[&str] = &[
-    "AWS-ApplyAnsiblePlaybooks",
-    "AWS-RunInspecChecks",
-    "AWS-RunShellScript",
-];
+const PUBLISHED_COMMANDS_WITHOUT_WINDOWS: &[&str] =
+    &["AWS-ApplyAnsiblePlaybooks", "AWS-RunShellScript"];
 
 /// The published `Policy` documents, in name order: the inventory policy document a client
 /// associates with the nodes it inventories.
@@ -243,7 +247,7 @@ fn created_rows() -> Vec<Created<'static>> {
             platforms: PLATFORM_TYPES,
         },
         Created {
-            case: "a manual approval policy, a document type with no steps",
+            case: "a manual approval policy, a document type that runs nothing",
             name: "ApproveNodeAccess",
             document_type: Some("ManualApprovalPolicy"),
             format: Some("JSON"),
@@ -254,7 +258,9 @@ fn created_rows() -> Vec<Created<'static>> {
             expected_type: "ManualApprovalPolicy",
             expected_format: "JSON",
             schema_version: Some("1.0"),
-            platforms: PLATFORM_TYPES,
+            // Nothing runs an approval policy on a node, so it is compatible with no
+            // platform and the member is absent.
+            platforms: &[],
         },
         Created {
             case: "TEXT content, which carries no document tree",
@@ -267,7 +273,9 @@ fn created_rows() -> Vec<Created<'static>> {
             tags: &[],
             expected_type: "ChangeCalendar",
             expected_format: "TEXT",
-            schema_version: None,
+            // Content that carries no document tree declares no schema version, which is
+            // reported as the EMPTY schema version rather than as no member.
+            schema_version: Some(""),
             platforms: &[],
         },
     ]
@@ -838,15 +846,23 @@ async fn filters_narrow_the_listing_by_one_attribute() {
     let every_command: Vec<String> =
         sorted_with(catalogue_names_of_type("Command"), &["EchoOnLinux", "EchoOnWindows"]);
     // A document is compatible with Windows when its body's preconditions and its steps'
-    // plugins do not restrict it to another platform: everything that restricts itself to
-    // no platform, the Windows-only documents, and nothing whose steps are Unix-only or
-    // that carries no tree.
+    // plugins do not restrict it to another platform: everything of a type Systems Manager
+    // runs that restricts itself to no platform, the Windows-only documents, and nothing
+    // whose steps are Unix-only, whose type runs nothing, or that carries no tree.
     let windows: Vec<String> = sorted_with(
         catalogue_names()
             .into_iter()
             .filter(|name| !PUBLISHED_COMMANDS_WITHOUT_WINDOWS.contains(&name.as_str()))
+            .filter(|name| {
+                CATALOGUE
+                    .iter()
+                    .find(|entry| entry.name == name.as_str())
+                    .is_some_and(|entry| {
+                        !TYPES_WITHOUT_PLATFORMS.contains(&entry.document_type)
+                    })
+            })
             .collect(),
-        &["ApproveNodeAccess", "EchoOnWindows", "RemediateBucket"],
+        &["EchoOnWindows", "RemediateBucket"],
     );
 
     let cases: Vec<(&str, Value, Vec<String>)> = vec![
@@ -938,11 +954,7 @@ async fn filters_narrow_the_listing_by_one_attribute() {
                     { "Key": "Owner", "Values": ["Self"] },
                 ]
             }),
-            sorted(&[
-                "ApproveNodeAccess",
-                "EchoOnLinux",
-                "RemediateBucket",
-            ]),
+            sorted(&["EchoOnLinux", "RemediateBucket"]),
         ),
         (
             "TargetType matches the whole value",

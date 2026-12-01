@@ -314,12 +314,16 @@ fn catalogue_rows() -> Vec<Published<'static>> {
             platforms: &["Windows"],
         },
         Published {
-            case: "a command document whose shell step restricts it to the Unix platforms",
+            case: "a command document the catalogue pins the published platforms of",
             name: "AWS-RunInspecChecks",
             document_type: "Command",
             schema_version: "2.2",
             parameters: &["sourceType", "sourceInfo", "dryRun"],
-            platforms: &["Linux", "MacOS"],
+            // The Chef InSpec CLI is published for Windows and Linux nodes, which the
+            // catalogue carries as the entry's platforms
+            // (`crate::state::published_document_platform_types`) because the stand-in
+            // step in its body declares only one of them.
+            platforms: &["Windows", "Linux"],
         },
         Published {
             // A `Session` document: it opens a session on the node rather than running a

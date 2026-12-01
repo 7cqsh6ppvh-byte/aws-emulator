@@ -20,7 +20,21 @@ pub struct GetDocumentInput {
     pub document_format: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#GetDocumentResult")]
+// `GetDocumentResult`'s schema and codec are written out by hand rather than derived with
+// `#[smithy_macros::smithy(shape = ...)]`, for the reason `types/command_wire.rs` states at
+// length: the derive admits EXACTLY the on-disk model's member list, and Systems Manager
+// answers a document read with one member this model does not declare —
+// `AllowInvalidContent`, whether the version's content was registered without being
+// validated.
+//
+// The model's own members keep the names, order and indices the model gives them (the order
+// `smithy_query(query="shape", shape="GetDocumentResult")` lists them in) and the unmodelled
+// member is appended LAST, with its shape id in a namespace of its own
+// ([`RECORDED_NAMESPACE`]) so it can neither claim to be modelled nor collide with a member
+// the model may declare later. Deliberately absent, because the derive's own output would be
+// inert here too: the constraint traits (the validating walk reads an operation's INPUT
+// schema only, and this structure is output-only) and `@jsonName` (no member of this shape
+// declares one: each member's wire name IS its member name).
 #[derive(Debug, Clone, Default)]
 pub struct GetDocumentOutput {
     pub name: Option<String>,
@@ -36,6 +50,231 @@ pub struct GetDocumentOutput {
     pub requires: Option<Vec<DocumentRequires>>,
     pub attachments_content: Option<Vec<AttachmentContent>>,
     pub review_status: Option<String>,
+    /// `AllowInvalidContent`: whether the version's content was registered without being
+    /// validated — the member the recorded answer carries and the model does not declare.
+    pub allow_invalid_content: Option<bool>,
+}
+
+/// The namespace the member the on-disk model does not declare sits in: NOT this service's
+/// own, so a hand-written member can never be mistaken for a modelled one. The id never
+/// leaves the process — the codec writes a member's NAME as the key.
+const RECORDED_NAMESPACE: &str = "com.amazonaws.ssm.recorded";
+
+/// One member of `GetDocumentResult` this service's model DOES declare: its shape id in the
+/// service's own namespace, its shape type, its wire name and its index in the member list.
+macro_rules! modelled_member {
+    ($wire:literal, $shape_type:expr, $index:literal) => {
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                concat!("com.amazonaws.ssm#GetDocumentResult$", $wire),
+                "com.amazonaws.ssm",
+                $wire,
+            ),
+            $shape_type,
+            $wire,
+            $index,
+        )
+    };
+}
+
+/// The member the model does NOT declare, in [`RECORDED_NAMESPACE`].
+macro_rules! recorded_member {
+    ($wire:literal, $shape_type:expr, $index:literal) => {
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                concat!("com.amazonaws.ssm.recorded#GetDocumentResult$", $wire),
+                RECORDED_NAMESPACE,
+                $wire,
+            ),
+            $shape_type,
+            $wire,
+            $index,
+        )
+    };
+}
+
+impl GetDocumentOutput {
+    pub const M_NAME: ::aws_smithy_schema::Schema =
+        modelled_member!("Name", ::aws_smithy_schema::ShapeType::String, 0);
+    pub const M_CREATED_DATE: ::aws_smithy_schema::Schema =
+        modelled_member!("CreatedDate", ::aws_smithy_schema::ShapeType::Timestamp, 1);
+    pub const M_DISPLAY_NAME: ::aws_smithy_schema::Schema =
+        modelled_member!("DisplayName", ::aws_smithy_schema::ShapeType::String, 2);
+    pub const M_VERSION_NAME: ::aws_smithy_schema::Schema =
+        modelled_member!("VersionName", ::aws_smithy_schema::ShapeType::String, 3);
+    pub const M_DOCUMENT_VERSION: ::aws_smithy_schema::Schema =
+        modelled_member!("DocumentVersion", ::aws_smithy_schema::ShapeType::String, 4);
+    pub const M_STATUS: ::aws_smithy_schema::Schema =
+        modelled_member!("Status", ::aws_smithy_schema::ShapeType::String, 5);
+    pub const M_STATUS_INFORMATION: ::aws_smithy_schema::Schema =
+        modelled_member!(
+            "StatusInformation",
+            ::aws_smithy_schema::ShapeType::String,
+            6
+        );
+    pub const M_CONTENT: ::aws_smithy_schema::Schema =
+        modelled_member!("Content", ::aws_smithy_schema::ShapeType::String, 7);
+    pub const M_DOCUMENT_TYPE: ::aws_smithy_schema::Schema =
+        modelled_member!("DocumentType", ::aws_smithy_schema::ShapeType::String, 8);
+    pub const M_DOCUMENT_FORMAT: ::aws_smithy_schema::Schema =
+        modelled_member!("DocumentFormat", ::aws_smithy_schema::ShapeType::String, 9);
+    pub const M_REQUIRES: ::aws_smithy_schema::Schema =
+        modelled_member!("Requires", ::aws_smithy_schema::ShapeType::List, 10);
+    pub const M_ATTACHMENTS_CONTENT: ::aws_smithy_schema::Schema =
+        modelled_member!(
+            "AttachmentsContent",
+            ::aws_smithy_schema::ShapeType::List,
+            11
+        );
+    pub const M_REVIEW_STATUS: ::aws_smithy_schema::Schema =
+        modelled_member!("ReviewStatus", ::aws_smithy_schema::ShapeType::String, 12);
+
+    /// The member the model does not declare, appended after the modelled ones.
+    pub const M_ALLOW_INVALID_CONTENT: ::aws_smithy_schema::Schema = recorded_member!(
+        "AllowInvalidContent",
+        ::aws_smithy_schema::ShapeType::Boolean,
+        13
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.ssm#GetDocumentResult",
+            "com.amazonaws.ssm",
+            "GetDocumentResult",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_NAME,
+            &Self::M_CREATED_DATE,
+            &Self::M_DISPLAY_NAME,
+            &Self::M_VERSION_NAME,
+            &Self::M_DOCUMENT_VERSION,
+            &Self::M_STATUS,
+            &Self::M_STATUS_INFORMATION,
+            &Self::M_CONTENT,
+            &Self::M_DOCUMENT_TYPE,
+            &Self::M_DOCUMENT_FORMAT,
+            &Self::M_REQUIRES,
+            &Self::M_ATTACHMENTS_CONTENT,
+            &Self::M_REVIEW_STATUS,
+            &Self::M_ALLOW_INVALID_CONTENT,
+        ],
+    );
+}
+
+pub static GET_DOCUMENT_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema = &GetDocumentOutput::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GetDocumentOutput {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        // Every member of this shape is optional, so each one is written only when the
+        // handler supplied it — the derive's `is_option` split.
+        if let ::std::option::Option::Some(value) = self.name.as_ref() {
+            s.write_string(&Self::M_NAME, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.created_date.as_ref() {
+            s.write_timestamp(&Self::M_CREATED_DATE, value)?;
+        }
+        if let ::std::option::Option::Some(value) = self.display_name.as_ref() {
+            s.write_string(&Self::M_DISPLAY_NAME, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.version_name.as_ref() {
+            s.write_string(&Self::M_VERSION_NAME, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.document_version.as_ref() {
+            s.write_string(&Self::M_DOCUMENT_VERSION, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.status.as_ref() {
+            s.write_string(&Self::M_STATUS, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.status_information.as_ref() {
+            s.write_string(&Self::M_STATUS_INFORMATION, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.content.as_ref() {
+            s.write_string(&Self::M_CONTENT, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.document_type.as_ref() {
+            s.write_string(&Self::M_DOCUMENT_TYPE, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.document_format.as_ref() {
+            s.write_string(&Self::M_DOCUMENT_FORMAT, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.requires.as_ref() {
+            s.write_list(&Self::M_REQUIRES, &|element| {
+                for held in value.iter() {
+                    element.write_struct(&DocumentRequires::SCHEMA, held)?;
+                }
+                Ok(())
+            })?;
+        }
+        if let ::std::option::Option::Some(value) = self.attachments_content.as_ref() {
+            s.write_list(&Self::M_ATTACHMENTS_CONTENT, &|element| {
+                for held in value.iter() {
+                    element.write_struct(&AttachmentContent::SCHEMA, held)?;
+                }
+                Ok(())
+            })?;
+        }
+        if let ::std::option::Option::Some(value) = self.review_status.as_ref() {
+            s.write_string(&Self::M_REVIEW_STATUS, value.as_str())?;
+        }
+        if let ::std::option::Option::Some(value) = self.allow_invalid_content {
+            s.write_boolean(&Self::M_ALLOW_INVALID_CONTENT, value)?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for GetDocumentOutput {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => out.name = Some(d.read_string(&Self::M_NAME)?),
+                Some(1) => out.created_date = Some(d.read_timestamp(&Self::M_CREATED_DATE)?),
+                Some(2) => out.display_name = Some(d.read_string(&Self::M_DISPLAY_NAME)?),
+                Some(3) => out.version_name = Some(d.read_string(&Self::M_VERSION_NAME)?),
+                Some(4) => {
+                    out.document_version = Some(d.read_string(&Self::M_DOCUMENT_VERSION)?)
+                }
+                Some(5) => out.status = Some(d.read_string(&Self::M_STATUS)?),
+                Some(6) => {
+                    out.status_information = Some(d.read_string(&Self::M_STATUS_INFORMATION)?)
+                }
+                Some(7) => out.content = Some(d.read_string(&Self::M_CONTENT)?),
+                Some(8) => out.document_type = Some(d.read_string(&Self::M_DOCUMENT_TYPE)?),
+                Some(9) => out.document_format = Some(d.read_string(&Self::M_DOCUMENT_FORMAT)?),
+                Some(10) => {
+                    let mut requires: Vec<DocumentRequires> = Vec::new();
+                    d.read_list(&Self::M_REQUIRES, &mut |element| {
+                        requires.push(<DocumentRequires as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(element)?);
+                        Ok(())
+                    })?;
+                    out.requires = Some(requires);
+                }
+                Some(11) => {
+                    let mut attachments: Vec<AttachmentContent> = Vec::new();
+                    d.read_list(&Self::M_ATTACHMENTS_CONTENT, &mut |element| {
+                        attachments.push(<AttachmentContent as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(element)?);
+                        Ok(())
+                    })?;
+                    out.attachments_content = Some(attachments);
+                }
+                Some(12) => out.review_status = Some(d.read_string(&Self::M_REVIEW_STATUS)?),
+                Some(13) => {
+                    out.allow_invalid_content =
+                        Some(d.read_boolean(&Self::M_ALLOW_INVALID_CONTENT)?)
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ssm#AttachmentContent")]
@@ -47,4 +286,3 @@ pub struct AttachmentContent {
     pub hash_type: Option<String>,
     pub url: Option<String>,
 }
-

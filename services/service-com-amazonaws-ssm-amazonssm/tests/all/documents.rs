@@ -269,8 +269,7 @@ async fn create_then_describe_reports_what_was_persisted() {
             description: Some("Start an interactive shell"),
             parameters: &[],
             platforms: PLATFORM_TYPES,
-        },
-        RoundTrip {
+        },        RoundTrip {
             case: "two platform preconditions",
             name: "RunOnTwoPlatforms",
             document_type: Some("Command"),
@@ -291,7 +290,8 @@ async fn create_then_describe_reports_what_was_persisted() {
             content: CHANGE_CALENDAR_TEXT,
             expected_type: "ChangeCalendar",
             expected_format: "TEXT",
-            schema_version: None,
+            // Content that declares no schema version is reported with the EMPTY one.
+            schema_version: Some(""),
             description: None,
             parameters: &[],
             platforms: &[],
@@ -304,10 +304,12 @@ async fn create_then_describe_reports_what_was_persisted() {
             content: APPCONFIG_SCHEMA_JSON,
             expected_type: "ApplicationConfigurationSchema",
             expected_format: "JSON",
-            schema_version: None,
+            schema_version: Some(""),
             description: Some("An AppConfig configuration schema"),
             parameters: &[],
-            platforms: PLATFORM_TYPES,
+            // Nothing runs a configuration schema on a node, so it is compatible with no
+            // platform and the member is absent.
+            platforms: &[],
         },
     ];
     for format in DOCUMENT_FORMATS {

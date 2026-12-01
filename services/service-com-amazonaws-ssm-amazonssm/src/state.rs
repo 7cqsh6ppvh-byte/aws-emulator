@@ -2245,8 +2245,8 @@ pub struct ParsedDocumentContent {
     /// `parameters` entry the modelled `DocumentParameter` has no member for
     /// ([`DeclaredParameterConstraints`]).
     pub parameter_constraints: Vec<DeclaredParameterConstraints>,
-    /// The platforms the content's steps leave the document compatible with, or every
-    /// modelled platform when they restrict it to none
+    /// The platforms the content's steps leave the document compatible with, or the ones
+    /// its TYPE leaves it compatible with when its steps restrict it to none
     /// ([`document_platforms::declared_platform_types`]).
     pub platform_types: Vec<String>,
     /// The names of the steps the content declares, in the content's own order: the
@@ -3208,6 +3208,14 @@ impl ComAmazonawsSsmAmazonssmState {
             // reaches every account, so the account reading it has recorded no share of
             // its own on it.
             shared_with: BTreeMap::new(),
+            // The classifications the catalogue publishes this document under
+            // ([`documents::published_document_categories`]): Amazon classifies the
+            // documents it publishes, which is what a describe reports as `Category` and
+            // `CategoryEnum` and a listing as the document's categories.
+            categories: documents::published_document_categories(published.name)
+                .iter()
+                .map(|category| (*category).to_string())
+                .collect(),
         })
     }
 

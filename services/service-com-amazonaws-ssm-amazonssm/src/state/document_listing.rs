@@ -293,7 +293,11 @@ pub fn document_identifier(
             .then(|| version.parsed.platform_types.clone()),
         document_version: Some(version.version.to_string()),
         document_type: Some(record.document_type.clone()),
-        schema_version: version.parsed.schema_version.clone(),
+        // "The schema version", which is always reported: content declaring none is
+        // reported with the EMPTY schema version
+        // ([`super::ParsedDocumentContent::reported_schema_version`]), the way the
+        // description reports it.
+        schema_version: Some(version.parsed.reported_schema_version()),
         document_format: Some(version.document_format.clone()),
         target_type: version.target_type.clone(),
         // "The tags, or metadata, that have been applied to the document"
@@ -311,6 +315,13 @@ pub fn document_identifier(
         // "This field specifies the cloud providers that this version of the document can
         // run against": the version's own, which is what the listing reports of it.
         cloud_providers: Some(version.cloud_providers.clone()),
+        // The classifications Systems Manager publishes the document under, as
+        // `CategoryEnum` values ([`DocumentRecord::categories`]) — the same list a describe
+        // of it reports, so the two reads of one document cannot disagree. A document
+        // nothing classified carries no categories, which a listing reports as no member at
+        // all rather than as an empty list (RECORDED BEHAVIOUR, corpus
+        // `simparity-wire-aws-v1`, fixture `ssm-catalog-list-documents`).
+        categories: (!record.categories.is_empty()).then(|| record.categories.clone()),
     }
 }
 

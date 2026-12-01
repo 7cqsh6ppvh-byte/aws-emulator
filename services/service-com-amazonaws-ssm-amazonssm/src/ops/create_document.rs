@@ -338,6 +338,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The documents this one requires, as the request named them, with the version of
+        // a requirement that named none resolved to the version in force for it
+        // ([`crate::state::recorded_requires`]) — read off the store before the record
+        // below takes ownership of the Region it resolves through.
+        let requires = crate::state::recorded_requires(&store, &region, input.requires.clone());
         let record = crate::state::DocumentRecord {
             // "The identifier Systems Manager assigned the SSM document when it was
             // created": minted here, once, and persisted with the document, so every read
@@ -359,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 hash: crate::state::document_content_hash(&input.content),
                 content: input.content.clone(),
                 parsed,
-                requires: input.requires.clone(),
+                requires,
                 // "The cloud providers that the document can run against", or the one a
                 // create that named none runs against
                 // ([`crate::state::documents::created_cloud_providers`]).
@@ -383,6 +388,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A create shares the document with nobody: `ModifyDocumentPermission` is
             // what records a share on it.
             shared_with: ::std::collections::BTreeMap::new(),
+            // "The classification of a document to help you identify and categorize its
+            // use", which Systems Manager assigns to the documents IT publishes: nothing
+            // classifies a document created through this API, so it carries no category.
+            categories: Vec::new(),
         };
         let description = record
             .description_of_version(crate::state::DOCUMENT_VERSION_DEFAULT)

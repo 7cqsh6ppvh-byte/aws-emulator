@@ -1722,3 +1722,136 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWSSystemsManagerSAP-Support"),
     runbook!("AWSSystemsManagerSAP-UpdateHanaBackupSettings"),
 ];
+
+/// The `CategoryEnum` of a document whose use is managing a managed node — starting,
+/// stopping, restarting, resizing, terminating one or moving it in and out of an Auto
+/// Scaling group's standby state.
+const INSTANCE_MANAGEMENT: &str = "InstanceManagement";
+
+/// The `CategoryEnum` of a document whose use bears on what the resources it acts on cost:
+/// the ones that stop, start, resize or terminate billed capacity.
+const COST_MANAGEMENT: &str = "CostManagement";
+
+/// The `CategoryEnum` of a document whose use is applying a configuration-management tool's
+/// own content — an Ansible playbook, a Chef recipe, a PowerShell DSC MOF, a Salt state —
+/// to a managed node.
+const CONFIGURATION_MANAGEMENT: &str = "ConfigurationManagement";
+
+/// The classifications Systems Manager publishes a catalogue document under, as
+/// `CategoryEnum` values in the order a read reports them, for every entry this crate holds
+/// them for.
+///
+/// `Category`/`CategoryEnum` are the catalogue's own metadata, the way the publication date
+/// and the target type are: Amazon classifies the documents it publishes and this service's
+/// model carries no rule that derives a classification from a body. What is here is what
+/// the recorded catalogue pins — `InstanceManagement` for the Auto Scaling standby
+/// runbooks, `ConfigurationManagement` for the configuration-management command documents —
+/// together with the entries of those same two families, whose use is the one their
+/// family's category names. An entry NOT listed here carries no category, which is what a
+/// read reports for a document Systems Manager has not classified.
+const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
+    // The Auto Scaling standby runbooks, whose categories the recorded catalogue pins.
+    ("AWS-ASGEnterStandby", &[INSTANCE_MANAGEMENT]),
+    ("AWS-ASGExitStandby", &[INSTANCE_MANAGEMENT]),
+    // The EC2 lifecycle runbooks: each manages one instance, and each moves what that
+    // instance costs by stopping, starting, resizing or terminating it.
+    (
+        "AWS-StartEC2Instance",
+        &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
+    ),
+    (
+        "AWS-StopEC2Instance",
+        &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
+    ),
+    (
+        "AWS-ResizeInstance",
+        &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
+    ),
+    (
+        "AWS-TerminateEC2Instance",
+        &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
+    ),
+    // Restarting an instance manages it without changing what it costs.
+    ("AWS-RestartEC2Instance", &[INSTANCE_MANAGEMENT]),
+    // The configuration-management command documents: `AWS-ApplyAnsiblePlaybooks`' category
+    // is the one the recorded catalogue pins, and the other entries of that family apply
+    // another tool's content the same way.
+    ("AWS-ApplyAnsiblePlaybooks", &[CONFIGURATION_MANAGEMENT]),
+    ("AWS-ApplyChefRecipes", &[CONFIGURATION_MANAGEMENT]),
+    ("AWS-ApplyDSCMofs", &[CONFIGURATION_MANAGEMENT]),
+    ("AWS-RunAnsiblePlaybook", &[CONFIGURATION_MANAGEMENT]),
+    ("AWS-RunSaltState", &[CONFIGURATION_MANAGEMENT]),
+];
+
+/// The platforms Systems Manager publishes a catalogue document for, for every entry whose
+/// own body does not declare them.
+///
+/// A family stand-in body ([`PublishedBody::FamilyStandIn`]) declares no step, so there is
+/// nothing in it to read a platform off ([`super::document_platforms`]) even where the
+/// document Amazon publishes runs on some platforms and not others. Where the command
+/// document reference documents which platforms one of them supports, that support is
+/// carried here as data — as the target type and the publication date are — and it is what
+/// every read of that document reports. An entry not listed here reports the platforms its
+/// own body declares, or the ones its type leaves it compatible with.
+const PUBLISHED_DOCUMENT_PLATFORM_TYPES: &[(&str, &[&str])] = &[
+    // PowerShell DSC applies MOF files through PowerShell, which is Windows only.
+    ("AWS-ApplyDSCMofs", &["Windows"]),
+    // The Chef client and the Chef InSpec CLI the two Chef documents run are published for
+    // Windows and Linux nodes, and for no other platform.
+    ("AWS-ApplyChefRecipes", &["Windows", "Linux"]),
+    ("AWS-RunInspecChecks", &["Windows", "Linux"]),
+];
+
+/// The classifications the catalogue publishes the document `name` under, as `CategoryEnum`
+/// values, or an EMPTY slice for a document it classifies under none.
+#[must_use]
+pub fn published_document_categories(name: &str) -> &'static [&'static str] {
+    PUBLISHED_DOCUMENT_CATEGORIES
+        .iter()
+        .find(|(held, _)| *held == name)
+        .map_or(&[], |(_, categories)| *categories)
+}
+
+/// The platforms the catalogue publishes the document `name` for, or an EMPTY slice when it
+/// declares none and the document's own body is what decides them.
+#[must_use]
+pub fn published_document_platform_types(name: &str) -> &'static [&'static str] {
+    PUBLISHED_DOCUMENT_PLATFORM_TYPES
+        .iter()
+        .find(|(held, _)| *held == name)
+        .map_or(&[], |(_, platforms)| *platforms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the catalogue's per-document metadata tables name documents the catalogue
+    /// holds, so an entry renamed or dropped cannot leave a dangling row behind, and every
+    /// value they carry is one the model declares.
+    #[test]
+    fn the_metadata_tables_name_catalogue_documents() {
+        for (name, categories) in PUBLISHED_DOCUMENT_CATEGORIES {
+            assert!(
+                published_document(name).is_some(),
+                "case {name:?}: the categories table may name only catalogue documents"
+            );
+            assert!(
+                (1..=3).contains(&categories.len()),
+                "case {name:?}: a CategoryEnumList holds up to 3 values, got {categories:?}"
+            );
+        }
+        for (name, platforms) in PUBLISHED_DOCUMENT_PLATFORM_TYPES {
+            assert!(
+                published_document(name).is_some(),
+                "case {name:?}: the platform table may name only catalogue documents"
+            );
+            for platform in *platforms {
+                assert!(
+                    crate::ops::types::PLATFORM_TYPE_VALUES.contains(platform),
+                    "case {name:?}: {platform:?} is not a modelled PlatformType value"
+                );
+            }
+        }
+    }
+}

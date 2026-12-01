@@ -75,6 +75,10 @@
 //!
 //! ## Output
 //!
+//! * `AllowInvalidContent` (boolean) — RECORDED, not modelled: whether the version's content
+//!   was registered without being validated. The on-disk `GetDocumentResult` declares no such
+//!   member and Systems Manager answers it, so it is declared by hand beside the modelled ones
+//!   (`crate::ops::types::get_document_types`).
 //! * `AttachmentsContent` (AttachmentContentList) — A description of the document
 //!   attachments, including names, locations, sizes, and so on.
 //! * `Content` (DocumentContent, len 1..) — The contents of the SSM document.
@@ -302,6 +306,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // what `DescribeDocument` reports as `AttachmentsInformation`.
             attachments_content: None,
             review_status: record.review_status(),
+            // Whether this version's content was registered WITHOUT being validated. Every
+            // version this service registers has had its content read and held to the
+            // schema it declares before the document was minted
+            // (`crate::state::parse_supplied_document_content` gates both the create and
+            // the update, and a body it refuses mints nothing), and the catalogue's own
+            // bodies are Amazon's — so no version in this store carries content that was
+            // not validated, and the flag is false for every document. RECORDED BEHAVIOUR
+            // (corpus `simparity-wire-aws-v1`, fixture
+            // `ssm-update-document-default-version-number-grammar`): the member is not in
+            // the on-disk `GetDocumentResult`, and Systems Manager answers it `false` for a
+            // document created without the flag.
+            allow_invalid_content: Some(false),
         })
     }
 }

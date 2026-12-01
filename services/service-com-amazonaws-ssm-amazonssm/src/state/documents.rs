@@ -44,6 +44,38 @@ pub fn updated_cloud_providers(stated: Option<Vec<String>>, inherited: Vec<Strin
     }
 }
 
+/// The `Category` — "the classification of a document to help you identify and categorize
+/// its use" — that `category_enum`, a `CategoryEnum` value, is the identifier of.
+///
+/// `Category` and `CategoryEnum` are ONE classification spelled two ways: the enum value
+/// joins the words of the category and the human-readable spelling separates them, with
+/// only the first word capitalised (`InstanceManagement` is reported as `Instance
+/// management`). RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-public-automation-document-description`): a describe of a published runbook answers
+/// `CategoryEnum` `["InstanceManagement", "CostManagement"]` beside `Category`
+/// `["Instance management", "Cost management"]`, so one list of enum values is all a
+/// document has to carry.
+///
+/// A word boundary is an upper-case letter following a lower-case one or a digit, so a
+/// value that is already one word is reported as written.
+#[must_use]
+pub fn category_label(category_enum: &str) -> String {
+    let mut label = String::with_capacity(category_enum.len() + 2);
+    let mut previous: Option<char> = None;
+    for character in category_enum.chars() {
+        let starts_word = character.is_ascii_uppercase()
+            && previous.is_some_and(|held| held.is_ascii_lowercase() || held.is_ascii_digit());
+        if starts_word {
+            label.push(' ');
+            label.push(character.to_ascii_lowercase());
+        } else {
+            label.push(character);
+        }
+        previous = Some(character);
+    }
+    label
+}
+
 /// Pre-flight bounds on untrusted content, applied BEFORE any parser builds a tree
 /// from it: the YAML parser descends recursively, so the nesting the bytes can ask for
 /// has to be bounded while there is still no tree to measure.
@@ -520,7 +552,7 @@ pub fn parse_document_content(
         description: mapping_get(map, "description").and_then(scalar_string),
         parameters,
         parameter_constraints,
-        platform_types: document_platforms::declared_platform_types(map),
+        platform_types: document_platforms::declared_platform_types(map, document_type),
         step_names: declared_step_names(map),
         steps_member: [DOCUMENT_MAIN_STEPS, DOCUMENT_RUNTIME_CONFIG]
             .into_iter()
@@ -557,6 +589,24 @@ pub fn parse_supplied_document_content(
 }
 
 impl ParsedDocumentContent {
+    /// The `SchemaVersion` a read of this version reports: the schema version the content
+    /// DECLARES, or the EMPTY one for content that declares none.
+    ///
+    /// `SchemaVersion` is "the schema version" (`DocumentDescription$SchemaVersion`,
+    /// `DocumentIdentifier$SchemaVersion`) and Systems Manager always reports the member:
+    /// the content of a document type that carries no Systems Manager schema
+    /// ([`supported_schema_versions`]) — an AppConfig configuration, a template, a Change
+    /// Calendar entry — declares no version, and such a document is reported with the empty
+    /// schema version rather than with no member at all, the same way an untagged document
+    /// is reported with an empty `Tags` list. RECORDED BEHAVIOUR (corpus
+    /// `simparity-wire-aws-v1`, fixture `create-document-requires-name-grammar`): the
+    /// create of a document whose content declares no `schemaVersion` answers
+    /// `SchemaVersion` as `""`.
+    #[must_use]
+    pub fn reported_schema_version(&self) -> String {
+        self.schema_version.clone().unwrap_or_default()
+    }
+
     /// The steps member a body of a `document_type` document has to declare and this body
     /// does not ([`required_steps_member`]), or `None` when it declares the member its
     /// schema version requires.
@@ -1071,7 +1121,9 @@ pub fn published_document(name: &str) -> Option<&'static PublishedDocument> {
 ///
 /// Each body is read in ITS OWN format ([`PublishedDocument::document_format`]), so a
 /// document Amazon authored in YAML yields the same description, parameters and platform
-/// types as one it authored in JSON.
+/// types as one it authored in JSON. Where the CATALOGUE declares the platforms Amazon
+/// publishes an entry for ([`published_document_platform_types`]), those are the entry's
+/// platforms: a family stand-in body declares no step for the reader to read them off.
 pub(super) static PUBLISHED_PROJECTIONS: ::std::sync::LazyLock<
     Vec<(ParsedDocumentContent, String, &'static str)>,
 > = ::std::sync::LazyLock::new(|| {
@@ -1079,9 +1131,14 @@ pub(super) static PUBLISHED_PROJECTIONS: ::std::sync::LazyLock<
         .iter()
         .map(|published| {
             let format = published.document_format();
-            let parsed =
+            let mut parsed =
                 parse_document_content(published.content, format, published.document_type)
                     .unwrap_or_default();
+            let declared = published_document_platform_types(published.name);
+            if !declared.is_empty() {
+                parsed.platform_types =
+                    declared.iter().map(|platform| (*platform).to_string()).collect();
+            }
             (parsed, document_content_hash(published.content), format)
         })
         .collect()
@@ -1137,6 +1194,76 @@ pub fn attachment_names(attachments: Option<&[AttachmentsSource]>) -> Vec<String
                 })
         })
         .collect()
+}
+
+/// The `Requires` list a mint RECORDS for the version it creates: one entry per required
+/// document, each naming that document by its NAME and the version of it the requirement is
+/// against.
+///
+/// `DocumentRequires$Name` is "the name of the required SSM document. The name can be an
+/// Amazon Resource Name (ARN)": the two spellings name the same document
+/// ([`parse_document_query`]), and what is recorded — and so what every read reports — is
+/// the document's name, so a requirement is identified by the document it is on however the
+/// request spelled it. `DocumentRequires$Version` is "the document version required by the
+/// current document", and a request that names no version of a required document requires
+/// the version in force for it, which is that document's DEFAULT version
+/// ([`DocumentRecord::default_version`]) at the moment of the mint.
+///
+/// A value that names nothing reachable through this endpoint — an ARN of another service,
+/// another account or another Region — names no document of this store, so such an entry is
+/// recorded exactly as submitted: there is no document to read a name or a version off.
+///
+/// The version is read through [`ComAmazonawsSsmAmazonssmState::default_document_version`],
+/// which answers the version number alone: `DocumentRequiresList` carries no upper bound, so
+/// the work one request can ask for here is one map lookup per entry rather than a copy of
+/// each required document's every version.
+pub fn recorded_requires(
+    store: &ComAmazonawsSsmAmazonssmState,
+    region: &str,
+    submitted: Option<Vec<DocumentRequires>>,
+) -> Option<Vec<DocumentRequires>> {
+    let submitted = submitted?;
+    Some(
+        submitted
+            .into_iter()
+            .map(|entry| {
+                let recorded = parse_document_query(&entry.name)
+                    .filter(|query| query.names_this_endpoint(region))
+                    .map(|query| {
+                        let version = entry.version.clone().or_else(|| {
+                            store
+                                .default_document_version(region, query.name)
+                                .map(|version| version.to_string())
+                        });
+                        (query.name.to_string(), version)
+                    });
+                match recorded {
+                    Some((name, version)) => DocumentRequires {
+                        name,
+                        version,
+                        ..entry
+                    },
+                    None => entry,
+                }
+            })
+            .collect(),
+    )
+}
+
+impl ComAmazonawsSsmAmazonssmState {
+    /// The DEFAULT version of the document `name` names through `region`'s endpoint — the
+    /// version a read that names no selector resolves to — or `None` when neither this
+    /// account nor the catalogue holds a document of that name there.
+    ///
+    /// The version number alone, without projecting the document: what a caller needs to
+    /// record which version of a document something is against
+    /// ([`recorded_requires`]).
+    pub fn default_document_version(&self, region: &str, name: &str) -> Option<u64> {
+        if let Some(stored) = self.document(region, name) {
+            return Some(stored.default_version);
+        }
+        published_document(name).map(PublishedDocument::default_published_version)
+    }
 }
 
 /// ONE version of a stored SSM document: what the call that minted it supplied, what the
@@ -1239,6 +1366,16 @@ pub struct DocumentRecord {
     /// `DescribeDocumentPermission` reports ([`super::document_permissions`]). Empty for a
     /// document nobody shared.
     pub shared_with: BTreeMap<String, String>,
+    /// "The value that identifies a document's category" (`DocumentDescription$CategoryEnum`,
+    /// a `CategoryEnumList` of length 0..3), as `CategoryEnum` values.
+    ///
+    /// A classification is Systems Manager's to assign to the documents it publishes, so
+    /// this carries the catalogue's own categories for a published document
+    /// ([`published_document_categories`]) and is EMPTY for a document a caller created
+    /// through this API, which nothing classifies. The human-readable `Category` list is
+    /// the same list spelled the way Systems Manager words it ([`category_label`]), so the
+    /// two members of one document can never name different categories.
+    pub categories: Vec<String>,
 }
 
 /// Why a read's `DocumentVersion` / `VersionName` pair names no version of a document,
@@ -1401,7 +1538,10 @@ impl DocumentRecord {
             platform_types: (!version.parsed.platform_types.is_empty())
                 .then(|| version.parsed.platform_types.clone()),
             document_type: Some(self.document_type.clone()),
-            schema_version: version.parsed.schema_version.clone(),
+            // "The schema version", which is always reported: content declaring none is
+            // reported with the EMPTY schema version
+            // ([`ParsedDocumentContent::reported_schema_version`]).
+            schema_version: Some(version.parsed.reported_schema_version()),
             latest_version: Some(self.latest_version().to_string()),
             default_version: Some(self.default_version.to_string()),
             document_format: Some(version.document_format.clone()),
@@ -1433,8 +1573,9 @@ impl DocumentRecord {
             pending_review_version: None,
             review_status: self.review_status(),
             // "The classification of a document to help you identify and categorize
-            // its use", which Systems Manager assigns to the documents it publishes;
-            // nothing classifies a document created through this API.
+            // its use", which Systems Manager assigns to the documents it publishes: the
+            // create's own response carries neither member (see [`described_version`] for
+            // the recorded shape of the describe).
             category: None,
             category_enum: None,
             // "This field specifies the cloud providers that the returned version of the
@@ -1451,23 +1592,26 @@ impl DocumentRecord {
     }
 
     /// The same description as a DESCRIBE of this document reports it: the document's
-    /// classification members carried as the empty lists a document nothing classified
-    /// has.
+    /// classification members carried as the two spellings of the categories it is
+    /// classified under, which are EMPTY lists for a document nothing classified.
     ///
     /// `Category` is "the classification of a document to help you identify and
     /// categorize its use" and `CategoryEnum` "the value that identifies a document's
-    /// category" (both `CategoryList`/`CategoryEnumList`, `@length` 0..3): Systems Manager
-    /// classifies the documents it publishes, so a document created through this API
-    /// carries NO category — which a describe reports as an empty list rather than as a
-    /// missing member, the way it reports an untagged document's `Tags`. RECORDED
-    /// BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture `ssm-association-create-and-list`
-    /// step `setup#2`): the create's own response carries neither member while the describe
-    /// carries both as `[]`, so this shape belongs to the describe rather than to every
-    /// read.
+    /// category" (both `CategoryList`/`CategoryEnumList`, `@length` 0..3): they are ONE
+    /// list of classifications spelled twice — the enum value and the words Systems
+    /// Manager words it with ([`category_label`]) — so a describe reports both from the
+    /// document's own categories ([`DocumentRecord::categories`]) and the two can never
+    /// disagree. Systems Manager classifies the documents it publishes, so a document
+    /// created through this API carries no category, which a describe reports as an empty
+    /// list rather than as a missing member, the way it reports an untagged document's
+    /// `Tags`. RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+    /// `ssm-association-create-and-list` step `setup#2`): the create's own response carries
+    /// neither member while the describe carries both, so this shape belongs to the
+    /// describe rather than to every read.
     pub fn described_version(&self, version: &DocumentVersionRecord) -> DocumentDescription {
         DocumentDescription {
-            category: Some(Vec::new()),
-            category_enum: Some(Vec::new()),
+            category: Some(self.categories.iter().map(|held| category_label(held)).collect()),
+            category_enum: Some(self.categories.clone()),
             ..self.description_of(version)
         }
     }

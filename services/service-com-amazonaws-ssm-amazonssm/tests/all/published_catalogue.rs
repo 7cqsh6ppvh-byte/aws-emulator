@@ -205,10 +205,21 @@ async fn every_published_document_is_projected_from_the_catalogue() {
             "case {case}: expected the publication date the catalogue carries \
              ({default_millis}), got {identifier}"
         );
-        assert!(
+        // A document of a type Systems Manager runs is compatible with at least one
+        // platform; one whose type runs nothing (a template, a change template, an
+        // approval policy) is compatible with none, and the member is absent.
+        let runs_somewhere = !service_com_amazonaws_ssm_amazonssm::state::document_platforms::DOCUMENT_TYPES_WITHOUT_PLATFORMS
+            .contains(&entry.document_type);
+        assert_eq!(
             !string_list(identifier, "PlatformTypes").is_empty(),
-            "case {case}: a document is compatible with at least one platform, got \
-             {identifier}"
+            runs_somewhere,
+            "case {case}: a document of type {} is compatible with {}, got {identifier}",
+            entry.document_type,
+            if runs_somewhere {
+                "at least one platform"
+            } else {
+                "no platform"
+            }
         );
     }
 }
