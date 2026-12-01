@@ -45,6 +45,9 @@
 use std::collections::BTreeMap;
 
 use crate::ops::types::{EnvironmentError, EnvironmentResponse};
+// The ONE reading of a `KMSKeyArn` member that names no key, shared with every other member
+// of this service that carries such a value ([`crate::state::kms_key_lookup`]).
+use crate::state::kms_key_lookup::named_key;
 
 /// Why the key a function's environment variables are encrypted with cannot decrypt them.
 ///
@@ -300,18 +303,6 @@ fn relayed_call_message(sentence: &str, answer: &RelayedKeyAnswer) -> String {
 /// about the environment itself rather than one call's own answer.
 fn report_message(sentence: &str, answer: &RelayedKeyAnswer) -> String {
     format!("{sentence}{clause}", clause = relay_clause(answer, " "))
-}
-
-/// The key a `KMSKeyArn` member NAMES, or `None` when it names none.
-///
-/// `KMSKeyArn`'s own pattern admits the empty string beside a key ARN
-/// (`smithy_query(query="operation",operation="CreateFunction")` reports
-/// `^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()$`), and a function holding it is a function
-/// encrypted under no customer managed key: there is nothing to ask the key service about,
-/// and nothing it could answer. One reading for every entry point here, so the configure
-/// path and the use paths cannot judge the same stored value differently.
-fn named_key(kms_key_arn: Option<&str>) -> Option<&str> {
-    kms_key_arn.filter(|arn| !arn.is_empty())
 }
 
 /// Why the environment variables of a function configured with `kms_key_arn` cannot be

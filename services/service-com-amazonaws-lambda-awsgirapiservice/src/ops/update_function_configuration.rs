@@ -449,6 +449,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
+        // The key this request's own `DurableConfig` names, read once: the refusal below is
+        // judged on it, and the probe after the configuration is written is made on it.
+        let durable_key = input
+            .durable_config
+            .as_ref()
+            .and_then(|config| config.kms_key_arn.clone());
+
         // A Lambda function is a REGIONAL resource, so a `FunctionName` given as an ARN of
         // another Region names no function at this endpoint and is refused exactly as a
         // name no function is held under is
@@ -547,6 +554,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 }
+            }
+        }
+
+        // "An optional ARN of the Key Management Service (KMS) customer managed key that is
+        // used to encrypt your durable execution's payload data": Lambda performs that
+        // encryption ITSELF, by wrapping a data key with the key, so a key of any spec but a
+        // symmetric encryption one is a key the payload could never be sealed under — the
+        // update is refused with the function's `DurableConfig` left exactly as it was (see
+        // [`crate::state::unsymmetric_durable_key_refusal`], including every answer that
+        // establishes nothing about the key and refuses nothing). The function has to exist
+        // for its configuration to be updated at all, so that is settled first, exactly as
+        // the environment key above settles it; the key store is read under a guard of its
+        // own, scoped to the read, so none of this service's is held across it.
+        if durable_key.is_some() {
+            let held = {
+                let store = state.lock();
+                store.functions.contains_key(&reference.name)
+            };
+            if !held {
+                return Err(not_found(&region, &reference.name));
+            }
+            if let Some(message) = crate::state::unsymmetric_durable_key_refusal(
+                &*self.engine,
+                &region,
+                durable_key.as_deref(),
+            ) {
+                return Err(invalid_parameter(message));
             }
         }
 
@@ -971,6 +1005,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `GetFunctionConfiguration` reports exactly what this call persisted.
         let stored = record.config.clone();
         let reported = record.configuration(crate::state::VERSION_LATEST, &stored);
+        // A configuration that SETS the durable key is a configuration Lambda has to be able
+        // to encrypt an execution's payload under, so the key is probed with the two
+        // operations that encryption performs — and both calls are recorded in the account's
+        // event history against that key (see [`crate::state::probe_durable_key`]). Made with
+        // this service's guard released, so the key store is reached with none of ours held.
+        drop(store);
+        crate::state::probe_durable_key(
+            &*self.engine,
+            ctx,
+            &region,
+            &crate::state::function_arn(&region, &reference.name),
+            durable_key.as_deref(),
+            now,
+        );
         // A configuration change is a new revision of the function, so no environment built
         // before it serves an invocation made after it: the instance Lambda provisions in the
         // window this update opened is an EXECUTION ENVIRONMENT stood up off the next

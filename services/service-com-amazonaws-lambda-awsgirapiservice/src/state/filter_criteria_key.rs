@@ -52,6 +52,12 @@ const SERVICE_PRINCIPAL_ZONE: &str = "amazonaws.com";
 /// (`EventSourceMappingConfiguration$FilterCriteria`).
 const FILTER_CRITERIA_KEY_OPERATION: &str = "Decrypt";
 
+/// What this service was asking the key service, for the operator-visible line an emulator
+/// with no key service mounted leaves behind
+/// ([`super::kms_key_lookup::mounted_key_store`]).
+const FILTER_CRITERIA_KEY_LOOKUP: &str = "whether a mapping's filter-criteria key admits this \
+                                          service";
+
 /// How Lambda words the refusal of a configuration whose key withholds that use from this
 /// service: that the service principal was denied the decrypt of the caller's own filter
 /// criteria, and which document the caller fixes it in.
@@ -113,22 +119,10 @@ pub fn filter_criteria_key_denial<Eng: Send + Sync + 'static>(
     if super::event_source_filter::patterns_of(criteria).is_empty() {
         return None;
     }
-    let Some(kms) = kms_store::service_state(engine) else {
-        // Visible to an operator: a lookup nothing answered lets the configuration through, so
-        // without this line it would be indistinguishable from a key whose policy KMS said
-        // admits this service.
-        ::tracing::warn!(
-            "no KMS service is mounted beside Lambda; a mapping's filter-criteria key is accepted"
-        );
-        return None;
-    };
-    // A key named by an ARN lives in the Region that ARN names, because that is the endpoint
-    // holding it; the Region the call was signed for is where anything else would live. The
-    // value is read as a Region LABEL first, so caller-supplied text cannot name something
-    // else.
-    let key_region = ::service_common::arn::parse(key_arn)
-        .and_then(|arn| ::service_common::arn::region_label(arn.region))
-        .unwrap_or(request_region);
+    let kms = super::kms_key_lookup::mounted_key_store(engine, FILTER_CRITERIA_KEY_LOOKUP)?;
+    // The Region the key lives in, read as this service reads every key identifier
+    // ([`super::kms_key_lookup::key_region`]).
+    let key_region = super::kms_key_lookup::key_region(request_region, key_arn);
     let mut caller = kms_authorization::Caller::service_principal(SERVICE_PRINCIPAL, mapping_arn);
     // Both published spellings of this service's principal name it (see
     // [`regional_service_principal`]), so a statement written in either is about this use.

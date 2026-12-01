@@ -29,7 +29,8 @@
 use std::time::SystemTime;
 
 use crate::management_events::{
-    recorded_caller, recorded_user_agent, ManagementEventLog, SessionAuditDirectory,
+    recorded_caller, recorded_user_agent, AuditedResource, ManagementEventLog,
+    SessionAuditDirectory,
 };
 
 /// One call an emulated service made to another service's API for the caller it was
@@ -55,6 +56,38 @@ pub struct OnBehalfOfCall {
     /// The values it answered with, as the record's `responseElements`; `None` for a call
     /// whose answer the record does not carry — which is every answer holding key material.
     pub response_elements: Option<serde_json::Value>,
+    /// The resources the called operation acted on, as the pairs CloudTrail reports in an
+    /// event's `Resources` and a lookup by `ResourceType` or `ResourceName` selects on.
+    ///
+    /// Stated by the caller rather than derived here, and only for a resource the calling
+    /// service RESOLVED before it made the call: a record naming a resource nothing resolved
+    /// would be reported to such a lookup as fact. Empty is the answer for a call whose
+    /// resource the caller cannot vouch for, which is what every record carried before this
+    /// member existed.
+    pub resources: Vec<AuditedResource>,
+    /// The exception class the called service answered the call under, as the record's
+    /// `errorCode`, with the sentence it stated as `errorMessage` — `None` for a call it
+    /// served.
+    ///
+    /// A call the called service REFUSED is normally no record of this kind at all: the
+    /// calling service relays the failure to its own caller, and the record of the refusal
+    /// belongs to the service that refused it. What this member is for is the answer that
+    /// refuses the call and SERVES the caller — a dry run, which "checks if your request will
+    /// succeed" and is then always answered with the exception that says so — where the
+    /// calling service got what it asked for and the record has to carry the class the call
+    /// was answered under all the same.
+    pub answered_as: Option<CalledServiceRefusal>,
+}
+
+/// The class an in-process call was answered under, when that answer is the one the calling
+/// service asked for (see [`OnBehalfOfCall::answered_as`]).
+#[derive(Debug, Clone)]
+pub struct CalledServiceRefusal {
+    /// The exception class, as the called service's model names it
+    /// (`DryRunOperationException`) — the record's `errorCode`.
+    pub code: String,
+    /// The sentence that service stated with it — the record's `errorMessage`.
+    pub message: String,
 }
 
 /// Record `call` in the account's event history as a call made on behalf of the caller of
@@ -104,6 +137,11 @@ pub fn record_on_behalf_of_answered<Eng: Send + Sync + 'static>(
 ) -> Option<String> {
     let log = management_event_log(engine)?;
     let caller = recorded_caller(parts);
+    // The class the called service answered under, read off ONCE: a call it served states
+    // neither member (see [`OnBehalfOfCall::answered_as`]).
+    let (error_code, error_message) = call.answered_as.map_or((None, None), |answered| {
+        (Some(answered.code), Some(answered.message))
+    });
     // The session the caller's credential belongs to, when it is a temporary one the
     // account's directory holds: a call a role session needed is attributed to that session
     // and to the role that issued it, exactly as the session's own calls are.
@@ -137,9 +175,10 @@ pub fn record_on_behalf_of_answered<Eng: Send + Sync + 'static>(
         account_id: ::engine::emulator_account_id().to_string(),
         user_agent: recorded_user_agent(parts),
         // The pairs CloudTrail reports in an event's `Resources` are not this recorder's to
-        // invent: a record naming a resource nothing resolved would be reported to a lookup
-        // by `ResourceName` as fact.
-        resources: Vec::new(),
+        // invent: what it carries is what the CALLING service resolved before it made the
+        // call, because a record naming a resource nothing resolved would be reported to a
+        // lookup by `ResourceName` as fact.
+        resources: call.resources,
         request_parameters: call.request_parameters,
         response_elements: call.response_elements,
         // A service making a call for a caller reports nothing beside the parameters it
@@ -147,9 +186,10 @@ pub fn record_on_behalf_of_answered<Eng: Send + Sync + 'static>(
         additional_event_data: None,
         // A call that failed is not recorded here: the service that makes one of these calls
         // relays the failure to its own caller, and the record of the failed call belongs to
-        // the service that refused it.
-        error_code: None,
-        error_message: None,
+        // the service that refused it. The one exception is the answer that refuses the call
+        // and serves the caller — a dry run (see [`OnBehalfOfCall::answered_as`]).
+        error_code,
+        error_message,
     };
     // The id the called service answered THIS call under — a client's own response names
     // the call the client made, not this one.
@@ -214,6 +254,11 @@ mod tests {
             read_only: true,
             request_parameters: serde_json::json!({"keyId": "a-key"}),
             response_elements: None,
+            resources: vec![AuditedResource::new(
+                "AWS::KMS::Key",
+                "arn:aws:kms:us-east-1:000000000000:key/a-key",
+            )],
+            answered_as: None,
         }
     }
 
@@ -290,6 +335,57 @@ mod tests {
                 event["responseElements"].is_null(),
                 "case {case:?}: a call whose answer the record does not carry records none, \
                  got {event}"
+            );
+            assert_eq!(
+                event["resources"][0]["ARN"],
+                serde_json::json!("arn:aws:kms:us-east-1:000000000000:key/a-key"),
+                "case {case:?}: the record names the resource the calling service resolved, \
+                 got {event}"
+            );
+        }
+    }
+
+    /// RULE: the class a call was answered under is the record's `errorCode`, with the
+    /// sentence the called service stated as `errorMessage` — and a call it SERVED carries
+    /// neither. The rows differ along whether the answer was the one the calling service
+    /// asked for (a dry run) or the ordinary served answer.
+    #[test]
+    fn the_class_a_call_was_answered_under_is_what_the_record_states() {
+        let engine = ::engine::InMemoryEngine::new();
+        let rows = [
+            ("a served call", None, serde_json::Value::Null, serde_json::Value::Null),
+            (
+                "a dry run, answered by the exception that says so",
+                Some(CalledServiceRefusal {
+                    code: "DryRunOperationException".to_string(),
+                    message: "The request would have succeeded, but the DryRun option is set."
+                        .to_string(),
+                }),
+                serde_json::json!("DryRunOperationException"),
+                serde_json::json!(
+                    "The request would have succeeded, but the DryRun option is set."
+                ),
+            ),
+        ];
+        for (case, answered_as, expected_code, expected_message) in rows {
+            let parts = client_request("AKIDTEST");
+            let mut probe = call("GenerateDataKey", "kms.amazonaws.com", "lambda.amazonaws.com");
+            probe.answered_as = answered_as;
+            record_on_behalf_of(&engine, &parts, probe, SystemTime::now());
+            let log = management_event_log(&engine).expect("the engine carries event history");
+            let held = log.lock();
+            let event = held
+                .iter()
+                .next_back()
+                .expect("the record just written is the newest one")
+                .to_cloudtrail_event_json();
+            assert_eq!(
+                event["errorCode"], expected_code,
+                "case {case:?}: expected errorCode {expected_code}, got {event}"
+            );
+            assert_eq!(
+                event["errorMessage"], expected_message,
+                "case {case:?}: expected errorMessage {expected_message}, got {event}"
             );
         }
     }

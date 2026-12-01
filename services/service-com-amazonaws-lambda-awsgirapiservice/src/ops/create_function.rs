@@ -530,6 +530,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
+        // The key this request's own `DurableConfig` names, read once: the refusal below is
+        // judged on it, and the probe after the function is stored is made on it.
+        let durable_key = input
+            .durable_config
+            .as_ref()
+            .and_then(|config| config.kms_key_arn.clone());
+
         // "For a container image, the code property must include the URI of a container
         // image in the Amazon ECR registry": Lambda FOLLOWS that reference when the
         // package is stored, in the function's own Region. A URI that is no image of that
@@ -674,6 +681,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into());
             }
+        }
+
+        // "An optional ARN of the Key Management Service (KMS) customer managed key that is
+        // used to encrypt your durable execution's payload data" (`DurableConfig$KMSKeyArn`):
+        // Lambda performs that encryption ITSELF, by wrapping a data key with the key, so a
+        // key of any spec but a symmetric encryption one is a key the payload could never be
+        // sealed under and the function is never created — the same reading
+        // `UpdateFunctionConfiguration` makes of a key configured later (see
+        // [`crate::state::unsymmetric_durable_key_refusal`], including every answer that
+        // establishes nothing about the key and refuses nothing).
+        if let Some(message) = crate::state::unsymmetric_durable_key_refusal(
+            &*self.engine,
+            &region,
+            durable_key.as_deref(),
+        ) {
+            return Err(invalid_parameter(message));
         }
 
         // The references that configuration NAMES, resolved against the account's EC2
@@ -957,7 +980,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut record = crate::state::FunctionRecord {
             arn: crate::state::function_arn(&region, &reference.name),
-            region,
+            // Cloned rather than moved: the durable-key probe below is made in the Region
+            // this call was served in, after the record has been stored.
+            region: region.clone(),
             config,
             code,
             // Nothing is being deployed to a function that is still being created, so the
@@ -1114,6 +1139,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (see `crate::state::concurrency_metering`).
         drop(store);
         crate::state::drive_concurrency_metering(&self.engine);
+        // A function CREATED with a durable key is a function Lambda has to be able to
+        // encrypt an execution's payload under, so the key is probed with the two operations
+        // that encryption performs — and both calls are recorded in the account's event
+        // history against that key, exactly as a key configured later is (see
+        // [`crate::state::probe_durable_key`]). Made with this service's guard released.
+        crate::state::probe_durable_key(
+            &*self.engine,
+            ctx,
+            &region,
+            &crate::state::function_arn(&region, &stored_name),
+            durable_key.as_deref(),
+            now,
+        );
         // The function is `Pending` until its provisioning is done, and what Lambda
         // provisions in that window is the EXECUTION ENVIRONMENT its first invocation runs in
         // — so one is stood up here rather than on that invocation's path

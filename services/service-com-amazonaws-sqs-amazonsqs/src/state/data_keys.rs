@@ -513,6 +513,12 @@ fn record_kms_call<Eng: Send + Sync + 'static>(
             request_parameters,
             // A cryptographic operation answers with key material, which no record carries.
             response_elements: None,
+            // This service resolved the queue's key through its own identifier rather than
+            // through KMS, so it states no resolved resource for the record to name.
+            resources: Vec::new(),
+            // The call was SERVED: the data key was generated, or the message's data key was
+            // opened.
+            answered_as: None,
         },
         now,
         answered_as,

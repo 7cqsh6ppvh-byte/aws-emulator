@@ -3036,6 +3036,12 @@ pub use event_source_queue_probe::absent_queue_event_source_refusal;
 pub mod event_source_stream_resolution;
 pub use event_source_stream_resolution::{names_one_table_stream, table_stream_named};
 
+/// The ONE reading of a KMS key identifier the members below carry — which store holds the
+/// key and which Region it lives in — lives in [`kms_key_lookup`], shared by every member of
+/// this service that names such a key, so no two of them look in different places.
+pub mod kms_key_lookup;
+pub use kms_key_lookup::{key_region, mounted_key_store, named_key};
+
 /// Whether the customer managed key such a mapping's FILTER CRITERIA would be sealed under
 /// lets this service open them again lives in [`filter_criteria_key`], apart from the readings
 /// above for the same reason the queue probe is: it asks the service that owns keys. The create
@@ -3044,6 +3050,18 @@ pub use event_source_stream_resolution::{names_one_table_stream, table_stream_na
 pub mod filter_criteria_key;
 pub use filter_criteria_key::{
     filter_criteria_key_denial, regional_service_principal, FILTER_CRITERIA_KEY_DENIED_MESSAGE,
+};
+
+/// Whether the customer managed key a function's DURABLE configuration names is one Lambda
+/// could envelope-encrypt an execution's payload data under, and the probe of that key the
+/// account's event history records, live in [`durable_config_key`] — apart from the readings
+/// above for the same reason the mapping's key is: both ask the service that owns keys. The
+/// create and the update share it, so neither accepts a key the other would refuse — see the
+/// module's own header.
+pub mod durable_config_key;
+pub use durable_config_key::{
+    probe_durable_key, unsymmetric_durable_key_message, unsymmetric_durable_key_refusal,
+    DURABLE_ENCRYPTION_CONTEXT_NAME,
 };
 
 /// WHICH destinations such a mapping may hand a record of a failed batch to lives in

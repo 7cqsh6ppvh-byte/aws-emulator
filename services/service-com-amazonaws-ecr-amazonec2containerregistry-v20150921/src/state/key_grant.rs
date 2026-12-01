@@ -438,6 +438,12 @@ fn record<Eng: Send + Sync + 'static>(
             read_only,
             request_parameters,
             response_elements,
+            // The key these calls are made on is named in the parameters the record carries;
+            // this service states no resolved resource beside them.
+            resources: Vec::new(),
+            // Only a call KMS SERVED is recorded here: a refused one is relayed to this
+            // service's own caller instead.
+            answered_as: None,
         },
         SystemTime::now(),
     );
