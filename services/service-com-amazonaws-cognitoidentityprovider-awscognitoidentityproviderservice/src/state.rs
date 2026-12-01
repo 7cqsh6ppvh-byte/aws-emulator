@@ -109,6 +109,11 @@ mod domain_name;
 /// The four fixed authentication context class reference levels a user pool
 /// reports, and the name each one carries for a pool that overrides none.
 mod acr_levels;
+/// The URLs this service publishes for a client to fetch or write later: a user
+/// import job's pre-signed CSV upload target, and the hosted UI (classic) logo
+/// and style sheet of a level of a user pool.
+mod locators;
+pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
 pub use device_auth::*;
@@ -4167,129 +4172,6 @@ pub fn is_user_import_job_id_shaped(job_id: &str) -> bool {
         && suffix
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// The first path segment of the locator a user import job's CSV is uploaded to.
-/// Shared by the locator [`user_import_csv_upload_url`] hands out and by the
-/// route that accepts the upload (`crate::service`), so the two cannot drift.
-pub const USER_IMPORT_CSV_ROUTE: &str = "user-import-jobs";
-
-/// Where a client uploads the CSV file of the import job `job_id`:
-/// `UserImportJobType.PreSignedUrl`, "The pre-signed URL target for uploading
-/// the CSV file".
-///
-/// AWS answers an Amazon S3 pre-signed URL here. This emulator provisions no
-/// object store, so the URL names THIS job's CSV on the endpoint THIS REQUEST
-/// ARRIVED AT, and this service accepts the upload on that path itself (see
-/// `crate::service`) — a URL a client can really write the file to, rather than
-/// one pointing at the real service. A request that names no host of its own gets
-/// no locator at all rather than a baked-in one, which would point a following
-/// client's upload at the real service.
-///
-/// `host` is taken only when it LOOKS like a `host[:port]`, so a caller cannot
-/// get a string of its own into the value this service reports.
-pub fn user_import_csv_upload_url(host: &str, user_pool_id: &str, job_id: &str) -> Option<String> {
-    is_host_shaped(host)
-        .then(|| format!("https://{host}/{USER_IMPORT_CSV_ROUTE}/{user_pool_id}/{job_id}"))
-}
-
-/// The path segment under a user pool's level that the classic hosted UI serves
-/// its logo image on. Shared by the locator [`hosted_logo_url`] hands out and by
-/// the route that serves it (`crate::service`), so the two cannot drift.
-pub const HOSTED_LOGO_FILE: &str = "assets/login_logo.png";
-
-/// Where a client fetches the logo image stored for `client_id` of
-/// `user_pool_id`: `UICustomizationType.ImageUrl`, "A URL path to the hosted
-/// logo image of your UI customization".
-///
-/// A URL a BROWSER then fetches, so it is rooted at the endpoint of this
-/// emulator the request being served reached
-/// ([`reached_endpoint_authority`]) — this emulator serves the stored bytes on
-/// that same path itself (see `crate::service`), so the locator leads back to
-/// where the caller is already talking. A caller that resolves AWS's own
-/// hostnames reaches no endpoint of this emulator and is published the
-/// CloudFront distribution that fronts the POOL's hosted UI assets
-/// ([`UserPool::hosted_ui_asset_distribution`]) instead, which is the authority
-/// AWS itself publishes there
-/// ([`UserPool::to_ui_customization_type`] chooses between the two).
-///
-/// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
-/// is published with an empty or invented authority.
-pub fn hosted_logo_url(asset_host: &str, user_pool_id: &str, client_id: &str) -> Option<String> {
-    is_host_shaped(asset_host)
-        .then(|| format!("https://{asset_host}/{user_pool_id}/{client_id}/{HOSTED_LOGO_FILE}"))
-}
-
-/// The path segment under a level's CSS VERSION that the classic hosted UI
-/// serves its stored stylesheet on. Shared by the locator [`hosted_css_url`]
-/// hands out and by the route that serves it (`crate::service`), so the two
-/// cannot drift.
-pub const HOSTED_CSS_FILE: &str = "assets/CSS/custom-css.css";
-
-/// Where a client fetches the CSS document stored for `client_id` of
-/// `user_pool_id` at version `css_version`: the `CSSUrl` a read or a write of a
-/// hosted UI customization reports beside the `CSSVersion` it is published
-/// under.
-///
-/// The stylesheet is published per pool, per app client and per CSS version,
-/// and — exactly as the logo locator does ([`hosted_logo_url`]) — the URL is
-/// rooted at the endpoint of this emulator the request being served reached
-/// ([`reached_endpoint_authority`]), falling back to the CloudFront
-/// distribution that fronts the POOL's hosted UI assets for the caller that
-/// reaches no endpoint of this emulator. The version it names is the one the
-/// stored document was minted under, so a locator handed out before a later
-/// write still names the document it was handed out for, and this emulator
-/// serves that document on the same path itself (see `crate::service`).
-///
-/// `asset_host` is taken only when it LOOKS like a `host[:port]`, so no locator
-/// is published with an empty or invented authority.
-pub fn hosted_css_url(
-    asset_host: &str,
-    user_pool_id: &str,
-    client_id: &str,
-    css_version: &str,
-) -> Option<String> {
-    (is_host_shaped(asset_host) && is_css_version_shaped(css_version)).then(|| {
-        format!("https://{asset_host}/{user_pool_id}/{client_id}/{css_version}/{HOSTED_CSS_FILE}")
-    })
-}
-
-/// Whether `candidate` has the form of a `CSSVersionType` value this service
-/// mints ([`version_stamp`]): a non-empty run of digits, which is what the CSS
-/// locator carries as a path segment.
-pub fn is_css_version_shaped(candidate: &str) -> bool {
-    !candidate.is_empty()
-        && candidate.len() <= 64
-        && candidate.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// The endpoint host this request addressed — its `Host` header, or the
-/// authority of the request URI when it carries one — which is the endpoint a
-/// locator an operation hands out has to name. `None` when the request names no
-/// endpoint of its own.
-pub fn request_host(ctx: &smithy_server_runtime::OperationContext<'_>) -> Option<String> {
-    ctx.parts()
-        .headers
-        .get(::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| {
-            ctx.parts()
-                .uri
-                .authority()
-                .map(::http::uri::Authority::as_str)
-        })
-        .map(ToString::to_string)
-}
-
-/// Whether `host` is a non-empty `host[:port]` a locator may be rooted at.
-///
-/// The workspace's one reading of that question
-/// ([`::service_common::data_plane_addressing::is_host_shaped`]), so a locator this service
-/// publishes is rooted at every address form this emulator is reached at — an IPv6 literal,
-/// which RFC 3986 brackets, included — and the readings of which host a request reached
-/// ([`reached_endpoint_authority`]) and of which host a locator may name cannot disagree.
-fn is_host_shaped(host: &str) -> bool {
-    ::service_common::data_plane_addressing::is_host_shaped(host)
 }
 
 /// A fresh `ClientId`: 26 characters, satisfying the modelled `^[\w+]+$`.

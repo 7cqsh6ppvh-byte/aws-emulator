@@ -1154,12 +1154,10 @@ async fn propagating_user_context_data_needs_the_app_clients_secret() {
 /// target with, carrying no credential and no `X-Amz-Target`, only the path of
 /// the locator this service handed out — and answer its HTTP status.
 async fn upload(router: &MultiServiceRouter, url: &str, csv: &[u8]) -> u16 {
-    let path = url
-        .strip_prefix(&format!("https://{ENDPOINT_HOST}"))
-        .unwrap_or_else(|| panic!("{url} must be a locator on {ENDPOINT_HOST}"));
+    let path = crate::user_import_csv_presigned_target::locator_target("an upload", url);
     let request = http::Request::builder()
         .method("PUT")
-        .uri(path)
+        .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
         .body(Bytes::from(csv.to_vec()))

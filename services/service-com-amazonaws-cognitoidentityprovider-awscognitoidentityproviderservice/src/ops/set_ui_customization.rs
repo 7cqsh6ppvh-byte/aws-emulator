@@ -225,13 +225,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Stored first, then rendered from the STORED record, so the response
         // is exactly what a later `GetUICustomization` of this level reads back.
+        //
+        // The `CSSUrl` this WRITE publishes is a TEMPLATE: it states where the
+        // level's stylesheet is published and leaves the literal
+        // `crate::state::HOSTED_CSS_VERSION_SEGMENT` token where the version
+        // goes, for a caller to substitute the `CSSVersion` in force — the one a
+        // later read of this level reports — so a client that keeps the locator
+        // keeps fetching the document in force rather than this write's revision.
         pool.apply_ui_customization(&client_id, input.css, input.image_file, now);
         let stored = pool
             .ui_customizations
             .get(&client_id)
             .ok_or_else(internal_error)?;
         Ok(SetUICustomizationOutput {
-            ui_customization: pool.to_ui_customization_type(stored, reached_endpoint.as_deref()),
+            ui_customization: pool.to_ui_customization_type(
+                stored,
+                reached_endpoint.as_deref(),
+                crate::state::CssLocator::Templated,
+            ),
         })
     }
 }

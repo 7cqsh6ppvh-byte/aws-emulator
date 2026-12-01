@@ -208,13 +208,10 @@ async fn put_csv(router: &MultiServiceRouter, case: &str, job: &Value, body: Vec
     let url = job["PreSignedUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the job carries a PreSignedUrl, got {job}"));
-    let path = url
-        .split_once(ENDPOINT_HOST)
-        .map(|(_, path)| path)
-        .unwrap_or_else(|| panic!("case {case:?}: {url} must be a locator on {ENDPOINT_HOST}"));
+    let path = crate::user_import_csv_presigned_target::locator_target(case, url);
     let request = http::Request::builder()
         .method("PUT")
-        .uri(path)
+        .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
         .body(Bytes::from(body))

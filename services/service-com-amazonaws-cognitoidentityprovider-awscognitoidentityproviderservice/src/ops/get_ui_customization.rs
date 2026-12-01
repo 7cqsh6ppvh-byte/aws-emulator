@@ -196,7 +196,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::reached_endpoint_authority(ctx.parts(), ctx.endpoint().as_str());
         let ui_customization = pool
             .ui_customization(input.client_id.as_deref())
-            .map(|stored| pool.to_ui_customization_type(stored, reached_endpoint.as_deref()))
+            .map(|stored| {
+                // A READ answers one revision of the stylesheet — the one it
+                // just rendered, under the `CSSVersion` it reports — so its
+                // `CSSUrl` names that revision rather than the template a write
+                // publishes.
+                pool.to_ui_customization_type(
+                    stored,
+                    reached_endpoint.as_deref(),
+                    crate::state::CssLocator::AtStoredVersion,
+                )
+            })
             .unwrap_or_default();
         Ok(GetUICustomizationOutput { ui_customization })
     }

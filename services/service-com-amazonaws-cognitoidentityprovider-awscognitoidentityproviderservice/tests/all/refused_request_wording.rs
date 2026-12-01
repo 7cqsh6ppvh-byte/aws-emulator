@@ -1322,13 +1322,10 @@ async fn job_with_file(
     let url = job["PreSignedUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("a created job carries its locator, got {job}"));
-    let path = url
-        .split_once(ENDPOINT_HOST)
-        .map(|(_, path)| path.to_string())
-        .unwrap_or_else(|| panic!("{url} must be a locator on {ENDPOINT_HOST}"));
+    let path = crate::user_import_csv_presigned_target::locator_target("an upload", url);
     let request = http::Request::builder()
         .method("PUT")
-        .uri(path)
+        .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
         .body(Bytes::from(file))

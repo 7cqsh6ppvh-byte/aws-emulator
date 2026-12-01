@@ -1,0 +1,635 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The upload target a user import job publishes: `UserImportJobType.PreSignedUrl`,
+//! driven through the router exactly as an SDK and an uploading client drive it
+//! (`POST /` with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`, then an
+//! anonymous `PUT` of the CSV file to the locator the create answered).
+//!
+//! The rule under test: the member carries a PRE-SIGNED URL — an https URL whose
+//! path addresses THIS job's CSV upload and whose query carries the SigV4
+//! presigning parameters `X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`,
+//! `X-Amz-Expires`, `X-Amz-SignedHeaders` and `X-Amz-Signature` — so a client can
+//! write the file to it with no credential of its own, and can read `X-Amz-Expires`
+//! to learn how long it may. The locator is minted once and stored with the job, so
+//! every later read reports the same one, and each job gets a target of its own.
+//!
+//! Each table row names the case it asserts and every assertion reports the value
+//! it actually saw.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use serde_json::{json, Map, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
+
+/// A request's SigV4 credential scope is what routes it to this service. The
+/// signature is never checked here: the suite turns request authentication off.
+const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
+     Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
+     SignedHeaders=host;x-amz-date, Signature=0000";
+
+/// A CloudWatch Logs role in the account every emulated resource reports.
+const IMPORT_ROLE: &str = "arn:aws:iam::000000000000:role/cognito-import";
+
+/// The query parameters a SigV4 QUERY-PRESIGNED request carries, which are the
+/// fixed part of the form of a pre-signed URL (AWS Signature Version 4,
+/// "Authenticating requests: using query parameters"). A URL missing any of them
+/// is not pre-signed and no S3-compatible target accepts it.
+pub(crate) const PRESIGNING_PARAMETERS: [&str; 6] = [
+    "X-Amz-Algorithm",
+    "X-Amz-Credential",
+    "X-Amz-Date",
+    "X-Amz-Expires",
+    "X-Amz-SignedHeaders",
+    "X-Amz-Signature",
+];
+
+/// The header a client must send with a presigned write to a service outside the
+/// S3 family, which the framework's signer binds into the signature and lists as
+/// a required header of the URL it minted.
+pub(crate) const PAYLOAD_HEADER: (&str, &str) = ("x-amz-content-sha256", "UNSIGNED-PAYLOAD");
+
+/// The path and query of `url`, which is what a client sends when it follows the
+/// locator: everything after the `https://<authority>` the URL is rooted at. The
+/// authority is where this emulator is reachable and is not part of the form under
+/// test.
+pub(crate) fn locator_target(case: &str, url: &str) -> String {
+    let rest = url
+        .strip_prefix("https://")
+        .unwrap_or_else(|| panic!("case {case:?}: {url} must be an https locator"));
+    let at = rest
+        .find('/')
+        .unwrap_or_else(|| panic!("case {case:?}: {url} must carry a path"));
+    rest[at..].to_string()
+}
+
+/// The decoded query fields of `url`, keyed by name, as a client parses them. The decoding
+/// is the framework's own ([`smithy_server_runtime::percent_decode`]), so a presigning
+/// parameter is read back exactly as the emulator's verifier reads it.
+fn query_fields(case: &str, url: &str) -> Vec<(String, String)> {
+    let target = locator_target(case, url);
+    let (_, query) = target
+        .split_once('?')
+        .unwrap_or_else(|| panic!("case {case:?}: {url} must carry a query string"));
+    query
+        .split('&')
+        .map(|field| {
+            let (name, value) = field.split_once('=').unwrap_or((field, ""));
+            (
+                name.to_string(),
+                smithy_server_runtime::percent_decode(value),
+            )
+        })
+        .collect()
+}
+
+/// One emulator with just this service mounted.
+fn router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router.set_request_authentication(false);
+    router
+}
+
+/// Call `operation` with `body` at `host` and return its status and JSON body. A
+/// `host` of `None` sends no `Host` header at all, which is a request that names
+/// no endpoint of its own.
+async fn call(
+    router: &MultiServiceRouter,
+    host: Option<&str>,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            format!("AWSCognitoIdentityProviderService.{operation}"),
+        )
+        .header("authorization", AUTHORIZATION);
+    if let Some(host) = host {
+        request = request.header("host", host);
+    }
+    let request = request
+        .body(Bytes::from(body.to_string()))
+        .expect("the request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or_else(|error| {
+            panic!(
+                "{operation} answered a body that is not JSON ({error}): {:?}",
+                String::from_utf8_lossy(response.body())
+            )
+        })
+    };
+    (status, payload)
+}
+
+/// Call `operation` at the usual endpoint, requiring success.
+async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+    let (status, payload) = call(router, Some(ENDPOINT_HOST), operation, body).await;
+    assert_eq!(
+        status, 200,
+        "{operation} must succeed, got {status} with {payload}"
+    );
+    payload
+}
+
+/// The endpoint most of the suite's requests address.
+const ENDPOINT_HOST: &str = "cognito-idp.us-east-1.amazonaws.com";
+
+/// Create a pool and return its minted `UserPoolId`.
+async fn pool(router: &MultiServiceRouter, name: &str) -> String {
+    ok(router, "CreateUserPool", &json!({ "PoolName": name })).await["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string()
+}
+
+/// One row of the table: the endpoint the create arrives at and the job it asks
+/// for. The rows differ along what the rule generalises over — the host the
+/// request names (including a request that names none, and one that names an
+/// address with a port), the form and length of the `JobName`, and whether a
+/// `PasswordHashingAlgorithm` is submitted.
+struct Case {
+    case: &'static str,
+    host: Option<&'static str>,
+    job_name: String,
+    algorithm: Option<&'static str>,
+}
+
+/// The table.
+fn cases() -> Vec<Case> {
+    vec![
+        Case {
+            case: "a create at this service's AWS endpoint",
+            host: Some(ENDPOINT_HOST),
+            job_name: "import-alpha".to_string(),
+            algorithm: None,
+        },
+        Case {
+            case: "a create at a host:port address",
+            host: Some("127.0.0.1:9297"),
+            job_name: "import-beta".to_string(),
+            algorithm: Some("BCRYPT"),
+        },
+        Case {
+            case: "a create that names no endpoint of its own",
+            host: None,
+            job_name: "import-gamma".to_string(),
+            algorithm: Some("ARGON2ID"),
+        },
+        Case {
+            case: "the shortest JobName the model admits",
+            host: Some(ENDPOINT_HOST),
+            job_name: "j".to_string(),
+            algorithm: None,
+        },
+        Case {
+            // `UserImportJobNameType` is modelled len 1..128
+            // (`smithy_query(query="shape",shape="UserImportJobNameType")`).
+            case: "a JobName at the modelled length maximum",
+            host: Some(ENDPOINT_HOST),
+            job_name: "n".repeat(128),
+            algorithm: None,
+        },
+    ]
+}
+
+/// A `CreateUserImportJob` request body; an unset algorithm is left OUT.
+fn create_request(user_pool_id: &str, row: &Case) -> Value {
+    let mut body = Map::new();
+    body.insert("UserPoolId".to_string(), json!(user_pool_id));
+    body.insert("JobName".to_string(), json!(row.job_name));
+    body.insert("CloudWatchLogsRoleArn".to_string(), json!(IMPORT_ROLE));
+    if let Some(algorithm) = row.algorithm {
+        body.insert("PasswordHashingAlgorithm".to_string(), json!(algorithm));
+    }
+    Value::Object(body)
+}
+
+#[tokio::test]
+async fn every_created_job_publishes_a_pre_signed_upload_target() {
+    let router = router();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    for (index, row) in cases().into_iter().enumerate() {
+        let case = row.case;
+        let user_pool_id = pool(&router, &format!("presigned-{index}-pool")).await;
+        let (status, payload) = call(
+            &router,
+            row.host,
+            "CreateUserImportJob",
+            &create_request(&user_pool_id, &row),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the create must succeed, got {status} with {payload}"
+        );
+        let job = &payload["UserImportJob"];
+        let job_id = job["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a minted job id, got {job}"))
+            .to_string();
+        let url = job["PreSignedUrl"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a created job publishes its target: {job}"))
+            .to_string();
+
+        // The modelled length maximum of `PreSignedUrlType`
+        // (`smithy_query(query="shape",shape="PreSignedUrlType")`) is 2048.
+        assert!(
+            url.len() <= 2048,
+            "case {case:?}: the locator must fit PreSignedUrlType, got {} characters",
+            url.len()
+        );
+        // The path addresses THIS job's upload, whatever host the URL is rooted
+        // at: the host is per-environment, the path is this job's.
+        let target = locator_target(case, &url);
+        let (path, _) = target
+            .split_once('?')
+            .unwrap_or_else(|| panic!("case {case:?}: {url} must carry a query string"));
+        assert_eq!(
+            path,
+            format!("/user-import-jobs/{user_pool_id}/{job_id}"),
+            "case {case:?}: the target must address this job's upload, got {path}"
+        );
+
+        // Every presigning parameter is there, each with a value.
+        let fields = query_fields(case, &url);
+        for name in PRESIGNING_PARAMETERS {
+            let value = fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value.as_str());
+            assert!(
+                value.is_some_and(|value| !value.is_empty()),
+                "case {case:?}: a pre-signed URL carries {name}, got {value:?} in {target}"
+            );
+        }
+        // A client parses `X-Amz-Expires` to decide whether to re-create the job,
+        // so it is a whole number of seconds: the span the upload target stays
+        // signed for, which is the window the job it belongs to can still be
+        // started in — "you created a job, but did not start the job within 24-48
+        // hours ... the job can't be started"
+        // (`smithy_query(query="doc",shape="UserImportJobType",member="Status")`),
+        // whose earliest documented bound is 24 hours. Stated here as that span
+        // rather than read off the implementation's own constant.
+        let expires = fields
+            .iter()
+            .find(|(field, _)| field == "X-Amz-Expires")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            expires.parse::<u64>().ok(),
+            Some(24 * 60 * 60),
+            "case {case:?}: X-Amz-Expires states the span the target stays signed for, \
+             got {expires:?}"
+        );
+        // The credential names the scope the signature was made under, and the
+        // signed headers name what the client must send.
+        let credential = fields
+            .iter()
+            .find(|(field, _)| field == "X-Amz-Credential")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        assert!(
+            credential.contains("/cognito-idp/aws4_request"),
+            "case {case:?}: the credential names this service's scope, got {credential:?}"
+        );
+        let signed_headers = fields
+            .iter()
+            .find(|(field, _)| field == "X-Amz-SignedHeaders")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        assert!(
+            signed_headers.split(';').any(|header| header == "host"),
+            "case {case:?}: the signature covers the host, got {signed_headers:?}"
+        );
+
+        // Each job gets a target of its own.
+        assert!(
+            seen.insert(target.clone()),
+            "case {case:?}: each job must get an upload target of its own, got the repeat \
+             {target}"
+        );
+
+        // The locator is minted once and STORED: every later read reports it.
+        let read = ok(
+            &router,
+            "DescribeUserImportJob",
+            &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
+        )
+        .await;
+        assert_eq!(
+            read["UserImportJob"]["PreSignedUrl"],
+            json!(url),
+            "case {case:?}: a read reports the stored locator, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_published_target_accepts_the_csv_the_job_then_imports() {
+    let router = router();
+    let user_pool_id = pool(&router, "presigned-upload-pool").await;
+
+    // The rows differ along the file written to the target: a header row alone,
+    // a header row with one user, and one with several.
+    let rows: [(&str, &str, u64); 3] = [
+        ("a header row alone", "cognito:username,email\n", 0),
+        (
+            "a header row and one user",
+            "cognito:username,email\nalice,alice@example.com\n",
+            1,
+        ),
+        (
+            "a header row and three users",
+            "cognito:username,email\na,a@example.com\nb,b@example.com\nc,c@example.com\n",
+            3,
+        ),
+    ];
+
+    for (case, file, users) in rows {
+        let created = ok(
+            &router,
+            "CreateUserImportJob",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "JobName": format!("upload-{users}"),
+                "CloudWatchLogsRoleArn": IMPORT_ROLE,
+            }),
+        )
+        .await;
+        let job = &created["UserImportJob"];
+        let job_id = job["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a minted job id, got {job}"))
+            .to_string();
+        let url = job["PreSignedUrl"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a created job publishes its target: {job}"))
+            .to_string();
+
+        // The ANONYMOUS `PUT` a client writes a pre-signed target with: no
+        // credential of its own and no `X-Amz-Target`, only the locator this
+        // service handed out, query parameters and all, plus the header the
+        // signature binds into itself.
+        let request = http::Request::builder()
+            .method("PUT")
+            .uri(locator_target(case, &url))
+            .header("host", ENDPOINT_HOST)
+            .header("content-type", "text/csv")
+            .header(PAYLOAD_HEADER.0, PAYLOAD_HEADER.1)
+            .body(Bytes::from(file))
+            .expect("the request is well formed");
+        let response = router.dispatch(request).await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "case {case:?}: the pre-signed target must accept the CSV, got {:?}",
+            String::from_utf8_lossy(response.body())
+        );
+
+        // The file really reached the job: it is what the import then reads, so
+        // the start the empty-handed job is refused now succeeds.
+        let (status, payload) = call(
+            &router,
+            Some(ENDPOINT_HOST),
+            "StartUserImportJob",
+            &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a job whose file arrived can be started, got {status} with {payload}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The target is a CREDENTIAL: the emulator verifies it before storing anything
+// ---------------------------------------------------------------------------
+
+/// The base URL the authenticating router of the test below publishes and signs for; its
+/// host is what the presigned signature covers.
+const SIGNED_BASE: &str = "https://cognito-idp-presigned.invalid";
+
+/// The signing name this service verifies a request under (OPERATIONS.md, "Wire protocol").
+const SIGNING_NAME: &str = "cognito-idp";
+
+/// The Region the suite's signed calls are made in.
+const REGION: &str = "us-east-1";
+
+/// The keys this emulator process publishes, which a caller signs with and the emulator
+/// verifies against.
+fn published_keys() -> (String, String) {
+    let keys = ::emulator_server::request_authentication::SigV4Authenticator::for_this_process();
+    (keys.access_key_id.clone(), keys.secret_access_key.clone())
+}
+
+/// One emulator that VERIFIES every request signature, publishing [`SIGNED_BASE`].
+fn authenticating_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(true);
+    router.set_url_base(
+        smithy_server_runtime::EndpointUrl::parse(SIGNED_BASE).expect("the base URL parses"),
+    );
+    router.register_service(cognito_idp::EmulatedService::new(engine));
+    router
+}
+
+/// One control-plane call, SigV4-signed with the emulator's published keys by the
+/// workspace's own signer, so the authenticating router serves it.
+async fn signed_call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("{SIGNED_BASE}/"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            format!("AWSCognitoIdentityProviderService.{operation}"),
+        )
+        .body(body.to_string().into_bytes())
+        .expect("the request is well formed");
+    let (key_id, secret) = published_keys();
+    ::service_common::in_process_sigv4::sign_in_process_request_as(
+        &mut request,
+        SIGNING_NAME,
+        REGION,
+        &key_id,
+        &secret,
+    )
+    .await
+    .expect("the test request must sign");
+    let (parts, body) = request.into_parts();
+    let response = router
+        .dispatch(http::Request::from_parts(parts, Bytes::from(body)))
+        .await;
+    let status = response.status().as_u16();
+    let payload = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, payload)
+}
+
+/// Follow `url` with a `PUT` of `file`, the way a client follows a pre-signed address: at
+/// the address it names, carrying no credential of its own beyond the presigned query the
+/// URL already holds.
+async fn follow(router: &MultiServiceRouter, url: &str, file: &str) -> (u16, String) {
+    let authority = url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or_default()
+        .to_string();
+    let request = http::Request::builder()
+        .method("PUT")
+        .uri(url)
+        .header("host", authority)
+        .header(PAYLOAD_HEADER.0, PAYLOAD_HEADER.1)
+        .body(Bytes::from(file.to_string()))
+        .expect("the request is well formed");
+    let response = router.dispatch(request).await;
+    (
+        response.status().as_u16(),
+        String::from_utf8_lossy(response.body()).to_string(),
+    )
+}
+
+/// Whether the job `job_id` of `user_pool_id` holds a file to import, read through the
+/// operation that reads one: a start succeeds only for a job whose file arrived.
+async fn can_start(router: &MultiServiceRouter, user_pool_id: &str, job_id: &str) -> bool {
+    let (status, _) = signed_call(
+        router,
+        "StartUserImportJob",
+        &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
+    )
+    .await;
+    status == 200
+}
+
+/// The published upload target is itself the CREDENTIAL for the write it admits, so an
+/// emulator that verifies request signatures honours the address it minted and refuses a
+/// write that presents no signature of that address — which is what keeps the file this
+/// job will import from being written by anyone who can reach the port.
+#[tokio::test]
+async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
+    let router = authenticating_router();
+    let (status, created_pool) =
+        signed_call(&router, "CreateUserPool", &json!({ "PoolName": "signed-pool" })).await;
+    assert_eq!(
+        status, 200,
+        "a signed control call must be served, got {status} with {created_pool}"
+    );
+    let user_pool_id = created_pool["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for name in ["signed-job-one", "signed-job-two"] {
+        let (status, created) = signed_call(
+            &router,
+            "CreateUserImportJob",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "JobName": name,
+                "CloudWatchLogsRoleArn": IMPORT_ROLE,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "the create must be served, got {status} with {created}"
+        );
+        let job = &created["UserImportJob"];
+        targets.push((
+            job["JobId"].as_str().expect("a minted job id").to_string(),
+            job["PreSignedUrl"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a created job publishes its target, got {job}"))
+                .to_string(),
+        ));
+    }
+    let (job_id, url) = targets[0].clone();
+    let (other_job_id, other_url) = targets[1].clone();
+    let file = "cognito:username,email\nalice,alice@example.com\n";
+
+    // The rows differ along what the write presents: nothing of the signature at all, a
+    // signature altered in flight, and the signature of ANOTHER target put on this job's
+    // path. None of them may store a byte.
+    let (path, query) = url
+        .split_once('?')
+        .unwrap_or_else(|| panic!("the published target carries a presigned query, got {url}"));
+    let other_query = other_url
+        .split_once('?')
+        .map(|(_, query)| query.to_string())
+        .unwrap_or_default();
+    let tampered = query
+        .split('&')
+        .map(|field| match field.strip_prefix("X-Amz-Signature=") {
+            // One hexadecimal digit of the signature changed, which is a signature of
+            // nothing: the rest of the address is the one that was handed out.
+            Some(value) => format!("X-Amz-Signature=0{}", &value[1..]),
+            None => field.to_string(),
+        })
+        .collect::<Vec<String>>()
+        .join("&");
+    let refused: [(&str, String); 3] = [
+        ("a write presenting no signature at all", path.to_string()),
+        (
+            "a write whose signature was altered in flight",
+            format!("{path}?{tampered}"),
+        ),
+        (
+            "a write presenting another target's signature",
+            format!("{path}?{other_query}"),
+        ),
+    ];
+    for (case, address) in refused {
+        let (status, body) = follow(&router, &address, file).await;
+        assert!(
+            (400..500).contains(&status),
+            "case {case:?}: the emulator must refuse it, got {status} with {body}"
+        );
+        assert!(
+            !can_start(&router, &user_pool_id, &job_id).await,
+            "case {case:?}: a refused write must leave the job with nothing to import"
+        );
+    }
+
+    // The address as it was handed out is honoured, and the file it carried is the one the
+    // job then imports.
+    let (status, body) = follow(&router, &url, file).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (200, ""),
+        "the published target must accept the write it was minted for, got {status} with {body}"
+    );
+    assert!(
+        can_start(&router, &user_pool_id, &job_id).await,
+        "the job whose file arrived must be startable"
+    );
+    // The write reached the job the ADDRESS named and no other.
+    assert!(
+        !can_start(&router, &user_pool_id, &other_job_id).await,
+        "a write to one target must leave the other job with nothing to import"
+    );
+}

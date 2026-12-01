@@ -336,6 +336,12 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
             ("SetUICustomization", &written["UICustomization"]),
             ("GetUICustomization", &read["UICustomization"]),
         ] {
+            let version = rendered["CSSVersion"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: {answered_by} reports the CSS version, got {rendered}")
+                })
+                .to_string();
             for member in LOCATOR_MEMBERS {
                 let url = rendered[member].as_str().unwrap_or_else(|| {
                     panic!("case {case:?}: {answered_by} publishes {member}, got {rendered}")
@@ -351,7 +357,10 @@ async fn a_published_asset_locator_leads_back_to_an_endpoint_that_serves_it() {
                 } else {
                     logo.clone()
                 };
-                let (status, served) = fetch(&router, case, url).await;
+                // A style sheet locator a WRITE publishes is a template: a
+                // client follows it with the version in force substituted in.
+                let followed = url.replace("{{css_version}}", &version);
+                let (status, served) = fetch(&router, case, &followed).await;
                 assert_eq!(
                     (status, served == expected_bytes),
                     (200, true),

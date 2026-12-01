@@ -4,9 +4,14 @@
 //! Stores a user import job in a stored user pool under a freshly minted
 //! `JobId`, and returns the STORED job, so a later `DescribeUserImportJob`
 //! renders the same resource. A new job is `Created`: it imports nothing until
-//! `StartUserImportJob` is called. The job is minted with the locator a client
-//! uploads its CSV to ([`crate::state::user_import_csv_upload_url`]), built from
-//! the endpoint this request arrived at. An unknown `UserPoolId` is refused with
+//! `StartUserImportJob` is called. The job is minted with the PRE-SIGNED locator
+//! a client uploads its CSV to ([`crate::state::user_import_csv_upload_url`]),
+//! query-signed for this emulator so the upload needs no credential of its own:
+//! a client follows it with a plain `PUT` of the file carrying the header that
+//! signature binds (`x-amz-content-sha256: UNSIGNED-PAYLOAD`, which the signer
+//! lists as a required header of a presigned write outside the S3 family), and
+//! the write is served — and its signature verified — by
+//! `crate::service::user_import_csv`. An unknown `UserPoolId` is refused with
 //! `ResourceNotFoundException`, and a pool already holding
 //! [`crate::state::MAX_USER_IMPORT_JOBS_PER_POOL`] jobs with
 //! `LimitExceededException`.
@@ -185,9 +190,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         };
         let now = ::std::time::SystemTime::now();
-        // The endpoint this request arrived at, which is what the job's CSV
-        // upload locator is built from.
-        let host = crate::state::request_host(ctx);
 
         let mut guard = state.lock();
         let pool = guard
@@ -223,9 +225,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pool_id.clone(),
             input.cloud_watch_logs_role_arn.clone(),
             input.password_hashing_algorithm.clone(),
-            host.as_deref().and_then(|host| {
-                crate::state::user_import_csv_upload_url(host, &pool_id, &job_id)
-            }),
+            // "The pre-signed URL target for uploading the CSV file"
+            // (`UserImportJobType.PreSignedUrl`): minted here and stored, so
+            // every later read of the job reports the locator the job was
+            // created with.
+            crate::state::user_import_csv_upload_url(ctx, &pool_id, &job_id),
             now,
         );
 

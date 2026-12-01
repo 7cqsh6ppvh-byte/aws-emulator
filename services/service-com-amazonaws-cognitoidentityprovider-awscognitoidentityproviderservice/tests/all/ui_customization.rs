@@ -412,6 +412,45 @@ fn assert_rendered(
     }
 }
 
+/// `rendered` with its `CSSUrl` left out, for comparing a write's answer with a
+/// read's: the two locate one level's style sheet, and the version segment is
+/// the one thing they differ in — a write publishes the TEMPLATE a client
+/// substitutes into, a read the revision it answered ([`assert_css_locators`]).
+fn without_css_url(rendered: &Value) -> Value {
+    let mut copy = rendered.clone();
+    if let Some(members) = copy.as_object_mut() {
+        members.remove("CSSUrl");
+    }
+    copy
+}
+
+/// Assert the `CSSUrl` a write published and the one a read of the same level
+/// published are the same locator: the write's carries the literal
+/// `{{css_version}}` token and the read's is that template with the `CSSVersion`
+/// in force substituted into it; a level holding no style sheet publishes
+/// neither.
+fn assert_css_locators(label: &str, written: &Value, read: &Value) {
+    let template = written.get("CSSUrl").and_then(Value::as_str);
+    let located = read.get("CSSUrl").and_then(Value::as_str);
+    let Some(template) = template else {
+        assert_eq!(
+            located, None,
+            "case {label:?}: a level holding no style sheet publishes no CSSUrl, got {read}"
+        );
+        return;
+    };
+    assert!(
+        template.contains("{{css_version}}"),
+        "case {label:?}: a write publishes the locator as a template, got {template}"
+    );
+    let version = read["CSSVersion"].as_str().unwrap_or_default();
+    assert_eq!(
+        located,
+        Some(template.replace("{{css_version}}", version).as_str()),
+        "case {label:?}: the read must locate the revision it answered, got {read}"
+    );
+}
+
 #[tokio::test]
 async fn set_branding_round_trips_through_stored_state() {
     let router = router();
@@ -446,9 +485,11 @@ async fn set_branding_round_trips_through_stored_state() {
         )
         .await;
         assert_eq!(
-            read["UICustomization"], *stored,
+            without_css_url(&read["UICustomization"]),
+            without_css_url(stored),
             "case {label:?}: the read must render what the set stored, got {read}"
         );
+        assert_css_locators(label, stored, &read["UICustomization"]);
         // A second read answers the same again.
         let reread = ok(
             &router,
@@ -457,7 +498,7 @@ async fn set_branding_round_trips_through_stored_state() {
         )
         .await;
         assert_eq!(
-            reread["UICustomization"], *stored,
+            reread["UICustomization"], read["UICustomization"],
             "case {label:?}: a repeated read changes nothing, got {reread}"
         );
 
@@ -646,9 +687,11 @@ async fn a_member_the_request_omits_keeps_its_stored_value() {
         )
         .await;
         assert_eq!(
-            read["UICustomization"], *answered,
+            without_css_url(&read["UICustomization"]),
+            without_css_url(answered),
             "case {case:?}: the read must render what the set stored, got {read}"
         );
+        assert_css_locators(case, answered, &read["UICustomization"]);
     }
 }
 

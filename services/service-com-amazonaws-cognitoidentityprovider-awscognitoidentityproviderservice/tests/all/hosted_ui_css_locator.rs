@@ -8,13 +8,15 @@
 //! `GET` of the reported `CSSUrl`).
 //!
 //! The rule under test: a hosted UI customization that holds a style sheet
-//! publishes it, so every answer that renders that customization — the write's
-//! own and every later read's — reports one `CSSUrl` locating the STORED
-//! document of that level under the `CSSVersion` the answer reports for it, at
-//! the endpoint that serves it — the pool's hosted UI asset domain for the
-//! caller that reaches no endpoint of this emulator, as every request of this
-//! suite does — and that URL serves the stored document; a level that holds no
-//! style sheet publishes none.
+//! publishes it, so every answer that renders that customization reports a
+//! `CSSUrl` locating the STORED document of that level at the endpoint that
+//! serves it — the pool's hosted UI asset domain for the caller that reaches no
+//! endpoint of this emulator, as every request of this suite does. A WRITE
+//! publishes the locator as a TEMPLATE, leaving the literal `{{css_version}}`
+//! token where the version goes for a caller to substitute the `CSSVersion` in
+//! force into, while a READ locates the revision it just rendered under its own
+//! `CSSVersion`; either way the substituted URL serves the stored document, and a
+//! level that holds no style sheet publishes none.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! value it actually saw.
@@ -36,6 +38,21 @@ const ENDPOINT: &str = "cognito-idp.us-east-1.amazonaws.com";
 /// configuration for all clients with a ClientId of ALL"
 /// (`smithy_query(query="doc",shape="SetUICustomization")`).
 const ALL_CLIENTS: &str = "ALL";
+
+/// The literal token a TEMPLATED `CSSUrl` carries where the version of the
+/// document to fetch goes, which a client substitutes the `CSSVersion` it holds
+/// into.
+const VERSION_PLACEHOLDER: &str = "{{css_version}}";
+
+/// `template` with its version placeholder substituted by `version`, which is
+/// what a client does with the locator a write published.
+fn substitute(case: &str, template: &str, version: &str) -> String {
+    assert!(
+        template.contains(VERSION_PLACEHOLDER),
+        "case {case:?}: a published template carries {VERSION_PLACEHOLDER}, got {template}"
+    );
+    template.replace(VERSION_PLACEHOLDER, version)
+}
 
 /// The modelled length maximum of `CSSType`, the type of
 /// `SetUICustomization.CSS` (`smithy_query(query="shape",shape="CSSType")`); its
@@ -256,22 +273,24 @@ async fn every_stored_style_sheet_is_published_at_the_url_the_answers_report() {
             continue;
         };
 
-        // The locator addresses THIS level's document under the version the
-        // same answer reports for it.
+        // The WRITE publishes the locator as a template: where this level's
+        // stylesheet is published, with the version left for the caller to
+        // substitute.
         let version = css_version(case, written);
-        let expected =
-            format!("https://{assets}/{user_pool_id}/{level}/{version}/assets/CSS/custom-css.css");
+        let template =
+            format!("https://{assets}/{user_pool_id}/{level}/{VERSION_PLACEHOLDER}/assets/CSS/custom-css.css");
         assert_eq!(
             css_url(written),
-            Some(expected.as_str()),
-            "case {case:?}: the write must publish the document it stored, got {written}"
+            Some(template.as_str()),
+            "case {case:?}: the write must publish the locator as a template, got {written}"
         );
-        // The write and the read render one locator: both answer the stored
-        // document, so neither can drift from the other.
+        // The READ locates the revision it rendered, which is the template with
+        // the `CSSVersion` the read reports substituted into it.
+        let expected = substitute(case, &template, &version);
         assert_eq!(
             (css_url(read), css_version(case, read).as_str()),
             (Some(expected.as_str()), version.as_str()),
-            "case {case:?}: the read must publish the same document as the write, got {read}"
+            "case {case:?}: the read must locate the document it rendered, got {read}"
         );
 
         // The URL really serves the stored document, to an anonymous browser
@@ -336,6 +355,13 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
         ),
     ];
 
+    // The locator a client KEEPS is the template the first write published; the
+    // version it substitutes is the `CSSVersion` the write in force reports, so
+    // one stored template keeps naming the document in force.
+    let template = format!(
+        "https://{assets}/{user_pool_id}/{client_id}/{VERSION_PLACEHOLDER}/assets/CSS/custom-css.css"
+    );
+
     for (case, written_css, expected_css) in rows {
         let written = ok(
             &router,
@@ -345,19 +371,17 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
         .await;
         let written = &written["UICustomization"];
         let version = css_version(case, written);
-        let expected = format!(
-            "https://{assets}/{user_pool_id}/{client_id}/{version}/assets/CSS/custom-css.css"
-        );
         assert_eq!(
             css_url(written),
-            Some(expected.as_str()),
-            "case {case:?}: the write publishes the document in force, got {written}"
+            Some(template.as_str()),
+            "case {case:?}: every write publishes the one template, got {written}"
         );
+        let expected = substitute(case, &template, &version);
         let (status, body, _) = fetch(&router, &expected).await;
         assert_eq!(
             (status, body.as_str()),
             (200, expected_css),
-            "case {case:?}: the published URL serves the document in force, got {status} with \
+            "case {case:?}: the substituted URL serves the document in force, got {status} with \
              {body:?}"
         );
     }

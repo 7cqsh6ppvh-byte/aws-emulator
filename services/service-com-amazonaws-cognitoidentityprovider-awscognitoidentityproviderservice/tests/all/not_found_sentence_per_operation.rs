@@ -219,14 +219,12 @@ async fn import_job(
     let url = job["PreSignedUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: a created job carries its locator: {job}"));
-    let path = url
-        .strip_prefix(&format!("https://{ENDPOINT_HOST}"))
-        .unwrap_or_else(|| panic!("case {case:?}: {url} must be a locator on {ENDPOINT_HOST}"));
+    let path = crate::user_import_csv_presigned_target::locator_target(case, url);
     // The ANONYMOUS `PUT` a client writes the CSV file with: no credential and
-    // no `X-Amz-Target`, only the path of the locator this service handed out.
+    // no `X-Amz-Target`, only the locator this service handed out.
     let request = http::Request::builder()
         .method("PUT")
-        .uri(path)
+        .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
         .body(Bytes::from(CSV_FILE))

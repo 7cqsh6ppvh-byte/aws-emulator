@@ -11,8 +11,8 @@
 //! * a created job is stored under a minted `JobId` and renders `JobName`,
 //!   `UserPoolId`, `CloudWatchLogsRoleArn` and `PasswordHashingAlgorithm`
 //!   exactly as submitted, with the three user counters at zero, no CSV result
-//!   invented, and a `PreSignedUrl` naming this job's CSV on the endpoint the
-//!   create arrived at (and none at all when the request named no endpoint);
+//!   invented, and a pre-signed `PreSignedUrl` addressing this job's CSV upload
+//!   (`user_import_csv_presigned_target` covers its form in full);
 //! * a job's `Status` is computed from the stored lifecycle instants and the
 //!   clock: `Created` until started, `Pending` until the import is due,
 //!   `InProgress` from then on, the terminal status its import run earned once
@@ -196,12 +196,10 @@ async fn upload_csv(router: &MultiServiceRouter, case: &str, job: &Value) {
     let url = job["PreSignedUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: a created job carries its locator: {job}"));
-    let path = url
-        .strip_prefix(&format!("https://{ENDPOINT_HOST}"))
-        .unwrap_or_else(|| panic!("case {case:?}: {url} must be a locator on {ENDPOINT_HOST}"));
+    let path = crate::user_import_csv_presigned_target::locator_target(case, url);
     let request = http::Request::builder()
         .method("PUT")
-        .uri(path)
+        .uri(&path)
         .header("host", ENDPOINT_HOST)
         .header("content-type", "text/csv")
         .body(Bytes::from(CSV_FILE))
@@ -387,13 +385,16 @@ async fn a_created_job_is_stored_and_read_back_as_created() {
             job.get("CreationDate").is_some(),
             "case {case:?}: a created job carries its CreationDate, got {job}"
         );
-        assert_eq!(
-            job["PreSignedUrl"],
-            json!(format!(
-                "https://{ENDPOINT_HOST}/user-import-jobs/{user_pool_id}/{job_id}"
-            )),
-            "case {case:?}: the CSV locator must name this job on the endpoint the \
-             create arrived at, got {job}"
+        // The locator is a pre-signed upload target for THIS job's CSV; its
+        // form is asserted in full by the `user_import_csv_presigned_target`
+        // suite, so here only the job it addresses is read back.
+        let url = job["PreSignedUrl"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a created job publishes its target: {job}"));
+        let target = crate::user_import_csv_presigned_target::locator_target(case, url);
+        assert!(
+            target.starts_with(&format!("/user-import-jobs/{user_pool_id}/{job_id}?")),
+            "case {case:?}: the pre-signed target must address this job's upload, got {target}"
         );
         for absent in ["StartDate", "CompletionDate", "CompletionMessage"] {
             assert!(
@@ -849,15 +850,16 @@ async fn a_listing_pages_the_stored_jobs_and_refuses_a_foreign_token() {
     );
 }
 
-/// A locator is minted only where the create named an endpoint to point at, and
-/// it is STORED with the job rather than recomputed per read.
+/// The upload target is signed for the endpoint this emulator is reachable at
+/// rather than for the `Host` a create happened to name, and it is STORED with
+/// the job rather than recomputed per read.
 #[tokio::test]
-async fn a_create_that_names_no_endpoint_gets_no_csv_locator() {
+async fn a_create_that_names_no_endpoint_still_publishes_its_csv_target() {
     let router = router();
     let user_pool_id = pool(&router, "import-no-endpoint-pool").await;
 
     // A request with no `Host` header and no authority in its URI names no
-    // endpoint for a locator to point at; its credential scope still routes it.
+    // endpoint of its own; its credential scope still routes it.
     let body = json!({
         "UserPoolId": user_pool_id,
         "JobName": "no-endpoint-job",
@@ -884,18 +886,21 @@ async fn a_create_that_names_no_endpoint_gets_no_csv_locator() {
     let payload: Value =
         serde_json::from_slice(response.body()).expect("the response body is JSON");
     let job = payload["UserImportJob"].clone();
-    assert!(
-        job.get("PreSignedUrl").is_none(),
-        "case \"a create naming no endpoint\": no locator is invented, got {job}"
-    );
+    let url = job["PreSignedUrl"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case \"a create naming no endpoint\": the job publishes its target, got {job}")
+        })
+        .to_string();
 
     // The locator is STORED with the job, not recomputed per read: a later read
-    // that does name an endpoint still reports none.
+    // that does name an endpoint reports the one the create minted.
     let job_id = job["JobId"].as_str().expect("a minted job id").to_string();
     let read = describe(&router, &user_pool_id, &job_id).await;
-    assert!(
-        read.get("PreSignedUrl").is_none(),
-        "case \"reading a job minted without a locator\": expected none, got {read}"
+    assert_eq!(
+        read["PreSignedUrl"],
+        json!(url),
+        "case \"reading a job minted at another endpoint\": expected the stored locator, got {read}"
     );
 }
 

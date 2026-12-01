@@ -1899,14 +1899,18 @@ impl UserPool {
     /// `DomainDescriptionType.CloudFrontDistribution`, which is the authority
     /// AWS itself publishes there.
     ///
-    /// Everything else in both locators — the pool, the level and the stored
-    /// document's own CSS version — comes from STATE, so the write's own answer
-    /// and every later read of the same level published at one endpoint name one
-    /// document.
+    /// Everything else in both locators — the pool and the level — comes from
+    /// STATE, so the write's own answer and every later read of the same level
+    /// published at one endpoint address one level's assets.
+    ///
+    /// How the CSS locator names the VERSION is `css_locator`'s to say: a read
+    /// locates the revision it is answering, and a write publishes the template
+    /// a caller substitutes the version in force into (see [`CssLocator`]).
     pub fn to_ui_customization_type(
         &self,
         customization: &UiCustomization,
         reached_endpoint: Option<&str>,
+        css_locator: CssLocator,
     ) -> crate::ops::types::UICustomizationType {
         let assets = reached_endpoint.unwrap_or(self.hosted_ui_asset_distribution.as_str());
         crate::ops::types::UICustomizationType {
@@ -1919,16 +1923,18 @@ impl UserPool {
             css_version: Some(customization.css_version.clone()),
             last_modified_date: Some(to_date_time(customization.last_modified_date)),
             creation_date: Some(to_date_time(customization.creation_date)),
-            // The locator addresses the CSS document THIS level has stored,
-            // under the version it is stored at, so a level holding no
-            // stylesheet publishes none to fetch.
-            css_url: customization.css.as_ref().and_then(|_| {
-                hosted_css_url(
+            // The locator addresses the CSS document THIS level has stored, so
+            // a level holding no stylesheet publishes none to fetch.
+            css_url: customization.css.as_ref().and_then(|_| match css_locator {
+                CssLocator::AtStoredVersion => hosted_css_url(
                     assets,
                     &self.id,
                     &customization.client_id,
                     &customization.css_version,
-                )
+                ),
+                CssLocator::Templated => {
+                    hosted_css_url_template(assets, &self.id, &customization.client_id)
+                }
             }),
         }
     }
