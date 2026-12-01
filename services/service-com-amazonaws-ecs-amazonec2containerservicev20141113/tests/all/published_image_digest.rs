@@ -34,17 +34,12 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    awsvpc_network_configuration, create_cluster, list, ok, poll_until, service, string,
+    awsvpc_network_configuration, create_cluster, is_sha256_digest, list, ok, poll_until, service,
+    string,
 };
 
 /// The cluster every task below runs in.
 const CLUSTER: &str = "publisheddigest";
-
-/// The algorithm half of the digest a manifest is addressed by, as an OCI digest spells it.
-const SHA256_PREFIX: &str = "sha256:";
-
-/// How many hexadecimal digits the hex half of a `sha256` digest carries.
-const SHA256_HEX_DIGITS: usize = 64;
 
 /// `Task$lastStatus` of a task whose containers are running.
 const RUNNING: &str = "RUNNING";
@@ -235,17 +230,6 @@ fn only_container(task: &Value, case: &str) -> Value {
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("case {case:?}: expected the container, got {task}"))
-}
-
-/// Whether `digest` is spelled as the `sha256` digest of a manifest: the algorithm this
-/// registry addresses content by, then that algorithm's output in lower-case hexadecimal.
-fn is_sha256_digest(digest: &str) -> bool {
-    digest.strip_prefix(SHA256_PREFIX).is_some_and(|hex| {
-        hex.len() == SHA256_HEX_DIGITS
-            && hex
-                .chars()
-                .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit))
-    })
 }
 
 #[tokio::test]

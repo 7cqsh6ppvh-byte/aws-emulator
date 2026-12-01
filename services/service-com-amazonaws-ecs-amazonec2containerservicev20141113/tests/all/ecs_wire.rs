@@ -559,6 +559,27 @@ pub(crate) fn assert_millisecond_resolution(case: &str, member: &str, reported: 
     );
 }
 
+/// The algorithm half of the digest a manifest is addressed by, as an OCI digest spells it.
+pub(crate) const SHA256_PREFIX: &str = "sha256:";
+
+/// How many hexadecimal digits the hex half of a `sha256` digest carries.
+pub(crate) const SHA256_HEX_DIGITS: usize = 64;
+
+/// Whether `digest` is spelled as the `sha256` digest of a manifest: the algorithm a registry
+/// addresses content by, then that algorithm's output in lower-case hexadecimal.
+///
+/// The ONE reader of that FORM for this binary's suites: what a digest is OF is the registry's
+/// own, so a suite asserting that a container reported one shares this check rather than
+/// keeping a copy that could come to disagree with it.
+pub(crate) fn is_sha256_digest(digest: &str) -> bool {
+    digest.strip_prefix(SHA256_PREFIX).is_some_and(|hex| {
+        hex.len() == SHA256_HEX_DIGITS
+            && hex
+                .chars()
+                .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit))
+    })
+}
+
 /// An EC2 instance identity document, as the agent reads it from
 /// `http://169.254.169.254/latest/dynamic/instance-identity/document/`. It carries the
 /// `accountId` and the `instanceId` a registration must supply.
