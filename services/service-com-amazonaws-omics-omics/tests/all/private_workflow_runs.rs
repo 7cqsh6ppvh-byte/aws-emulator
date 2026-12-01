@@ -183,7 +183,7 @@ pub(crate) async fn get_run(router: &MultiServiceRouter, id: &str) -> (u16, Valu
     call(router, "GET", &format!("/run/{id}"), None).await
 }
 
-async fn delete_run(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn delete_run(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "DELETE", &format!("/run/{id}"), None).await
 }
 
@@ -382,7 +382,15 @@ async fn await_workflow_status(
 }
 
 /// Read the run until it reports `expected`, and answer that response.
-async fn await_run_status(router: &MultiServiceRouter, id: &str, expected: &str) -> Value {
+///
+/// Polling the CONDITION rather than sleeping a fixed span: the status is owed to the
+/// clock, so what is asserted is that it arrives, not when a single read happened to land.
+/// Shared with the other suites that wait for a run's status.
+pub(crate) async fn await_run_status(
+    router: &MultiServiceRouter,
+    id: &str,
+    expected: &str,
+) -> Value {
     let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, body) = get_run(router, id).await;

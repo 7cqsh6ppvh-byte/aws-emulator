@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Cancels a run: the stored record stops advancing through the run progression and is
+//! moved to the transient `STOPPING`, with the terminal `CANCELLED` owed to the clock one
+//! transition span later. The operation answers HTTP 202 with no body, and the run a
+//! later `GetRun` or `ListRuns` reports is the one record this call changed.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A cancel asks that the run go no further, so a run that is ALREADY winding down or has
+//! already stopped is left exactly as it stands and the call is still accepted: what the
+//! cancel asks for already holds of that run. An id no stored run carries answers the
+//! modelled `ResourceNotFoundException` (HTTP 404).
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +175,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelRun"))
+        // Every branch below records the call through `crate::state::audit`: a cancel
+        // changes the store, so the log is where its effect stays attributable.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            CancelRunErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        // Settle first, so the status this call acts on is the one every other reader
+        // would report: a run the clock has already stopped is not moved again.
+        store.settle(now_ms);
+
+        let run = store.run_mut(&input.id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            CancelRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::run_not_found_message(&input.id),
+            })
+        })?;
+
+        let changed = run.cancel(now_ms);
+        let id = run.id.clone();
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            if changed {
+                crate::state::AuditOutcome::RunCancelled
+            } else {
+                // The run was already winding down, or had already stopped: the cancel
+                // asked for what already held of it and changed nothing.
+                crate::state::AuditOutcome::NoChange
+            },
+            Some(&id),
+        );
+
+        Ok(CancelRunOutput)
     }
 }

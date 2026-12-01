@@ -208,6 +208,23 @@ pub const RUN_STATUS_SEQUENCE: &[&str] = &["PENDING", "STARTING", "RUNNING", "FA
 /// timestamp rule cannot drift apart.
 pub const RUN_STATUS_RUNNING: &str = "RUNNING";
 
+/// The `RunStatus` a run carries from the moment a cancel is accepted until the clock
+/// has stopped it, from the same modelled `RunStatus` enum: the service has taken the
+/// cancel and the run is winding down, so it is no longer advancing through
+/// [`RUN_STATUS_SEQUENCE`].
+pub const RUN_STATUS_STOPPING: &str = "STOPPING";
+
+/// The `RunStatus` the clock owes a `STOPPING` run, from the same enum: the terminal
+/// status a cancelled run rests in.
+pub const RUN_STATUS_CANCELLED: &str = "CANCELLED";
+
+/// `RunStatus$statusMessage` of a run that stopped because it was cancelled.
+///
+/// A cancel is not a failure, so a run that lands here carries no `failureReason`: it
+/// stopped because its caller asked it to, which is what this message says.
+pub const RUN_CANCELLED_STATUS_MESSAGE: &str =
+    "The run was cancelled on request, so it stopped before it finished.";
+
 /// `RunStatus$failureReason` for a run no workflow engine executed.
 ///
 /// Inside the modelled `RunFailureReason` length (1..64).
@@ -1293,8 +1310,10 @@ pub struct Run {
     pub creation_time_ms: i64,
     pub start_time_ms: Option<i64>,
     pub stop_time_ms: Option<i64>,
-    /// When the next status in [`RUN_STATUS_SEQUENCE`] becomes due, in epoch millis;
-    /// `None` once the run has reached a terminal status.
+    /// When the status this run owes the clock becomes due, in epoch millis: the next
+    /// entry of [`RUN_STATUS_SEQUENCE`], or [`RUN_STATUS_CANCELLED`] once a cancel has
+    /// put the run on the stopping path; `None` once the run has reached a terminal
+    /// status.
     pub status_due_at_ms: Option<i64>,
     pub tags: BTreeMap<String, String>,
 }
@@ -1307,35 +1326,76 @@ impl Run {
     /// is next read and a caller that waits longer sees no later clock.
     pub fn settle(&mut self, now_ms: i64) {
         while let Some(due) = self.status_due_at_ms.filter(|due| *due <= now_ms) {
-            let next = RUN_STATUS_SEQUENCE
-                .iter()
-                .position(|status| *status == self.status)
-                .and_then(|at| RUN_STATUS_SEQUENCE.get(at + 1));
-            let Some(next) = next else {
+            let Some(next) = next_run_status(&self.status) else {
                 self.status_due_at_ms = None;
                 return;
             };
-            self.status = (*next).to_string();
+            self.status = next.to_string();
             if self.status == RUN_STATUS_RUNNING {
                 self.start_time_ms = Some(due);
             }
             if is_terminal_run_status(&self.status) {
                 self.stop_time_ms = Some(due);
                 self.status_due_at_ms = None;
-                // Nothing executed, so the terminal status says so rather than
-                // claiming an outcome no engine produced.
-                self.failure_reason = Some(RUN_NOT_EXECUTED_FAILURE_REASON.to_string());
-                self.status_message = Some(RUN_NOT_EXECUTED_STATUS_MESSAGE.to_string());
+                if self.status == RUN_STATUS_CANCELLED {
+                    // A cancelled run stopped because its caller asked it to, not
+                    // because anything failed, so it carries no `failureReason`.
+                    self.status_message = Some(RUN_CANCELLED_STATUS_MESSAGE.to_string());
+                } else {
+                    // Nothing executed, so the terminal status says so rather than
+                    // claiming an outcome no engine produced.
+                    self.failure_reason = Some(RUN_NOT_EXECUTED_FAILURE_REASON.to_string());
+                    self.status_message = Some(RUN_NOT_EXECUTED_STATUS_MESSAGE.to_string());
+                }
             } else {
                 self.status_due_at_ms = Some(due + TRANSITION_DELAY.as_millis() as i64);
             }
         }
     }
 
+    /// Whether this run is still winding down after an accepted cancel.
+    pub fn is_stopping(&self) -> bool {
+        self.status == RUN_STATUS_STOPPING
+    }
+
+    /// Take a cancel, and answer whether it changed this record.
+    ///
+    /// A run that is still advancing stops advancing: it moves to the transient
+    /// `STOPPING` and the clock owes it [`RUN_STATUS_CANCELLED`] one
+    /// [`TRANSITION_DELAY`] later, so a caller reading straight afterwards still sees
+    /// the run winding down. A run that is already winding down, or has already
+    /// stopped, is left exactly as it stands: what the cancel asks for already holds of
+    /// it, so there is nothing to change.
+    pub fn cancel(&mut self, now_ms: i64) -> bool {
+        if self.is_stopping() || is_terminal_run_status(&self.status) {
+            return false;
+        }
+        self.status = RUN_STATUS_STOPPING.to_string();
+        self.status_due_at_ms = Some(now_ms + TRANSITION_DELAY.as_millis() as i64);
+        true
+    }
+
     /// `tags` as the wire shape wants it: omitted when none were ever set.
     pub fn tags_output(&self) -> Option<HashMap<String, String>> {
         tags_output(&self.tags)
     }
+}
+
+/// The status the clock owes a run currently in `status`, or `None` when it owes none.
+///
+/// A run winding down after an accepted cancel is owed the cancelled end state; every
+/// other run is owed the entry of [`RUN_STATUS_SEQUENCE`] after the one it holds, and a
+/// run in a terminal status is owed nothing. Stated once, so the progression and the
+/// cancel path cannot drift apart.
+fn next_run_status(status: &str) -> Option<&'static str> {
+    if status == RUN_STATUS_STOPPING {
+        return Some(RUN_STATUS_CANCELLED);
+    }
+    RUN_STATUS_SEQUENCE
+        .iter()
+        .position(|candidate| *candidate == status)
+        .and_then(|at| RUN_STATUS_SEQUENCE.get(at + 1))
+        .copied()
 }
 
 /// One stored run group: every member `GetRunGroup` reports.
@@ -2489,6 +2549,9 @@ pub enum AuditOutcome {
     RunStarted,
     /// A stored run was removed from the store.
     RunDeleted,
+    /// A stored run was cancelled: it is winding down and the clock owes it the
+    /// cancelled end state.
+    RunCancelled,
     /// A sequence store was minted and stored.
     SequenceStoreCreated,
     /// A reference store was minted and stored.
@@ -2552,6 +2615,7 @@ impl AuditOutcome {
             Self::WorkflowVersionDeleted => "workflow-version-deleted",
             Self::RunStarted => "run-started",
             Self::RunDeleted => "run-deleted",
+            Self::RunCancelled => "run-cancelled",
             Self::SequenceStoreCreated => "sequence-store-created",
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
