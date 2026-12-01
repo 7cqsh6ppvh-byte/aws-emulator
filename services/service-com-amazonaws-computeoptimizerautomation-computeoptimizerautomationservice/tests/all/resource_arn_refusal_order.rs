@@ -134,7 +134,11 @@ fn valid_request(operation: &str, resource: &str, revision: i64) -> Value {
 /// to break, so for those two the resource ARN's own `@pattern` is the only
 /// modelled constraint a request can fail, and the 403 it is answered with
 /// instead of that pattern's 400 is itself the ordering.
-fn request_with_another_member_invalid(
+///
+/// `pub(crate)` because the sibling suite that varies the resource string's LAST
+/// segment ([`crate::rule_id_character_class`]) asserts the same ordering about
+/// those strings, rather than growing a second copy of the broken members.
+pub(crate) fn request_with_another_member_invalid(
     operation: &str,
     resource: &str,
     revision: i64,

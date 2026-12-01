@@ -56,6 +56,17 @@ pub use event_selection::*;
 /// has an EMPTY region segment, so [`rule_arn`] passes an empty region.
 const ARN_NAMESPACE: &str = "compute-optimizer";
 
+/// The partition every ARN of this service carries: the `RuleArn` pattern spells
+/// it literally (`^arn:aws:…`), so an ARN of another partition names no rule of
+/// this service.
+const ARN_PARTITION: &str = "aws";
+
+/// The resource type a rule ARN names, the `automation-rule` of
+/// `automation-rule/<ruleId>` — the one resource type the model's `RuleArn`
+/// spells. Written once, so the ARNs this service BUILDS ([`rule_arn`]) and the
+/// ones it READS ([`names_automation_rule`]) cannot disagree about it.
+const RULE_RESOURCE_TYPE: &str = "automation-rule";
+
 /// The revision a freshly created rule carries. `ruleRevision` is the service's
 /// optimistic-concurrency token and is documented as "incremented each time the
 /// rule is updated", so the first stored revision is 1 and the first successful
@@ -342,7 +353,7 @@ pub fn caller_account_id() -> String {
 /// The ARN of the rule identified by `rule_id`, in the form the model's
 /// `RuleArn` pattern requires.
 pub fn rule_arn(rule_id: &str) -> String {
-    ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("automation-rule/{rule_id}"))
+    ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("{RULE_RESOURCE_TYPE}/{rule_id}"))
 }
 
 /// Does `candidate` name an automation rule of this service at all?
@@ -354,29 +365,38 @@ pub fn rule_arn(rule_id: &str) -> String {
 /// `automation-rule/<ruleId>` resource. A string that does not have it names no
 /// resource of this service, whether or not a rule with that ARN exists.
 ///
-/// Checked by hand rather than with a regex engine: the pattern is a fixed
-/// prefix plus two character classes, and this runs on the dispatch path.
+/// Read without a regex engine, because this runs on the dispatch path — but not
+/// by splitting the value here: the six fields of an ARN, and the twelve digits
+/// of an account id, are read through the one shared parse
+/// (`service_common::arn`), so this service reads a partition, a Region and an
+/// account exactly as every other service does. What is checked here is only
+/// what the pattern fixes for THIS service: the resource type
+/// ([`RULE_RESOURCE_TYPE`]) and the character class of the rule id after it.
 pub fn names_automation_rule(candidate: &str) -> bool {
-    let Some(rest) = candidate
-        .strip_prefix("arn:aws:")
-        .and_then(|rest| rest.strip_prefix(ARN_NAMESPACE))
-        .and_then(|rest| rest.strip_prefix("::"))
+    let Some(arn) = ::service_common::arn::parse_of(candidate, ARN_NAMESPACE) else {
+        return false;
+    };
+    if arn.partition != ARN_PARTITION
+        || !arn.region.is_empty()
+        || !::service_common::arn::is_account_id(arn.account)
+    {
+        return false;
+    }
+    // `<type>/<id>`: a slash is the only separator the pattern spells, so the
+    // shared read that also admits `<type>:<id>` is deliberately not used.
+    let Some(rule_id) = arn
+        .resource
+        .strip_prefix(RULE_RESOURCE_TYPE)
+        .and_then(|rest| rest.strip_prefix('/'))
     else {
         return false;
     };
-    let Some((account_id, resource)) = rest.split_once(':') else {
-        return false;
-    };
-    if account_id.len() != 12 || !account_id.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let Some(rule_id) = resource.strip_prefix("automation-rule/") else {
-        return false;
-    };
+    // `[a-zA-Z0-9_-]+`: non-empty, and every byte of it inside that class — the
+    // second of the pattern's two classes, and the whole of its last segment.
     !rule_id.is_empty()
         && rule_id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 /// Is `key` the form the model's `TagKey` declares?
