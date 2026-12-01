@@ -1107,6 +1107,30 @@ impl StoredApplication {
         }
     }
 
+    /// When a change the clock owes this application falls due, for each change that is
+    /// due at or before `now` — oldest first, and empty for an application the clock owes
+    /// nothing by then.
+    ///
+    /// An application owes at most one change of its own ([`Self::pending`]) and at most
+    /// one of the database management system it is connected to
+    /// ([`StoredDbms::pending`]), so this is what the whole record becomes between the
+    /// instant it was last read and `now`. [`RegionState::settle`] enumerates these once
+    /// to materialise the changes of a partition IN ORDER, which is what lets a record
+    /// whose own instant falls between two of them be evaluated against the application
+    /// as it stood at that instant.
+    pub fn owed_change_instants(&self, now: SystemTime) -> Vec<SystemTime> {
+        let mut instants: Vec<SystemTime> = [
+            self.dbms.pending.as_ref().map(|pending| pending.due_at),
+            self.pending.as_ref().map(|pending| pending.due_at),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|due_at| *due_at <= now)
+        .collect();
+        instants.sort_unstable();
+        instants
+    }
+
     /// Whether the change the clock owes this application can leave it deriving a
     /// DIFFERENT set of resources once that change is materialised at `now`.
     ///
@@ -2025,14 +2049,25 @@ impl RegionState {
     /// Every handler calls this first, so each one reports the same thing about a
     /// resource at the same instant.
     ///
-    /// The work is LINEAR in what this partition holds, whatever a caller does: each
-    /// application is settled once, an application whose settling change can rewrite the
-    /// resources derived from it has those enumerated twice, and the ARNs that stopped
-    /// existing are then resolved against ONE enumeration of the partition's remaining
-    /// resources rather than one per ARN. So the whole pass costs at most a few
-    /// enumerations of the applications this Region holds ([`APPLICATIONS_QUOTA`]) and the
-    /// resources each registration gives rise to, and never their product, however many
-    /// changes fall due in the same instant.
+    /// Changes are materialised in the order the clock owed them, not all at `now`: a
+    /// configuration check run's rules are evaluated against the configuration as it
+    /// stood at the instant that run itself was due to finish, so the pass stops at each
+    /// such instant that has fallen due, settles the applications up to there, evaluates
+    /// the runs due at it, and only then moves on. What a run reports is therefore the
+    /// same whether the first call to observe it came at its own instant or arbitrarily
+    /// later, which is what makes the record agree with the `EndTime` it carries.
+    ///
+    /// The work is LINEAR in what this partition holds, whatever a caller does: the runs
+    /// that have fallen due and the instants the applications' own changes fall due at are
+    /// each enumerated ONCE and walked beside each other, so stopping at a checkpoint
+    /// enumerates neither again and each record is settled at most once per change it
+    /// owes; an application whose settling change can rewrite the resources derived from it
+    /// has those enumerated twice, and the ARNs that stopped existing are then resolved
+    /// against ONE enumeration of the partition's remaining resources rather than one per
+    /// ARN. So the whole pass costs at most a few enumerations of the applications this
+    /// Region holds ([`APPLICATIONS_QUOTA`]), the check runs it retains
+    /// ([`MAX_RETAINED_OPERATIONS`]) and the resources each registration gives rise to,
+    /// and never their product, however many changes fall due in the same instant.
     pub fn settle(&mut self, now: SystemTime) {
         // The ARNs of resources that have STOPPED existing at `now`, gathered by the pass
         // below and resolved ONCE at the end ([`Self::forget_destroyed`]): what is held on
@@ -2041,57 +2076,122 @@ impl RegionState {
         // something was destroyed at all.
         let mut destroyed: Vec<String> = Vec::new();
 
-        // A change that settles can DESTROY a resource derived from a registration
-        // without ending the registration: the databases of an application are derived
-        // from its credentials and its SAP HANA connection
-        // ([`StoredApplication::databases`]), both of which the settings an update
-        // settles rewrite, so a database the application stops deriving stops existing at
-        // that instant. Which ARNs those are is read off the ONE enumeration of a
-        // registration's resources ([`StoredApplication::resource_arns`]), diffed across
-        // the change — and only for an application whose settling change can rewrite that
-        // set, so every other settle costs what it always did.
-        for application in self.applications.values_mut() {
-            let region = arn_region(&application.arn).to_string();
-            let before = application
-                .derived_resources_change_due(now)
-                .then(|| application.resource_arns(&region));
-            application.settle(now);
-            if let Some(before) = before {
-                let after = application.resource_arns(&region);
-                destroyed.extend(before.into_iter().filter(|arn| !after.contains(arn)));
+        // The configuration check runs that have fallen due, each with the instant it was
+        // due to FINISH, oldest first: those instants are the checkpoints this pass stops
+        // at before reaching `now`, since each is an instant at which rules have to be
+        // evaluated against the configuration of that moment — so the applications are
+        // brought up to a checkpoint before the runs due at it are settled.
+        let mut due_runs: Vec<(SystemTime, String)> = self
+            .configuration_check_operations
+            .iter()
+            .filter(|(_, run)| run.terminal_due(now))
+            .map(|(id, run)| (run.terminal_due_at, id.clone()))
+            .collect();
+        due_runs.sort();
+        if !due_runs.is_empty() {
+            // When the changes each application owes fall due, oldest first: walked beside
+            // the runs, so each application is reached at its own instant and a checkpoint
+            // costs no further enumeration of the partition.
+            let mut owed: Vec<(SystemTime, String)> = self
+                .applications
+                .iter()
+                .flat_map(|(id, application)| {
+                    application
+                        .owed_change_instants(now)
+                        .into_iter()
+                        .map(move |due_at| (due_at, id.clone()))
+                })
+                .collect();
+            owed.sort();
+            let (mut next_application, mut next_run) = (0, 0);
+            while let Some(checkpoint) = due_runs.get(next_run).map(|(instant, _)| *instant) {
+                while let Some(id) = owed
+                    .get(next_application)
+                    .filter(|(due_at, _)| *due_at <= checkpoint)
+                    .map(|(_, id)| id.clone())
+                {
+                    if let Some(application) = self.applications.get_mut(&id) {
+                        Self::settle_application(application, checkpoint, &mut destroyed);
+                    }
+                    next_application += 1;
+                }
+                while let Some(id) = due_runs
+                    .get(next_run)
+                    .filter(|(instant, _)| *instant == checkpoint)
+                    .map(|(_, id)| id.clone())
+                {
+                    self.settle_configuration_check(&id, checkpoint);
+                    next_run += 1;
+                }
             }
+        }
+        for application in self.applications.values_mut() {
+            Self::settle_application(application, now, &mut destroyed);
         }
         self.forget_destroyed(destroyed);
         for operation in self.operations.values_mut() {
             operation.settle(now);
         }
-        // A configuration check run reaches its terminal status at its own instant too,
-        // and what it reports then is the EVALUATION of its check's rules against the
-        // application it was started for ([`ConfigurationCheckEntry::evaluate`]) — so the
-        // rules are evaluated here, at the instant the run was due to finish whether or
-        // not anybody polled it, and never by the read that observes the record.
-        let due: Vec<String> = self
-            .configuration_check_operations
-            .iter()
-            .filter(|(_, run)| run.terminal_due(now))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in due {
-            let Some(run) = self.configuration_check_operations.get(&id) else {
-                continue;
-            };
-            let (application_id, check_id) = (run.application_id.clone(), run.check_id.clone());
-            // The application is resolved here rather than held on the run, so the rules
-            // judge the configuration as it stands when the run ends.
-            let evaluated = match self.applications.get(&application_id) {
-                Some(application) => configuration_check_entry(&check_id)
-                    .map(|entry| entry.evaluate(application, arn_region(&application.arn)))
-                    .ok_or_else(|| uncatalogued_configuration_check_message(&check_id)),
-                None => Err(configuration_check_subject_gone_message(&application_id)),
-            };
-            if let Some(run) = self.configuration_check_operations.get_mut(&id) {
-                run.settle(now, evaluated);
-            }
+    }
+
+    /// Materialise the change `application` owes at or before `instant`, collecting the
+    /// ARNs of the resources it stops deriving into `destroyed`.
+    ///
+    /// A change that settles can DESTROY a resource derived from a registration without
+    /// ending the registration: the databases of an application are derived from its
+    /// credentials and its SAP HANA connection ([`StoredApplication::databases`]), both of
+    /// which the settings an update settles rewrite, so a database the application stops
+    /// deriving stops existing at that instant. Which ARNs those are is read off the ONE
+    /// enumeration of a registration's resources ([`StoredApplication::resource_arns`]),
+    /// diffed across the change — and only for an application whose settling change can
+    /// rewrite that set, so every other settle costs what it always did.
+    ///
+    /// Applying the change at `instant` rather than at the instant of the call reports
+    /// what the application already is: [`StoredApplication::settle`] applies only what
+    /// was due by then and stamps `LastUpdated` with the due instant, so the record a
+    /// later checkpoint or the pass's final sweep leaves is the same either way.
+    fn settle_application(
+        application: &mut StoredApplication,
+        instant: SystemTime,
+        destroyed: &mut Vec<String>,
+    ) {
+        let region = arn_region(&application.arn).to_string();
+        let before = application
+            .derived_resources_change_due(instant)
+            .then(|| application.resource_arns(&region));
+        application.settle(instant);
+        if let Some(before) = before {
+            let after = application.resource_arns(&region);
+            destroyed.extend(before.into_iter().filter(|arn| !after.contains(arn)));
+        }
+    }
+
+    /// Bring the configuration check run `id` names to its terminal status at `instant`,
+    /// the instant it was due to finish.
+    ///
+    /// A configuration check run reaches its terminal status at its own instant, and what
+    /// it reports then is the EVALUATION of its check's rules against the application it
+    /// was started for ([`ConfigurationCheckEntry::evaluate`]) — so the rules are
+    /// evaluated here, at the instant the run was due to finish whether or not anybody
+    /// polled it, and never by the read that observes the record. [`Self::settle`] calls
+    /// this with that instant, having brought the applications up to exactly it, so the
+    /// rules judge the configuration of the moment the run ended and no change that fell
+    /// due afterwards reaches them.
+    fn settle_configuration_check(&mut self, id: &str, instant: SystemTime) {
+        let Some(run) = self.configuration_check_operations.get(id) else {
+            return;
+        };
+        let (application_id, check_id) = (run.application_id.clone(), run.check_id.clone());
+        // The application is resolved here rather than held on the run, so the rules
+        // judge the configuration as it stands when the run ends.
+        let evaluated = match self.applications.get(&application_id) {
+            Some(application) => configuration_check_entry(&check_id)
+                .map(|entry| entry.evaluate(application, arn_region(&application.arn)))
+                .ok_or_else(|| uncatalogued_configuration_check_message(&check_id)),
+            None => Err(configuration_check_subject_gone_message(&application_id)),
+        };
+        if let Some(run) = self.configuration_check_operations.get_mut(id) {
+            run.settle(instant, evaluated);
         }
     }
 

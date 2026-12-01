@@ -544,7 +544,14 @@ impl Emulator {
     /// The rule results of the run `operation_id` names, keyed by their `Description` —
     /// which is what tells one rule's result from another's — walked through the two
     /// result listings over the wire.
-    async fn rule_results_by_description(&self, operation_id: &str) -> BTreeMap<String, Value> {
+    ///
+    /// `pub(crate)` so the suites of this target read a run's results ONE way:
+    /// `tests/all/configuration_check_evaluation_instant.rs` asks the same question of a
+    /// run whose application changed after it ended.
+    pub(crate) async fn rule_results_by_description(
+        &self,
+        operation_id: &str,
+    ) -> BTreeMap<String, Value> {
         let sub_checks = self.list_sub_checks(operation_id).await;
         assert_eq!(
             sub_checks.status, 200,
