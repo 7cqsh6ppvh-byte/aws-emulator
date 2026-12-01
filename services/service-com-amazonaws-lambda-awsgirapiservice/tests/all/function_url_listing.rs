@@ -785,9 +785,11 @@ async fn list_function_url_configs_refuses_a_request_it_cannot_serve() {
         RefusalCase {
             case: "FunctionName qualified by a version",
             reference: "url-refusals:1",
-            query: "",
             status: 400,
-            error_code: "InvalidParameterValueException",
+            query: "",
+            // The function-URL `FunctionName` pattern excludes an all-digit qualifier, so a
+            // name carrying one is the boundary's validation error.
+            error_code: "ValidationException",
         },
     ];
 

@@ -72,9 +72,11 @@ async fn both_documented_forms_of_a_capacity_provider_name_reach_the_same_provid
     // (case, the value a client sent, the status it must answer)
     //
     // 200: a documented form naming the stored provider. 404: a documented form naming
-    // no provider — it is well formed, so the refusal is "not found". 400: a value that
-    // begins like an ARN and is not one of this service's capacity-provider ARNs, which
-    // is the only way the pattern can be satisfied and the value still name nothing.
+    // no provider — it is well formed, so the refusal is "not found". 400: a value the
+    // member's own pattern does not admit END TO END, which is how AWS's validator holds a
+    // value to one — an ARN of another vendor or resource type, an ARN whose region or
+    // account field the pattern's ARN branch does not admit, and a bare name carrying a
+    // character outside the class.
     let rows: &[(&str, String, u16)] = &[
         ("the bare name", name.to_string(), 200),
         ("the provider's own ARN", arn.clone(), 200),
@@ -86,7 +88,7 @@ async fn both_documented_forms_of_a_capacity_provider_name_reach_the_same_provid
         (
             "an ARN with no region and no account",
             format!("arn:aws:lambda:::capacity-provider:{name}"),
-            200,
+            400,
         ),
         ("a bare name no provider is stored under", "cp-absent".to_string(), 404),
         (

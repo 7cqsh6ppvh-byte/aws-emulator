@@ -828,28 +828,52 @@ async fn a_qualifier_outside_the_modelled_pattern_is_refused_as_a_validation_err
     create_function(&router, function).await;
     create_alias(&router, function, "live").await;
 
-    // The values the modelled `FunctionUrlQualifier` pattern
-    // (`^((?!^\d+$)^[0-9a-zA-Z-_]+$)$`) excludes: an all-digit published version — in the
-    // `Qualifier` parameter and in the `FunctionName` itself — and the unpublished
-    // version named explicitly, whose `$` the character class does not admit.
-    let refused: Vec<(&str, String, Option<&str>)> = vec![
-        ("a version in the Qualifier parameter", function.to_string(), Some("1")),
-        ("a multi-digit version", function.to_string(), Some("1024")),
-        ("a zero-padded version", function.to_string(), Some("007")),
-        ("a version in the function name", format!("{function}:1"), None),
+    // The values the modelled patterns exclude: an all-digit published version — in the
+    // `Qualifier` parameter, whose `FunctionUrlQualifier` pattern is
+    // `^((?!^\d+$)^[0-9a-zA-Z-_]+$)$`, and in the `FunctionName` itself, whose own pattern
+    // ends `(:((?!\d+$)[0-9a-zA-Z-_]+))?$` — and the unpublished version named explicitly,
+    // whose `$` neither character class admits. Each row names the MEMBER whose expression
+    // the value broke, which is the member the clause is stated at.
+    let refused: Vec<(&str, String, Option<&str>, &str)> = vec![
+        (
+            "a version in the Qualifier parameter",
+            function.to_string(),
+            Some("1"),
+            "qualifier",
+        ),
+        (
+            "a multi-digit version",
+            function.to_string(),
+            Some("1024"),
+            "qualifier",
+        ),
+        (
+            "a zero-padded version",
+            function.to_string(),
+            Some("007"),
+            "qualifier",
+        ),
+        (
+            "a version in the function name",
+            format!("{function}:1"),
+            None,
+            "functionName",
+        ),
         (
             "a version in a qualified function arn",
             format!("{}:1", qualified_arn(function, VERSION_LATEST)),
             None,
+            "functionName",
         ),
         (
             "the unpublished version named explicitly",
             function.to_string(),
             Some(VERSION_LATEST),
+            "qualifier",
         ),
     ];
 
-    for (case, reference, qualifier) in refused {
+    for (case, reference, qualifier, member) in refused {
         for (operation, answer) in [
             (
                 "CreateFunctionUrlConfig",
@@ -887,10 +911,10 @@ async fn a_qualifier_outside_the_modelled_pattern_is_refused_as_a_validation_err
             );
             let message = answer.message();
             assert!(
-                message.contains("at 'qualifier'")
+                message.contains(&format!("at '{member}'"))
                     && message.contains("Member must satisfy regular expression pattern:"),
-                "case {label:?}: the refusal must state the member and the expression the \
-                 value has to satisfy, got {message:?}"
+                "case {label:?}: the refusal must state the member {member:?} and the \
+                 expression the value has to satisfy, got {message:?}"
             );
         }
     }

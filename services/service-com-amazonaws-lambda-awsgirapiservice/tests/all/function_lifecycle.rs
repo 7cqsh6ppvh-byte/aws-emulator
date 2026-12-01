@@ -337,6 +337,132 @@ pub(crate) async fn seed_network(
     crate::vpc_attachment_interfaces::network(&ec2, case, prefix, subnets).await
 }
 
+/// One Amazon EFS access point, minted by Amazon EFS ITSELF on `engine`, so a
+/// `FileSystemConfigs` entry naming it RESOLVES: a configuration's access-point reference is
+/// resolved against the account's Amazon EFS records before it is applied
+/// (`crate::state::file_system_attachment`), and a reference naming nothing created is
+/// refused.
+///
+/// The file system and the access point go in through Amazon EFS's OWN
+/// `CreateFileSystem`/`CreateAccessPoint`, over a router carrying Amazon EFS alone on this
+/// engine, exactly as [`seed_image`] pushes an image through the registry's own API. Answers
+/// the access-point ARN Amazon EFS minted.
+///
+/// `token` names the caller's own creation token, so two seeds on one engine mint two
+/// resources.
+pub(crate) async fn seed_access_point(
+    engine: &Arc<engine::InMemoryEngine>,
+    token: &str,
+) -> String {
+    let mut files = MultiServiceRouter::new();
+    files.set_request_authentication(false);
+    files.register_service(
+        service_com_amazonaws_efs_magnolioapiservice_v20150201::EmulatedService::new(Arc::clone(
+            engine,
+        )),
+    );
+    let call = |uri: &'static str, body: serde_json::Value| {
+        http::Request::builder()
+            .method("POST")
+            .uri(format!("http://elasticfilesystem.us-east-1.amazonaws.com{uri}"))
+            .header("host", "elasticfilesystem.us-east-1.amazonaws.com")
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 \
+                 Credential=emulator-test-key/20260101/us-east-1/elasticfilesystem/aws4_request, \
+                 SignedHeaders=host, Signature=not-verified",
+            )
+            .header("content-type", "application/json")
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("the file-system request is well formed")
+    };
+    let created = files
+        .dispatch(call(
+            "/2015-02-01/file-systems",
+            serde_json::json!({ "CreationToken": token }),
+        ))
+        .await;
+    let body = created.into_body();
+    let document: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|error| {
+        panic!(
+            "expected CreateFileSystem to answer JSON ({error}): {}",
+            String::from_utf8_lossy(&body)
+        )
+    });
+    let file_system_id = document["FileSystemId"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected CreateFileSystem to mint a file system id, got {}",
+                String::from_utf8_lossy(&body)
+            )
+        })
+        .to_string();
+    // An access point is created ON a file system Amazon EFS already holds as `available`,
+    // which that service owes the clock: the seed looks again until it reports it, under a
+    // deadline generous enough that a loaded host still gets there.
+    let settled = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let read = files
+            .dispatch(
+                http::Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "http://elasticfilesystem.us-east-1.amazonaws.com/2015-02-01/file-systems\
+                         ?FileSystemId={file_system_id}"
+                    ))
+                    .header("host", "elasticfilesystem.us-east-1.amazonaws.com")
+                    .header(
+                        "authorization",
+                        "AWS4-HMAC-SHA256 \
+                         Credential=emulator-test-key/20260101/us-east-1/elasticfilesystem/\
+                         aws4_request, SignedHeaders=host, Signature=not-verified",
+                    )
+                    .body(bytes::Bytes::new())
+                    .expect("the file-system read is well formed"),
+            )
+            .await;
+        let body = read.into_body();
+        let document: serde_json::Value =
+            serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+        if document["FileSystems"][0]["LifeCycleState"].as_str() == Some("available") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < settled,
+            "expected the file system {file_system_id} to become available, got {}",
+            String::from_utf8_lossy(&body)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let point = files
+        .dispatch(call(
+            "/2015-02-01/access-points",
+            serde_json::json!({
+                "ClientToken": token,
+                "FileSystemId": file_system_id,
+                "RootDirectory": { "Path": "/" },
+            }),
+        ))
+        .await;
+    let body = point.into_body();
+    let document: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|error| {
+        panic!(
+            "expected CreateAccessPoint to answer JSON ({error}): {}",
+            String::from_utf8_lossy(&body)
+        )
+    });
+    document["AccessPointArn"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "expected CreateAccessPoint to mint an access point ARN, got {}",
+                String::from_utf8_lossy(&body)
+            )
+        })
+        .to_string()
+}
+
 /// Create a function and bring it to `Active`, the state every invocation test needs.
 pub(crate) async fn create_active_function(
     router: &MultiServiceRouter,

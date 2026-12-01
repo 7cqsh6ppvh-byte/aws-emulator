@@ -204,7 +204,7 @@ fn payload_cases() -> Vec<PayloadCase> {
             case: "a character no value starts with",
             payload: b"*",
             diagnostic: Some(format!(
-                "Unexpected character ('*' (code 42)): was expecting a valid value \
+                "Unexpected character ('*' (code 42)): expected a valid value \
                  ({VALUE_CLASSES})\n at [Source: {WITHHELD_SOURCE}; line: 1, column: 1]"
             )),
         },

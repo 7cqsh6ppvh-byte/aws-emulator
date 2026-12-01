@@ -182,21 +182,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The `Alias` pattern's negative lookahead (`^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$`) is
-        // what keeps an alias name out of the version-number namespace, so a name that
-        // does not satisfy it names no alias a function could ever address.
-        //
-        // The check belongs to the request's SHAPE, not to what the value means, so it
-        // is answered the way the framework's own constraint walk answers one — 400
-        // `ValidationException` with the clause naming the member and the expression —
-        // rather than with the modelled semantic refusal below. The walk itself cannot
-        // state it: its regex engine does not compile the lookahead, so an unparseable
-        // pattern is treated as satisfied and the value arrives here.
-        if !crate::state::is_alias_name(&input.name) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::alias_name_message(&input.name),
-            ));
-        }
+        // The `Alias` pattern's negative lookahead is what keeps an alias name out of the
+        // version-number namespace, so a name that does not satisfy it names no alias a
+        // function could ever address. That requirement belongs to the request's SHAPE, and
+        // the front door states it for every operation of this service — the expressions its
+        // own regex engine cannot compile included (see [`crate::service`]) — so a name
+        // outside it never reaches this handler.
 
         // `VersionWithLatestPublished` also admits `$LATEST.PUBLISHED`, a destination
         // this operation's own `FunctionVersion` output member cannot express

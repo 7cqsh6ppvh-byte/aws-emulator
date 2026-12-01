@@ -245,18 +245,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // "Specify a function version to only list aliases that invoke that version":
-        // the version filtered on is one of the function's own, so a version the
-        // function does not hold is a resource that does not exist rather than a filter
-        // that selects nothing.
-        if let Some(version) = input.function_version.as_deref() {
-            if record.config_of(version).is_none() {
-                return Err(not_found(format!(
-                    "Function not found: {}",
-                    record.versioned_arn(version)
-                )));
-            }
-        }
+        // "Specify a function version to only list aliases that invoke that version": the
+        // member is a FILTER over the aliases this function holds, not a reference to be
+        // resolved — so a version no alias invokes, the versions the function never published
+        // included, selects NOTHING and the listing is served empty. Only the FUNCTION is
+        // resolved (above), which is the resource this operation reads.
 
         // The store keys a function's aliases by name, so its own order is the order
         // the entries are reported and paginated in. Each entry is built from the

@@ -189,16 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(service_error("Lambda state is not reachable on this engine"));
         };
 
-        // The `Alias` pattern's negative lookahead (`^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$`)
-        // keeps an alias name out of the version-number namespace; the framework's own
-        // constraint walk cannot compile the lookahead, so the value arrives here
-        // unchecked and is refused the way that walk refuses one (the same reading
-        // `CreateAlias` applies to the same member).
-        if !crate::state::is_alias_name(&input.name) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::alias_name_message(&input.name),
-            ));
-        }
+        // The `Alias` pattern's negative lookahead keeps an alias name out of the
+        // version-number namespace; the front door states that requirement for every
+        // operation of this service (see [`crate::service`]), so a name outside it never
+        // reaches this handler.
 
         // `VersionWithLatestPublished` also admits `$LATEST.PUBLISHED`, a destination
         // this operation's own `FunctionVersion` output member cannot express

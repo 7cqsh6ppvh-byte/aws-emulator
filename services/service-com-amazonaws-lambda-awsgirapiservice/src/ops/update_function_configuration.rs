@@ -821,6 +821,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .vpc_config
                 .clone()
                 .or_else(|| record.config.vpc_config.clone());
+            // The REFERENCE first, exactly as `CreateFunction` resolves it: an access point
+            // Amazon EFS holds no record of is refused as the missing reference it is, ahead
+            // of the VPC prerequisite of a mount. Only the entries this REQUEST names are
+            // resolved — a stored entry was already resolved when it was installed, and an
+            // access point deleted since is a mount that reaches nothing rather than a
+            // configuration this update introduced.
+            if let Some(message) = crate::state::absent_access_point_refusal(
+                &*self.engine,
+                input.file_system_configs.as_deref(),
+            ) {
+                return Err(invalid_parameter(message));
+            }
             if let Some(message) = crate::state::unreachable_file_system_refusal(
                 Some(&file_system_configs),
                 vpc_config.as_ref(),

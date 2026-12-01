@@ -741,6 +741,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // handler finds nothing at the mount path (see
         // [`crate::state::file_system_attachment`], including the access point kinds that
         // need no attachment).
+        // An Amazon EFS file system is reached through a mount target INSIDE a VPC, so a
+        // function that mounts one of its access points has to sit on a network interface in
+        // that VPC itself: a configuration naming such an access point without a `VpcConfig`
+        // that attaches the function describes a mount that could never be made, and is
+        // refused here before anything is created rather than left to an invocation whose
+        // handler finds nothing at the mount path (see
+        // [`crate::state::file_system_attachment`], including the access point kinds that
+        // need no attachment).
+        //
+        // The REFERENCE is resolved first: `FileSystemConfig$Arn` names a resource of Amazon
+        // EFS, and an access point that service holds no record of is refused as the missing
+        // reference it is — ahead of the VPC prerequisite of a mount, so the caller is told
+        // about the field it has to change. Answered by the service that OWNS the access
+        // point; an emulator whose Amazon EFS store cannot be reached refuses nothing.
+        if let Some(message) = crate::state::absent_access_point_refusal(
+            &*self.engine,
+            input.file_system_configs.as_deref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
         if let Some(message) = crate::state::unreachable_file_system_refusal(
             input.file_system_configs.as_deref(),
             input.vpc_config.as_ref(),

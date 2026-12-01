@@ -693,17 +693,11 @@ async fn list_aliases_refuses_a_request_it_cannot_serve() {
             status: 404,
             error_code: "ResourceNotFoundException",
         },
-        // The aliases listed are the aliases of a function, so a `FunctionVersion` the
-        // function does not hold names no version to filter on.
-        RefusalCase {
-            case: "FunctionVersion the function never published",
-            reference: "refusals",
-            query: "?FunctionVersion=9",
-            status: 404,
-            error_code: "ResourceNotFoundException",
-        },
         // An alias belongs to the function, not to one of its versions: a qualified
-        // `FunctionName` names no function whose aliases to list.
+        // `FunctionName` names no function whose aliases to list. (A `FunctionVersion` the
+        // function never published is NOT one of these: that member only filters the
+        // aliases the function holds, so it selects nothing and is served —
+        // `alias_version_not_found_sentence.rs` covers it.)
         RefusalCase {
             case: "FunctionName qualified by a version",
             reference: "refusals:1",

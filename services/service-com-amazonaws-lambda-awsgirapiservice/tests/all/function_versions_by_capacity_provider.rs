@@ -803,7 +803,10 @@ async fn a_capacity_provider_that_does_not_exist_is_refused() {
             label: "an ARN of another resource type",
             reference: function_arn("fn-order"),
             status: 400,
-            code: "InvalidParameterValueException",
+            // The member's own pattern admits a capacity-provider ARN and a bare name and
+            // nothing else END TO END, so a function ARN is the boundary's validation error
+            // rather than a semantic refusal from the handler.
+            code: "ValidationException",
         },
     ];
 

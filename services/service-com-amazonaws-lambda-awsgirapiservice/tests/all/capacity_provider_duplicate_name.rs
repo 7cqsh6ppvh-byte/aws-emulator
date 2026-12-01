@@ -74,13 +74,13 @@ async fn get_provider(router: &MultiServiceRouter, reference: &str) -> Answer {
 #[tokio::test]
 async fn a_second_create_of_one_name_is_refused_with_the_existing_providers_arn() {
     // The rows differ along what the rule generalises over: the NAME the provider was
-    // created under (a plain word, one carrying the punctuation the name pattern admits,
+    // created under (a plain word, one carrying both separators the name pattern admits,
     // one that is only digits, and a long one), and the form the second create addresses
     // it by — the bare name or the ARN of the provider that already exists, which name the
     // same record and so earn the same sentence.
     let names = [
         "duplicate-create",
-        "team_payments.capacity-2",
+        "team_payments_capacity-2",
         "20261104",
         &"c".repeat(64),
     ];

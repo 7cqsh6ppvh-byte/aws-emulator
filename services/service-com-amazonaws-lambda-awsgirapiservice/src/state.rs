@@ -329,7 +329,7 @@ pub use vpc_attachment_authorization::unattachable_vpc_config;
 /// [`file_system_attachment`], beside the reading above, and is re-exported for the same
 /// reason: a handler names it as `crate::state::…`.
 pub mod file_system_attachment;
-pub use file_system_attachment::unreachable_file_system_refusal;
+pub use file_system_attachment::{absent_access_point_refusal, unreachable_file_system_refusal};
 
 /// The mount ITSELF — the Amazon EFS access point a function's `FileSystemConfigs` names,
 /// resolved to the files behind it and to what the function's execution role may do there —
@@ -2585,6 +2585,11 @@ pub const MAX_FUNCTION_ALIASES: usize = 1_000;
 pub const MAX_ALIAS_ADDITIONAL_VERSIONS: usize = 1;
 
 /// The model's `Alias` pattern, which every operation naming an alias puts on it.
+///
+/// Held as a constant rather than as a check of its own: the front door states this
+/// requirement for every operation of this service, look-around and all (see
+/// [`crate::service`]), so what remains here is the one READING of a name the service makes
+/// for itself ([`is_alias_name`]) — which page token `ListAliases` can resume from.
 pub const ALIAS_NAME_PATTERN: &str = r"^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$";
 
 /// Whether `name` is a name an alias may carry.
@@ -2599,16 +2604,6 @@ pub fn is_alias_name(name: &str) -> bool {
         && name.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
         })
-}
-
-/// The refusal for a name no alias may carry: a validation message built from the
-/// request, naming the member and the constraint it failed.
-///
-/// Both operations that take an `Alias`-targeted member spell the member `Name`, which
-/// a message states as `name`.
-#[must_use]
-pub fn alias_name_message(name: &str) -> String {
-    pattern_violation_message("name", name, ALIAS_NAME_PATTERN)
 }
 
 /// The message the READ of an alias refuses with when no alias of that name can be read:

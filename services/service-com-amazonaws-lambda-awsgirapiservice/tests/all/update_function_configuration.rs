@@ -27,7 +27,7 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsg
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::function_lifecycle::{seed_image, seed_network};
+use crate::function_lifecycle::{seed_access_point, seed_image, seed_network};
 
 /// A SigV4 credential scope naming this service's signing name (`lambda`), which is what
 /// routes a request here. Nothing in it is verified: the harness turns request
@@ -255,7 +255,10 @@ struct Case {
 /// past the quota).
 /// The enum values come from the model's own enums (`Runtime`, `TracingMode`, `LogFormat`,
 /// `ApplicationLogLevel`, `SystemLogLevel`, `SnapStartApplyOn`).
-fn cases(network: &crate::vpc_attachment_interfaces::Network) -> Vec<Case> {
+fn cases(
+    network: &crate::vpc_attachment_interfaces::Network,
+    access_point: &str,
+) -> Vec<Case> {
     vec![
         Case {
             label: "description-replaced",
@@ -489,20 +492,22 @@ fn cases(network: &crate::vpc_attachment_interfaces::Network) -> Vec<Case> {
             label: "file-system-mounted",
             package: Package::Zip,
             // An Amazon EFS access point is reached through a mount target inside a VPC, so
-            // the function that mounts one is attached to that VPC in the same request.
+            // the function that mounts one is attached to that VPC in the same request. The
+            // access point itself was minted by Amazon EFS on this engine, because a
+            // configuration's reference to one is resolved against that service's own records.
             patch: json!({
                 "VpcConfig": {
                     "SubnetIds": [network.subnet_ids[0].clone()],
                     "SecurityGroupIds": [network.group_id.clone()],
                 },
                 "FileSystemConfigs": [{
-                    "Arn": "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-0123456789abcdef0",
+                    "Arn": access_point,
                     "LocalMountPath": "/mnt/shared",
                 }],
             }),
             expected: json!({
                 "FileSystemConfigs": [{
-                    "Arn": "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-0123456789abcdef0",
+                    "Arn": access_point,
                     "LocalMountPath": "/mnt/shared",
                 }],
             }),
@@ -578,8 +583,10 @@ async fn a_named_setting_is_replaced_and_every_other_setting_is_left_alone() {
     seed_image(&engine, IMAGE_URI).await;
     // The network the VPC rows attach to, minted by EC2 itself on this engine.
     let network = seed_network(&engine, "the attached network", 61, 2).await;
+    // The access point the file-system row mounts, minted by Amazon EFS itself on this engine.
+    let access_point = seed_access_point(&engine, "update-configuration-mount").await;
 
-    for case in cases(&network) {
+    for case in cases(&network, &access_point) {
         let name = case.label;
         let create = match case.package {
             Package::Zip => create_zip_request(name),

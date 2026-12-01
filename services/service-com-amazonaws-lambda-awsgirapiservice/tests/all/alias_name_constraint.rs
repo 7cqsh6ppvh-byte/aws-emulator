@@ -10,10 +10,11 @@
 //! constraint: <requirement>`, where a `@pattern` requirement quotes the expression
 //! WITHOUT the `^`/`$` anchors a whole-value Smithy pattern is wrapped in — rather than
 //! with a modelled error for a semantic refusal of a value that satisfies its
-//! constraints. That matters here because the walk cannot state this one itself: the
-//! `Alias` pattern's negative lookahead is not an expression its regex engine compiles,
-//! so an unparseable pattern is treated as satisfied and the value reaches the handler,
-//! which has to answer exactly what the walk would have answered.
+//! constraints. That matters here because the framework's own walk cannot state this one: the
+//! `Alias` pattern's negative lookahead is not an expression its regex engine compiles, so an
+//! unparseable pattern is treated there as satisfied — and the front door states the
+//! requirement anyway, with a look-around-capable engine, which is what makes the refusal the
+//! walk's own.
 //!
 //! The rule is a property of the REFUSAL, not of one operation or one member, so it is
 //! checked on `CreateAlias`, whose `Name` arrives in the request BODY, and on `GetAlias`,
@@ -214,11 +215,11 @@ async fn get_alias(router: &MultiServiceRouter, reference: &str, name: &str) -> 
 }
 
 /// One `Name` the model's `Alias` constraints refuse: the case, the name itself and the
-/// requirement the refusal states.
+/// requirements the refusal states, in the order it states them.
 struct RefusedName {
     case: &'static str,
     name: String,
-    requirement: String,
+    requirements: Vec<String>,
 }
 
 impl RefusedName {
@@ -227,27 +228,54 @@ impl RefusedName {
         Self {
             case,
             name: name.into(),
-            requirement: format!(
+            requirements: vec![format!(
                 "Member must satisfy regular expression pattern: {ALIAS_EXPRESSION}"
-            ),
+            )],
         }
     }
 
-    /// A row refused by the member's `@length` maximum.
+    /// A row refused by the member's `@length` maximum alone.
     fn too_long(case: &'static str, name: impl Into<String>) -> Self {
         Self {
             case,
             name: name.into(),
-            requirement: format!("Member must have length less than or equal to {ALIAS_MAX_LEN}"),
+            requirements: vec![format!(
+                "Member must have length less than or equal to {ALIAS_MAX_LEN}"
+            )],
+        }
+    }
+
+    /// A row outside BOTH the member's `@pattern` and its `@length` maximum, whose clauses
+    /// AWS states grammar first and bound second.
+    fn pattern_and_too_long(case: &'static str, name: impl Into<String>) -> Self {
+        Self {
+            case,
+            name: name.into(),
+            requirements: vec![
+                format!("Member must satisfy regular expression pattern: {ALIAS_EXPRESSION}"),
+                format!("Member must have length less than or equal to {ALIAS_MAX_LEN}"),
+            ],
         }
     }
 
     /// The whole message the refusal states, built from the request the way AWS builds it.
     fn message(&self) -> String {
-        format!(
-            "1 validation error detected: Value '{}' at 'name' failed to satisfy constraint: {}",
-            self.name, self.requirement
-        )
+        let clauses: Vec<String> = self
+            .requirements
+            .iter()
+            .map(|requirement| {
+                format!(
+                    "Value '{}' at 'name' failed to satisfy constraint: {requirement}",
+                    self.name
+                )
+            })
+            .collect();
+        let detected = if clauses.len() == 1 {
+            "1 validation error detected".to_string()
+        } else {
+            format!("{} validation errors detected", clauses.len())
+        };
+        format!("{detected}: {}", clauses.join("; "))
     }
 
     /// Whether this name can also be sent as the URI LABEL `GetAlias` binds `Name` to:
@@ -260,8 +288,9 @@ impl RefusedName {
 
 /// Every row, spanning the class: all-digit names of several lengths and digits (the
 /// lookahead the pattern opens with), a character outside the admitted
-/// `[a-zA-Z0-9-_]` class, and a name one past the `@length` maximum, whose clause states
-/// that bound instead.
+/// `[a-zA-Z0-9-_]` class, a name one past the `@length` maximum whose clause states that
+/// bound instead, and one outside BOTH requirements, whose clauses are stated grammar first
+/// and bound second.
 fn refused_names() -> Vec<RefusedName> {
     vec![
         RefusedName::pattern("a single digit", "0"),
@@ -278,7 +307,10 @@ fn refused_names() -> Vec<RefusedName> {
         RefusedName::pattern("a plus sign", "live+v1"),
         RefusedName::pattern("an at sign", "live@v1"),
         RefusedName::pattern("a non-ascii letter", "liveü"),
-        RefusedName::too_long("digits one past the length maximum", "9".repeat(ALIAS_MAX_LEN + 1)),
+        RefusedName::pattern_and_too_long(
+            "digits one past the length maximum",
+            "9".repeat(ALIAS_MAX_LEN + 1),
+        ),
         RefusedName::too_long(
             "an admitted form one past the length maximum",
             format!("a{}", "9".repeat(ALIAS_MAX_LEN)),

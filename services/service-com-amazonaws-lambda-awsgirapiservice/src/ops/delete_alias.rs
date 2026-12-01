@@ -192,17 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(service_error("Lambda state is not reachable on this engine"));
         };
 
-        // The `Alias` pattern's negative lookahead (`^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$`) is
-        // what keeps an alias name out of the version-number namespace, so a name that
-        // does not satisfy it names no alias a function could ever hold. The check
-        // belongs to the request's SHAPE, so it is answered the way the framework's own
-        // constraint walk answers one — its regex engine does not compile the lookahead,
-        // so the value arrives here unchecked (the same reason `CreateAlias` states it).
-        if !crate::state::is_alias_name(&input.name) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::alias_name_message(&input.name),
-            ));
-        }
+        // The `Alias` pattern's negative lookahead is what keeps an alias name out of the
+        // version-number namespace, so a name that does not satisfy it names no alias a
+        // function could ever hold. That requirement belongs to the request's SHAPE, and the
+        // front door states it for every operation of this service (see [`crate::service`]),
+        // so a name outside it never reaches this handler.
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);

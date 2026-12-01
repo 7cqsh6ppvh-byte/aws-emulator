@@ -620,19 +620,58 @@ impl<O> StatedPerOperation<O> {
 /// MAP a clause stated at a map member quotes is read beside them
 /// ([`validation::submitted_maps`]), out of the request itself, because the shared walk reads
 /// a map back only for a map of strings and this model declares one of doubles.
+///
+/// A member's modelled `@pattern` is a rule about the request whatever the expression is
+/// written with, and AWS holds a value to it END TO END: the expressions this model writes
+/// with a look-around, and the ones whose top-level alternation sits outside the `^`/`$` pair
+/// the model wrapped it in, are therefore decided here too
+/// (`service_common::unapplied_patterns`, which reads which members carry one off this
+/// operation's own input schema) and stated together with what the walk itself found, in the
+/// order AWS's validator aggregates one request's clauses in.
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let (violations, mut collections) =
+    let (walked, mut collections) =
         service_common::validation::refusing_violations_with_lists_quoting_up_to::<O>(
             protocol,
             req,
             LARGEST_QUOTED_VALUE_BYTES,
         );
+    let unapplied =
+        service_common::unapplied_patterns::unapplied_violations_over_whole_values::<O>(
+            protocol,
+            req,
+            // The one expression of this model a LAYER of this service judges end to end,
+            // because that layer reaches a member of a nested structure and this walk reaches
+            // only what an input schema names (see [`crate::state::arn_member_form`]).
+            |pattern| pattern == crate::state::ARN_OR_EMPTY_PATTERN,
+        );
+    let violations = stated_in_order(service_common::unapplied_patterns::stated_together(
+        O::INPUT_SCHEMA,
+        walked,
+        unapplied,
+    ));
     collections.extend(validation::submitted_maps(req, &violations));
     let stated = stated_violations(&violations, &collections)?;
     Some((violations, stated))
+}
+
+/// The violations of ONE refusal in the order this service states their clauses: the members
+/// in the order the operation's input shape declares them, and within one member the
+/// `@pattern` requirement before every other requirement of that member.
+///
+/// Both orders are `service-common`'s — the first is what the merge above applies when it has
+/// a clause of its own to place, and the second is stated for every refusal here, because
+/// AWS's validator reports a value outside both a `@pattern` and a `@length` as the grammar
+/// clause and then the bound clause while the framework's own walk emits the bound first
+/// (`service_common::validation_message::in_pattern_first_order`). Only the ORDER changes:
+/// every clause, its member path and its requirement stay as they were collected.
+fn stated_in_order(violations: Vec<Violation>) -> Vec<Violation> {
+    service_common::validation_message::in_pattern_first_order(&violations)
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
 /// How this service words a constraint refusal, from the violations alone: the code and the
@@ -1090,7 +1129,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // An unauthenticated caller keeps the framework's 403 code and wording.
             return None;
         };
-        stated_violations(violations, &std::collections::HashMap::new())
+        // The clause order is this service's too, and it is the same one the wrapped path
+        // states (see [`stated_in_order`]), so the two cannot report one request's two broken
+        // requirements in two orders.
+        let ordered = stated_in_order(violations.clone());
+        stated_violations(&ordered, &std::collections::HashMap::new())
     }
 
     fn override_routing_error(

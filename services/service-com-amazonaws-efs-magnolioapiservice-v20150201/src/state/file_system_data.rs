@@ -385,3 +385,28 @@ pub fn mount_access_point<Eng: Send + Sync + 'static>(
         files,
     })
 }
+
+/// Whether this account holds the access point `named` at all — by its ARN
+/// (`AccessPointDescription$AccessPointArn`, which is how another service's configuration
+/// names one) or by its id — and `None` when this service's store is not reachable, so a
+/// caller that resolves a reference cannot read "no record" out of "no store".
+///
+/// The question another service's CONTROL PLANE asks, beside the one a client that MOUNTS one
+/// asks ([`mount_access_point`]): a configuration referencing an access point is accepted or
+/// refused on whether the access point EXISTS, whatever lifecycle state it is in, while a
+/// mount needs one that is `available` and a file system behind it. Answered out of this
+/// service's own store, so nothing is reported as existing that this service would not report
+/// itself.
+///
+/// LOCK ORDER: as [`mount_file_system`].
+#[must_use]
+pub fn holds_access_point<Eng: Send + Sync + 'static>(engine: &Eng, named: &str) -> Option<bool> {
+    let state = service_state(engine)?;
+    let store = state.lock();
+    Some(
+        store
+            .access_points
+            .values()
+            .any(|held| held.access_point_arn == named || held.access_point_id == named),
+    )
+}

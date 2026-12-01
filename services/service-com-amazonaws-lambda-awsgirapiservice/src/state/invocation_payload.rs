@@ -22,7 +22,12 @@
 //! body, so the diagnostic is prefixed twice — once for the body
 //! ([`REQUEST_BODY_PREFIX`]) and once for the payload in it ([`PAYLOAD_PREFIX`]) — and the
 //! clause for the position the parse ended at follows the sentence, with the payload's own
-//! source WITHHELD: an event is the caller's and none of it is echoed back.
+//! source WITHHELD: an event is the caller's and none of it is echoed back. The words the
+//! clause for a VALUE position is framed in are this service's own too: its parser states
+//! `expected a valid value (…)` where another release of the same parser states
+//! `was expecting a valid value (…)`, which is the one wording the shared reading is handed
+//! ([`::service_common::json_parse_fault::VALUE_POSITION_EXPECTED`]); the classes a value may
+//! begin with, and every other expectation clause, stay the shared ones.
 //!
 //! A body whose BYTES are not text at all fails before any of that: a JSON reader decodes the
 //! bytes it reads as UTF-8 as it goes, so a byte that begins no sequence or continues none is
@@ -241,7 +246,11 @@ fn diagnostic(payload: &str, error: &::serde_json::Error) -> String {
         ),
         None => {
             let (line, column) = fault::stopped_at(payload, error);
-            (fault::unexpected_input(payload, error), line, column)
+            (
+                fault::unexpected_input_stating(payload, error, fault::VALUE_POSITION_EXPECTED),
+                line,
+                column,
+            )
         }
     };
     let framed = match fault::unclosed_container_start(payload, error) {
@@ -292,7 +301,7 @@ mod tests {
                 "a character no value starts with",
                 b"*",
                 Some(format!(
-                    "Unexpected character ('*' (code 42)): was expecting a valid value \
+                    "Unexpected character ('*' (code 42)): expected a valid value \
                      ({value_classes})\n at [Source: {redacted}; line: 1, column: 1]"
                 )),
             ),

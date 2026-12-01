@@ -3,16 +3,20 @@
 //! The refusal every alias operation answers a function version the function has not got
 //! with.
 //!
-//! The rule under test: a version member of an alias operation names one of the FUNCTION's
-//! own versions — its unpublished `$LATEST` or a version a publish minted — so a version
-//! number the function does not hold is a resource that does not exist, refused with the
-//! modelled `ResourceNotFoundException` at HTTP 404 whose message is this service's fixed
-//! `Function not found: ` prefix followed by the function's own ARN qualified by exactly
+//! The rule under test: a version member that REFERENCES a version of the function names one
+//! of the function's own versions — its unpublished `$LATEST` or a version a publish minted —
+//! so a version number the function does not hold is a resource that does not exist, refused
+//! with the modelled `ResourceNotFoundException` at HTTP 404 whose message is this service's
+//! fixed `Function not found: ` prefix followed by the function's own ARN qualified by exactly
 //! the version the request asked for, and the refused call changes nothing. That holds for
 //! every member of the alias surface that resolves a version: `CreateAlias` and
-//! `UpdateAlias` `FunctionVersion`, the `RoutingConfig.AdditionalVersionWeights` keys of
-//! both (the second version traffic is split to), and the `FunctionVersion` filter of
-//! `ListAliases`.
+//! `UpdateAlias` `FunctionVersion`, and the `RoutingConfig.AdditionalVersionWeights` keys of
+//! both (the second version traffic is split to).
+//!
+//! `ListAliases`'s `FunctionVersion` is the member of that surface which references nothing:
+//! it only "list[s] aliases that invoke that version", so it FILTERS the aliases the function
+//! holds and a version no alias invokes selects nothing rather than refusing. It is driven
+//! through the same rows, so the difference is shown to be the member's role.
 //!
 //! The rows differ along what the rule generalises over: the version number asked for
 //! (just past the newest published one, far past it, zero, the largest 64-bit number and a
@@ -372,7 +376,7 @@ async fn a_second_version_the_function_never_published_is_refused_the_same_way()
 }
 
 #[tokio::test]
-async fn list_aliases_refuses_a_filter_version_the_function_never_published() {
+async fn list_aliases_selects_nothing_for_a_filter_version_the_function_never_published() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "av-listing";
@@ -391,18 +395,36 @@ async fn list_aliases_refuses_a_filter_version_the_function_never_published() {
         created.text()
     );
 
+    // `ListAliases`'s own version member is the one that is NOT a reference: "specify a
+    // function version to only list aliases that invoke that version" is a FILTER over the
+    // aliases the function holds, so a version no alias invokes selects nothing and the
+    // listing is served — whether or not the function ever published that version. The rows
+    // are the same absent-version class the referencing members above are refused for, so
+    // the difference is shown to be the member's role and not the value.
     for (label, version) in absent_versions() {
         for reference in references(function) {
             let case = format!("{label} ({version}) addressed by {reference}");
-            let answer = list_aliases(&router, &reference, &format!("?FunctionVersion={version}"))
-                .await;
-            assert_version_not_found(&case, function, &version, &answer);
+            let answer =
+                list_aliases(&router, &reference, &format!("?FunctionVersion={version}")).await;
+            assert_eq!(
+                answer.status,
+                200,
+                "case {case:?}: a filter version selects nothing rather than refusing, got {} {}",
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                listed_aliases(&answer),
+                Vec::<String>::new(),
+                "case {case:?}: expected no alias to be selected, got {:?}",
+                listed_aliases(&answer)
+            );
         }
     }
 
     // The control: the versions the function holds filter the listing rather than
     // refusing it, and the filter SELECTS the aliases invoking that version — including
-    // the versions no alias invokes, which select nothing rather than being refused.
+    // the versions no alias invokes, which select nothing just as the absent ones do.
     for (version, expected) in [
         (LATEST, Vec::new()),
         ("1", vec!["live".to_string()]),
@@ -418,24 +440,29 @@ async fn list_aliases_refuses_a_filter_version_the_function_never_published() {
             answer.status,
             answer.text()
         );
-        let listed: Vec<String> = answer
-            .json()
-            .get("Aliases")
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|entry| entry.get("Name").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let listed = listed_aliases(&answer);
         assert_eq!(
             listed, expected,
             "case {case:?}: expected the aliases invoking that version to be {expected:?}, \
              got {listed:?}"
         );
     }
+}
+
+/// The names of the aliases a listing reported, in the order it reported them.
+fn listed_aliases(answer: &Answer) -> Vec<String> {
+    answer
+        .json()
+        .get("Aliases")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("Name").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[tokio::test]
@@ -473,7 +500,14 @@ async fn a_function_with_no_published_version_holds_no_version_number_at_all() {
         assert_version_not_found(&case, function, version, &update);
 
         let listed = list_aliases(&router, function, &format!("?FunctionVersion={version}")).await;
-        assert_version_not_found(&case, function, version, &listed);
+        assert_eq!(
+            (listed.status, listed_aliases(&listed)),
+            (200, Vec::new()),
+            "case {case:?}: the listing FILTERS on the version rather than resolving it, so \
+             it selects nothing, got {} {}",
+            listed.status,
+            listed.text()
+        );
     }
 
     // The unpublished version is one the function always holds, so the alias can be

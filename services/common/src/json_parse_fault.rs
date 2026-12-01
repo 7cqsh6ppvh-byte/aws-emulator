@@ -42,6 +42,18 @@ const VALUE_POSITION: &str =
     "was expecting a valid value (JSON String, Number, Array, Object or token 'null', 'true' \
      or 'false')";
 
+/// The same clause in the words a parser that says `expected` rather than `was expecting`
+/// frames a value position in.
+///
+/// The two wordings are one reading of one document: the services differ only in which
+/// release of the parser their front door runs, and the classes it lists
+/// ([`VALUE_CLASSES`]) are the same in both. A service whose recordings show this wording
+/// hands it to [`unexpected_input_stating`]; the test at the foot of this module checks it
+/// carries the same classes, so the two cannot drift apart.
+pub const VALUE_POSITION_EXPECTED: &str =
+    "expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' \
+     or 'false')";
+
 /// The cause of `error` without the position it renders after it.
 ///
 /// `serde_json` renders a failure as `<cause> at line <l> column <c>`; the position is
@@ -229,6 +241,22 @@ fn position_of(document: &str, offset: usize) -> (usize, usize) {
 /// The caller frames it in its own sentence and appends [`source_location`].
 #[must_use]
 pub fn unexpected_input(document: &str, error: &serde_json::Error) -> String {
+    unexpected_input_stating(document, error, VALUE_POSITION)
+}
+
+/// [`unexpected_input`], with the clause a VALUE position states handed over by the caller.
+///
+/// The ONE reading a service whose parser words that position its own way needs
+/// ([`VALUE_POSITION_EXPECTED`] beside this module's own [`VALUE_POSITION`]): everything else
+/// about the diagnostic — which character the parse stopped on, how it is rendered, the
+/// end-of-input readings and every other expectation clause — is the same question about the
+/// same document, so only the one clause travels.
+#[must_use]
+pub fn unexpected_input_stating(
+    document: &str,
+    error: &serde_json::Error,
+    value_position: &str,
+) -> String {
     let cause = cause(error);
     // A document that ran out BETWEEN a container's entries is read by the state the parse
     // was in rather than by what could have stood there: nothing could, the entry the
@@ -243,7 +271,7 @@ pub fn unexpected_input(document: &str, error: &serde_json::Error) -> String {
     } else {
         character_at(document, error.line(), error.column())
     };
-    let expected = expected_where_parsing_stopped(&cause, offender);
+    let expected = expected_where_parsing_stopped_stating(&cause, offender, value_position);
     match offender {
         Some(offender) => format!(
             "Unexpected character ('{}' (code {})): {expected}",
@@ -260,6 +288,17 @@ pub fn unexpected_input(document: &str, error: &serde_json::Error) -> String {
 /// list does not name still describes itself.
 #[must_use]
 pub fn expected_where_parsing_stopped(cause: &str, offender: Option<char>) -> &str {
+    expected_where_parsing_stopped_stating(cause, offender, VALUE_POSITION)
+}
+
+/// [`expected_where_parsing_stopped`], with the clause a VALUE position states handed over by
+/// the caller.
+#[must_use]
+pub fn expected_where_parsing_stopped_stating<'c>(
+    cause: &'c str,
+    offender: Option<char>,
+    value_position: &'c str,
+) -> &'c str {
     // A comma is trailing because what follows it closes the collection, so what was
     // expected depends on which collection that is: an object wants its next field name, an
     // array its next value.
@@ -270,7 +309,7 @@ pub fn expected_where_parsing_stopped(cause: &str, offender: Option<char>) -> &s
     };
     match cause {
         "key must be a string" => "was expecting double-quote to start field name",
-        "expected value" => VALUE_POSITION,
+        "expected value" => value_position,
         "expected ident" => "was expecting a valid token ('null', 'true' or 'false')",
         "expected `:`" => "was expecting a colon to separate field name and value",
         "expected `,` or `}`" => "was expecting comma to separate Object entries",
@@ -702,13 +741,58 @@ mod tests {
     }
 
     /// The clause for a value position lists the classes this module states once, so the
-    /// sentence and the list cannot drift apart.
+    /// sentence and the list cannot drift apart — in BOTH wordings of that one clause, which
+    /// differ in the words a parser release frames it in and in nothing else.
     #[test]
     fn the_value_position_clause_lists_the_classes_a_value_may_begin_with() {
-        assert!(
-            VALUE_POSITION.contains(VALUE_CLASSES),
-            "the clause {VALUE_POSITION:?} must list {VALUE_CLASSES:?}"
-        );
+        for clause in [VALUE_POSITION, VALUE_POSITION_EXPECTED] {
+            assert!(
+                clause.contains(VALUE_CLASSES),
+                "the clause {clause:?} must list {VALUE_CLASSES:?}"
+            );
+        }
+    }
+
+    /// RULE: the clause a VALUE position states is the one the caller handed over, and every
+    /// other expectation clause of the same reading is unchanged by it.
+    #[test]
+    fn the_value_position_clause_is_the_one_the_caller_states() {
+        // (case, the document, the clause the diagnostic carries for it)
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a character no value starts with",
+                "<html>",
+                "Unexpected character ('<' (code 60)): expected a valid value \
+                 (JSON String, Number, Array, Object or token 'null', 'true' or 'false')",
+            ),
+            (
+                "a value position inside an object",
+                r#"{"k":*}"#,
+                "Unexpected character ('*' (code 42)): expected a valid value \
+                 (JSON String, Number, Array, Object or token 'null', 'true' or 'false')",
+            ),
+            (
+                "a field name position, which states no value clause at all",
+                "{nope}",
+                "Unexpected character ('n' (code 110)): was expecting double-quote to start \
+                 field name",
+            ),
+            (
+                "a document that ends inside a string",
+                "\"open",
+                "Unexpected end-of-input: expected close marker for String",
+            ),
+        ];
+        for (case, document, expected) in rows {
+            let error = serde_json::from_str::<serde_json::Value>(document)
+                .expect_err("the document must not parse");
+            let stated =
+                unexpected_input_stating(document, &error, VALUE_POSITION_EXPECTED);
+            assert_eq!(
+                stated, *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 
     /// One row: what a failing assertion calls it, the document, and the position the

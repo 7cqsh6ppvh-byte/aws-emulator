@@ -62,6 +62,22 @@
 //! counted refusal. [`stated_together`] is that merge, in the order AWS's own validator
 //! states the clauses of one request.
 //!
+//! # The other way an expression goes unapplied
+//!
+//! A Smithy `@pattern` is documented as a SEARCH, and the framework's boundary searches the
+//! expressions it does compile. The validator AWS puts in front of several of its services
+//! matches the expression against the WHOLE value instead, so an expression whose top-level
+//! alternation sits outside the `^`/`$` pair a model wrote around it (`^(a)|b$`) describes the
+//! whole value there and merely has to be FOUND here: a value only a tail of which matches one
+//! branch is refused by that validator and admitted by this search. That is the same gap —
+//! an expression the boundary declares and does not apply as the service applies it —
+//! so [`unapplied_violations_over_whole_values`] is the entry point for a service whose
+//! recordings show the whole-value reading, and it answers both classes at once. The
+//! whole-value reading is compiled and evaluated by the same engine under the same two
+//! bounds ([`PATTERN_BACKTRACK_LIMIT`] and [`MAX_EVALUATED_VALUES`]), so it buys a request
+//! no more work than the look-around reading beside it, and a match that spends its budget
+//! leaves the value admitted.
+//!
 //! # A value with no built input to walk
 //!
 //! One value of a request can need its member's expression answered where there is no built
@@ -118,6 +134,18 @@ enum Holds {
     EachElement,
 }
 
+/// Which positions of an operation's input a reading of that input collects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Collected {
+    /// Only the positions whose expression the boundary validator cannot compile at all,
+    /// which is the gap [`unapplied_violations`] closes.
+    WhatTheBoundaryCannotCompile,
+    /// Every position that declares an expression, whether or not the boundary compiles it:
+    /// what a service matching the whole value has to re-decide
+    /// ([`unapplied_violations_over_whole_values`]).
+    EveryDeclaredExpression,
+}
+
 /// One position of an operation's input whose modelled `@pattern` the boundary does not
 /// apply: the member path a validation message names it by, which of that member's values
 /// the expression is about, the expression as the model wrote it, and whether a clause about
@@ -171,6 +199,20 @@ fn is_sensitive(traits: &TraitMap) -> bool {
 /// positions carry an expression and the engine behind `@pattern` says which of those it
 /// compiles.
 fn unapplied_in(schema: &'static Schema) -> Vec<Unapplied> {
+    positions_in(schema, Collected::WhatTheBoundaryCannotCompile)
+}
+
+/// Every position of `schema` that `collected` asks for, each carrying the expression the
+/// model declares for it.
+///
+/// Read off the schema, so no member and no expression is named here: the model says which
+/// positions carry an expression, and `collected` says which of those the caller has to
+/// decide for itself.
+fn positions_in(schema: &'static Schema, collected: Collected) -> Vec<Unapplied> {
+    let wanted = |pattern: &'static str| match collected {
+        Collected::WhatTheBoundaryCannotCompile => !applied_at_the_boundary(pattern),
+        Collected::EveryDeclaredExpression => true,
+    };
     let mut found = Vec::new();
     for member in schema.members() {
         let Some(name) = member.member_name() else {
@@ -179,7 +221,7 @@ fn unapplied_in(schema: &'static Schema) -> Vec<Unapplied> {
         let at = path::member(name);
         let own = member.traits();
         if let Some(pattern) = own.and_then(modelled_pattern) {
-            if !applied_at_the_boundary(pattern) {
+            if wanted(pattern) {
                 found.push(Unapplied {
                     member: at.clone(),
                     holds: Holds::TheValue,
@@ -192,7 +234,7 @@ fn unapplied_in(schema: &'static Schema) -> Vec<Unapplied> {
             continue;
         };
         if let Some(pattern) = modelled_pattern(element) {
-            if !applied_at_the_boundary(pattern) {
+            if wanted(pattern) {
                 found.push(Unapplied {
                     member: at,
                     holds: Holds::EachElement,
@@ -257,6 +299,28 @@ fn satisfies(pattern: &'static str, value: &str) -> Option<bool> {
     reading(pattern).compiled?.is_match(value).ok()
 }
 
+/// Whether `value` satisfies the modelled `pattern` as the WHOLE of it, or `None` when no
+/// engine this crate reaches can decide it.
+///
+/// The reading a validator that matches rather than searches applies: the expression as the
+/// model wrote it, required to account for the value end to end. A model's own `^`/`$` pair
+/// keeps its meaning under it — an expression already pinning both ends matches exactly what
+/// it searched for — and a top-level alternation the model wrote OUTSIDE that pair has each
+/// of its branches pinned, which is what such a validator requires of one.
+fn satisfies_as_a_whole(pattern: &'static str, value: &str) -> Option<bool> {
+    reading(pattern).whole_value?.is_match(value).ok()
+}
+
+/// Whether the boundary validator itself REFUSES `value` for `pattern`, which is a clause the
+/// collecting walk already stated: it refuses one only for an expression it compiled, and only
+/// where its own search fails.
+fn refused_at_the_boundary(pattern: &'static str, value: &str) -> bool {
+    reading(pattern)
+        .boundary
+        .as_ref()
+        .is_some_and(|compiled| !compiled.is_match(value))
+}
+
 /// Whether the boundary validator APPLIES `pattern`: whether the `regex` crate it validates
 /// with compiles the expression at all. One that does not compile is treated there as
 /// satisfied, which is the gap this module closes.
@@ -287,12 +351,14 @@ pub fn modelled_pattern_admits(pattern: &'static str, value: &str) -> bool {
 
 /// What one modelled expression is to this check: the expression as the engine the
 /// framework's boundary validates with compiled it (`None` when that engine cannot compile
-/// it at all, which is the gap this module closes), and its compiled form under the
-/// look-around-capable engine (`None` when that engine cannot compile it either).
+/// it at all, which is the gap this module closes), its compiled form under the
+/// look-around-capable engine (`None` when that engine cannot compile it either), and that
+/// same expression compiled to account for a WHOLE value rather than to be found in one.
 #[derive(Debug, Clone)]
 struct Reading {
     boundary: Option<Arc<::regex::Regex>>,
     compiled: Option<Arc<::fancy_regex::Regex>>,
+    whole_value: Option<Arc<::fancy_regex::Regex>>,
 }
 
 /// The reading of `pattern`, compiled once per expression and held, keyed by the source text
@@ -312,6 +378,7 @@ fn reading(pattern: &'static str) -> Reading {
     let read = Reading {
         boundary: ::regex::Regex::new(pattern).ok().map(Arc::new),
         compiled: compiled(pattern),
+        whole_value: compiled(&format!("^(?:{pattern})$")),
     };
     locked(&READINGS)
         .entry(pattern)
@@ -589,6 +656,95 @@ pub fn unapplied_violations<Op: Operation>(
         return Vec::new();
     };
     unseen(&input, Op::INPUT_SCHEMA, &unapplied)
+}
+
+/// [`unapplied_violations`] for a service whose validator MATCHES a member's modelled
+/// `@pattern` against the whole value rather than searching it.
+///
+/// Both classes of unapplied expression in one reading of the request, because both are
+/// decided from the same built input: an expression the boundary cannot compile at all, and
+/// one it compiles and SEARCHES where this service's validator requires it to account for the
+/// value end to end. A clause the boundary itself already collected is never restated here,
+/// so the two sets a caller states together never name one value twice.
+///
+/// Empty for a request that breaks none, and for an operation whose input declares no
+/// expression at all, which is read first so no request is read twice for a clause that
+/// cannot arise in it. A body the codec cannot open, and a `@required` member the request
+/// omits, leave nothing built to walk: those are refusals the shared collecting walk already
+/// states.
+///
+/// `judged_elsewhere` names the expressions this service decides in a LAYER OF ITS OWN: this
+/// walk reaches the positions an operation's input SCHEMA names (see the module header), so a
+/// service whose own layer reaches further — a member of a NESTED structure, which no member
+/// schema can name — keeps that layer and says so here, and one broken expression is then
+/// never stated twice. `|_| false` for a service with no such layer.
+#[must_use]
+pub fn unapplied_violations_over_whole_values<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    judged_elsewhere: impl Fn(&str) -> bool,
+) -> Vec<Violation> {
+    let declared: Vec<Unapplied> =
+        positions_in(Op::INPUT_SCHEMA, Collected::EveryDeclaredExpression)
+            .into_iter()
+            .filter(|position| !judged_elsewhere(position.pattern))
+            .collect();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+        return Vec::new();
+    };
+    let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+        return Vec::new();
+    };
+    unaccounted(&input, Op::INPUT_SCHEMA, &declared)
+}
+
+/// Every `@pattern` violation of `input` the boundary validator will not state, against the
+/// positions `declared` names, for a service whose validator accounts for the WHOLE value.
+///
+/// The values come from the SAME built input that walk validates, through the one shared
+/// collecting walk ([`submitted_leaves`]), under the same aggregate budget every evaluation
+/// here is held to ([`MAX_EVALUATED_VALUES`]). A clause about a `@sensitive` member states NO
+/// value.
+fn unaccounted(
+    input: &dyn SerializableStruct,
+    schema: &'static Schema,
+    declared: &[Unapplied],
+) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    let mut evaluated = 0usize;
+    for (at, value) in submitted_leaves(input, schema) {
+        let Some(position) = declared.iter().find(|position| position.covers(&at)) else {
+            continue;
+        };
+        if evaluated >= MAX_EVALUATED_VALUES {
+            break;
+        }
+        evaluated += 1;
+        // A value the boundary refuses is already a clause of the refusal the collecting walk
+        // built: restating it here would name one member's one broken expression twice.
+        if refused_at_the_boundary(position.pattern, &value) {
+            continue;
+        }
+        // Either reading of the model's expression deciding against the value refuses it: the
+        // whole-value match this service applies, and — for an expression the boundary never
+        // compiled — the search the framework would have applied, which a whole-value match
+        // cannot be looser than.
+        let unacceptable = satisfies_as_a_whole(position.pattern, &value) == Some(false)
+            || satisfies(position.pattern, &value) == Some(false);
+        if !unacceptable {
+            continue;
+        }
+        violations.push(Violation {
+            path: at,
+            kind: ViolationKind::Pattern(position.pattern.to_string()),
+            value: (!position.sensitive).then(|| quoted_echo(&value).into_owned()),
+            sensitive: position.sensitive,
+        });
+    }
+    violations
 }
 
 #[cfg(test)]

@@ -24,6 +24,19 @@
 //! data on an Amazon S3 file system") is reached over its own service endpoint rather than
 //! through a mount target in the customer's VPC, and needs no attachment.
 //!
+//! # The reference is resolved before the prerequisite
+//!
+//! `FileSystemConfig$Arn` is a reference to ANOTHER service's resource, and a reference is
+//! RESOLVED before the referencing configuration's own prerequisites are judged: a
+//! configuration naming an access point that does not exist is refused as the missing
+//! reference it is ([`absent_access_point_refusal`]), whatever else that configuration is
+//! short of — so a client is told about the field it has to change rather than about a
+//! prerequisite of a mount that could never be made anyway. Existence is answered by the
+//! service that OWNS the access point
+//! ([`::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::holds_access_point`]),
+//! never by this service's own state, and an emulator whose Amazon EFS store cannot be
+//! reached at all refuses nothing: no answer about the access point is no evidence about it.
+//!
 //! A pure DECISION over the request's own members: it reads no store and changes nothing.
 //! The caller refuses with the modelled `InvalidParameterValueException` and persists
 //! nothing, which is what makes the refusal and the stored configuration the only two
@@ -64,6 +77,42 @@ fn message(access_point_arn: &str) -> String {
          {access_point_arn}. Please update the function configuration to include VPC subnets \
          and security groups."
     )
+}
+
+/// The sentence Lambda refuses a configuration that references an access point no Amazon EFS
+/// record exists for — fixed text apart from the ARN, which is the one the request named.
+fn absent_message(access_point_arn: &str) -> String {
+    format!("Access point {access_point_arn} does not exist.")
+}
+
+/// Why a configuration naming `file_system_configs` cannot be applied because one of the
+/// Amazon EFS access points it references does not exist, or `None` when every one of them
+/// does — and for a configuration naming none of them at all.
+///
+/// Asked of the service that OWNS the access point, by the ARN the request named; an answer
+/// that establishes nothing about it (an emulator whose Amazon EFS store is not reachable)
+/// refuses nothing. The FIRST absent access point is the one the refusal names, since the
+/// member admits one entry (`FileSystemConfigList`, `@length(min: 0, max: 1)`) and a request
+/// naming more is refused by the constraint walk before this.
+///
+/// An Amazon S3 file system's access point is not resolved here for the reason the module
+/// header gives: it is a resource of another service entirely, reached over that service's own
+/// endpoint.
+#[must_use]
+pub fn absent_access_point_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    file_system_configs: Option<&[FileSystemConfig]>,
+) -> Option<String> {
+    file_system_configs?
+        .iter()
+        .filter(|config| names_an_elastic_file_system(&config.arn))
+        .find(|config| {
+            ::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::holds_access_point(
+                engine,
+                &config.arn,
+            ) == Some(false)
+        })
+        .map(|config| absent_message(&config.arn))
 }
 
 /// Whether `arn` names a resource of Amazon EFS: the VENDOR field of a well-formed
