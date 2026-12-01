@@ -827,6 +827,28 @@ impl AlarmKind {
     }
 }
 
+/// The ONE member a decision record (`StateReasonData`) names an alarm's statistic under,
+/// whichever of the two alarm members configured it: "you must specify either Statistic or
+/// ExtendedStatistic but not both"
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`), and the record
+/// reports the one statistic the windows were folded by.
+pub const REASON_STATISTIC_MEMBER: &str = "statistic";
+
+/// The ONE member an alarm-history snapshot states a statistic under, whichever alarm member
+/// configured it.
+pub const HISTORY_STATISTIC_MEMBER: &str = "extendedStatistic";
+
+/// The statistic an alarm-history snapshot states for an alarm that configured `statistic` on
+/// the request member `configured_on`: the alarm-history serialisation spells one of the basic
+/// five in upper case and leaves the percentile form as the alarm spelled it.
+pub fn history_statistic_text(configured_on: &str, statistic: &str) -> String {
+    if configured_on == "ExtendedStatistic" {
+        statistic.to_string()
+    } else {
+        statistic.to_uppercase()
+    }
+}
+
 /// A static-threshold metric alarm request for `name`.
 pub fn metric_alarm_request(name: &str) -> Value {
     ::serde_json::json!({

@@ -10,7 +10,9 @@
 //!    alarm is standing in — in the alarm-history serialisation's own spelling, which writes the
 //!    OK action list all in lower case (`okactions`) and states a dimension's value before its
 //!    name. An item for a write that REPLACED an alarm records the delta instead of a second
-//!    snapshot: the original value of every member the write changed, and nothing it left alone.
+//!    snapshot: the original value of every member the write changed, and nothing it left alone
+//!    — and nothing for a member the replaced alarm carried no value under, which has no
+//!    original value to state.
 //!    `HistoryData` is "Data about the alarm, in JSON format."
 //!    (`smithy_query(query="shape",shape="AlarmHistoryItem")`), so none of this is fixed by the
 //!    model: what a client parses is the member names and the nesting, which is what the rows
@@ -248,7 +250,9 @@ async fn an_update_item_states_the_original_values_of_the_members_it_changed() {
 
     // Rows differ in WHAT the second write changes: one number, the comparison, a statistic
     // swapped for a percentile, an action list, a dimension set — and a re-stated
-    // configuration, which changes nothing but the instant of the write itself.
+    // configuration, which changes nothing but the instant of the write itself. A member the
+    // created alarm carried NOTHING under (its action lists and its dimension set) has no
+    // original value for the item to state, so adding one reports no delta entry for it.
     let rows = [
         Change {
             case: "a changed threshold",
@@ -263,7 +267,7 @@ async fn an_update_item_states_the_original_values_of_the_members_it_changed() {
         Change {
             case: "a statistic replaced by a percentile",
             patch: json!({"Statistic": null, "ExtendedStatistic": "p90"}),
-            changed: &["statistic", "extendedStatistic"],
+            changed: &["extendedStatistic"],
         },
         Change {
             case: "a changed period and evaluation count",
@@ -271,14 +275,14 @@ async fn an_update_item_states_the_original_values_of_the_members_it_changed() {
             changed: &["period", "evaluationPeriods"],
         },
         Change {
-            case: "an alarm action added",
+            case: "an alarm action added, which the alarm had none of",
             patch: json!({"AlarmActions": ["arn:aws:sns:us-east-1:000000000000:page"]}),
-            changed: &["alarmActions"],
+            changed: &[],
         },
         Change {
-            case: "a dimension set added",
+            case: "a dimension set added, which the alarm had none of",
             patch: json!({"Dimensions": [{"Name": "Stage", "Value": "prod"}]}),
-            changed: &["dimensions"],
+            changed: &[],
         },
         Change {
             case: "the same configuration written again",

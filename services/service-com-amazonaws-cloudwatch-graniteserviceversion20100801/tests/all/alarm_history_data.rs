@@ -14,7 +14,9 @@
 //! and the form and size of the state reason data), so no assertion is keyed to one recorded
 //! request.
 
-use crate::harness::{build_router, ok, same_json_value};
+use crate::harness::{
+    build_router, history_statistic_text, ok, same_json_value, HISTORY_STATISTIC_MEMBER,
+};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -89,7 +91,8 @@ fn history_data(case: &str, item: &Value) -> Value {
 /// Members of a `PutMetricAlarm` request and the member a history snapshot records each
 /// under: the model's own member name in lower camel case
 /// (`smithy_query(query="shape",shape="MetricAlarm")`), except the OK action list, which the
-/// alarm-history serialisation spells all in lower case.
+/// alarm-history serialisation spells all in lower case. The statistic is not among them: the
+/// snapshot states it under ONE member in its own spelling, asserted on its own below.
 const CONFIGURATION_MEMBERS: &[(&str, &str)] = &[
     ("AlarmName", "alarmName"),
     ("AlarmDescription", "alarmDescription"),
@@ -99,8 +102,6 @@ const CONFIGURATION_MEMBERS: &[(&str, &str)] = &[
     ("InsufficientDataActions", "insufficientDataActions"),
     ("Namespace", "namespace"),
     ("MetricName", "metricName"),
-    ("Statistic", "statistic"),
-    ("ExtendedStatistic", "extendedStatistic"),
     ("Period", "period"),
     ("Unit", "unit"),
     ("EvaluationPeriods", "evaluationPeriods"),
@@ -110,6 +111,10 @@ const CONFIGURATION_MEMBERS: &[(&str, &str)] = &[
     ("TreatMissingData", "treatMissingData"),
     ("ThresholdMetricId", "thresholdMetricId"),
 ];
+
+/// The two members a statistic may arrive on, either of which the snapshot records under its
+/// one statistic member.
+const STATISTIC_MEMBERS: [&str; 2] = ["Statistic", "ExtendedStatistic"];
 
 /// Assert that `recorded` carries every configuration member `request` named.
 fn assert_records_configuration(case: &str, request: &Value, recorded: &Value) {
@@ -121,6 +126,20 @@ fn assert_records_configuration(case: &str, request: &Value, recorded: &Value) {
         assert!(
             got.is_some_and(|got| same_json_value(asked, got)),
             "case {case:?}: {member} must be recorded as {name}={asked}, got {got:?} in {recorded}"
+        );
+    }
+    // The statistic the alarm folds its windows by, under the ONE member the alarm-history
+    // serialisation states it on, whichever request member carried it.
+    for member in STATISTIC_MEMBERS {
+        let Some(asked) = request.get(member).and_then(Value::as_str) else {
+            continue;
+        };
+        let expected = history_statistic_text(member, asked);
+        assert_eq!(
+            recorded.get(HISTORY_STATISTIC_MEMBER).and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: {member} must be recorded as {HISTORY_STATISTIC_MEMBER}={expected:?}, \
+             got {recorded}"
         );
     }
     if let Some(dimensions) = request.get("Dimensions").and_then(Value::as_array) {

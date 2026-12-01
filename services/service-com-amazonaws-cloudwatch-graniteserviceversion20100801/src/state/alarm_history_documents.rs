@@ -25,6 +25,10 @@ pub(super) const CONFIGURATION_CREATE: &str = "Create";
 /// A history document's `type` for an alarm the call OVERWROTE.
 pub(super) const CONFIGURATION_UPDATE: &str = "Update";
 
+/// The member a JSON document of this service names an alarm's EXTENDED statistic under: the
+/// lower camel case of `MetricAlarm$ExtendedStatistic`.
+pub(super) const EXTENDED_STATISTIC_MEMBER: &str = "extendedStatistic";
+
 /// Which of the two serialisations of an alarm a document states it in.
 ///
 /// An alarm is written out in two places, and the two do not state it the same way, so the
@@ -184,24 +188,35 @@ pub(super) fn configuration_history_data(
 ///
 /// What an update's history item is read for is the DELTA — which members the write changed and
 /// what they were before it — so the record names those members alone rather than a second full
-/// snapshot a consumer would have to diff itself. A member the stored alarm carries and the
-/// replaced one did not had no original value at all, which is what its entry reports.
+/// snapshot a consumer would have to diff itself, and it names only the members it has an
+/// ORIGINAL VALUE for: a member the replaced alarm carried nothing under contributes no entry,
+/// because there is no previous value to state for it and a placeholder would read as a member
+/// the write had changed the value of. A member the replaced alarm carried and the stored one
+/// does not is a change like any other, and is reported with the value it is losing.
 fn original_updated_fields(previous: &Value, updated: &Value) -> Value {
     let (Value::Object(previous), Value::Object(updated)) = (previous, updated) else {
         return Value::Object(Map::new());
     };
     let mut changed = Map::new();
     for (member, original) in previous {
-        if updated.get(member) != Some(original) {
-            changed.insert(member.clone(), original.clone());
+        if updated.get(member) == Some(original) || !states_an_original_value(original) {
+            continue;
         }
-    }
-    for member in updated.keys() {
-        if !previous.contains_key(member) {
-            changed.insert(member.clone(), Value::Null);
-        }
+        changed.insert(member.clone(), original.clone());
     }
     Value::Object(changed)
+}
+
+/// Whether `value` is an original value a delta can state: anything the replaced alarm really
+/// carried under the member, which an empty collection and a null are not — both of them say
+/// the alarm had no such configuration at all, exactly as an absent member does.
+fn states_an_original_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(entries) => !entries.is_empty(),
+        Value::Object(members) => !members.is_empty(),
+        _ => true,
+    }
 }
 
 /// The `HistorySummary` of a `ConfigurationUpdate` item: "A summary of the alarm history, in
@@ -675,12 +690,25 @@ fn metric_alarm_document(alarm: &MetricAlarm, style: AlarmDocument) -> Value {
     }
     insert_member(&mut config, "namespace", json_text(&alarm.namespace));
     insert_member(&mut config, "metricName", json_text(&alarm.metric_name));
-    insert_member(&mut config, "statistic", json_text(&alarm.statistic));
-    insert_member(
-        &mut config,
-        "extendedStatistic",
-        json_text(&alarm.extended_statistic),
-    );
+    match style {
+        // The configuration record states the two statistic members the way the model lists
+        // them, each under its own name.
+        AlarmDocument::Configuration => {
+            insert_member(&mut config, "statistic", json_text(&alarm.statistic));
+            insert_member(
+                &mut config,
+                EXTENDED_STATISTIC_MEMBER,
+                json_text(&alarm.extended_statistic),
+            );
+        }
+        // An alarm-history snapshot states ONE statistic member, in its own spelling
+        // ([`history_statistic`]).
+        AlarmDocument::History => insert_member(
+            &mut config,
+            EXTENDED_STATISTIC_MEMBER,
+            history_statistic(alarm),
+        ),
+    }
     insert_member(
         &mut config,
         "dimensions",
@@ -784,6 +812,24 @@ fn metric_alarm_document(alarm: &MetricAlarm, style: AlarmDocument) -> Value {
         );
     }
     Value::Object(config)
+}
+
+/// The statistic an alarm-history SNAPSHOT states, for the one member that serialisation names
+/// it under ([`EXTENDED_STATISTIC_MEMBER`]).
+///
+/// An alarm names its statistic on exactly one of two members — "you must specify either
+/// Statistic or ExtendedStatistic but not both"
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`) — and the
+/// alarm-history serialisation states whichever it was under its single statistic member, in
+/// its own spelling: one of the basic five (`MetricAlarm$Statistic`) in upper case, and the
+/// percentile form (`MetricAlarm$ExtendedStatistic`) as the alarm spelled it, a percentile name
+/// being lower case by construction ("p90"). An alarm whose series a query array computes
+/// folds its windows by no single statistic and states none.
+fn history_statistic(alarm: &MetricAlarm) -> Option<Value> {
+    if let Some(basic) = alarm.statistic.as_deref() {
+        return Some(Value::from(basic.to_uppercase()));
+    }
+    alarm.extended_statistic.as_deref().map(Value::from)
 }
 
 /// A dimension list as the serialisation `style` states it.

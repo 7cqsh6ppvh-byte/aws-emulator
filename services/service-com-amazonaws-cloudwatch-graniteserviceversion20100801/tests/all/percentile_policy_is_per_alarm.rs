@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     alarm_history_items, build_router, graded_window_stamp, ok, wait_for_evaluation, AlarmKind,
+    REASON_STATISTIC_MEMBER,
 };
 
 /// The namespace every series of this suite is published into.
@@ -360,10 +361,10 @@ async fn the_low_sample_policy_is_read_off_each_alarm_rather_than_off_the_series
         );
         let document = reason_data(case, reported);
         assert_eq!(
-            document.get("statistic").and_then(Value::as_str),
+            document.get(REASON_STATISTIC_MEMBER).and_then(Value::as_str),
             Some(row.statistic.1),
-            "case {case:?}: expected the document to name the statistic this alarm folded, got \
-             {document}"
+            "case {case:?}: expected the document to name the statistic this alarm folded under \
+             {REASON_STATISTIC_MEMBER}, got {document}"
         );
         let evaluated = document
             .get("evaluatedDatapoints")

@@ -22,7 +22,11 @@ aws-smithy-types = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
-serde_json = { workspace = true }
+# `preserve_order`: the JSON documents this service embeds inside string members (an alarm's
+# `StateReasonData`, a history item's `HistoryData`) are read by clients in the MEMBER ORDER
+# CloudWatch writes them, so the order a document is assembled in is the order it is rendered
+# in rather than the alphabetical one the sorted map would impose.
+serde_json = { workspace = true, features = ["preserve_order"] }
 tracing = { workspace = true }
 # Opaque pagination cursors: hex makes a token this service did not mint detectable,
 # which is what lets DescribeAlarms refuse a malformed NextToken.

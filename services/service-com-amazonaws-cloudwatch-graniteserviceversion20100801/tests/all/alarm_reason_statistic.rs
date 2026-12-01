@@ -22,7 +22,10 @@
 use serde_json::{json, Value};
 
 use crate::alarm_evaluation::{datum, patched, publish};
-use crate::harness::{build_router, document_instant_secs, now_secs, ok, wait_for_evaluation};
+use crate::harness::{
+    build_router, document_instant_secs, now_secs, ok, wait_for_evaluation,
+    HISTORY_STATISTIC_MEMBER, REASON_STATISTIC_MEMBER,
+};
 
 /// The values every row publishes into its own series, inside ONE window: a distribution whose
 /// basic statistics and percentiles are all distinct, so a row's expected value identifies the
@@ -161,13 +164,14 @@ async fn an_evaluated_reason_document_names_the_statistic_it_folded_the_window_b
         let document = reason_data(case, reported);
         // ONE member carries the statistic, whichever member the alarm named it on.
         assert_eq!(
-            document.get("statistic").and_then(Value::as_str),
+            document.get(REASON_STATISTIC_MEMBER).and_then(Value::as_str),
             Some(row.statistic),
-            "case {case:?}: expected statistic {:?} in the reason document, got {document}",
+            "case {case:?}: expected {REASON_STATISTIC_MEMBER} {:?} in the reason document, got \
+             {document}",
             row.statistic
         );
         assert!(
-            document.get("extendedStatistic").is_none(),
+            document.get(HISTORY_STATISTIC_MEMBER).is_none(),
             "case {case:?}: the statistic is reported under one member only, got {document}"
         );
         assert_eq!(

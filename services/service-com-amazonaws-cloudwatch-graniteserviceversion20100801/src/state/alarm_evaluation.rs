@@ -3033,6 +3033,12 @@ fn document_seconds(secs: f64) -> Value {
 /// graded ([`EvaluationGrid::window_start`]), so an alarm with an aligned window reports the
 /// clock boundaries its range was aligned to, while an alarm with a rolling one opens its span
 /// wherever that range has rolled to ([`GradedWindows::span_start`]).
+///
+/// The members are stated in the order a decision record of this service states them — the
+/// version, the query the evaluation made, the statistic, the width of a period, the window of
+/// values, the threshold, and last the datapoints the verdict rests on — because a document is
+/// read as the text it is: a consumer that diffs two records, or a schema that round-trips one,
+/// sees the order the members were written in.
 fn state_reason_data(
     statistic: Option<&AlarmStatistic<'_>>,
     windows: GradedWindows,
@@ -3069,13 +3075,6 @@ fn state_reason_data(
     // modelled as an integer, so a record states it as one rather than as the real number the
     // evaluation carries its arithmetic in.
     document.insert("period".to_string(), document_seconds(period));
-    // The threshold the evaluation compared every window against, for an alarm compared
-    // against a number. An alarm whose threshold is a model has no one threshold to report
-    // here: the bound each window was compared against moves with the series, so it is
-    // reported on the datapoint it decided instead.
-    if let Some(threshold) = threshold {
-        document.insert("threshold".to_string(), Value::from(threshold));
-    }
     // The values the evaluation really had, oldest first — the order they were observed in.
     // `evaluated` is newest first and holds a slot for every period the alarm evaluates, so
     // the slots a missing-data treatment filled contribute no value here: this list reports
@@ -3087,7 +3086,13 @@ fn state_reason_data(
         .filter_map(|slot| slot.value.map(Value::from))
         .collect();
     document.insert("recentDatapoints".to_string(), Value::Array(recent));
-
+    // The threshold the evaluation compared every window against, for an alarm compared
+    // against a number. An alarm whose threshold is a model has no one threshold to report
+    // here: the bound each window was compared against moves with the series, so it is
+    // reported on the datapoint it decided instead.
+    if let Some(threshold) = threshold {
+        document.insert("threshold".to_string(), Value::from(threshold));
+    }
     let mut datapoints: Vec<Value> = Vec::new();
     if let Some(verdict) = verdict {
         for slot in evaluated
