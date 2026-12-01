@@ -39,6 +39,7 @@ members = [
     "services/service-com-amazonaws-arcregionswitch-arcregionswitch",
     "services/service-com-amazonaws-arczonalshift-percdataplane",
     "services/service-com-amazonaws-artifact-artifact",
+    "services/service-com-amazonaws-assurance-assurance",
     "services/service-com-amazonaws-athena-amazonathena",
     "services/service-com-amazonaws-auditmanager-bedrockassessmentmanagerlambda",
     "services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
@@ -527,6 +528,7 @@ service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice = { path = "service
 service-com-amazonaws-arcregionswitch-arcregionswitch = { path = "services/service-com-amazonaws-arcregionswitch-arcregionswitch" }
 service-com-amazonaws-arczonalshift-percdataplane = { path = "services/service-com-amazonaws-arczonalshift-percdataplane" }
 service-com-amazonaws-artifact-artifact = { path = "services/service-com-amazonaws-artifact-artifact" }
+service-com-amazonaws-assurance-assurance = { path = "services/service-com-amazonaws-assurance-assurance" }
 service-com-amazonaws-athena-amazonathena = { path = "services/service-com-amazonaws-athena-amazonathena" }
 service-com-amazonaws-auditmanager-bedrockassessmentmanagerlambda = { path = "services/service-com-amazonaws-auditmanager-bedrockassessmentmanagerlambda" }
 service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { path = "services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01" }

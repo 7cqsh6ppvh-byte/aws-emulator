@@ -157,6 +157,10 @@
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/artifact/service/2018-05-10/artifact-2018-05-10.json"
     },
     {
+      "shape_id": "com.amazonaws.assurance#Assurance",
+      "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/5462a37df8b904d46e4eaf734b813fb194dba656/models/assurance/service/2022-07-26/assurance-2022-07-26.json"
+    },
+    {
       "shape_id": "com.amazonaws.athena#AmazonAthena",
       "spec_url": "https://raw.githubusercontent.com/aws/api-models-aws/refs/heads/main/models/athena/service/2017-05-18/athena-2017-05-18.json"
     },

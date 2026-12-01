@@ -50,6 +50,7 @@ service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice = { workspace = tru
 service-com-amazonaws-arcregionswitch-arcregionswitch = { workspace = true }
 service-com-amazonaws-arczonalshift-percdataplane = { workspace = true }
 service-com-amazonaws-artifact-artifact = { workspace = true }
+service-com-amazonaws-assurance-assurance = { workspace = true }
 service-com-amazonaws-athena-amazonathena = { workspace = true }
 service-com-amazonaws-auditmanager-bedrockassessmentmanagerlambda = { workspace = true }
 service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
