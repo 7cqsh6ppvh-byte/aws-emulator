@@ -34,7 +34,10 @@
 //!   `range` to close either end. The whole schedule is computed with checked arithmetic
 //!   before anything is mutated ([`crate::state::deletion_schedule`]), so no request can
 //!   panic the handler, start a session for a deletion that is then refused, or leave a
-//!   team half-moved into `DELETING`.
+//!   team half-moved into `DELETING`. A schedule whose instants this platform's clock
+//!   cannot represent is that arithmetic failing, not a bad request, so — like the
+//!   deletion session's expiration below — it answers the `InternalServerException` (500)
+//!   this operation declares ([`schedule_refusal_error`]).
 //! * A caller looping on this operation cannot grow this process's memory without end:
 //!   the store's session ceiling ([`crate::state::MAX_SESSIONS`]) is reported with the
 //!   `ValidationException` (400) this operation declares, since it declares no quota
@@ -168,6 +171,37 @@ impl<Eng> StartActiveApprovalTeamDeletion<Eng> {
     }
 }
 
+/// The modelled error a schedule this operation cannot compute earns, one per cause
+/// ([`crate::state::DeletionScheduleRefusal`]).
+///
+/// A `PendingWindowDays` outside the window this service records is the REQUEST's own
+/// fault, so it earns the `ValidationException` (400) that names the member and its
+/// bound. An instant this platform's clock cannot represent is the SERVER-side condition
+/// every clock-owed instant of this crate is guarded for, so it earns the
+/// `InternalServerException` (500) this operation declares — the same answer this handler
+/// gives the other clock instant it computes (the deletion session's expiration), and the
+/// same one its siblings give an uncomputable approval, activation or removal instant. The
+/// two are never answered alike: a refusal must not blame a request member the request got
+/// right.
+#[must_use]
+pub fn schedule_refusal_error(
+    refusal: crate::state::DeletionScheduleRefusal,
+) -> StartActiveApprovalTeamDeletionErrorModeled {
+    let message = refusal.message();
+    match refusal {
+        crate::state::DeletionScheduleRefusal::WindowDays(_) => {
+            StartActiveApprovalTeamDeletionErrorModeled::ValidationException(
+                ValidationException { message },
+            )
+        }
+        crate::state::DeletionScheduleRefusal::Uncomputable => {
+            StartActiveApprovalTeamDeletionErrorModeled::InternalServerException(
+                InternalServerException { message },
+            )
+        }
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for StartActiveApprovalTeamDeletion<Eng>
 {
@@ -216,23 +250,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The whole schedule — when the team's answer comes due, and when the window that
         // answer starts ends — is computed BEFORE anything is mutated, with checked
         // arithmetic throughout, so a request can neither panic this handler nor leave a
-        // team half-moved into DELETING.
+        // team half-moved into DELETING. The two reasons a schedule cannot be computed
+        // are answered apart (`schedule_refusal_error`): the window the request names is
+        // the request's own fault, an instant the clock cannot represent is this
+        // service's.
         let days = input
             .pending_window_days
             .unwrap_or(crate::state::DEFAULT_PENDING_WINDOW_DAYS);
-        let Some(schedule) = crate::state::deletion_schedule(now, days) else {
-            return Err(
-                StartActiveApprovalTeamDeletionErrorModeled::ValidationException(
-                    ValidationException {
-                        message: format!(
-                            "PendingWindowDays ({days}) must be between 1 and {} days.",
-                            crate::state::MAX_PENDING_WINDOW_DAYS
-                        ),
-                    },
-                )
-                .into(),
-            );
-        };
+        let schedule = crate::state::deletion_schedule(now, days)
+            .map_err(|refusal| Self::Error::from(schedule_refusal_error(refusal)))?;
 
         // The session this request is put in asks the team as it stands, so the record is
         // read once and the team is only written to when the request is accepted.

@@ -359,6 +359,12 @@ pub const UPDATE_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// default and starts where this delay ends, at the approval.
 pub const DELETION_APPROVAL_DELAY: Duration = Duration::from_millis(500);
 
+/// The sentence a handler answers its modelled server error with when
+/// [`deletion_schedule`] cannot compute the instants a delete request schedules, worded
+/// like every other uncomputable clock instant this crate reports
+/// ([`UNCOMPUTABLE_INVITATION_RESPONSE`]).
+pub const UNCOMPUTABLE_DELETION_SCHEDULE: &str = "the deletion's schedule could not be computed";
+
 /// How long after `CreateIdentitySource` the emulator reports the new source as
 /// `ACTIVE` (and therefore how long it stays `CREATING`).
 ///
@@ -1116,14 +1122,15 @@ pub fn pending_window(days: i32) -> Option<Duration> {
 }
 
 /// The instant a pending deletion window of `days` started at `start` ends, or `None`
-/// when `days` names no instant this service can record and report.
+/// when that sum is not an instant this platform's clock represents.
 ///
-/// Every step is checked, so no request can make this arithmetic panic the handler.
+/// ARITHMETIC only: whether `days` is a window this service will record at all is the
+/// separate, CLIENT-side question [`DeletionScheduleRefusal::WindowDays`] names, settled
+/// by [`deletion_schedule`] before this is reached, so a `None` here is the clock's own
+/// condition. Private for that reason: the bound is enforced by the one caller. Every
+/// step is checked, so no request can make this arithmetic panic the handler.
 #[must_use]
-pub fn deletion_completion(start: SystemTime, days: i32) -> Option<SystemTime> {
-    if !(1..=MAX_PENDING_WINDOW_DAYS).contains(&days) {
-        return None;
-    }
+fn deletion_completion(start: SystemTime, days: i32) -> Option<SystemTime> {
     start.checked_add(pending_window(days)?)
 }
 
@@ -1138,19 +1145,64 @@ pub struct DeletionSchedule {
     pub completion_time: SystemTime,
 }
 
-/// What a delete request made at `start` schedules, or `None` when `days` names no window
-/// this service can record and report.
+/// Why the schedule a delete request asks for could not be computed.
+///
+/// The two causes are unrelated and belong to DIFFERENT error classes, so they are kept
+/// apart here instead of collapsed into one answer: a day count this service will not
+/// record is the request's own fault, while a sum this platform's clock cannot represent
+/// is the server-side condition every clock-owed instant in this module is guarded for.
+/// A calling handler answers each with the modelled error of its class, worded by
+/// [`DeletionScheduleRefusal::message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletionScheduleRefusal {
+    /// `PendingWindowDays` is outside `1..=`[`MAX_PENDING_WINDOW_DAYS`], so it names no
+    /// completion instant this service could report: a CLIENT fault, answered with the
+    /// modelled `ValidationException` (400) that names the member and its bound.
+    WindowDays(i32),
+    /// The schedule's instants are not representable from the handler's `now`: the
+    /// SERVER-side condition, answered with the modelled server error (500) the calling
+    /// operation declares, like every other uncomputable clock instant in this crate.
+    Uncomputable,
+}
+
+impl DeletionScheduleRefusal {
+    /// The sentence a handler words its refusal with, so one cause is never answered with
+    /// the other's sentence and no refusal names a rule the request did not break.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::WindowDays(days) => format!(
+                "PendingWindowDays ({days}) must be between 1 and {MAX_PENDING_WINDOW_DAYS} days."
+            ),
+            Self::Uncomputable => UNCOMPUTABLE_DELETION_SCHEDULE.to_string(),
+        }
+    }
+}
+
+/// What a delete request made at `start` schedules, or the reason it could not be
+/// computed.
 ///
 /// The pending window runs from the team's APPROVAL of the request, not from the request,
 /// so the completion instant is [`DELETION_APPROVAL_DELAY`] (the span after which that
-/// approval is owed, and the instant it is stamped with) plus `days` days. Every step is
-/// checked, so no request can make this arithmetic panic a handler.
-#[must_use]
-pub fn deletion_schedule(start: SystemTime, days: i32) -> Option<DeletionSchedule> {
-    let approval_due = start.checked_add(DELETION_APPROVAL_DELAY)?;
-    Some(DeletionSchedule {
+/// approval is owed, and the instant it is stamped with) plus `days` days. The window the
+/// request names is settled FIRST, so the request's own fault is never reported as a
+/// server-side one; every arithmetic step after it is checked, so no request can make
+/// this arithmetic panic a handler.
+pub fn deletion_schedule(
+    start: SystemTime,
+    days: i32,
+) -> Result<DeletionSchedule, DeletionScheduleRefusal> {
+    if !(1..=MAX_PENDING_WINDOW_DAYS).contains(&days) {
+        return Err(DeletionScheduleRefusal::WindowDays(days));
+    }
+    let approval_due = start
+        .checked_add(DELETION_APPROVAL_DELAY)
+        .ok_or(DeletionScheduleRefusal::Uncomputable)?;
+    let completion_time = deletion_completion(approval_due, days)
+        .ok_or(DeletionScheduleRefusal::Uncomputable)?;
+    Ok(DeletionSchedule {
         approval_due,
-        completion_time: deletion_completion(approval_due, days)?,
+        completion_time,
     })
 }
 
@@ -1351,8 +1403,9 @@ impl Approver {
     ///
     /// The instant is computed with CHECKED arithmetic, like every other clock-owed
     /// instant this module records ([`PendingTeamUpdate::requested`],
-    /// [`Session::for_team`], [`deletion_schedule`]): the calling handler answers a
-    /// `None` with the server error it declares, so no approver is ever stored waiting on
+    /// [`Session::for_team`], [`deletion_schedule`]): the calling handler answers the
+    /// clock's own failure (a `None` here, [`DeletionScheduleRefusal::Uncomputable`]
+    /// there) with the server error it declares, so no approver is ever stored waiting on
     /// a response owed at no instant at all and no request can panic part-way through an
     /// approver set.
     #[must_use]

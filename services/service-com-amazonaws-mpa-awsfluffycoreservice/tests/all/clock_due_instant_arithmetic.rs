@@ -33,9 +33,14 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mpa_awsfluffycoreservice::ops::start_active_approval_team_deletion::{
+    schedule_refusal_error, StartActiveApprovalTeamDeletionErrorModeled,
+};
 use service_com_amazonaws_mpa_awsfluffycoreservice::state;
+use smithy_server_runtime::OperationError;
 
-use crate::approval_team_lifecycle::{text, Harness, REGION};
+use crate::approval_team_lifecycle::{error_code, text, Harness, REGION};
+use crate::identity_source_in_use_by_pending_update::wait_until_team_is_active;
 
 /// Slack over a clock-owed span before the transition it owes is expected to have been
 /// materialised.
@@ -182,6 +187,7 @@ impl Owed {
             .approval_due,
             Self::DeletionApproval => {
                 state::deletion_schedule(now, state::DEFAULT_PENDING_WINDOW_DAYS)
+                    .ok()
                     .map(|schedule| schedule.approval_due)
             }
         }
@@ -338,6 +344,290 @@ fn a_due_instant_the_clock_cannot_compute_writes_nothing() {
         source.deletion_due, first,
         "case {:?}: a repeat must not postpone the removal, got {:?}",
         "the repeat deletion", source.deletion_due
+    );
+}
+
+/// What the schedule a delete request asks for answers with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScheduleAnswer {
+    /// Both instants, each the checked sum of the request's own `now` and a span.
+    Scheduled,
+    /// The day count the request named is not a window this service records: the
+    /// REQUEST's own fault, so the modelled `ValidationException` (400) that names the
+    /// member and its bound.
+    RequestFault,
+    /// The instants are not representable from the request's `now`: this SERVICE's own
+    /// condition, so the modelled `InternalServerException` (500) the operation declares.
+    ServerFault,
+}
+
+/// Whether `days` names a pending window this service records at all.
+fn window_is_recorded(days: i32) -> bool {
+    (1..=state::MAX_PENDING_WINDOW_DAYS).contains(&days)
+}
+
+/// Every `PendingWindowDays` the schedule table drives.
+///
+/// The member carries no modelled `range`
+/// (`smithy_query(query="operation",operation="StartActiveApprovalTeamDeletion")` gives
+/// `PendingWindowDays` the bare `Integer` target), so the window is the one
+/// `state::MAX_PENDING_WINDOW_DAYS` fixes: each bound of it, one past that bound at both
+/// ends, a count well inside it, the default no request names, and the integer extremes an
+/// unchecked day-to-instant conversion would overflow.
+fn window_day_counts() -> Vec<(&'static str, i32)> {
+    vec![
+        ("the shortest window", 1),
+        ("the default window", state::DEFAULT_PENDING_WINDOW_DAYS),
+        ("a year", 365),
+        ("the longest window", state::MAX_PENDING_WINDOW_DAYS),
+        ("no window at all", 0),
+        (
+            "one day past the longest window",
+            state::MAX_PENDING_WINDOW_DAYS + 1,
+        ),
+        ("a negative day count", -1),
+        ("the largest integer", i32::MAX),
+        ("the smallest integer", i32::MIN),
+    ]
+}
+
+/// The `now` values the schedule table runs each day count against: ordinary instants, and
+/// the two near this platform's ceiling for which the sums a schedule needs are not
+/// representable (the approval's own span, and the window on top of it).
+fn schedule_clocks() -> Vec<(&'static str, SystemTime)> {
+    let ceiling = last_representable_instant();
+    vec![
+        ("the epoch", SystemTime::UNIX_EPOCH),
+        ("the real clock", SystemTime::now()),
+        (
+            "a century after the epoch",
+            SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 365 * 24 * 60 * 60),
+        ),
+        (
+            "one second before the last instant this clock represents",
+            ceiling - Duration::from_secs(1),
+        ),
+        ("the last instant this clock represents", ceiling),
+    ]
+}
+
+/// The rule, stated over the inputs rather than over the implementation: a day count
+/// outside the window this service records is the request's own fault whatever the clock
+/// says, and an in-window count schedules both instants unless one of the checked sums the
+/// schedule needs is not representable.
+fn expected_answer(days: i32, now: SystemTime) -> ScheduleAnswer {
+    if !window_is_recorded(days) {
+        return ScheduleAnswer::RequestFault;
+    }
+    let window = state::pending_window(days).expect("a recorded window is a duration");
+    if now
+        .checked_add(state::DELETION_APPROVAL_DELAY)
+        .and_then(|approval_due| approval_due.checked_add(window))
+        .is_none()
+    {
+        return ScheduleAnswer::ServerFault;
+    }
+    ScheduleAnswer::Scheduled
+}
+
+/// The sentence a modelled refusal of `StartActiveApprovalTeamDeletion` carries.
+fn refusal_message(error: &StartActiveApprovalTeamDeletionErrorModeled) -> String {
+    match error {
+        StartActiveApprovalTeamDeletionErrorModeled::ValidationException(refusal) => {
+            refusal.message.clone()
+        }
+        StartActiveApprovalTeamDeletionErrorModeled::InternalServerException(refusal) => {
+            refusal.message.clone()
+        }
+        other => panic!("a schedule refusal must not be answered with {other:?}"),
+    }
+}
+
+/// Over every day count and every `now`: a schedule that cannot be computed is answered in
+/// the class of its OWN cause — the request's fault as a client refusal naming the member
+/// it got wrong, this service's as the server error it declares — and neither cause is
+/// ever answered with the other's status, code or sentence.
+#[test]
+fn each_cause_a_schedule_cannot_be_computed_for_is_answered_in_its_own_class() {
+    let ceiling = last_representable_instant();
+    assert!(
+        ceiling.checked_add(Duration::from_nanos(1)).is_none(),
+        "the clock rows must include an instant no span can be added to, but {ceiling:?} \
+         takes one more nanosecond"
+    );
+
+    for (day_label, days) in window_day_counts() {
+        for (clock_label, now) in schedule_clocks() {
+            let case = format!("{day_label} ({days}) at {clock_label}");
+            let expected = expected_answer(days, now);
+            let computed = state::deletion_schedule(now, days);
+
+            if expected == ScheduleAnswer::Scheduled {
+                let schedule = match computed {
+                    Ok(schedule) => schedule,
+                    Err(refusal) => {
+                        panic!("case {case:?}: expected a schedule, got the refusal {refusal:?}")
+                    }
+                };
+                let window = state::pending_window(days).expect("a recorded window is a duration");
+                assert_eq!(
+                    schedule.approval_due,
+                    now + state::DELETION_APPROVAL_DELAY,
+                    "case {case:?}: expected the approval one span after the request, got {:?}",
+                    schedule.approval_due
+                );
+                assert_eq!(
+                    schedule.completion_time,
+                    schedule.approval_due + window,
+                    "case {case:?}: expected the removal one window after the approval, got {:?}",
+                    schedule.completion_time
+                );
+                continue;
+            }
+
+            let refusal = match computed {
+                Ok(schedule) => {
+                    panic!("case {case:?}: expected the refusal {expected:?}, got {schedule:?}")
+                }
+                Err(refusal) => refusal,
+            };
+            let error = schedule_refusal_error(refusal);
+            let message = refusal_message(&error);
+            // The sentence the member's own bound justifies, written out here rather than
+            // read back off the refusal.
+            let window_sentence = format!(
+                "PendingWindowDays ({days}) must be between 1 and {} days.",
+                state::MAX_PENDING_WINDOW_DAYS
+            );
+
+            match expected {
+                ScheduleAnswer::RequestFault => {
+                    assert_eq!(
+                        refusal,
+                        state::DeletionScheduleRefusal::WindowDays(days),
+                        "case {case:?}: the day count the request named is its own fault, got \
+                         {refusal:?}"
+                    );
+                    assert_eq!(
+                        error.shape_name(),
+                        "ValidationException",
+                        "case {case:?}: expected a client refusal, got {error:?}"
+                    );
+                    assert_eq!(
+                        error.http_status(),
+                        400,
+                        "case {case:?}: expected status 400, got {}",
+                        error.http_status()
+                    );
+                    assert_eq!(
+                        message, window_sentence,
+                        "case {case:?}: expected {window_sentence:?}, got {message:?}"
+                    );
+                }
+                ScheduleAnswer::ServerFault => {
+                    assert_eq!(
+                        refusal,
+                        state::DeletionScheduleRefusal::Uncomputable,
+                        "case {case:?}: an instant the clock cannot represent is this service's \
+                         own condition, got {refusal:?}"
+                    );
+                    assert_eq!(
+                        error.shape_name(),
+                        "InternalServerException",
+                        "case {case:?}: expected the server error this operation declares, got \
+                         {error:?}"
+                    );
+                    assert_eq!(
+                        error.http_status(),
+                        500,
+                        "case {case:?}: expected status 500, got {}",
+                        error.http_status()
+                    );
+                    assert_eq!(
+                        message,
+                        state::UNCOMPUTABLE_DELETION_SCHEDULE,
+                        "case {case:?}: expected {:?}, got {message:?}",
+                        state::UNCOMPUTABLE_DELETION_SCHEDULE
+                    );
+                    assert!(
+                        !message.contains("PendingWindowDays"),
+                        "case {case:?}: a failure this service owes must not blame a request \
+                         member, got {message:?}"
+                    );
+                    assert_ne!(
+                        message, window_sentence,
+                        "case {case:?}: this service's own failure must not be worded as the \
+                         request's fault, got {message:?}"
+                    );
+                }
+                ScheduleAnswer::Scheduled => unreachable!("handled above"),
+            }
+        }
+    }
+}
+
+/// Over the wire, the cause a request can actually reach — a day count outside the window
+/// this service records — is answered as the REQUEST's own fault: 400, the client refusal
+/// that names the member and its bound, never the sentence this service words its own
+/// failures with. Each refusal leaves the team askable, so the bound's own value is still
+/// served.
+#[tokio::test]
+async fn a_window_this_service_will_not_record_is_answered_as_the_requests_own_fault() {
+    let harness = Harness::new();
+    let (status, created) = harness
+        .create(&create_team_body("schedule-refusal-team", 1, 1))
+        .await;
+    assert_eq!(status, 200, "create returned {created:?}");
+    let arn = text(&created, "Arn");
+    wait_until_team_is_active(&harness, &arn).await;
+
+    for (label, days) in window_day_counts()
+        .into_iter()
+        .filter(|(_, days)| !window_is_recorded(*days))
+    {
+        let case = format!("{label} ({days})");
+        let (status, body) = harness
+            .start_deletion(&arn, Some(json!({ "PendingWindowDays": days })))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a day count this service will not record is the request's own \
+             fault, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: wrong error code, got {body:?}"
+        );
+        let expected = format!(
+            "PendingWindowDays ({days}) must be between 1 and {} days.",
+            state::MAX_PENDING_WINDOW_DAYS
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            expected,
+            "case {case:?}: expected {expected:?}, got {body:?}"
+        );
+        assert_ne!(
+            text(&body, "Message"),
+            state::UNCOMPUTABLE_DELETION_SCHEDULE,
+            "case {case:?}: the request's own fault must not be worded as this service's \
+             failure, got {body:?}"
+        );
+    }
+
+    // Every refusal left the team exactly as it was, so the longest window this service
+    // DOES record is still served on it.
+    let (status, started) = harness
+        .start_deletion(
+            &arn,
+            Some(json!({ "PendingWindowDays": state::MAX_PENDING_WINDOW_DAYS })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the longest window this service records must be served, got {status} with \
+         {started:?}"
     );
 }
 
