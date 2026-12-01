@@ -112,12 +112,14 @@ pub fn entity_id_in(identifier: &str) -> &str {
 /// addressed resource currently carries — the modelled `ConflictException`'s
 /// "the resource was modified concurrently" case.
 ///
-/// Fixed text for the error class: it names neither the resource nor either token,
-/// because the `ConflictException` shape carries the resource in its own optional
-/// `resourceId` / `resourceType` members, and a token is a value one run produced. One
-/// home for the sentence, so every entity's update refuses a stale token alike.
+/// Fixed text for the error class, as this service words it: the sentence reports that
+/// the token is not the current one and that another process moved the entity on. It
+/// names neither the resource nor either token, because the `ConflictException` shape
+/// carries the resource in its own optional `resourceId` / `resourceType` members, and a
+/// token is a value one run produced. One home for the sentence, so every entity's write
+/// refuses a stale token alike.
 pub const UPDATE_TOKEN_CONFLICT_MESSAGE: &str =
-    "The provided updateToken is not the current updateToken for the resource";
+    "Invalid update token - entity was modified by another process";
 
 /// The largest page `ListPolicies` can answer with, and so the page size used when the
 /// caller sends no `maxResults`: `PolicySummaryList` is modelled `@length(max: 100)`, so
