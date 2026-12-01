@@ -476,7 +476,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// the agent probes a container that is running.
     pub(super) fn start_due_containers(&mut self, now: SystemTime) {
         for task in self.tasks.values_mut() {
-            if task.last_status != STATUS_RUNNING || task.desired_status != STATUS_RUNNING {
+            if !task.is_up() || task.desired_status != STATUS_RUNNING {
                 continue;
             }
             // The readings every dependency is weighed against are the ones the containers
@@ -574,7 +574,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         task: &TaskRecord,
         now: SystemTime,
     ) -> Option<UnresolvedDependency> {
-        if task.last_status != STATUS_RUNNING || task.desired_status != STATUS_RUNNING {
+        if !task.is_up() || task.desired_status != STATUS_RUNNING {
             return None;
         }
         let reached: Vec<ContainerReading> =
@@ -650,7 +650,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // next execution scheduled below, which is what keeps the clock's wait in the future.
         let mut consumed: Vec<String> = Vec::new();
         for task in self.tasks.values() {
-            if task.last_status != STATUS_RUNNING || task.desired_status != STATUS_RUNNING {
+            if !task.is_up() || task.desired_status != STATUS_RUNNING {
                 continue;
             }
             let definition = self.revision_of_arn(&task.task_definition_arn);
@@ -781,7 +781,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let probed: Vec<String> = self.health_probes.keys().cloned().collect();
         for container_arn in probed {
             let still_probed = self.tasks.values().any(|task| {
-                task.last_status == STATUS_RUNNING
+                task.is_up()
                     && task.desired_status == STATUS_RUNNING
                     && task.containers.iter().any(|container| {
                         container.container_arn == container_arn
@@ -891,9 +891,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     pub(super) fn next_health_probe_due_at(&self) -> Option<SystemTime> {
         self.tasks
             .values()
-            .filter(|task| {
-                task.last_status == STATUS_RUNNING && task.desired_status == STATUS_RUNNING
-            })
+            .filter(|task| task.is_up() && task.desired_status == STATUS_RUNNING)
             .flat_map(|task| task.containers.iter())
             .filter(|container| container.last_status == STATUS_RUNNING)
             .filter_map(|container| container.health.as_ref()?.next_probe_due_at)

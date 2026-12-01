@@ -368,7 +368,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let Some(task) = self.tasks.get(&task_arn) else {
                 continue;
             };
-            if task.last_status != STATUS_RUNNING || task.desired_status != STATUS_RUNNING {
+            if !task.is_up() || task.desired_status != STATUS_RUNNING {
                 continue;
             }
             let definition = self.revision_of_arn(&task.task_definition_arn).cloned();

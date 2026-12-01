@@ -16,6 +16,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // pass below: the end of a standalone task's work waits on its essential containers
         // having exited ([`TaskRecord::essential_programs_running`]).
         let performing = self.performing_containers();
+        // The tasks whose placement binds an Elastic Load Balancing v2 target group, read once
+        // before the task pass below for the same reason: such a task is `ACTIVATING` when it
+        // starts, because registering it with that group is task-level work Amazon ECS
+        // finishes before the task is running ([`super::load_balancer_target_health`]).
+        let owing_registration = self.tasks_owing_target_registration();
         // The capacity-provider association a cluster mutation started: once the update
         // is due the cluster's attachments have "successfully updated", whether or not
         // anybody called to look.
@@ -142,13 +147,34 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         }
                         None => {
                             task.running_due_at = None;
-                            task.last_status = STATUS_RUNNING.to_string();
+                            // Where the task's own lifecycle takes it now: a task whose
+                            // placement binds a target group has task-level work left —
+                            // registering it with that group — which is the `ACTIVATING` the
+                            // ECS task lifecycle gives that work
+                            // ([`super::load_balancer_target_health`]), and every other task
+                            // is running. The containers start either way: the work is
+                            // performed "after a task has reached the RUNNING state".
+                            task.last_status = if owing_registration.contains(&task.task_arn) {
+                                // The first look at the registration it owes, so the clock
+                                // pump has an instant to wake for and the move out of this
+                                // status is owed whether or not anybody calls again
+                                // ([`Self::settle_activating_tasks`]).
+                                task.target_health_due_at = Some(due + LOOK_AGAIN_AFTER);
+                                STATUS_ACTIVATING.to_string()
+                            } else {
+                                STATUS_RUNNING.to_string()
+                            };
                             task.started_at = Some(reported_instant(due));
                             // A task that has STARTED has not yet shown that the service can
                             // keep it: that is confirmed one span later, and until then the
                             // rollout that placed it has achieved nothing by it
-                            // ([`TaskRecord::kept_running_at`]).
-                            task.kept_running_due_at = Some(due + TRANSITION_SPAN);
+                            // ([`TaskRecord::kept_running_at`]). A task that is `ACTIVATING`
+                            // has not reached the status that confirmation is about, so it is
+                            // owed from where the task reaches `RUNNING` instead
+                            // ([`Self::settle_activating_tasks`]).
+                            if task.last_status == STATUS_RUNNING {
+                                task.kept_running_due_at = Some(due + TRANSITION_SPAN);
+                            }
                             // A task placed on its own runs the work it was placed for
                             // and then ends, so the instant that work is finished is owed
                             // from the instant it started ([`CONTAINER_WORK_SPAN`]); a
@@ -304,6 +330,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
         }
+        // The `ACTIVATING` tasks whose target registrations the load balancer has now
+        // determined the health of, which is where the task-level work Amazon ECS was
+        // finishing for them ends ([`super::load_balancer_target_health`]). Run before the
+        // container pass below, so a task this move brought to `RUNNING` has its containers
+        // started by the same pass, and before every reader of the service's counts.
+        self.settle_activating_tasks(now);
         // The containers a running task has NOT started yet, started now that what each of
         // them waits on holds: the dependencies a container declares are a transition the
         // clock owes it, not work a caller asks for ([`super::container_health`]). Run after
@@ -4297,6 +4329,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // be attached first is placed at the instant it is in place.
             pending_due_at: schedule.pending_due_at,
             running_due_at: schedule.running_due_at,
+            target_health_due_at: None,
             // A task that has not started has held no run yet, whoever placed it.
             kept_running_due_at: None,
             kept_running_at: None,

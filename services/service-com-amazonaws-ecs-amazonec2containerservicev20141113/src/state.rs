@@ -351,6 +351,11 @@ pub use host_port_bindings::*;
 mod load_balancer_targets;
 pub use load_balancer_targets::*;
 
+/// What the load balancer has DETERMINED about the targets a load-balanced service's tasks
+/// occupy, and the `ACTIVATING` such a task is reported in until it has.
+mod load_balancer_target_health;
+pub use load_balancer_target_health::*;
+
 /// The settings a cluster carries: the account setting a create CAPTURES for a name it
 /// names no value for, and the list every reader of a stored cluster reports. The module
 /// adds methods to the store, so there is nothing to re-export from it.
@@ -1011,6 +1016,13 @@ pub const STATUS_PENDING: &str = "PENDING";
 /// which a task only reaches once it has been placed. See
 /// [`awaits_provisioned_capacity`].
 pub const STATUS_PROVISIONING: &str = "PROVISIONING";
+/// The lifecycle status of a task whose containers are up and which Amazon ECS still has
+/// task-level work to finish for before it is running — the status that FOLLOWS
+/// [`STATUS_PENDING`]: "after a task has reached the RUNNING state, any container-level and
+/// task-level work is being performed", of which registering the task with the load balancer
+/// target group its service binds is one (the ECS task lifecycle). See
+/// [`load_balancer_target_health`].
+pub const STATUS_ACTIVATING: &str = "ACTIVATING";
 /// See [`STATUS_PENDING`].
 pub const STATUS_RUNNING: &str = "RUNNING";
 /// See [`STATUS_PENDING`].
@@ -1053,9 +1065,10 @@ pub fn container_stage_rank(status: &str) -> Option<usize> {
 /// `SubmitTaskStateChange` is the AGENT reporting where a TASK has got to, and the agent
 /// retries exactly as it does for a container, so the order below is what makes a stale
 /// task report recognisable — see [`task_stage_rank`].
-pub const TASK_LIFECYCLE: [&str; 5] = [
+pub const TASK_LIFECYCLE: [&str; 6] = [
     STATUS_PROVISIONING,
     STATUS_PENDING,
+    STATUS_ACTIVATING,
     STATUS_RUNNING,
     STATUS_DEACTIVATING,
     STATUS_STOPPED,
@@ -4108,6 +4121,15 @@ pub struct TaskRecord {
     /// When `PENDING` -> `RUNNING` falls due; `None` once it has been materialised, and
     /// `None` for a task that has not been placed yet.
     pub running_due_at: Option<SystemTime>,
+    /// When the registrations an `ACTIVATING` task is waiting on are LOOKED AT again, which
+    /// is where its move to `RUNNING` is decided ([`load_balancer_target_health`]); `None`
+    /// for a task that is waiting on none.
+    ///
+    /// Held on the task so the look is one of the instants the clock pump waits for
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::next_task_due_at`]): the
+    /// move is owed whether or not anybody calls, so the pump must not stand down while a
+    /// task is still waiting for it.
+    pub target_health_due_at: Option<SystemTime>,
     /// When this task's run is CONFIRMED HELD — one [`TRANSITION_SPAN`] after it started —
     /// and `None` once that has been materialised (or for a task that has not started).
     pub kept_running_due_at: Option<SystemTime>,
@@ -4410,9 +4432,25 @@ impl TaskRecord {
     /// Amazon ECS still has a provisioning step to take for ([`STATUS_PROVISIONING`]: the
     /// capacity it has to be placed on, or the interface it has to be given) is on its way
     /// up too, and counting it anywhere else would report a service that is bringing its
-    /// tasks up as holding none at all.
+    /// tasks up as holding none at all. So is one Amazon ECS still has TASK-LEVEL work to
+    /// finish for ([`STATUS_ACTIVATING`]: the target group it has to register the task with),
+    /// which is work the task is not yet RUNNING through
+    /// ([`load_balancer_target_health`]).
     pub fn is_pending(&self) -> bool {
-        self.last_status == STATUS_PENDING || self.last_status == STATUS_PROVISIONING
+        self.last_status == STATUS_PENDING
+            || self.last_status == STATUS_PROVISIONING
+            || self.last_status == STATUS_ACTIVATING
+    }
+
+    /// Whether this task's workload is UP: its containers have been started, whether or not
+    /// the task-level work Amazon ECS finishes after that is done
+    /// ([`STATUS_ACTIVATING`]).
+    ///
+    /// What the readers of a task's workload ask — the container data plane, the probes of
+    /// its containers, the target a load balancer may check — as against what the task's own
+    /// `lastStatus` REPORTS, which is `ACTIVATING` until that work is finished.
+    pub fn is_up(&self) -> bool {
+        self.last_status == STATUS_RUNNING || self.last_status == STATUS_ACTIVATING
     }
 
     /// The `ProtectedTask` a task-protection operation reports for this task: the
@@ -4468,7 +4506,7 @@ impl TaskRecord {
         let connected = if self.holds_interface() {
             self.interfaces_attached()
         } else {
-            self.last_status == STATUS_RUNNING
+            self.is_up()
         };
         if !connected {
             return false;
@@ -4664,6 +4702,18 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Entries of tasks this store no longer holds are dropped as the registrations are
     /// recorded, so this is bounded by the tasks themselves ([`MAX_TASKS`]).
     pub placed_load_balancer_registrations: BTreeMap<String, BTreeSet<PlacedRegistration>>,
+    /// `taskArn` -> what the load balancer has said about the registrations that task's
+    /// placement owes ([`load_balancer_target_health`]).
+    ///
+    /// What the `ACTIVATING` -> `RUNNING` move of a load-balanced task waits for: the task's
+    /// registration is work Amazon ECS finishes before the task is running, and the load
+    /// balancer has finished checking it once the state it reports is no longer `initial`.
+    /// Read out of the Elastic Load Balancing v2 store with no guard of this one held and
+    /// recorded here ([`settle_load_balancer_target_health`]), because that is the lock order
+    /// every cross-store read of this service follows. Entries of tasks this store no longer
+    /// holds go with the recording, so this is bounded by the tasks themselves
+    /// ([`MAX_TASKS`]).
+    pub load_balancer_target_health: BTreeMap<String, TaskTargetHealth>,
     /// `containerInstanceArn` -> the registered container instance.
     pub container_instances: HashMap<String, ContainerInstanceRecord>,
     /// `(clusterName, serviceName)` -> the service. Service names are unique within a

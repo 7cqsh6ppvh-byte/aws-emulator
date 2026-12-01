@@ -1052,6 +1052,25 @@ impl TargetGroupRecord {
             .retain(|_, target| target.draining_until.is_none_or(|due| now < due));
     }
 
+    /// Whether the load balancer has DETERMINED the health of the registration `key` names:
+    /// `Some(true)` once the state this group reports for it is anything but
+    /// [`INITIAL_STATE`], `Some(false)` while it is still that state, and `None` for a key
+    /// this group holds no registration of.
+    ///
+    /// The one question a SCHEDULER that registered a workload here has to ask of this
+    /// machine: `initial` is the state the model words as the load balancer "still sending
+    /// the target the minimum number of health checks required to determine its health
+    /// status" ([`INITIAL`], [`INITIAL_HEALTH_CHECKING`]), so a registration reported in it
+    /// is one whose checks have not spoken yet, and every other state is a verdict about it
+    /// — `healthy`, the `unhealthy` its failing checks decided, the `unavailable` of a group
+    /// whose checks are off, or the `draining`/`unused` of a registration that is leaving.
+    /// Answered through [`Self::health_of`], so the scheduler reads exactly what
+    /// `DescribeTargetHealth` reports and the two cannot drift.
+    pub fn health_determined(&self, key: &TargetKey, now: SystemTime) -> Option<bool> {
+        let target = self.targets.get(key)?;
+        Some(self.health_of(target, now).state.as_deref() != Some(INITIAL_STATE))
+    }
+
     /// The health of one registered target, derived from what is stored plus the clock:
     /// a deregistering target is draining, a target group no load balancer forwards to
     /// has nothing checking its targets, a group whose health checks are off reports them

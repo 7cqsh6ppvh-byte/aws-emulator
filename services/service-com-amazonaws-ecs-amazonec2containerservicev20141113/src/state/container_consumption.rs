@@ -303,9 +303,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     ) -> ServiceConsumption {
         let mut reading = ServiceConsumption::default();
         for task in self.tasks.values().filter(|task| {
-            task.desired_status == STATUS_RUNNING
-                && task.last_status == STATUS_RUNNING
-                && selected(task)
+            task.desired_status == STATUS_RUNNING && task.is_up() && selected(task)
         }) {
             reading.tasks = reading.tasks.saturating_add(1);
             // What this task RESERVES of its host, read through the one reader of that

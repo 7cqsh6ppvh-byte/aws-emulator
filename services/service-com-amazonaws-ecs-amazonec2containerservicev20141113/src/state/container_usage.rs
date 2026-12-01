@@ -373,7 +373,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .filter(|task| {
                 task.cluster_name == cluster_name
                     && task.desired_status == STATUS_RUNNING
-                    && task.last_status == STATUS_RUNNING
+                    && task.is_up()
             })
             .map(|task| TaskTelemetry {
                 id: last_segment(&task.task_arn).to_string(),

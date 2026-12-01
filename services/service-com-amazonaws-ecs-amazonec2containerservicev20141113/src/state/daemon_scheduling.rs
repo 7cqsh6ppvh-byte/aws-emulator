@@ -1459,6 +1459,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // being waited for: only its own start is owed.
             pending_due_at: None,
             running_due_at: Some(now + TRANSITION_SPAN),
+            target_health_due_at: None,
             // A task that has not started has held no run yet.
             kept_running_due_at: None,
             kept_running_at: None,

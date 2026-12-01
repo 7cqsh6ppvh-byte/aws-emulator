@@ -225,7 +225,11 @@ async fn default_network(router: &MultiServiceRouter, case: &str) -> (String, Ve
 ///
 /// Shared by every suite of this module that places into a network of its own, so the two
 /// cannot come to build different networks: what a row varies is the blocks it passes here.
-async fn gatewayed_vpc(
+///
+/// `pub(crate)`: the sibling suite that pins what a load-balanced service's `runningCount`
+/// waits for places into a network of its own too, and builds it here rather than keeping a
+/// second reading of what a reachable network is.
+pub(crate) async fn gatewayed_vpc(
     router: &MultiServiceRouter,
     case: &str,
     vpc_cidr: &str,
@@ -293,7 +297,9 @@ async fn gatewayed_vpc(
 }
 
 /// One security group of `vpc`, as its id.
-async fn security_group(
+///
+/// `pub(crate)` for the reason [`gatewayed_vpc`] is.
+pub(crate) async fn security_group(
     router: &MultiServiceRouter,
     vpc: &str,
     name: &str,

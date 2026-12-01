@@ -295,6 +295,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         .filter(|_| task.last_status == STATUS_RUNNING),
                     task.work_done_due_at.filter(|_| task.work_is_running()),
                     task.stopped_due_at,
+                    // The next look at the registrations an `ACTIVATING` task is waiting on,
+                    // which is where that task's move to `RUNNING` is decided
+                    // ([`super::load_balancer_target_health`]) — owed whether or not anybody
+                    // calls again.
+                    self.next_target_health_look_at(task),
                 ]
                 .into_iter()
                 .chain(
@@ -441,6 +446,9 @@ fn status_instant(task: &TaskRecord) -> Option<SystemTime> {
     let stamped = match task.last_status.as_str() {
         STATUS_STOPPED => task.stopped_at.or(task.stopping_at),
         STATUS_RUNNING => task.started_at,
+        // `ACTIVATING`: the task's containers have started and Amazon ECS is finishing the
+        // task-level work that follows, so the instant it carries is that start's.
+        STATUS_ACTIVATING => task.started_at,
         STATUS_DEACTIVATING => task.stopping_at,
         // `PROVISIONING` and `PENDING`: the task has been accepted and nothing has started
         // or stopped yet, so the instant it carries is its creation.

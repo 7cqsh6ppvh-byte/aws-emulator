@@ -63,10 +63,12 @@ const TASK_STATE_CHANGE: &str = "ECS Task State Change";
 /// The `lastStatus` values a task passes through, in the order the ECS task lifecycle takes
 /// them: the statuses `Task$lastStatus` reports, as this emulator's own lifecycle moves a
 /// task (`PROVISIONING` for a task whose interface is still being attached, then `PENDING`,
-/// `RUNNING`, `DEACTIVATING` and `STOPPED`).
-const TASK_LIFECYCLE: [&str; 5] = [
+/// `ACTIVATING` for one whose placement has Amazon ECS register it with a load balancer
+/// target group, then `RUNNING`, `DEACTIVATING` and `STOPPED`).
+const TASK_LIFECYCLE: [&str; 6] = [
     "PROVISIONING",
     "PENDING",
+    "ACTIVATING",
     "RUNNING",
     "DEACTIVATING",
     "STOPPED",

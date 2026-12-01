@@ -319,7 +319,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The `loadBalancers` bindings the placement that placed `task` registers it into: the
     /// TASK SET's own when a task set placed it (`Task$startedBy` carries that set's id),
     /// the service's otherwise.
-    fn placement_load_balancers<'a>(
+    pub(super) fn placement_load_balancers<'a>(
         &'a self,
         service: &'a ServiceRecord,
         task: &TaskRecord,
@@ -394,10 +394,13 @@ fn guarding_groups(declared: &[String]) -> GuardingGroups {
 }
 
 /// Whether a task is one the load balancer sends requests to: Amazon ECS registers a task
-/// as a target once it is `RUNNING`, and a task that has been asked to stop is draining
-/// rather than serving, so neither it nor a task that is still coming up is a target.
+/// as a target once its containers are UP — the registration is the task-level work the ECS
+/// task lifecycle reports as `ACTIVATING` and finishes before the task is running
+/// ([`super::load_balancer_target_health`]) — and a task that has been asked to stop is
+/// draining rather than serving, so neither it nor a task that is still coming up is a
+/// target.
 fn task_receives_traffic(task: &TaskRecord) -> bool {
-    task.desired_status != STATUS_STOPPED && task.last_status == STATUS_RUNNING
+    task.desired_status != STATUS_STOPPED && task.is_up()
 }
 
 /// The ports the containers of one revision LISTEN on: every `containerPort` its
@@ -451,6 +454,12 @@ pub fn settle_load_balancer_targets<Eng: Send + Sync + 'static>(engine: &Eng) {
     // statement, so nothing below holds it.
     let desired = state.lock().load_balancer_target_registrations();
     reconcile_target_group_registrations(engine, &desired, SystemTime::now());
+    // And what the load balancer has DETERMINED about those registrations, which is what the
+    // `ACTIVATING` of a task that owes one waits for
+    // ([`super::settle_load_balancer_target_health`]). Read AFTER the reconcile above, so a
+    // registration this call has just made is one this reading finds, and with no guard of
+    // either store held.
+    super::settle_load_balancer_target_health(engine);
 }
 
 /// Make the ELBv2 registrations Amazon ECS owns exactly `desired`, in the Elastic Load

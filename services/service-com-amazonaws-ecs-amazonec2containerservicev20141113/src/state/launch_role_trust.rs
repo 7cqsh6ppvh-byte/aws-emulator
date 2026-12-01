@@ -123,6 +123,14 @@ pub fn advance_task_clock<Eng: Send + Sync + 'static>(engine: &Eng, now: SystemT
     // already failed.
     super::settle_deployment_alarms(engine);
     settle_task_launches(engine);
+    // The registrations the tasks of a load-balanced service hold in the target groups their
+    // placement binds, and what the load balancer has DETERMINED about each of them: the
+    // registration was owed from the instant the task's containers came up, and the verdict
+    // is the load balancer's own ([`super::settle_load_balancer_targets`]). Taken BEFORE the
+    // pass below, with no guard of this store held, so that pass moves a task whose
+    // registration has been checked out of the `ACTIVATING` it was reported in and the counts
+    // every reader then takes are the ones that move decides.
+    super::settle_load_balancer_targets(engine);
     if let Some(state) = service_state(engine) {
         state.lock().advance_clock(now);
     }

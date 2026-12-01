@@ -212,7 +212,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     task.cluster_name == service.cluster_name
                         && task.service_name.as_deref() == Some(service.name.as_str())
                         && task.desired_status == STATUS_RUNNING
-                        && task.last_status == STATUS_RUNNING
+                        && task.is_up()
                 })
                 .filter_map(|task| {
                     let failed_at = task.failed_health_check_at()?;

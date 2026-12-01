@@ -1235,6 +1235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 version: 1,
                 pending_due_at: schedule.pending_due_at,
                 running_due_at: schedule.running_due_at,
+                target_health_due_at: None,
                 // A task that has not started has held no run yet.
                 kept_running_due_at: None,
                 kept_running_at: None,
