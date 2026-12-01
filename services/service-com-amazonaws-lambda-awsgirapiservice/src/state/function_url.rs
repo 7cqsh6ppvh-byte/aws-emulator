@@ -362,11 +362,11 @@ pub struct FunctionUrlTarget {
     pub request_path: String,
     /// The region the ADDRESS named, for the addressings that carry one.
     pub addressed_region: Option<String>,
-    /// The AUTHORITY of the address this URL was PUBLISHED at ([`announced_function_url`], as
-    /// stored on the configuration): the address a client was handed and dials, port included
-    /// where that address carries one — which is what the handler is told about, in the
-    /// event's `headers.host` and `requestContext.domainName` ([`announced_authority`]).
-    pub announced_authority: String,
+    /// The HOST of the address this URL was PUBLISHED at ([`announced_function_url`], as
+    /// stored on the configuration): the NAME a client was handed, carrying no port — which
+    /// is what the handler is told about, in the event's `headers.host` and
+    /// `requestContext.domainName` ([`announced_host`]).
+    pub announced_host: String,
 }
 
 /// The function URL PUBLISHED at the authority `addressed` names, or `None` when no
@@ -453,28 +453,32 @@ fn target_of_record(
         cors: config.cors.clone(),
         request_path: normalized_path(request_path),
         addressed_region: region.map(str::to_string),
-        announced_authority: announced_authority(&config.url, &function.region, &config.url_id),
+        announced_host: announced_host(&config.url, &function.region, &config.url_id),
     }
 }
 
-/// The AUTHORITY of an announced function URL: the address the configuration holds, or — for
-/// a stored value carrying none — the documented endpoint host of that url id, so a handler
-/// is never told about an address that is not one.
+/// The HOST of an announced function URL: the NAME of the address the configuration holds,
+/// carrying neither userinfo nor port, or — for a stored value carrying no address at all —
+/// the documented endpoint host of that url id, so a handler is never told about something
+/// that is not an endpoint.
 ///
-/// The WHOLE authority, port included: what the event reports under `host` and
-/// `requestContext.domainName` is the endpoint a client ADDRESSED this function at — the one
-/// `FunctionUrlConfig$FunctionUrl` announced as "the HTTP URL endpoint for your function" —
-/// and a handler reconstructs its own URL from it, enforces a host allow-list with it and
-/// signs callbacks from it. AWS's own announced value (`<url-id>.lambda-url.<region>.on.aws`)
-/// carries no port, so the authority IS the host there; this emulator announces the same
-/// resource at the `host:port` it answers on, and a value with that port dropped names an
-/// address no client of this emulator can reach. Only the userinfo a `Host` may carry is
-/// dropped: it is a credential of the request rather than part of the endpoint.
-fn announced_authority(url: &str, region: &str, url_id: &str) -> String {
+/// The name ALONE, without the port: what the event reports under `host` and
+/// `requestContext.domainName` is the endpoint `FunctionUrlConfig$FunctionUrl` announced as
+/// "the HTTP URL endpoint for your function", and such an endpoint is published under one
+/// scheme — a function URL IS an HTTPS endpoint, reached on that scheme's own port — so its
+/// authority is a bare host, which is why AWS's own announced value
+/// (`<url-id>.lambda-url.<region>.on.aws`) carries no port and why the port of the hop the
+/// front door terminated is stated on its own (`crate::service::function_url::event`'s
+/// `x-forwarded-port`). A client that takes the host out of the announced value and a handler
+/// that reads the event's `host` therefore read the same string, and a host allow-list
+/// written for the published form matches. The port this emulator happens to answer that
+/// host on is part of the ADDRESS it announces — the one a client dials, which
+/// [`announced_function_url`] carries whole — and not part of the host.
+fn announced_host(url: &str, region: &str, url_id: &str) -> String {
     url.split_once("://")
         .map(|(_scheme, rest)| rest.split('/').next().unwrap_or(rest))
-        .map(|authority| authority.rsplit('@').next().unwrap_or(authority))
-        .filter(|authority| !authority.is_empty())
+        .map(::service_common::data_plane_addressing::host_only)
+        .filter(|host| !host.is_empty())
         .map_or_else(
             || function_url_endpoint_host(region, url_id),
             str::to_string,
@@ -776,17 +780,18 @@ mod tests {
         }
     }
 
-    /// RULE: what the handler is told about the endpoint it was reached at is the whole
-    /// AUTHORITY of the announced address, the port it is served on included, and a stored
-    /// value naming no address at all falls back to the documented host of that url id, so a
-    /// handler is never told about something that is no endpoint.
+    /// RULE: what the handler is told about the endpoint it was reached at is the HOST of the
+    /// announced address — its name alone, carrying no port and no userinfo, because a
+    /// function URL is published as an HTTPS endpoint whose authority is a bare host — and a
+    /// stored value naming no address at all falls back to the documented host of that url
+    /// id, so a handler is never told about something that is no endpoint.
     ///
     /// The rows span the address forms an announced value takes: the documented host, a
     /// loopback literal with a port and a path, a loopback NAME with a port, a bracketed
     /// IPv6 literal with a port (whose own colons are inside the brackets), a host carrying
     /// userinfo, an address with no port at all, and the values that name no authority.
     #[test]
-    fn the_announced_authority_is_the_published_address_a_client_dials() {
+    fn the_announced_host_is_the_published_name_without_its_port() {
         let url_id = "0123456789abcdef0123456789abcdef";
         let documented = format!("{url_id}.{FUNCTION_URL_LABEL}.{DEFAULT_REGION}.on.aws");
         // (case, the stored announced value, the endpoint the handler is told about)
@@ -799,22 +804,22 @@ mod tests {
             (
                 "a loopback literal with a port, carrying the url id in its path",
                 format!("https://127.0.0.1:9297/_aws/{FUNCTION_URL_LABEL}/{url_id}/"),
-                "127.0.0.1:9297".to_string(),
+                "127.0.0.1".to_string(),
             ),
             (
                 "a loopback NAME with a port",
                 format!("https://localhost:39355/_aws/{FUNCTION_URL_LABEL}/{url_id}/"),
-                "localhost:39355".to_string(),
+                "localhost".to_string(),
             ),
             (
                 "a bracketed IPv6 literal with a port",
                 format!("https://[::1]:39355/_aws/{FUNCTION_URL_LABEL}/{url_id}/"),
-                "[::1]:39355".to_string(),
+                "[::1]".to_string(),
             ),
             (
                 "an address carrying userinfo",
                 format!("https://user@127.0.0.1:9297/_aws/{FUNCTION_URL_LABEL}/{url_id}/"),
-                "127.0.0.1:9297".to_string(),
+                "127.0.0.1".to_string(),
             ),
             (
                 "an address with no port at all",
@@ -833,7 +838,7 @@ mod tests {
             ),
         ];
         for (case, announced, expected) in rows {
-            let told = announced_authority(announced, DEFAULT_REGION, url_id);
+            let told = announced_host(announced, DEFAULT_REGION, url_id);
             assert_eq!(
                 told, *expected,
                 "case {case:?}: expected the handler to be told {expected:?}, got {told:?}"
@@ -841,6 +846,12 @@ mod tests {
             assert!(
                 !told.contains('@'),
                 "case {case:?}: an endpoint carries no userinfo, got {told:?}"
+            );
+            assert_eq!(
+                told,
+                ::service_common::data_plane_addressing::host_only(&told),
+                "case {case:?}: the host a function URL is published under carries no port, \
+                 got {told:?}"
             );
         }
     }

@@ -16,9 +16,10 @@
 //!
 //! And, for what the event says about WHERE the request arrived:
 //!
-//! > The `host` the event reports, and `requestContext.domainName` beside it, name the
-//! > ADDRESS this service published the URL at — the endpoint a client was handed and dialed,
-//! > port included — while the url id is reported where the format reports the endpoint's
+//! > The `host` the event reports, and `requestContext.domainName` beside it, name the HOST
+//! > this service published the URL at — the name of the endpoint a client was handed, which
+//! > carries no port, because a function URL is published as an HTTPS endpoint reached on that
+//! > scheme's own port — while the url id is reported where the format reports the endpoint's
 //! > identity, as `apiId` and `domainPrefix`.
 //!
 //! The rows of the first test span what the path rule generalises over: no escape at all, an
@@ -247,16 +248,16 @@ async fn the_query_is_reported_verbatim_and_decoded_and_header_names_arrive_lowe
     );
 }
 
-/// The event names the ADDRESS the URL was published at — the endpoint a client dials, port
-/// included — and reports the url id as the endpoint's identity.
+/// The event names the HOST of the address the URL was published at — the name alone, no port
+/// — and reports the url id as the endpoint's identity.
 ///
 /// The address itself is the emulator's to choose (it is the one the URL is SERVED at), so
 /// what every row asserts is the relation between the published value and the event: the
-/// endpoint the event reports is the published authority itself, and the url id is reported
-/// where the format reports the endpoint's identity. The rows span the addressings a client
-/// reaches the endpoint by, because the answer is the URL's own however it was addressed. The
-/// forms an address itself takes — a name, a literal, a bracketed IPv6 literal — are spanned
-/// by the unit rows of `state::function_url`.
+/// endpoint the event reports is the host of the published authority, and the url id is
+/// reported where the format reports the endpoint's identity. The rows span the addressings a
+/// client reaches the endpoint by, because the answer is the URL's own however it was
+/// addressed. The forms an address itself takes — a name, a literal, a bracketed IPv6 literal
+/// — are spanned by the unit rows of `state::function_url`.
 #[tokio::test]
 async fn the_event_names_the_published_endpoint_and_the_url_id() {
     let engine = std::sync::Arc::new(engine::InMemoryEngine::new());
@@ -277,9 +278,9 @@ async fn the_event_names_the_published_endpoint_and_the_url_id() {
         "the published address must name a host, got {published:?}"
     );
     assert_eq!(
-        published,
-        endpoint.announced_authority(),
-        "the endpoint the event must report is the published address itself"
+        host,
+        endpoint.announced_host(),
+        "the endpoint the event must report is the host of the published address"
     );
 
     // (case, the path below the endpoint the request addresses)
@@ -317,9 +318,9 @@ async fn the_event_names_the_published_endpoint_and_the_url_id() {
         ];
         for (member, value) in reported {
             assert_eq!(
-                *value, published,
-                "case {case:?}: expected {member} to name the published endpoint \
-                 {published:?}, got {value:?}"
+                value.as_str(), host,
+                "case {case:?}: expected {member} to name the host of the published endpoint \
+                 {host:?}, got {value:?}"
             );
         }
         for member in ["apiId", "domainPrefix"] {

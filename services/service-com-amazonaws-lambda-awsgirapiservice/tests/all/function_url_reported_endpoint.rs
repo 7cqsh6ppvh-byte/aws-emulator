@@ -4,23 +4,20 @@
 //! this service's own data plane through the production `MultiServiceRouter`.
 //!
 //! RULE under test: the endpoint the payload-format-2.0 event reports — `headers.host` and
-//! `requestContext.domainName` beside it — is the ADDRESS this service announced for that
-//! function URL: "the HTTP URL endpoint for your function"
-//! (`smithy_query(query="doc",shape="FunctionUrlConfig",member="FunctionUrl")`), whole, with
-//! the port that address carries. A handler reconstructs its own URL from that value,
-//! enforces a host allow-list with it and signs callbacks from it, so what it names has to be
-//! the endpoint a client was handed and dialed — AWS's own announced host carries no port, so
-//! the authority IS the host there, while this emulator announces the same resource at the
-//! `host:port` it answers on and a value with that port dropped names an address nothing can
-//! reach.
+//! `requestContext.domainName` beside it — is the HOST of the address this service announced
+//! for that function URL: "the HTTP URL endpoint for your function"
+//! (`smithy_query(query="doc",shape="FunctionUrlConfig",member="FunctionUrl")`), the name
+//! alone and never a port. A function URL is published as an HTTPS endpoint, reached on that
+//! scheme's own port, so its authority is a bare host: a client that takes the host out of
+//! the announced value and a handler that reads the event therefore read ONE string, whatever
+//! port this emulator happens to answer that host on.
 //!
 //! The rows differ along what the rule generalises over: the address the URL is PUBLISHED at
-//! (the emulator's own loopback endpoint, which carries a port, and the documented AWS host,
-//! which carries none), the addressing a client reached it BY (the published authority itself
-//! and the local path-style spelling of the same endpoint), and the path within the URL. The
-//! last assertion of each row RE-DIALS the endpoint the handler was told about, which is what
-//! the value is for: an address a handler composes has to be one a request reaches that same
-//! function URL at.
+//! (the emulator's own loopback endpoint and the documented AWS host), the addressing a
+//! client reached it BY (the published authority itself and the local path-style spelling of
+//! the same endpoint), and the path within the URL. The last assertion of each row RE-DIALS
+//! the host the handler was told about, which is what the value is for: a host a handler
+//! composes an address from has to be one a request reaches that same function URL at.
 //!
 //! The harness (`Endpoint`, `given_function`, `given_configured_url_at`,
 //! `grant_public_access`, `router_on`,
@@ -96,7 +93,7 @@ async fn reported(
 }
 
 #[tokio::test]
-async fn the_event_reports_the_endpoint_the_url_is_published_at_whole() {
+async fn the_event_reports_the_host_the_url_is_published_at() {
     // (case, the endpoint the create was addressed at, the function's name)
     let rows: &[(&str, &str, &str)] = &[
         (
@@ -117,6 +114,13 @@ async fn the_event_reports_the_endpoint_the_url_is_published_at_whole() {
         given_function(&router, function, &reporting_handler()).await;
         let endpoint = given_public_url(&router, function, created_at).await;
         let published = endpoint.announced_authority().to_string();
+        let reported_host = endpoint.announced_host().to_string();
+        assert_eq!(
+            reported_host,
+            ::service_common::data_plane_addressing::host_only(&reported_host),
+            "case {case:?}: the host a function URL is published under carries no port, got \
+             {reported_host:?}"
+        );
 
         // The two addressings of one endpoint: the published authority a consumer dials, and
         // the local path-style spelling a client that rewrote the announced URL carries.
@@ -139,9 +143,9 @@ async fn the_event_reports_the_endpoint_the_url_is_published_at_whole() {
                 let value = document.get(member).and_then(Value::as_str);
                 assert_eq!(
                     value,
-                    Some(published.as_str()),
-                    "case {addressed_case:?}: expected {member} to name the published endpoint \
-                     {published:?}, got {value:?}"
+                    Some(reported_host.as_str()),
+                    "case {addressed_case:?}: expected {member} to name the published endpoint's \
+                     host {reported_host:?}, got {value:?}"
                 );
             }
         }
@@ -160,16 +164,20 @@ async fn the_event_reports_the_endpoint_the_url_is_published_at_whole() {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: the handler must report a domainName"))
             .to_string();
+        assert_eq!(
+            told, reported_host,
+            "case {case:?}: the handler is told the published endpoint's host, got {told:?}"
+        );
         let composed = reported(
             &router,
-            &format!("{case}, re-dialed at the endpoint the handler was told about"),
+            &format!("{case}, re-dialed at the host the handler was told about"),
             &told,
             &format!("{}composed/again", endpoint.base_path),
         )
         .await;
         assert_eq!(
             composed.get("domainName").and_then(Value::as_str),
-            Some(published.as_str()),
+            Some(reported_host.as_str()),
             "case {case:?}: the address the handler composes must reach the same function URL, \
              got {composed}"
         );

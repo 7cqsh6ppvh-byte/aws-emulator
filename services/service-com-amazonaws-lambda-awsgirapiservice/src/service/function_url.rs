@@ -759,16 +759,17 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
         trace_header: &str,
     ) -> Vec<u8> {
         let req = incoming.req;
-        // The endpoint the handler is told about is the function URL's OWN — the ADDRESS this
-        // service PUBLISHED for it, which is the address a client was handed and dialed and
-        // the one `requestContext.domainName` names — rather than the authority the request
-        // happened to reach this process at. A handler reconstructs its own URL from that
-        // header, enforces a host allow-list with it and signs callbacks from it, so what it
-        // has to name is the endpoint; and it is that address WHOLE, port included, because
-        // an endpoint of this emulator is published at the `host:port` it answers on and an
-        // address with the port dropped is one no client can reach
-        // (`crate::state::function_url`).
-        let domain_name = &target.announced_authority;
+        // The endpoint the handler is told about is the function URL's OWN — the HOST of the
+        // address this service PUBLISHED for it, which is the host of the address a client
+        // was handed and dialed and the one `requestContext.domainName` names — rather than
+        // the authority the request happened to reach this process at. It is the NAME alone,
+        // carrying no port: a function URL is published as an HTTPS endpoint, reached on that
+        // scheme's own port, so its authority is a bare host, and the port of the hop this
+        // front door terminated is stated on its own among the `x-forwarded-*` headers
+        // ([`event`]). So a client that takes the host out of the announced `FunctionUrl` and
+        // a handler that reads this value read one string, and a host allow-list written for
+        // the published form matches (`crate::state::function_url`).
+        let domain_name = &target.announced_host;
         let headers: Vec<(String, String)> = req
             .headers()
             .iter()

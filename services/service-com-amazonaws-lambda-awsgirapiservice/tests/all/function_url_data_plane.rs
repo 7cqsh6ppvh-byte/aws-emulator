@@ -412,11 +412,24 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
-    /// The AUTHORITY of this address, the port it is served on included: what the event
-    /// reports as the request's `host` and as `requestContext.domainName`, both of which name
-    /// the endpoint a client was handed (`crate::state::function_url`).
+    /// The AUTHORITY of this address, the port it is served on included: the address a client
+    /// DIALS, which is what the announced `FunctionUrl` carries
+    /// (`crate::state::function_url`).
     pub(crate) fn announced_authority(&self) -> &str {
         &self.host
+    }
+
+    /// The HOST of this address, carrying no port: what the event reports as the request's
+    /// `host` and as `requestContext.domainName`, both of which name the endpoint a client
+    /// was handed — a function URL is published as an HTTPS endpoint, reached on that
+    /// scheme's own port, so its authority is a bare host and the port this emulator answers
+    /// that host on is part of the dialable address alone (`crate::state::function_url`).
+    ///
+    /// Read through the workspace's one reading of a host
+    /// (`service_common::data_plane_addressing::host_only`), so this harness cannot drift
+    /// from the rule under test.
+    pub(crate) fn announced_host(&self) -> &str {
+        ::service_common::data_plane_addressing::host_only(&self.host)
     }
 }
 
@@ -824,7 +837,7 @@ async fn the_event_carries_the_request_as_payload_format_two_states_it() {
         (
             "the published endpoint",
             "domainName",
-            json!(endpoint.announced_authority()),
+            json!(endpoint.announced_host()),
         ),
         (
             "no authorizer on a public endpoint",
@@ -858,8 +871,8 @@ async fn the_event_carries_the_request_as_payload_format_two_states_it() {
     );
     assert_eq!(
         headers.get("host"),
-        Some(&json!(endpoint.announced_authority())),
-        "case \"the host header\": expected the function URL's own endpoint, got {headers:?}"
+        Some(&json!(endpoint.announced_host())),
+        "case \"the host header\": expected the function URL's own endpoint host, got {headers:?}"
     );
 
     // The endpoint the handler is told about is the URL's own, whichever addressing the
@@ -888,10 +901,10 @@ async fn the_event_carries_the_request_as_payload_format_two_states_it() {
         let reported = reached.pointer(member).cloned().unwrap_or(Value::Null);
         assert_eq!(
             reported,
-            json!(endpoint.announced_authority()),
-            "case {case:?}: expected the URL's own endpoint {:?} however it was reached, got \
-             {reported}",
-            endpoint.announced_authority()
+            json!(endpoint.announced_host()),
+            "case {case:?}: expected the URL's own endpoint host {:?} however it was reached, \
+             got {reported}",
+            endpoint.announced_host()
         );
     }
 

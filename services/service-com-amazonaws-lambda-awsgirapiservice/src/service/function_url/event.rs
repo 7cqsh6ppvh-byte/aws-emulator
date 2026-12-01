@@ -83,7 +83,9 @@ pub struct UrlRequest<'r> {
     pub content_type: Option<&'r str>,
     /// The url id the request addressed, which is the URL's own subdomain label.
     pub url_id: &'r str,
-    /// The host the function URL publishes, which the format reports as `domainName`.
+    /// The HOST the function URL is published under — the name alone, carrying no port,
+    /// because a function URL is published as an HTTPS endpoint reached on that scheme's own
+    /// port — which the format reports as `domainName` and as the request's `host`.
     pub domain_name: &'r str,
     /// The account the function belongs to.
     pub account_id: &'r str,
@@ -215,7 +217,7 @@ const FORWARDED_PROTO: &str = "https";
 /// The port of that hop, which is [`FORWARDED_PROTO`]'s own: a function URL endpoint is
 /// published under that scheme and under no port of its own, and this is the port such an
 /// address is reached at. A fact of the RESOURCE, like the scheme, rather than of the socket
-/// this process happens to be able to bind — the authority a client reached is what the event
+/// this process happens to be able to bind — the host a client reached is what the event
 /// reports as `requestContext.domainName`.
 const FORWARDED_PORT: &str = "443";
 
