@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTargetedSentimentDetectionJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTargetedSentimentDetectionJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTargetedSentimentDetectionJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Mints the job's id and ARN, persists the whole submitted record in
+//! [`crate::state`], RUNS the targeted sentiment analysis over the input documents
+//! and answers `SUBMITTED`. A `ClientRequestToken` re-presented with the same
+//! request resolves to the job it already created instead of creating a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -123,6 +119,72 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use crate::state::{
+    run_analysis_job, AnalysisJob, Document, JobFamily, JobSubmission, RunOutcomeRecorder,
+    SubmissionKey, PROCESSING_SPAN, QUEUE_SPAN,
+};
+
+/// The family every job this operation creates belongs to.
+const FAMILY: JobFamily = JobFamily::TargetedSentimentDetection;
+
+/// The output line for one analysed document: the file it came from, its line for a
+/// `ONE_DOC_PER_LINE` input, and the entities targeted sentiment reports for it.
+///
+/// Analysed by `super::detect_targeted_sentiment::analyse`, the ONE targeted
+/// sentiment analyser this service has, so a document analysed by this job gets the
+/// same entities, mentions and mention sentiments `DetectTargetedSentiment` reports
+/// for it — read in the job's own `LanguageCode`, which covers every document of the
+/// run ("All documents must be in the same language").
+///
+/// The entry's members are the modelled `TargetedSentimentEntity` members, named one
+/// by one so the archive's shape is this file's own statement rather than whatever a
+/// serializer derive would render.
+fn output_entry(document: &Document<'_>, language_code: &str) -> ::serde_json::Value {
+    let entities: Vec<::serde_json::Value> =
+        super::detect_targeted_sentiment::analyse(document.text, language_code)
+            .into_iter()
+            .map(|entity| {
+                let mentions: Vec<::serde_json::Value> = entity
+                    .mentions
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|mention| {
+                        let sentiment = mention.mention_sentiment.unwrap_or_default();
+                        let score = sentiment.sentiment_score.unwrap_or_default();
+                        ::serde_json::json!({
+                            "BeginOffset": mention.begin_offset,
+                            "EndOffset": mention.end_offset,
+                            "Score": mention.score,
+                            "GroupScore": mention.group_score,
+                            "Text": mention.text,
+                            "Type": mention.r#type,
+                            "MentionSentiment": {
+                                "Sentiment": sentiment.sentiment,
+                                "SentimentScore": {
+                                    "Positive": score.positive,
+                                    "Negative": score.negative,
+                                    "Neutral": score.neutral,
+                                    "Mixed": score.mixed,
+                                },
+                            },
+                        })
+                    })
+                    .collect();
+                ::serde_json::json!({
+                    "DescriptiveMentionIndex": entity.descriptive_mention_index,
+                    "Mentions": mentions,
+                })
+            })
+            .collect();
+    let mut entry = ::serde_json::json!({ "File": document.file, "Entities": entities });
+    if let Some(line) = document.line {
+        entry["Line"] = ::serde_json::json!(line);
+    }
+    entry
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -196,18 +258,203 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTargetedSentimentDetectionJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTargetedSentimentDetectionJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTargetedSentimentDetectionJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The service store is unavailable. Retry your request.".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // The tag bound every Comprehend resource shares, stated once in
+        // `crate::state`; only the exception wrapper is this operation's own.
+        let tags = input.tags.unwrap_or_default();
+        if let Some(message) = crate::state::too_many_tags_message(&tags) {
+            return Err(
+                StartTargetedSentimentDetectionJobErrorModeled::TooManyTagsException(
+                    TooManyTagsException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The input configurations no analysis job accepts, read once for every
+        // family in `crate::state`: a submission naming one mints no job, so the
+        // refusal is answered before anything is persisted.
+        if let Some(message) = crate::state::input_data_config_refusal(&input.input_data_config) {
+            return Err(
+                StartTargetedSentimentDetectionJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The `LanguageCode` enum the member targets is enforced at the boundary;
+        // this family's OWN set is narrower than that enum ("Currently, English is
+        // the only supported language"), so the narrowing is enforced here as the
+        // same kind of refusal the boundary validator answers an out-of-enum value
+        // with, and against the ONE set targeted sentiment reads
+        // (`DetectTargetedSentiment`'s, so the two operations cannot disagree about
+        // which languages this analysis is performed in).
+        if !super::detect_targeted_sentiment::ANALYSABLE_LANGUAGES
+            .contains(&input.language_code.as_str())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::enum_value_set_refusal(
+                    crate::state::LANGUAGE_CODE_PATH,
+                    &input.language_code,
+                    super::detect_targeted_sentiment::ANALYSABLE_LANGUAGES,
+                ),
+            ));
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = SystemTime::now();
+        // The submission's identity, beside its token: what makes a second call a
+        // RETRY of this one rather than a new job (see `state::JobSubmission`).
+        let submission = JobSubmission {
+            family: FAMILY,
+            job_name: input.job_name.as_deref(),
+            input_data_config: &input.input_data_config,
+            output_data_config: &input.output_data_config,
+            language_code: Some(input.language_code.as_str()),
+            data_access_role_arn: &input.data_access_role_arn,
+            volume_kms_key_id: input.volume_kms_key_id.as_deref(),
+            vpc_config: input.vpc_config.as_ref(),
+            tags: &tags,
+            // The targeted-sentiment family's input models neither a mode nor a
+            // redaction configuration.
+            mode: None,
+            redaction_config: None,
+        };
+        let request_digest = submission.digest();
+
+        // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
+        // with the same request names the job it already created, which is what an
+        // SDK retrying a submission needs to make "did my first attempt land?"
+        // answerable. A request that carries none is a fresh submission, as the
+        // member's documentation says, and so is the same token carrying a
+        // DIFFERENT request: the pair identifies the submission, and the model
+        // declares no error for a token reused on another request.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTargetedSentimentDetectionJob"))
+        // The guard is scoped so the store lock is released before this handler
+        // awaits the job's own S3 work below.
+        let (job_id, job_arn) = {
+            let mut store = state.lock();
+            if let Some(token) = input.client_request_token.as_ref() {
+                let key = SubmissionKey {
+                    family: FAMILY,
+                    client_request_token: token.clone(),
+                    request_digest: request_digest.clone(),
+                };
+                if let Some(existing) = store.replayed_job_id(&key) {
+                    if let Some(job) = store.analysis_jobs.get_mut(&(FAMILY, existing)) {
+                        // Report the status the clock already owed this job, so a
+                        // retried token and a Describe an instant apart cannot
+                        // disagree.
+                        job.settle(now);
+                        return Ok(StartTargetedSentimentDetectionJobOutput {
+                            job_id: Some(job.job_id.clone()),
+                            job_arn: Some(job.job_arn.clone()),
+                            job_status: Some(job.job_status.clone()),
+                        });
+                    }
+                }
+            }
+
+            let (seq, job_id) = store.mint_job_id(now);
+            let job_arn = ::emulator_server::emulator_arn(
+                "comprehend",
+                &region,
+                &format!("{}/{job_id}", FAMILY.arn_resource_type()),
+            );
+            // The record is persisted BEFORE the run starts, so the job exists (and
+            // its token is claimed) from the instant the submission is accepted. Its
+            // terminal outcome is unknown until the run reports, which is exactly
+            // what a job still being processed has.
+            store.insert_analysis_job(
+                FAMILY,
+                AnalysisJob {
+                    seq,
+                    job_id: job_id.clone(),
+                    job_arn: job_arn.clone(),
+                    job_name: input.job_name.clone(),
+                    job_status: "SUBMITTED".to_string(),
+                    message: None,
+                    submit_time: now,
+                    end_time: None,
+                    in_progress_due_at: now + QUEUE_SPAN,
+                    terminal_due_at: now + QUEUE_SPAN + PROCESSING_SPAN,
+                    stopped_due_at: None,
+                    terminal_outcome: None,
+                    input_data_config: input.input_data_config.clone(),
+                    output_data_config: input.output_data_config.clone(),
+                    language_code: Some(input.language_code.clone()),
+                    data_access_role_arn: input.data_access_role_arn.clone(),
+                    volume_kms_key_id: input.volume_kms_key_id.clone(),
+                    vpc_config: input.vpc_config.clone(),
+                    tags,
+                    client_request_token: input.client_request_token.clone(),
+                    // The targeted-sentiment family's input models neither a mode
+                    // nor a redaction configuration, so this record carries neither.
+                    mode: None,
+                    redaction_config: None,
+                    request_digest,
+                },
+            );
+            (job_id, job_arn)
+        };
+
+        // From here on the job exists, so whatever the run does — including this
+        // handler never getting to report it — is recorded against the record by the
+        // recorder's `Drop`.
+        let mut recorder = RunOutcomeRecorder::new(state.clone(), FAMILY, job_id.clone());
+        let outcome = run_analysis_job(
+            ctx,
+            &region,
+            FAMILY,
+            &job_id,
+            &input.input_data_config,
+            &input.output_data_config,
+            |document| output_entry(document, &input.language_code),
+        )
+        .await;
+        // The outcome is RECORDED, not revealed: the clock owes the terminal status
+        // (and, with it, the archive's location in `OutputDataConfig$S3Uri`) only
+        // once the job's processing span is over, which `AnalysisJob::settle` applies.
+        recorder.report(outcome);
+        drop(recorder);
+
+        let store = state.lock();
+        // The record can only be missing if the store's own bound evicted it while
+        // the run was in flight — a job no later Describe can report, so the
+        // submission cannot be answered as accepted: the store could not keep it.
+        let Some(job) = store.analysis_jobs.get(&(FAMILY, job_id.clone())) else {
+            return Err(
+                StartTargetedSentimentDetectionJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "The job {job_id} ({job_arn}) could not be retained. Retry your \
+                             request."
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(StartTargetedSentimentDetectionJobOutput {
+            job_id: Some(job.job_id.clone()),
+            job_arn: Some(job.job_arn.clone()),
+            job_status: Some(job.job_status.clone()),
+        })
     }
 }

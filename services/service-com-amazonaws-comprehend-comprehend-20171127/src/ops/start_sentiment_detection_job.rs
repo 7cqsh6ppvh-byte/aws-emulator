@@ -248,6 +248,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The input configurations no analysis job accepts, read once for every
+        // family in `crate::state`: a submission naming one mints no job, so the
+        // refusal is answered before anything is persisted.
+        if let Some(message) = crate::state::input_data_config_refusal(&input.input_data_config) {
+            return Err(
+                StartSentimentDetectionJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = SystemTime::now();
         // The submission's identity, beside its token: what makes a second call a

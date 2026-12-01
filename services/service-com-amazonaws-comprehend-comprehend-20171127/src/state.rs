@@ -128,7 +128,7 @@ use crate::ops::types::{
     DocumentClassifierProperties, DominantLanguageDetectionJobProperties, EndpointProperties,
     InputDataConfig, KeyPhrasesDetectionJobProperties, OutputDataConfig,
     PiiEntitiesDetectionJobProperties, PiiOutputDataConfig, RedactionConfig,
-    SentimentDetectionJobProperties, Tag, VpcConfig,
+    SentimentDetectionJobProperties, Tag, TargetedSentimentDetectionJobProperties, VpcConfig,
 };
 
 /// How long ONE non-terminal phase of any asynchronous lifecycle this service runs
@@ -440,6 +440,41 @@ pub const JOB_NOT_FOUND_MESSAGE: &str = "Could not find specified job.";
 /// state, not the request.
 pub const JOB_ALREADY_TERMINAL_MESSAGE: &str = "Job is already in terminal state.";
 
+/// The one `InputDataConfig$InputFormat` value a submitted `DocumentReaderConfig`
+/// is admitted with, out of `ops::types::INPUT_FORMAT_VALUES`.
+///
+/// `ONE_DOC_PER_FILE` is the format whose documentation reads "Each file is
+/// considered a separate document": the reader configuration extracts the text of
+/// ONE file, so it is the only format whose reading of an input object a reader
+/// configuration describes.
+pub const READER_CONFIG_INPUT_FORMAT: &str = "ONE_DOC_PER_FILE";
+
+/// Why this `InputDataConfig` names a configuration no analysis job accepts, or
+/// `None` for one every `Start*DetectionJob` admits.
+///
+/// The ONE reading of a submitted `InputDataConfig` every family's
+/// `Start*DetectionJob` shares, so no two of them can disagree about which
+/// configurations start a job. A `DocumentReaderConfig` asks for text extraction
+/// from a PDF or an image file — it "does not apply to plain text files or Word
+/// files" — and such a file is read as ONE document, so it cannot be combined with
+/// a format that reads a file as several documents ([`READER_CONFIG_INPUT_FORMAT`]
+/// is the only one it goes with). The pair is refused with the service's own fixed
+/// `INVALID_INPUT_DATA_CONFIG` sentence, which echoes nothing the caller sent, and
+/// no job is minted for it.
+pub fn input_data_config_refusal(config: &InputDataConfig) -> Option<String> {
+    let format = config
+        .input_format
+        .as_deref()
+        .unwrap_or(DEFAULT_INPUT_FORMAT);
+    if config.document_reader_config.is_none() || format == READER_CONFIG_INPUT_FORMAT {
+        return None;
+    }
+    Some(format!(
+        "INVALID_INPUT_DATA_CONFIG: Only {READER_CONFIG_INPUT_FORMAT} input format is \
+         supported with DocumentReaderConfig"
+    ))
+}
+
 /// The most analysis-job records this emulator retains, across every family.
 ///
 /// AWS publishes neither a retention nor an account limit for analysis jobs, so
@@ -474,6 +509,8 @@ pub enum JobFamily {
     KeyPhrasesDetection,
     /// `StartPiiEntitiesDetectionJob` and its Describe/List/Stop operations.
     PiiEntitiesDetection,
+    /// `StartTargetedSentimentDetectionJob` and its Describe/List/Stop operations.
+    TargetedSentimentDetection,
 }
 
 impl JobFamily {
@@ -489,6 +526,9 @@ impl JobFamily {
             Self::DominantLanguageDetection => "dominant-language-detection-job",
             Self::KeyPhrasesDetection => "key-phrases-detection-job",
             Self::PiiEntitiesDetection => "pii-entities-detection-job",
+            // The targeted-sentiment family's `JobArn` documentation states
+            // `arn:<partition>:comprehend:<region>:<account-id>:targeted-sentiment-detection-job/<job-id>`.
+            Self::TargetedSentimentDetection => "targeted-sentiment-detection-job",
         }
     }
 
@@ -507,6 +547,7 @@ impl JobFamily {
             // AWS names a PII job's output directory
             // `<account-id>-PII-<JobId>`.
             Self::PiiEntitiesDetection => "PII",
+            Self::TargetedSentimentDetection => "TARGETED_SENTIMENT",
         }
     }
 }
@@ -935,6 +976,7 @@ macro_rules! job_properties_projections {
 job_properties_projections! {
     sentiment_detection_job_properties -> SentimentDetectionJobProperties,
     key_phrases_detection_job_properties -> KeyPhrasesDetectionJobProperties,
+    targeted_sentiment_detection_job_properties -> TargetedSentimentDetectionJobProperties,
 }
 
 impl AnalysisJob {
@@ -1031,6 +1073,28 @@ pub const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 /// runtime a yield point this often: a cancelled request or a shutdown has somewhere
 /// to land even while one object of many documents is being analysed.
 pub const DOCUMENTS_PER_YIELD: usize = 256;
+/// How large a document is worth a yield point of its own, whatever the cadence
+/// above.
+///
+/// An input of FEW LARGE documents reaches the cadence above rarely or never, so the
+/// pass also yields before any document this size or larger: the analysis of one
+/// full-size document is a span worth interrupting on its own. The synchronous
+/// operations' published per-document quota is [`REALTIME_TEXT_QUOTA_BYTES`], so a
+/// document at this size is already a full one.
+pub const YIELD_DOCUMENT_BYTES: usize = 4 * 1024;
+/// The most bytes of ONE document a run's per-document analysis reads.
+///
+/// The EMULATOR's bound, not an AWS quota: analysing one document is the pass's
+/// longest span with no await inside it, and a family's analysis can grow faster
+/// than the document's length (targeted sentiment groups every mention against
+/// every group placed so far), so without this bound a single oversized document
+/// would hold the runtime for a span no caller can interrupt. A run that meets a
+/// larger document ends in the modelled `FAILED` state naming the bound rather than
+/// analysing it, exactly as the output bounds above are reported, and every document
+/// under it is analysed whole. It is far above [`REALTIME_TEXT_QUOTA_BYTES`], the
+/// per-document quota the synchronous inference operations publish, so no document
+/// those operations accept is refused by a job.
+pub const MAX_ANALYSED_DOCUMENT_BYTES: usize = 64 * 1024;
 
 /// How each input file is split into documents when a submission sets no
 /// `InputFormat`.
@@ -1414,11 +1478,27 @@ where
                     input_data_config.s3_uri,
                 ));
             }
+            // One document's analysis is the pass's longest span with no await
+            // inside it, so a document past the bound this emulator analyses ends
+            // the run in the modelled failure state naming the bound rather than
+            // being analysed.
+            if document.text.len() > MAX_ANALYSED_DOCUMENT_BYTES {
+                return JobOutcome::failed(format!(
+                    "A document of {} bytes in the input at {} is larger than the \
+                     {MAX_ANALYSED_DOCUMENT_BYTES} bytes this emulator analyzes in one \
+                     document.",
+                    document.text.len(),
+                    input_data_config.s3_uri,
+                ));
+            }
             // Analysis is CPU work with no await of its own, so the pass hands the
-            // runtime a yield point every [`DOCUMENTS_PER_YIELD`] documents: a
-            // cancelled request or a shutdown has somewhere to land even while one
-            // object of many documents is being analysed.
-            if documents.is_multiple_of(DOCUMENTS_PER_YIELD) {
+            // runtime a yield point every [`DOCUMENTS_PER_YIELD`] documents, and one
+            // before any document of [`YIELD_DOCUMENT_BYTES`] or more: a cancelled
+            // request or a shutdown has somewhere to land whether the input holds
+            // many small documents or few large ones.
+            if documents.is_multiple_of(DOCUMENTS_PER_YIELD)
+                || document.text.len() >= YIELD_DOCUMENT_BYTES
+            {
                 ::tokio::task::yield_now().await;
             }
             let entry = analyse(&document).to_string();

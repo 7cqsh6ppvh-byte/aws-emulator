@@ -163,7 +163,11 @@ const MAX_TEXT_BYTES: usize = 5 * 1024;
 /// 400 `ValidationException`, naming the member, the offending value and this set —
 /// and NOT with the modelled `UnsupportedLanguageException`, which answers a
 /// language AWS supports but this emulator's engine cannot read.
-const ANALYSABLE_LANGUAGES: &[&str] = &["en"];
+///
+/// Visible to the crate because `StartTargetedSentimentDetectionJob` admits the same
+/// set — its own `LanguageCode` documentation states the same restriction — so the
+/// two operations cannot disagree about which languages targeted sentiment reads.
+pub(crate) const ANALYSABLE_LANGUAGES: &[&str] = &["en"];
 
 /// `Score` — "model confidence that the entity is relevant" — as the tally of what
 /// placed THIS mention and of what the document does with it.
@@ -1655,7 +1659,12 @@ fn descriptive_mention_index(order: &[usize], mentions: &[Mention]) -> Vec<i32> 
 /// Analyse `text` into the entities targeted sentiment reports for it: every mention
 /// with its offsets, its type, the confidence of the rules that placed and grouped
 /// it, and the sentiment of the words that bear on it, read in `language_code`.
-fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentEntity> {
+///
+/// Visible to the crate because `StartTargetedSentimentDetectionJob` analyses every
+/// document of its batch run through exactly this function: one document submitted
+/// to this operation and one document read out of a job's input must be analysed by
+/// the same rules, so there is one analyser rather than two.
+pub(crate) fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentEntity> {
     let (words, sentences) = segment(text);
     let tags = crate::ops::detect_syntax::tags_by_offset(text);
     let entities = recognised_entities(text);

@@ -30,13 +30,14 @@
 //!
 //! The work one submission can do is bounded — the objects and bytes it READS
 //! ([`MAX_INPUT_OBJECTS`], [`MAX_INPUT_OBJECT_BYTES`], [`MAX_TOTAL_INPUT_BYTES`],
-//! decided from the listing before anything is fetched) and the documents and bytes
-//! it PRODUCES ([`MAX_OUTPUT_DOCUMENTS`], [`MAX_OUTPUT_BYTES`], checked as each entry
+//! decided from the listing before anything is fetched), the bytes of ONE document it
+//! ANALYSES ([`MAX_ANALYSED_DOCUMENT_BYTES`]) and the documents and bytes it PRODUCES
+//! ([`MAX_OUTPUT_DOCUMENTS`], [`MAX_OUTPUT_BYTES`], checked as each entry
 //! is appended, because one bounded input can ask for an unbounded multiple of itself
 //! in output). A run that reaches a bound ends in the modelled `FAILED` state naming
 //! it, so no request can make this process hold an unbounded amount of memory, and the
-//! identification pass yields every [`DOCUMENTS_PER_YIELD`] documents so it stays
-//! interruptible.
+//! identification pass yields every [`DOCUMENTS_PER_YIELD`] documents and before every
+//! document of [`YIELD_DOCUMENT_BYTES`] or more, so it stays interruptible.
 //!
 //! ## Shape of an operation
 //!
@@ -275,6 +276,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                              can be associated with a resource.",
                             tags.len()
                         )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The input configurations no analysis job accepts, read once for every
+        // family in `crate::state`: a submission naming one mints no job, so the
+        // refusal is answered before anything is persisted.
+        if let Some(message) = crate::state::input_data_config_refusal(&input.input_data_config) {
+            return Err(
+                StartDominantLanguageDetectionJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
                     },
                 )
                 .into(),
