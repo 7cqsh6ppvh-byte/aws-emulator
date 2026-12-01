@@ -708,6 +708,49 @@ fn code_ceiling_message(max: i64) -> String {
     format!("Code must be {max} bytes or less")
 }
 
+/// The member every operation that ADDRESSES a function carries its id on: `functionId`,
+/// an `@httpLabel` targeting `ResourceName` on `GetFunction`, `UpdateFunction` and
+/// `DeleteFunction`
+/// (`smithy_query(query="operation", operation="GetFunction,UpdateFunction,DeleteFunction")`).
+/// `ListResolversByFunction` carries a member of the same name targeting an unconstrained
+/// `String`, which declares no form to break, so no violation of THAT member can reach
+/// this seam.
+const FUNCTION_ID_MEMBER: &str = "functionId";
+
+/// AppSync's own refusal for a `functionId` whose value cannot be a function id at all —
+/// outside the length bounds its target shape declares, or outside its expression.
+///
+/// The service states a malformed function id in ONE sentence of its own
+/// (`crate::state::invalid_identifier_message`), the way it states a malformed resource
+/// NAME: it names the identifier that was refused and sends the caller to the
+/// documentation for the form, so neither the submitted id nor the expression it broke is
+/// in the message. The framework's generic report would echo the rejected id back and
+/// publish the member's pattern, under [`FRAMEWORK_REFUSAL_CODE`] — a shape no operation
+/// of this service models — so a client's typed-error dispatch would miss it too.
+///
+/// Keyed on the MEMBER rather than on one operation, because the identifier is the same
+/// identifier on each operation that addresses a function by it, and so is the refusal.
+///
+/// `None` when no violation is of that member and kind, which leaves every other refusal
+/// to the wordings the rest of this file states.
+fn function_id_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .find(|violation| {
+            violation.path == FUNCTION_ID_MEMBER
+                && matches!(
+                    violation.kind,
+                    ViolationKind::MinLength(_)
+                        | ViolationKind::MaxLength(_)
+                        | ViolationKind::Pattern(_)
+                )
+        })
+        .map(|_| Refused {
+            code: BAD_REQUEST_CODE.to_string(),
+            message: crate::state::invalid_identifier_message(crate::state::FUNCTION_ID_SUBJECT),
+        })
+}
+
 /// AppSync's own refusal for a member whose value breaks the FORM its target shape
 /// declares — a `@length` bound or a `@pattern` — in the service's modelled
 /// `BadRequestException` (HTTP 400), carrying the framework's own constraint report as the
@@ -955,6 +998,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // * a `code` past the ceiling its target shape declares is its own
         //   `BadRequestException` naming that ceiling (`code_length_refusal`), so the
         //   submitted definition is not echoed back into the message;
+        // * a `functionId` outside the form its target shape declares is its own
+        //   `BadRequestException` stating that identifier as invalid
+        //   (`function_id_refusal`), echoing neither the submitted id nor the expression;
         // * a value that breaks the FORM its target shape declares — a `@length` bound or
         //   a `@pattern` — is its own `BadRequestException` carrying the framework's own
         //   constraint report (`declared_form_refusal`), because the sentence is right and
@@ -971,6 +1017,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 .or_else(|| without_rejected_enum_values(violations))
                 .or_else(|| tag_value_refusal(violations))
                 .or_else(|| code_length_refusal(violations))
+                .or_else(|| function_id_refusal(violations))
                 .or_else(|| declared_form_refusal(violations)),
             // Authentication refusals, and any refusal kind added later, keep the
             // framework's wording.
@@ -1010,6 +1057,105 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ResourceName`'s modelled expression, as the model writes it — the text the
+    /// framework's own report would publish, which is what the cases below assert is
+    /// absent from the service's own sentence.
+    use crate::state::RESOURCE_NAME_PATTERN;
+
+    /// One violation of `path`, of `kind`, over `value`.
+    fn violation(path: &str, kind: ViolationKind, value: &str) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind,
+            value: Some(value.to_string()),
+            sensitive: false,
+        }
+    }
+
+    /// RULE: a `functionId` outside the form its target shape declares takes the service's
+    /// one sentence for that identifier, under the service's own client error — whichever
+    /// clause of the form the value broke, and with nothing of the value or the expression
+    /// in it.
+    ///
+    /// The maximum-length clause is only reachable here: `ResourceName`'s ceiling is
+    /// larger than the request line a client can send a label on, so a unit case is the
+    /// only way to state that the clause takes the same sentence.
+    #[test]
+    fn a_function_id_outside_the_declared_form_states_the_identifier() {
+        for (case, kind) in [
+            (
+                "outside the expression",
+                ViolationKind::Pattern(RESOURCE_NAME_PATTERN.to_string()),
+            ),
+            ("shorter than the minimum", ViolationKind::MinLength(1)),
+            ("longer than the maximum", ViolationKind::MaxLength(65_536)),
+        ] {
+            let rejected = "1not_an_id";
+            let refused = function_id_refusal(&[violation(
+                FUNCTION_ID_MEMBER,
+                kind.clone(),
+                rejected,
+            )]);
+            let Some(refused) = refused else {
+                panic!("case {case:?}: expected the service's refusal, got None");
+            };
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (
+                    BAD_REQUEST_CODE,
+                    "The Function Id is invalid. Please refer to the documentation for more \
+                     details."
+                ),
+                "case {case:?}: got {refused:?}"
+            );
+            assert!(
+                !refused.message.contains(rejected)
+                    && !refused.message.contains(RESOURCE_NAME_PATTERN),
+                "case {case:?}: expected neither the value nor the expression stated, got \
+                 {refused:?}"
+            );
+        }
+    }
+
+    /// RULE's edge: this wording is the `functionId` member's own, for the classes that
+    /// state a broken FORM — anything else keeps the wording its own class is stated in.
+    #[test]
+    fn only_a_function_ids_broken_form_takes_that_sentence() {
+        for (case, violations) in [
+            (
+                "another member outside its expression",
+                vec![violation(
+                    "name",
+                    ViolationKind::Pattern(RESOURCE_NAME_PATTERN.to_string()),
+                    "1name",
+                )],
+            ),
+            (
+                "the member absent altogether",
+                vec![Violation {
+                    path: FUNCTION_ID_MEMBER.to_string(),
+                    kind: ViolationKind::MissingRequiredMember,
+                    value: None,
+                    sensitive: false,
+                }],
+            ),
+            (
+                "a member whose path merely ends in the member's name",
+                vec![violation(
+                    "pipelineConfig.functionId",
+                    ViolationKind::Pattern(RESOURCE_NAME_PATTERN.to_string()),
+                    "1id",
+                )],
+            ),
+        ] {
+            let refused = function_id_refusal(&violations);
+            assert!(
+                refused.is_none(),
+                "case {case:?}: expected no function-id refusal, got {refused:?}"
+            );
+        }
+    }
 
     /// RULE: the table `override_operation` resolves a request through carries EXACTLY the
     /// operations the gate is asked about ([`authorization::GATED_OPERATIONS`], which that

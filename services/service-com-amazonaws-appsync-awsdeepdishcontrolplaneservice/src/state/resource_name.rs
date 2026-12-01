@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `name` a resource of a GraphQL API carries: the form `ResourceName` declares for
-//! it, and the refusal a value outside that form takes.
+//! The `name` a resource of a GraphQL API carries, and the ID an operation addresses one
+//! by: the form `ResourceName` declares for either, and the refusal a value outside that
+//! form takes.
 //!
 //! `ResourceName` is a string `@length` 1..65536 with `@pattern
 //! "^[_A-Za-z][_0-9A-Za-z]*$"` (`smithy_query(query="shape", shape="ResourceName")`) — a
@@ -33,6 +34,10 @@ pub const RESOURCE_NAME_PATTERN: &str = r"^[_A-Za-z][_0-9A-Za-z]*$";
 /// that name.
 pub const FUNCTION_RESOURCE: &str = "Function";
 
+/// The subject a refusal names a function's ID by, as the service writes it — the id an
+/// operation ADDRESSES a function with, rather than the `name` the function carries.
+pub const FUNCTION_ID_SUBJECT: &str = "Function Id";
+
 /// The resource a data source's name belongs to, as the service names it in a refusal of
 /// that name.
 ///
@@ -59,9 +64,20 @@ fn matches_resource_name_pattern(name: &str) -> bool {
 /// documentation for the form: it recites neither the expression nor the submitted value,
 /// which is how the service words a refusal of this member.
 pub fn invalid_resource_name_message(resource: &str) -> String {
-    format!(
-        "The {resource} name is invalid. Please refer to the documentation for more details."
-    )
+    invalid_identifier_message(&format!("{resource} name"))
+}
+
+/// The text `BadRequestException` (HTTP 400) carries for an identifier that is outside
+/// the form the shape it targets declares, naming the identifier by `subject`.
+///
+/// One sentence, whose only variable part is WHICH identifier was refused: it recites
+/// neither the expression the value broke nor the value itself — the form a caller has to
+/// satisfy lives in the documentation the sentence sends them to. Every identifier of this
+/// service whose malformed value the service states itself is stated in this one sentence;
+/// a resource's `name` ([`invalid_resource_name_message`]) is the same sentence with the
+/// resource and the member as its subject.
+pub fn invalid_identifier_message(subject: &str) -> String {
+    format!("The {subject} is invalid. Please refer to the documentation for more details.")
 }
 
 /// The refusal text for a `resource`'s `name` outside the form `ResourceName` declares —
@@ -152,6 +168,33 @@ mod tests {
                      more details."
                 ),
                 "case {resource:?}: got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: an identifier outside the declared form takes the same sentence, named by its
+    /// own subject — so a function's ID is stated as the service states it, with nothing
+    /// of the request in it.
+    #[test]
+    fn the_sentence_names_whichever_identifier_it_was_asked_about() {
+        for (case, subject, expected) in [
+            (
+                "a function's id",
+                FUNCTION_ID_SUBJECT,
+                "The Function Id is invalid. Please refer to the documentation for more \
+                 details.",
+            ),
+            (
+                "a resource's name, through the subject the name sentence builds",
+                "Function name",
+                "The Function name is invalid. Please refer to the documentation for more \
+                 details.",
+            ),
+        ] {
+            let stated = invalid_identifier_message(subject);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the service's sentence, got {stated:?}"
             );
         }
     }

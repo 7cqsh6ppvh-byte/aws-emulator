@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! How the `functionId` an operation ADDRESSES a function by is refused when it is
+//! outside the form its target shape declares, end to end over the restJson1 wire.
+//!
+//! One rule is asserted here, over a table rather than over the one request that filed the
+//! issue: on every operation that addresses a function by its id, a `functionId` outside
+//! the form `ResourceName` declares — its `@pattern` `^[_A-Za-z][_0-9A-Za-z]*$` or its
+//! `@length` 1..65536 (`smithy_query(query="shape", shape="ResourceName")`) — is refused
+//! with AppSync's own modelled client error, `BadRequestException` at HTTP 400, carrying
+//! ONE sentence stating that identifier as invalid: it echoes neither the submitted id nor
+//! the expression it broke. `ValidationException` is no operation's modelled error on this
+//! service (`smithy_query(query="operation", operation="GetFunction")` — a client
+//! dispatching on the modelled error type would never match that code), and the framework's
+//! generic constraint report would both name it and quote the rejected value back.
+//!
+//! The rows differ along the OPERATION that addresses a function
+//! (`smithy_query(query="operation", operation="GetFunction,UpdateFunction,DeleteFunction")`
+//! — the three that carry `functionId` as a constrained `ResourceName` label) and along
+//! WHICH character outside the expression the id carries and WHERE it sits. The other half
+//! of the rule is asserted too: an id INSIDE the declared form is resolved rather than
+//! refused — it reads back the function it names, and names nothing when the API holds no
+//! such function — so the refusal is about the FORM of the id and not about the lookup.
+//!
+//! The `@length` ceiling is not reachable over the wire (a request line cannot carry a
+//! label of 65,537 characters), so the clause that states it is asserted on the refusal
+//! itself, in `src/service.rs`.
+
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use crate::error_contract::{call, create_api, router, Answer};
+
+/// AppSync's own modelled error for a request that is not well formed, and its status
+/// (`smithy_query(query="shape", shape="BadRequestException")`, `@httpError` 400).
+const BAD_REQUEST: &str = "BadRequestException";
+const BAD_REQUEST_STATUS: u16 = 400;
+
+/// The error code the framework would name a constraint refusal with — a shape no
+/// operation of this service models, which is why no refusal below may carry it.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The sentence the service refuses a malformed function id with.
+const INVALID_FUNCTION_ID: &str =
+    "The Function Id is invalid. Please refer to the documentation for more details.";
+
+/// `ResourceName`'s modelled expression, which no refusal below may publish.
+const RESOURCE_NAME_PATTERN: &str = r"^[_A-Za-z][_0-9A-Za-z]*$";
+
+/// One GraphQL API, one data source under it, and one function on that data source.
+async fn fixture(router: &MultiServiceRouter, name: &str) -> (String, String, String) {
+    let api_id = create_api(router, name).await;
+    let data_source = "orders".to_string();
+    let created = call(
+        router,
+        "POST",
+        &format!("/v1/apis/{api_id}/datasources"),
+        Some(json!({"name": data_source, "type": "NONE"})),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case seed the data source: expected 200, got {created:?}"
+    );
+    let function = call(
+        router,
+        "POST",
+        &format!("/v1/apis/{api_id}/functions"),
+        Some(function_body("resolve_orders", &data_source)),
+    )
+    .await;
+    assert_eq!(
+        function.status, 200,
+        "case seed the function: expected 200, got {function:?}"
+    );
+    let function_id = function.body["functionConfiguration"]["functionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    (api_id, data_source, function_id)
+}
+
+/// An `UpdateFunction` body naming `name` and `data_source`: well formed throughout, so
+/// the only thing a refusal below can be about is the id in the path.
+fn function_body(name: &str, data_source: &str) -> Value {
+    json!({
+        "name": name,
+        "dataSourceName": data_source,
+        "functionVersion": "2018-05-29",
+    })
+}
+
+/// The three operations that address a function by its id, each as the request that
+/// carries `function_id` in its path.
+async fn address_function(
+    router: &MultiServiceRouter,
+    operation: &str,
+    api_id: &str,
+    function_id: &str,
+    data_source: &str,
+) -> Answer {
+    let path = format!("/v1/apis/{api_id}/functions/{function_id}");
+    match operation {
+        "GetFunction" => call(router, "GET", &path, None).await,
+        "DeleteFunction" => call(router, "DELETE", &path, None).await,
+        "UpdateFunction" => {
+            call(
+                router,
+                "POST",
+                &path,
+                Some(function_body("resolve_orders", data_source)),
+            )
+            .await
+        }
+        other => panic!("case {other:?}: not an operation that addresses a function"),
+    }
+}
+
+/// The operations addressed below, in the order the model declares their routes.
+const ADDRESSING_OPERATIONS: &[&str] = &["GetFunction", "UpdateFunction", "DeleteFunction"];
+
+/// The ids OUTSIDE the form `ResourceName` declares: each class of character the
+/// expression does not admit, at each position it can sit. Every one is a value a client
+/// can put in a request line, which is what makes the refusal reachable.
+const MALFORMED_IDS: &[(&str, &str)] = &[
+    ("a leading digit", "1dfnmbaqz5fvdjkrxoth6qjuxe"),
+    ("digits only", "0123456789"),
+    ("a hyphen inside the id", "dfnmbaqz-5fvdjkrxoth6qjuxe"),
+    ("a dot", "dfnmbaqz.5fvdjkrxoth6qjuxe"),
+    ("a tilde", "dfnmbaqz~5fvdjkrxoth6qjuxe"),
+    ("an at sign", "dfnmbaqz@5fvdjkrxoth6qjuxe"),
+    ("a percent-encoded space", "dfnmbaqz%205fvdjkrxoth6qjuxe"),
+    ("a leading plus, where a leading underscore is admitted", "+private"),
+];
+
+/// RULE: a malformed function id is the service's own `BadRequestException` stating that
+/// identifier as invalid, on every operation that addresses a function by it, and the
+/// refused call writes nothing.
+#[tokio::test]
+async fn a_malformed_function_id_states_the_identifier_under_the_services_own_code() {
+    let router = router();
+    let (api_id, data_source, function_id) = fixture(&router, "Api_function_id_form").await;
+    let stored = call(
+        &router,
+        "GET",
+        &format!("/v1/apis/{api_id}/functions/{function_id}"),
+        None,
+    )
+    .await;
+
+    for &(class, malformed) in MALFORMED_IDS {
+        for operation in ADDRESSING_OPERATIONS {
+            let case = format!("{operation} with {class}");
+            let answer =
+                address_function(&router, operation, &api_id, malformed, &data_source).await;
+            assert_eq!(
+                (answer.status, answer.error_type.as_str()),
+                (BAD_REQUEST_STATUS, BAD_REQUEST),
+                "case {case:?}: expected {BAD_REQUEST_STATUS} {BAD_REQUEST}, got {answer:?}"
+            );
+            assert_ne!(
+                answer.error_type, VALIDATION_EXCEPTION,
+                "case {case:?}: expected a code this operation models, got {answer:?}"
+            );
+            assert_eq!(
+                answer.message, INVALID_FUNCTION_ID,
+                "case {case:?}: expected the service's sentence, got {answer:?}"
+            );
+            assert!(
+                !answer.message.contains("validation error")
+                    && !answer.message.contains("constraint")
+                    && !answer.message.contains(RESOURCE_NAME_PATTERN),
+                "case {case:?}: expected no constraint report, got {answer:?}"
+            );
+            assert!(
+                !answer.message.contains(malformed),
+                "case {case:?}: expected nothing of the submitted id quoted, got {answer:?}"
+            );
+        }
+
+        // None of the three refusals touched the stored function.
+        let after = call(
+            &router,
+            "GET",
+            &format!("/v1/apis/{api_id}/functions/{function_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            after.body["functionConfiguration"], stored.body["functionConfiguration"],
+            "case {class:?}: a refused call leaves the function as it was, expected {:?}, \
+             got {after:?}",
+            stored.body["functionConfiguration"]
+        );
+    }
+}
+
+/// RULE's other half: an id INSIDE the declared form is RESOLVED — the minted id reads the
+/// function back, and an id of that form the API does not hold is a not-found rather than
+/// the malformed-id refusal.
+#[tokio::test]
+async fn a_function_id_inside_the_declared_form_is_resolved() {
+    let router = router();
+    let (api_id, data_source, function_id) = fixture(&router, "Api_function_id_served").await;
+
+    let read = call(
+        &router,
+        "GET",
+        &format!("/v1/apis/{api_id}/functions/{function_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        read.body["functionConfiguration"]["functionId"],
+        json!(function_id),
+        "case \"the id the create minted\": expected the function back, got {read:?}"
+    );
+
+    // Ids of the declared form that this API holds no function under: a letter start, an
+    // underscore start, digits after the first character, one character — the classes the
+    // expression admits.
+    for (class, absent) in [
+        ("a letter start", "fabsentfunctionid"),
+        ("an underscore start", "_absent_function_id"),
+        ("digits after the first character", "f0123456789"),
+        ("one character, the shortest the bound admits", "f"),
+    ] {
+        for operation in ADDRESSING_OPERATIONS {
+            let case = format!("{operation} with {class}");
+            let answer = address_function(&router, operation, &api_id, absent, &data_source).await;
+            assert_eq!(
+                (answer.status, answer.error_type.as_str()),
+                (404, "NotFoundException"),
+                "case {case:?}: expected 404 NotFoundException, got {answer:?}"
+            );
+            assert_ne!(
+                answer.message, INVALID_FUNCTION_ID,
+                "case {case:?}: expected the absence rather than the form refusal, got \
+                 {answer:?}"
+            );
+        }
+    }
+}
