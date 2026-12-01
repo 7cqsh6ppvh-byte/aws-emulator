@@ -94,6 +94,19 @@ pub const DEFAULT_POLL_INTERVAL_IN_SECONDS: i32 = 60;
 /// and the token it is holding is the last thing evicted.
 pub const MAX_SESSIONS: usize = 4_096;
 
+/// Upper bound on the number of reclaimed tokens
+/// [`ComAmazonawsAppconfigdataAppconfigdataState::reclaimed_tokens`] remembers.
+///
+/// WHICH problem a refused token is given is a property of the TOKEN — a token this
+/// service minted whose lifetime has run out can no longer be used, and only a token
+/// the service cannot recognise at all is not understood — so dropping an entry must
+/// not change the verdict its token earns. The store therefore keeps the expiry of the
+/// entries it has reclaimed, long after the entries themselves are gone. That record is
+/// a token string and an instant rather than a session, so it is far cheaper than the
+/// entry it replaces; it is still bounded, and the tokens whose lifetime ran out
+/// longest ago — the ones least likely to be presented again — are forgotten first.
+pub const MAX_RECLAIMED_TOKENS: usize = 16_384;
+
 /// How long after a poll FIRST finds the session's triple withdrawn the refusal falls due.
 ///
 /// A session is resolved when it is STARTED, and a poll re-resolves the triple to pick up a
@@ -367,6 +380,12 @@ impl NameBindings {
 pub struct ComAmazonawsAppconfigdataAppconfigdataState {
     /// Live sessions, keyed by the configuration token that resolves to them.
     pub sessions: HashMap<String, Session>,
+    /// When each token whose entry this store has RECLAIMED stopped being usable, keyed
+    /// by that token: what the store remembers of a session it no longer holds, so the
+    /// refusal owed to the token it was keyed by does not depend on whether the entry is
+    /// still there ([`MAX_RECLAIMED_TOKENS`],
+    /// [`ComAmazonawsAppconfigdataAppconfigdataState::reclaimed_token_has_expired`]).
+    reclaimed_tokens: HashMap<String, SystemTime>,
     /// Which id each name this data plane has resolved is bound to; see [`NameBindings`].
     name_bindings: NameBindings,
     /// How many tokens this store has minted; part of the token material, so no two
@@ -522,13 +541,16 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// session it read (its served version, its poll instant) and stores it back,
     /// which is what gives the client a fresh token pointing at the progressed
     /// session. Storing also reclaims the entries whose lifetime has run out, so
-    /// repeated polling cannot grow the store without limit.
+    /// repeated polling cannot grow the store without limit — and what a reclaimed
+    /// entry's token says about itself outlives it
+    /// ([`Self::reclaimed_token_has_expired`]), so reclaiming changes no verdict.
     pub fn store_session(&mut self, mut session: Session, now: SystemTime) -> String {
         self.reclaim_sessions(now);
         let token = self.mint_token(now);
         session.minted_at = now;
         session.expires_at = expiry(now);
         session.last_used_at = None;
+        self.reclaimed_tokens.remove(&token);
         self.sessions.insert(token.clone(), session);
         token
     }
@@ -536,6 +558,28 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// The session `token` resolves to, if any.
     pub fn session(&self, token: &str) -> Option<&Session> {
         self.sessions.get(token)
+    }
+
+    /// Whether `token` is one this store MINTED whose own lifetime had run out by `now`,
+    /// although the entry it resolved to is no longer held.
+    ///
+    /// A token is bounded by TIME, so what makes it unusable is its own expiry and not
+    /// the housekeeping of the store: an entry this store reclaims leaves the expiry it
+    /// carried behind ([`Self::reclaimed_tokens`]), so a token presented after its entry
+    /// is gone is still answered as the token it is rather than as a value this service
+    /// never minted. `false` for a token this store does not recognise at all, and for
+    /// one whose entry was given up at the store's cap while its lifetime was still
+    /// running.
+    pub fn reclaimed_token_has_expired(&self, token: &str, now: SystemTime) -> bool {
+        self.reclaimed_tokens
+            .get(token)
+            .is_some_and(|expires_at| now >= *expires_at)
+    }
+
+    /// How many reclaimed tokens the store remembers — the cap of
+    /// [`MAX_RECLAIMED_TOKENS`] applies to this.
+    pub fn reclaimed_token_count(&self) -> usize {
+        self.reclaimed_tokens.len()
     }
 
     /// Record, on every token entry of `chain`, that the SESSION was polled at `now` —
@@ -571,37 +615,77 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// Drop the session entries that can no longer serve a poll, and hold the store
     /// to [`MAX_SESSIONS`].
     ///
-    /// Two classes go, in order: an entry past its own expiry (its token is refused
-    /// either way), and — only if the store is still at the cap — the entries least
+    /// Two classes go, in order: an entry past its own expiry (it can serve no poll
+    /// again), and — only if the store is still at the cap — the entries least
     /// likely to serve another poll: the ones that have already served one first, then
     /// the ones whose token was minted longest ago. So under a mint flood an idle
     /// session is evicted before an active one, and the entry the current call is about
     /// to store always survives it; a client that holds one token at a time never
     /// reaches the cap at all.
+    ///
+    /// Every entry given up leaves behind the expiry its token carried
+    /// ([`Self::remember_reclaimed`]), because WHICH refusal a token earns is a property
+    /// of the token and must not turn on whether the store still holds its entry.
     fn reclaim_sessions(&mut self, now: SystemTime) {
-        self.sessions.retain(|_, session| now < session.expires_at);
+        let mut reclaimed: Vec<(String, SystemTime)> = Vec::new();
+        self.sessions.retain(|token, session| {
+            let usable = now < session.expires_at;
+            if !usable {
+                reclaimed.push((token.clone(), session.expires_at));
+            }
+            usable
+        });
         // One slot for the entry about to be stored.
-        if self.sessions.len() < MAX_SESSIONS {
+        if self.sessions.len() >= MAX_SESSIONS {
+            let excess = self.sessions.len() + 1 - MAX_SESSIONS;
+            let mut candidates: Vec<(bool, SystemTime, String)> = self
+                .sessions
+                .iter()
+                .map(|(token, session)| {
+                    (
+                        !session.has_served_a_poll(),
+                        session.last_touched_at(),
+                        token.clone(),
+                    )
+                })
+                .collect();
+            // `!has_served_a_poll` sorts the entries that already served one first, then
+            // the oldest activity; the token breaks a tie so eviction does not depend on
+            // hash order.
+            candidates.sort();
+            for (_, _, token) in candidates.into_iter().take(excess) {
+                if let Some(session) = self.sessions.remove(&token) {
+                    reclaimed.push((token, session.expires_at));
+                }
+            }
+        }
+        self.remember_reclaimed(reclaimed);
+    }
+
+    /// Remember, for each token whose entry was just given up, when that token stops
+    /// being usable — and hold the record to [`MAX_RECLAIMED_TOKENS`], forgetting the
+    /// tokens whose lifetime ran out longest ago first.
+    fn remember_reclaimed(&mut self, reclaimed: Vec<(String, SystemTime)>) {
+        if reclaimed.is_empty() {
             return;
         }
-        let excess = self.sessions.len() + 1 - MAX_SESSIONS;
-        let mut candidates: Vec<(bool, SystemTime, String)> = self
-            .sessions
+        for (token, expires_at) in reclaimed {
+            self.reclaimed_tokens.insert(token, expires_at);
+        }
+        if self.reclaimed_tokens.len() <= MAX_RECLAIMED_TOKENS {
+            return;
+        }
+        let excess = self.reclaimed_tokens.len() - MAX_RECLAIMED_TOKENS;
+        let mut candidates: Vec<(SystemTime, String)> = self
+            .reclaimed_tokens
             .iter()
-            .map(|(token, session)| {
-                (
-                    !session.has_served_a_poll(),
-                    session.last_touched_at(),
-                    token.clone(),
-                )
-            })
+            .map(|(token, expires_at)| (*expires_at, token.clone()))
             .collect();
-        // `!has_served_a_poll` sorts the entries that already served one first, then the
-        // oldest activity; the token breaks a tie so eviction does not depend on hash
-        // order.
+        // Earliest expiry first; the token breaks a tie so what is forgotten does not
+        // depend on hash order.
         candidates.sort();
-        for (_, _, token) in candidates.into_iter().take(excess) {
-            self.sessions.remove(&token);
+        for (_, token) in candidates.into_iter().take(excess) {
+            self.reclaimed_tokens.remove(&token);
         }
     }
 

@@ -24,7 +24,13 @@
 //!   token a client should present NEXT, not a second expiry. What a session's negotiated
 //!   poll floor bounds is the RATE the session may poll at, not how many times one of its
 //!   tokens may be presented ([`super::next_poll_token_poll_rate`]), so the presentations
-//!   below are made at the cadence the session asked for.
+//!   below are made at the cadence the session asked for;
+//! * WHICH modelled problem a refused token is given is a property of the TOKEN, not of
+//!   what the session store still happens to hold: a token this service minted whose
+//!   lifetime has run out is `Expired` whether or not the entry it resolved to has since
+//!   been reclaimed, and `Corrupted` stays reserved for a value the service cannot
+//!   recognise at all. So no amount of unrelated traffic — another client minting a
+//!   session, another session polling — changes the answer a given token earns.
 //!
 //! The one input no operation takes is the passage of time, so a token's expiry instant
 //! is moved in the session store rather than waited out: the answer the handler computes
@@ -32,7 +38,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use service_com_amazonaws_appconfigdata_appconfigdata::state::DEFAULT_POLL_INTERVAL_IN_SECONDS;
+use service_com_amazonaws_appconfigdata_appconfigdata::state::{
+    ComAmazonawsAppconfigdataAppconfigdataState, DEFAULT_POLL_INTERVAL_IN_SECONDS,
+    MAX_RECLAIMED_TOKENS, MAX_SESSIONS, TOKEN_LIFETIME,
+};
 
 use super::configuration_session_poll::{is_modelled_token, Emulator, Hierarchy, Reply};
 
@@ -512,3 +521,338 @@ async fn start_session(
     );
     started.string("InitialConfigurationToken")
 }
+
+/// The service's own fixed sentence for a token past its lifetime.
+const EXPIRED_MESSAGE: &str = "Token expired";
+
+/// The service's own fixed sentence for a token it cannot make sense of.
+const CORRUPTED_MESSAGE: &str = "Token not valid";
+
+/// A value this emulator never minted, shaped like a token it does mint (64 hex
+/// characters), so what earns it the `Corrupted` verdict is only that the service does
+/// not recognise it.
+const NEVER_MINTED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// What runs between the instant a token's lifetime ends and the poll that presents it.
+///
+/// Every row but the quiet one is a call that STORES a session — which is what makes the
+/// store reclaim the entries that can no longer serve a poll — so the rows differ along
+/// the kind, origin and number of those calls: a mint over the very same triple, a mint
+/// over an unrelated hierarchy, a successful poll of another live session (which rotates
+/// a successor and so stores one too), and a burst of mints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interleaved {
+    /// Nothing at all runs between the expiry and the poll.
+    Nothing,
+    /// Another session is started over the same triple.
+    MintOverTheSameTriple,
+    /// Another session is started over a hierarchy this token knows nothing about.
+    MintOverAnotherTriple,
+    /// Another live session polls successfully, rotating its own successor.
+    PollAnotherLiveSession,
+    /// Several sessions are started in a row.
+    MintBurst(usize),
+}
+
+const INTERLEAVED_CASES: &[(&str, Interleaved)] = &[
+    ("nothing in between", Interleaved::Nothing),
+    (
+        "another session minted over the same triple",
+        Interleaved::MintOverTheSameTriple,
+    ),
+    (
+        "another session minted over an unrelated triple",
+        Interleaved::MintOverAnotherTriple,
+    ),
+    (
+        "another live session polling successfully",
+        Interleaved::PollAnotherLiveSession,
+    ),
+    ("a burst of session mints", Interleaved::MintBurst(5)),
+];
+
+/// A token past its lifetime is answered `Expired` whatever the store has done in
+/// between: the verdict belongs to the token, so unrelated traffic — which is what
+/// makes the store give up the entries that can no longer serve a poll — cannot turn it
+/// into the `Corrupted` verdict reserved for a value the service never minted.
+#[tokio::test]
+async fn an_expired_token_keeps_its_verdict_whatever_else_the_store_has_seen() {
+    let emulator = Emulator::new();
+    let here = emulator
+        .create_hierarchy("MyApp", "Prod", "MyProfile")
+        .await;
+    emulator
+        .deploy(
+            &here,
+            &here.profile_id,
+            br#"{"feature":"on"}"#,
+            "application/json",
+            Some("v-one"),
+        )
+        .await;
+    // A second hierarchy, so a row's traffic can come from a client that shares nothing
+    // with the session under test.
+    let elsewhere = emulator
+        .create_hierarchy("OtherApp", "Staging", "OtherProfile")
+        .await;
+    emulator
+        .deploy(
+            &elsewhere,
+            &elsewhere.profile_id,
+            b"other",
+            "text/plain",
+            None,
+        )
+        .await;
+
+    for (name, interleaved) in INTERLEAVED_CASES {
+        // The token under test, and a second session minted BEFORE its lifetime is cut
+        // short — so the only thing that happens after the expiry is the row's own
+        // traffic.
+        let token = start_session(&emulator, &here, None).await;
+        let companion = start_session(&emulator, &here, None).await;
+        set_expiry(&emulator, &token, SystemTime::now());
+
+        match interleaved {
+            Interleaved::Nothing => {}
+            Interleaved::MintOverTheSameTriple => {
+                start_session(&emulator, &here, None).await;
+            }
+            Interleaved::MintOverAnotherTriple => {
+                start_session(&emulator, &elsewhere, None).await;
+            }
+            Interleaved::PollAnotherLiveSession => {
+                let served = emulator.get_latest_configuration(&companion).await;
+                assert_eq!(
+                    served.status,
+                    200,
+                    "case {name}: the unrelated session's own poll must be served, got {} \
+                     body {}",
+                    served.status,
+                    served.text()
+                );
+            }
+            Interleaved::MintBurst(count) => {
+                for _ in 0..*count {
+                    start_session(&emulator, &here, None).await;
+                }
+            }
+        }
+
+        // What the rows differ in is exactly this: traffic that stores a session reclaims
+        // the expired entry, and the quiet row leaves it in place. The verdict below is
+        // the same either way, which is the rule.
+        let state = emulator.state();
+        let still_held = state.lock().sessions.contains_key(&token);
+        drop(state);
+        assert_eq!(
+            still_held,
+            *interleaved == Interleaved::Nothing,
+            "case {name}: expected the expired entry to be held = {}, got {still_held}",
+            *interleaved == Interleaved::Nothing
+        );
+
+        let refused = emulator.get_latest_configuration(&token).await;
+        assert_expired(&refused, name);
+        assert_eq!(
+            refused.json()["Message"].as_str(),
+            Some(EXPIRED_MESSAGE),
+            "case {name}: expected the service's sentence for an expired token, got {}",
+            refused.text()
+        );
+    }
+}
+
+/// Two presentations of the same unusable token are answered identically, however much
+/// traffic ran in between: an expired token keeps its `Expired` refusal verbatim, and a
+/// value the service never minted keeps its `Corrupted` one — so a client branching on
+/// the problem never sees the branch move under it.
+#[tokio::test]
+async fn an_unusable_tokens_refusal_reads_the_same_on_every_presentation() {
+    let emulator = Emulator::new();
+    let hierarchy = emulator
+        .create_hierarchy("MyApp", "Prod", "MyProfile")
+        .await;
+    emulator
+        .deploy(
+            &hierarchy,
+            &hierarchy.profile_id,
+            br#"{"feature":"on"}"#,
+            "application/json",
+            Some("v-one"),
+        )
+        .await;
+    let expired_token = start_session(&emulator, &hierarchy, None).await;
+    set_expiry(&emulator, &expired_token, SystemTime::now());
+
+    let mut expired_bodies: Vec<String> = Vec::new();
+    let mut corrupted_bodies: Vec<String> = Vec::new();
+    for presentation in [
+        "the first presentation",
+        "after one more session was minted",
+        "after another two sessions were minted",
+    ] {
+        let expired = emulator.get_latest_configuration(&expired_token).await;
+        assert_expired(&expired, presentation);
+        assert_eq!(
+            expired.json()["Message"].as_str(),
+            Some(EXPIRED_MESSAGE),
+            "case {presentation}: expected the sentence for an expired token, got {}",
+            expired.text()
+        );
+        expired_bodies.push(expired.text());
+
+        let corrupted = emulator.get_latest_configuration(NEVER_MINTED).await;
+        assert_eq!(
+            corrupted.status,
+            400,
+            "case {presentation}: a value never minted expected 400, got {} body {}",
+            corrupted.status,
+            corrupted.text()
+        );
+        assert_eq!(
+            corrupted.json()["Details"]["InvalidParameters"]["ConfigurationToken"]["Problem"]
+                .as_str(),
+            Some("Corrupted"),
+            "case {presentation}: expected the Corrupted verdict, got {}",
+            corrupted.text()
+        );
+        assert_eq!(
+            corrupted.json()["Message"].as_str(),
+            Some(CORRUPTED_MESSAGE),
+            "case {presentation}: expected the sentence for a token not understood, got {}",
+            corrupted.text()
+        );
+        corrupted_bodies.push(corrupted.text());
+
+        // More traffic before the next presentation, each round storing one more session
+        // than the last.
+        for _ in 0..=expired_bodies.len() {
+            start_session(&emulator, &hierarchy, None).await;
+        }
+    }
+
+    for (index, body) in expired_bodies.iter().enumerate() {
+        assert_eq!(
+            body, &expired_bodies[0],
+            "case presentation {index}: the expired token's refusal must read exactly as the \
+             first one, got {body}"
+        );
+    }
+    for (index, body) in corrupted_bodies.iter().enumerate() {
+        assert_eq!(
+            body, &corrupted_bodies[0],
+            "case presentation {index}: the unrecognised token's refusal must read exactly as \
+             the first one, got {body}"
+        );
+    }
+}
+
+/// The store's side of the rule, driven against the state API because reaching its caps
+/// takes more sessions than an HTTP test should mint: what a reclaimed token's own
+/// expiry says about it outlives the entry, is never granted to a token the store never
+/// minted, and is itself bounded.
+#[test]
+fn a_reclaimed_tokens_expiry_outlives_its_entry() {
+    let now = SystemTime::now();
+    let past_every_lifetime = now + TOKEN_LIFETIME + Duration::from_secs(1);
+
+    // An entry swept because its own lifetime ran out: the entry goes, what its token
+    // says about itself stays.
+    let mut store = ComAmazonawsAppconfigdataAppconfigdataState::default();
+    let bucket = store.mint_rollout_bucket(now);
+    let stale = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    store
+        .sessions
+        .get_mut(&stale)
+        .expect("the session was persisted under its token")
+        .expires_at = now - Duration::from_secs(1);
+    let bucket = store.mint_rollout_bucket(now);
+    let fresh = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    assert!(
+        store.session(&stale).is_none(),
+        "case expired entry: an entry past its expiry must be reclaimed, it is still held"
+    );
+    assert!(
+        store.reclaimed_token_has_expired(&stale, now),
+        "case expired entry: the reclaimed token's lifetime has run out, so the store must \
+         still say so"
+    );
+    assert!(
+        !store.reclaimed_token_has_expired(&fresh, now),
+        "case live entry: a token whose entry is held is answered from the entry, not from \
+         the reclaimed record"
+    );
+    assert!(
+        !store.reclaimed_token_has_expired(NEVER_MINTED, past_every_lifetime),
+        "case never minted: a value the store never minted must stay unrecognised, however \
+         late it is presented"
+    );
+
+    // An entry given up at the session cap while its own lifetime was still running: it
+    // is not expired yet, and it is once its lifetime has run out.
+    let mut store = ComAmazonawsAppconfigdataAppconfigdataState::default();
+    let earlier = now - Duration::from_secs(60);
+    let bucket = store.mint_rollout_bucket(earlier);
+    let oldest = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, earlier);
+    for _ in 1..=MAX_SESSIONS {
+        let bucket = store.mint_rollout_bucket(now);
+        store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    }
+    assert!(
+        store.session(&oldest).is_none(),
+        "case cap reached: the entry touched longest ago must be the one given up"
+    );
+    assert!(
+        !store.reclaimed_token_has_expired(&oldest, now),
+        "case cap reached: the token's own lifetime is still running, so it is not expired"
+    );
+    assert!(
+        store.reclaimed_token_has_expired(&oldest, past_every_lifetime),
+        "case cap reached: past its lifetime the token is expired, entry or no entry"
+    );
+
+    // And the record of reclaimed tokens is bounded, forgetting the tokens whose
+    // lifetime ran out longest ago and keeping the most recent.
+    let mut store = ComAmazonawsAppconfigdataAppconfigdataState::default();
+    let rounds = MAX_RECLAIMED_TOKENS + 32;
+    let mut first = String::new();
+    let mut last = String::new();
+    for round in 0..rounds {
+        let bucket = store.mint_rollout_bucket(now);
+        let token = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+        // Each round's token ran out of lifetime later than the one before it, so what
+        // the record gives up under its cap is decided by the expiry rather than by the
+        // token's spelling.
+        let ran_out = u64::try_from(rounds - round).expect("the round count fits a u64");
+        store
+            .sessions
+            .get_mut(&token)
+            .expect("the session was persisted under its token")
+            .expires_at = now - Duration::from_secs(ran_out);
+        assert!(
+            store.reclaimed_token_count() <= MAX_RECLAIMED_TOKENS,
+            "case round {round}: the reclaimed record must stay within \
+             {MAX_RECLAIMED_TOKENS} entries, holds {}",
+            store.reclaimed_token_count()
+        );
+        if round == 0 {
+            first = token.clone();
+        }
+        last = token;
+    }
+    // The last token minted was expired but not swept yet (nothing has stored a session
+    // since), so one more mint reclaims it — and the record remembers it.
+    let bucket = store.mint_rollout_bucket(now);
+    store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    assert!(
+        store.reclaimed_token_has_expired(&last, now),
+        "case bounded record: the most recently reclaimed token must be the one kept"
+    );
+    assert!(
+        !store.reclaimed_token_has_expired(&first, now),
+        "case bounded record: past the cap the token that ran out of lifetime first is the \
+         one forgotten"
+    );
+}
+

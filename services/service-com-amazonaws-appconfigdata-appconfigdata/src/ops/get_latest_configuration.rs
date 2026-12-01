@@ -372,9 +372,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (session, bindings) = {
             let state = state.lock();
 
-            // The token is opaque, so one this store never minted carries no session
-            // and cannot be understood: `Corrupted`.
+            // The token is opaque, so one this store cannot recognise carries no session
+            // and cannot be understood: `Corrupted`. A token it DID mint whose lifetime
+            // has run out is the other verdict even once the entry it resolved to has
+            // been reclaimed — which problem a refusal names is a property of the token,
+            // not of what the store still happens to hold
+            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::reclaimed_token_has_expired`).
             let Some(session) = state.session(&token).cloned() else {
+                if state.reclaimed_token_has_expired(&token, now) {
+                    return Err(bad_configuration_token("Expired"));
+                }
                 return Err(bad_configuration_token("Corrupted"));
             };
 

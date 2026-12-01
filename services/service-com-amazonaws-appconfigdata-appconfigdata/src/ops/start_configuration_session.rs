@@ -399,7 +399,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the 24 hours the token members above document) and the store is bounded and
         // self-reclaiming: `start_session` sweeps the entries that can no longer serve
         // a poll and holds the map to `crate::state::MAX_SESSIONS`, so a client minting
-        // sessions in a loop cannot grow it without limit.
+        // sessions in a loop cannot grow it without limit. The sweep is housekeeping and
+        // changes no verdict: the expiry of every entry it gives up is remembered, so a
+        // token minted by some other call is still refused as the expired token it is
+        // rather than as a value this service never minted.
         //
         // The names this call resolved for the first time are bound here, under the same
         // guard the session is stored under — only a call that MINTS a session records
