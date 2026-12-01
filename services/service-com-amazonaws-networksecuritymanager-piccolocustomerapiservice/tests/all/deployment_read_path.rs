@@ -245,10 +245,11 @@ fn is_entity_version(value: &str) -> bool {
     !value.starts_with('0') && !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The `message` AWS states for this read's `ResourceNotFoundException`: the
-/// `ServiceResourceType` of the entity being read, then the id the identifier names.
-/// Pinned over the whole entity surface by `not_found_refusal_wording.rs`.
-const NOT_FOUND_RESOURCE_TYPE: &str = "Deployment";
+/// The `message` AWS states for this read's `ResourceNotFoundException`: the generic
+/// resource sentence, which is entirely fixed text — the deployment entity's miss names
+/// neither the type nor the id (those are what `resourceId`/`resourceType` report).
+/// Pinned against the other entities' wording by `not_found_refusal_wording.rs`.
+const NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
 
 /// The id an identifier names: the resource segment of the ARN the model documents an
 /// identifier to be, or the value itself when it is a bare id. This reading covers only
@@ -502,9 +503,9 @@ async fn a_created_deployment_is_read_back_by_arn_and_by_id() {
 }
 
 /// RULE: an identifier no stored deployment answers to is refused with the modelled
-/// `ResourceNotFoundException` — HTTP 404, that error code, and the error class's message
-/// naming the resource type and the id the identifier carries — whatever form the
-/// identifier takes.
+/// `ResourceNotFoundException` — HTTP 404, that error code, the generic resource sentence
+/// this entity's miss states, and `resourceId`/`resourceType` reporting the id the
+/// identifier carries and the type — whatever form the identifier takes.
 #[tokio::test]
 async fn an_unknown_deployment_identifier_is_refused_as_not_found() {
     let emulator = Emulator::new();
@@ -566,13 +567,7 @@ async fn an_unknown_deployment_identifier_is_refused_as_not_found() {
         );
         assert_eq!(
             reply.json["message"].as_str(),
-            Some(
-                format!(
-                    "{NOT_FOUND_RESOURCE_TYPE} not found: {}",
-                    entity_id_in(&identifier)
-                )
-                .as_str()
-            ),
+            Some(NOT_FOUND_MESSAGE),
             "case {label:?}: unexpected message, got {:?}",
             reply.json["message"]
         );

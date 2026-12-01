@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(facts) = store.rule_facts(&input.rule_identifier) else {
             // The wording this service states for a miss: the resource type the read
             // resolves and the rule id the identifier names. The sentence itself is
-            // `crate::state`'s, so every entity's miss is worded alike.
+            // `crate::state`'s, which words each entity's miss as AWS words it.
             return Err(GetRuleErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::RESOURCE_TYPE_RULE,

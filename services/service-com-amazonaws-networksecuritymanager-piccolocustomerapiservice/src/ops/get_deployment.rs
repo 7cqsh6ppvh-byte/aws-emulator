@@ -9,7 +9,9 @@
 //! An identifier no stored deployment answers to is refused with the modelled
 //! `ResourceNotFoundException` (HTTP 404), never with the scaffold's 501: the model
 //! declares no 501 for this operation, so a client's `except ResourceNotFoundException`
-//! has to be what catches a miss.
+//! has to be what catches a miss. The sentence that refusal states is the deployment
+//! entity's ([`crate::state::resource_not_found`]): the generic resource sentence, which
+//! names neither the deployment nor the identifier the caller sent.
 //!
 //! ## Shape of an operation
 //!
@@ -194,9 +196,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         let Some(deployment) = store.deployment_by_identifier(&input.deployment_identifier) else {
-            // The modelled 404 for this class, worded as this service words it: the
-            // resource type this read resolves, then the deployment id the identifier
-            // carries, which the optional `resourceId`/`resourceType` members report too.
+            // The modelled 404 for this class, worded as this service words a DEPLOYMENT
+            // miss: the generic resource sentence, interpolating nothing from the request.
+            // The deployment id the identifier carries, and the resource type this read
+            // resolves, are what the optional `resourceId`/`resourceType` members report.
             return Err(GetDeploymentErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::RESOURCE_TYPE_DEPLOYMENT,

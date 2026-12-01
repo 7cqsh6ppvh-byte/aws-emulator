@@ -238,7 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(rule_id) = store.resolve_rule_id(&input.rule_identifier) else {
             // The miss names the resource type this update resolves and the rule id the
-            // identifier carries, in the wording `crate::state` states for every entity.
+            // identifier carries, in the wording `crate::state` states for the rule entity.
             return Err(UpdateRuleErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::RESOURCE_TYPE_RULE,

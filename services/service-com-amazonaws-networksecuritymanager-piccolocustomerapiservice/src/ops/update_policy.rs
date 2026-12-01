@@ -223,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(policy_id) = store.resolve_policy_id(&input.policy_identifier) else {
             // The miss names the resource type this update resolves and the policy id the
-            // identifier carries, in the wording `crate::state` states for every entity.
+            // identifier carries, in the wording `crate::state` states for that entity.
             return Err(UpdatePolicyErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::RESOURCE_TYPE_POLICY,

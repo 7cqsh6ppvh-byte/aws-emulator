@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(template) = store.template_by_identifier(&input.template_identifier) else {
             // The miss names what is absent: the `ServiceResourceType` of the entity this
             // read resolves, then the template id the identifier carries. The sentence
-            // itself is `crate::state`'s, so every entity's miss is worded alike.
+            // itself is `crate::state`'s, which words each entity's miss as AWS words it.
             return Err(GetTemplateErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::RESOURCE_TYPE_TEMPLATE,

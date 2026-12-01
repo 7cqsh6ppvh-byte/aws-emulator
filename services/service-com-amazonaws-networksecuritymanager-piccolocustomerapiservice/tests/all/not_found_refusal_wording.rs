@@ -4,11 +4,13 @@
 //!
 //! RULE under test: a call that resolves an identifier against an entity store and finds
 //! nothing answers the modelled `ResourceNotFoundException` (HTTP 404, that
-//! `x-amzn-errortype`) whose `message` names the entity's `ServiceResourceType` followed by
-//! `" not found: "` and the id the identifier carries — the resource segment of the ARN the
-//! model documents an identifier to be, with a version suffix dropped — and whose
-//! `resourceId` / `resourceType` members report that same id and type. The only variable
-//! part of the sentence comes from the request.
+//! `x-amzn-errortype`) whose `resourceId` / `resourceType` members report the id the
+//! identifier carries — the resource segment of the ARN the model documents an identifier
+//! to be, with a version suffix dropped — and the entity's `ServiceResourceType`; and
+//! whose `message` is the sentence that ENTITY's miss is worded with: the rule, template,
+//! policy and scope entities name their `ServiceResourceType` followed by `" not found: "`
+//! and that id, while the deployment entity states the generic resource sentence, which
+//! interpolates nothing at all.
 //!
 //! The rule belongs to the refusal, not to one operation: the rows below span every value
 //! of `ServiceResourceType` (`smithy_query(query="shape", shape="ServiceResourceType")` —
@@ -124,6 +126,19 @@ fn resource_arn(resource_type: &str, id: &str) -> String {
     )
 }
 
+/// The generic resource sentence, stated for the entity whose miss names nothing: fixed
+/// text with no variable part.
+const GENERIC_NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
+
+/// The `message` this service states for an absent `resource_type` whose id is
+/// `resource_id` — a property of the entity, not one sentence for the whole service.
+fn expected_message(resource_type: &str, resource_id: &str) -> String {
+    if resource_type == "Deployment" {
+        return GENERIC_NOT_FOUND_MESSAGE.to_string();
+    }
+    format!("{resource_type} not found: {resource_id}")
+}
+
 /// Assert `reply` is the modelled refusal for an absent `resource_type` whose id is
 /// `resource_id`.
 fn assert_not_found(case: &str, resource_type: &str, resource_id: &str, reply: &Reply) {
@@ -138,11 +153,11 @@ fn assert_not_found(case: &str, resource_type: &str, resource_id: &str, reply: &
         "case {case:?}: expected the ResourceNotFoundException error code, got {:?}",
         reply.error_code
     );
+    let expected = expected_message(resource_type, resource_id);
     assert_eq!(
         reply.json["message"].as_str(),
-        Some(format!("{resource_type} not found: {resource_id}").as_str()),
-        "case {case:?}: expected the message {:?}, got {:?}",
-        format!("{resource_type} not found: {resource_id}"),
+        Some(expected.as_str()),
+        "case {case:?}: expected the message {expected:?}, got {:?}",
         reply.json["message"]
     );
     assert_eq!(
@@ -208,19 +223,19 @@ fn entities() -> Vec<Entity> {
     ]
 }
 
-/// RULE: each entity's read refuses an identifier naming nothing with its own
-/// `ServiceResourceType` and the id the identifier carries, whatever form that identifier
-/// takes.
+/// RULE: each entity's read refuses an identifier naming nothing with the sentence that
+/// entity's miss is worded with, and with its own `ServiceResourceType` and the id the
+/// identifier carries in the shape's members, whatever form that identifier takes.
 #[tokio::test]
-async fn every_entity_reads_states_its_own_type_and_the_missing_id() {
+async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
     let emulator = Emulator::new();
 
     for entity in entities() {
-        // The rows differ along the FORM of the identifier: an ARN nothing minted, that
-        // same ARN qualified with an `EntityVersion` suffix, an ARN of ANOTHER resource
-        // type (so the id read out is that other resource's), and — where the read admits
-        // one — a bare id and the one-character minimum of the identifier's
-        // `@length(1..1010)`.
+        // The rows differ along the FORM of the identifier: an ARN nothing minted, the
+        // same ARN with its resource field colon-spelled, that ARN qualified with an
+        // `EntityVersion` suffix, an ARN of ANOTHER resource type (so the id read out is
+        // that other resource's), and — where the read admits one — a bare id and the
+        // one-character minimum of the identifier's `@length(1..1010)`.
         let missing_id = format!("nevermint{}1", entity.arn_segment);
         let other_segment = if entity.arn_segment == "rule" {
             "template"
@@ -231,6 +246,17 @@ async fn every_entity_reads_states_its_own_type_and_the_missing_id() {
             (
                 format!("{} by an ARN nothing minted", entity.resource_type),
                 resource_arn(entity.arn_segment, &missing_id),
+                missing_id.clone(),
+            ),
+            (
+                // The other spelling an ARN's resource field admits: `<type>:<id>`
+                // rather than `<type>/<id>`. The id is the last segment either
+                // separator delimits.
+                format!("{} by a colon-spelled ARN", entity.resource_type),
+                resource_arn(entity.arn_segment, &missing_id).replace(
+                    &format!("{}/{missing_id}", entity.arn_segment),
+                    &format!("{}:{missing_id}", entity.arn_segment),
+                ),
                 missing_id.clone(),
             ),
             (

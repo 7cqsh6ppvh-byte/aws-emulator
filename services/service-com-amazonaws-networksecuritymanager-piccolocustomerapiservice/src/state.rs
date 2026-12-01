@@ -74,23 +74,44 @@ pub const POLICY_CONFIGURATION_MEMBER: &str = "policyConfiguration";
 pub const RESOURCE_TYPE_POLICY: &str = "Policy";
 
 /// The modelled `ResourceNotFoundException` this service answers when an identifier names
-/// no resource of the entity being resolved: the `ServiceResourceType` of that entity,
-/// then the id the identifier names ([`entity_id_in`]).
+/// no resource of the entity being resolved: the sentence that entity's miss is worded
+/// with ([`not_found_message`]), plus the `resourceId` / `resourceType` members, which
+/// report the id the identifier names ([`entity_id_in`]) and the entity's
+/// `ServiceResourceType` — "the ID of the resource that could not be found" and "the type
+/// of the resource that could not be found", as the model documents them.
 ///
 /// `resource_type` is one of the modelled `ServiceResourceType` values — `Rule`,
-/// `Template`, `Policy`, `Deployment`, `Scope` — which is also the word the sentence opens
-/// with, so the message names the kind of thing that is absent and the one variable part
-/// is the id taken from the request. One home for the refusal, so every operation that
-/// resolves such an identifier words its miss alike and fills `resourceId` /
-/// `resourceType` from the same reading of the identifier.
+/// `Template`, `Policy`, `Deployment`, `Scope`. One home for the refusal, so every
+/// operation that resolves an identifier of one entity words its miss alike and fills
+/// `resourceId` / `resourceType` from the same reading of the identifier.
 pub fn resource_not_found(resource_type: &str, identifier: &str) -> ResourceNotFoundException {
     let resource_id = entity_id_in(identifier);
     ResourceNotFoundException {
-        message: format!("{resource_type} not found: {resource_id}"),
+        message: not_found_message(resource_type, resource_id),
         resource_id: Some(resource_id.to_string()),
         resource_type: Some(resource_type.to_string()),
     }
 }
+
+/// The `message` a miss states, which is a property of the ENTITY whose identifier was
+/// resolved rather than one sentence for the whole service.
+///
+/// A deployment identifier that names nothing is refused with the generic resource
+/// sentence [`RESOURCE_NOT_FOUND_MESSAGE`]: fixed text, with no part taken from the
+/// request, so neither the deployment id nor the identifier the caller sent appears in it
+/// (they are reported by `resourceId` instead). Every other entity names what is absent —
+/// its `ServiceResourceType`, which is also the word the sentence opens with, then the id
+/// the identifier carries as its one variable part.
+fn not_found_message(resource_type: &str, resource_id: &str) -> String {
+    if resource_type == RESOURCE_TYPE_DEPLOYMENT {
+        return RESOURCE_NOT_FOUND_MESSAGE.to_string();
+    }
+    format!("{resource_type} not found: {resource_id}")
+}
+
+/// The generic sentence a miss states where the service names neither the entity nor the
+/// id: entirely fixed text, interpolating nothing from the request or from state.
+pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
 
 /// The entity id an identifier names, whether or not a resource still answers to it: the
 /// resource segment of the ARN the model documents an identifier to be ("This is the
@@ -105,7 +126,14 @@ pub fn entity_id_in(identifier: &str) -> &str {
         Some((head, suffix)) if is_entity_version(suffix) => head,
         _ => identifier,
     };
-    unversioned.split('/').next_back().unwrap_or(unversioned)
+    // An ARN spells its resource as `<type>/<id>` or `<type>:<id>` — both separators are
+    // in the grammar [`is_modelled_arn`] admits, since the resource field keeps every
+    // further colon — so the id is the last segment either one delimits. The last
+    // NON-EMPTY segment, so a trailing separator leaves the id rather than nothing.
+    unversioned
+        .rsplit([':', '/'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(unversioned)
 }
 
 /// The `message` this service states when a write's `updateToken` is not the one the
@@ -117,7 +145,8 @@ pub fn entity_id_in(identifier: &str) -> &str {
 /// names neither the resource nor either token, because the `ConflictException` shape
 /// carries the resource in its own optional `resourceId` / `resourceType` members, and a
 /// token is a value one run produced. One home for the sentence, so every entity's write
-/// refuses a stale token alike.
+/// refuses a stale token alike — and every superseded token alike, the token a create
+/// handed out as much as the token any earlier update did.
 pub const UPDATE_TOKEN_CONFLICT_MESSAGE: &str =
     "Invalid update token - entity was modified by another process";
 
