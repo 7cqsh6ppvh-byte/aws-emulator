@@ -1471,3 +1471,226 @@ async fn a_cancelled_session_hands_the_group_back_its_own_plan() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The session READER, `GetMulticastGroupSession`: the session a group holds, read back.
+//
+// The rules under test, each asserted over a SET of inputs:
+//
+// * the reader reports the session the accepted start wrote — every member of the plan,
+//   with the start instant in the RFC-3339 form `SessionStartTime`'s
+//   `@timestampFormat("date-time")` declares, never an epoch number;
+// * a group holding no session reports the block with none of those members in it, before
+//   a start and after a cancel;
+// * a group the store does not hold is a 404 carrying the resource kind and the id.
+// ---------------------------------------------------------------------------------------
+
+/// The session reader's answer for the group `id`.
+async fn get_session(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
+    call(
+        router,
+        Method::GET,
+        &format!("/multicast-groups/{id}/session"),
+        None,
+    )
+    .await
+}
+
+/// The instant the date-time form in `value` spells, asserting on the way that the value IS
+/// that form: a member carrying `@timestampFormat("date-time")` travels as an RFC-3339
+/// string, so a number here is the protocol default leaking through.
+fn date_time_instant(case: &str, member: &str, value: &Value) -> aws_smithy_types::DateTime {
+    let text = value.as_str().unwrap_or_else(|| {
+        panic!("case {case:?}: expected {member} as an RFC-3339 string, got {value}")
+    });
+    aws_smithy_types::DateTime::from_str(text, aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: expected {member} to be an RFC-3339 instant, got {text:?} ({error})")
+        })
+}
+
+/// The session reader reports the session the group holds, over a table spanning the
+/// published ranges of the plan's members, both presence states of the class-B one and the
+/// forms RFC 3339 writes an instant in — and reports none for a group that holds none.
+#[tokio::test]
+async fn the_session_reader_reports_the_session_the_group_holds() {
+    let router = router();
+
+    // (case, the SessionStartTime as it goes on the wire, the session plan around it)
+    let cases: Vec<(&str, String, Value)> = vec![
+        (
+            "a whole-second UTC instant, at the floor of the plan's ranges",
+            date_time_string(
+                std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                            .expect("a clock after the epoch")
+                            .as_secs()
+                            + 10 * 60,
+                    ),
+            ),
+            json!({
+                "DlDr": DL_DR_MIN,
+                "DlFreq": DL_FREQ_MIN,
+                "SessionTimeout": SESSION_TIMEOUT_MIN,
+            }),
+        ),
+        (
+            "a sub-second instant, which the form carries as a fraction",
+            date_time_in(std::time::Duration::from_secs(45 * 60)),
+            json!({
+                "DlDr": 8,
+                "DlFreq": 923_300_000_i64,
+                "SessionTimeout": 1_024,
+            }),
+        ),
+        (
+            "a long lead, at the ceiling of the plan's ranges, with the class-B ping slot",
+            date_time_in(MULTICAST_SESSION_MAX_LEAD - std::time::Duration::from_secs(3_600)),
+            json!({
+                "DlDr": DL_DR_MAX,
+                "DlFreq": DL_FREQ_MAX,
+                "SessionTimeout": SESSION_TIMEOUT_MAX,
+                "PingSlotPeriod": PING_SLOT_PERIOD_MIN,
+            }),
+        ),
+    ];
+
+    for (case, start_time, plan) in cases {
+        let id = seed_group(&router, 9, 925_100_000).await;
+
+        // Before a start there is no session, so the block carries none of its members.
+        let (status, body) = get_session(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: reading an unstarted group's session must answer 200, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            body["LoRaWAN"],
+            json!({}),
+            "case {case:?}: a group holding no session must report none of the session's \
+             members, got {body}"
+        );
+
+        let mut lorawan = plan.clone();
+        lorawan["SessionStartTime"] = json!(start_time);
+        let (status, body) = start_session(&router, &id, lorawan).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: expected 204 for start time {start_time:?}, got {status} {body}"
+        );
+
+        let (status, reported) = get_session(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: reading the session must answer 200, got {status} {reported}"
+        );
+        let session = reported["LoRaWAN"].clone();
+        for member in ["DlDr", "DlFreq", "SessionTimeout"] {
+            assert_eq!(
+                session[member],
+                plan[member],
+                "case {case:?}: expected the scheduled {member} = {:?}, got {:?}",
+                plan[member],
+                session[member]
+            );
+        }
+        // `PingSlotPeriod` is reported only where the session carries one: only a class-B
+        // session does, so the row that named none must get none back.
+        assert_eq!(
+            session.get("PingSlotPeriod").unwrap_or(&Value::Null),
+            plan.get("PingSlotPeriod").unwrap_or(&Value::Null),
+            "case {case:?}: expected the scheduled PingSlotPeriod = {:?}, got {:?}",
+            plan.get("PingSlotPeriod"),
+            session.get("PingSlotPeriod")
+        );
+        let reported_start = date_time_instant(case, "SessionStartTime", &session["SessionStartTime"]);
+        let requested_start = date_time_instant(case, "SessionStartTime", &json!(start_time));
+        assert_eq!(
+            reported_start, requested_start,
+            "case {case:?}: expected the session to open at the requested instant \
+             {requested_start:?}, got {reported_start:?}"
+        );
+
+        // A cancelled session is no longer the group's, so the reader has none to report.
+        let (status, body) = cancel_session(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "case {case:?}: cancelling must answer 204, got {status} {body}"
+        );
+        let (status, body) = get_session(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "case {case:?}: reading a cancelled session must answer 200, got {status} {body}"
+        );
+        assert_eq!(
+            body["LoRaWAN"],
+            json!({}),
+            "case {case:?}: a cancelled session must leave none of its members to report, \
+             got {body}"
+        );
+    }
+}
+
+/// Reading the session of a group the store does not hold is the modelled 404, whatever
+/// class of id the request addresses.
+#[tokio::test]
+async fn reading_the_session_of_an_unheld_group_is_not_found() {
+    let router = router();
+
+    // A group that existed and was deleted, so the miss is not only about ids never minted.
+    let deleted = seed_group(&router, 9, 925_100_000).await;
+    let (status, body) = call(
+        &router,
+        Method::DELETE,
+        &format!("/multicast-groups/{deleted}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "deleting the group: expected 204, got {status} {body}"
+    );
+
+    // (case, the id the request addresses)
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "an id no create ever minted",
+            "6f6f2e28-7b0f-4c2b-9d3a-1f0a5c7b6f10".to_string(),
+        ),
+        ("the id of a deleted group", deleted),
+        ("an id that is not a group id", "not-a-group".to_string()),
+    ];
+
+    for (case, id) in cases {
+        let (status, body) = get_session(&router, &id).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "case {case:?}: expected 404, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException, got {body}"
+        );
+        assert_eq!(
+            body["ResourceType"],
+            json!("MulticastGroup"),
+            "case {case:?}: expected the resource kind, got {body}"
+        );
+        assert_eq!(
+            body["ResourceId"],
+            json!(id),
+            "case {case:?}: expected the addressed id, got {body}"
+        );
+    }
+}

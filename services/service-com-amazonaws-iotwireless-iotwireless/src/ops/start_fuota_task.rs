@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartFuotaTask
-//! IMPLEMENTED: schedules a FUOTA task's firmware-transfer session. This is the ONLY file
-//! to touch for this operation.
+//! IMPLEMENTED: schedules a FUOTA task's firmware-transfer session, once the task's own
+//! firmware image can be read under the task's own role. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -129,7 +130,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartFuotaTaskError::from(StartFuotaTaskErrorModeled::InternalServerException(
@@ -139,16 +140,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        let mut store = state.lock();
+        // What the addressed task carries, read under the guard and the guard then dropped:
+        // the image question below is AWAITED (it is put to the components that hold the
+        // object and the role), so nothing of this store is held while it is in flight.
+        //
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the task whose session is
         // being started; an id the account does not hold — a task never created, or one
         // since deleted — is the modelled 404, worded by the one helper every
         // FUOTA-task-addressing operation refuses through.
-        let task = store.fuota_tasks.get_mut(&input.id).ok_or_else(|| {
-            StartFuotaTaskError::from(StartFuotaTaskErrorModeled::ResourceNotFoundException(
-                crate::state::fuota_task_not_found(&input.id),
-            ))
-        })?;
+        let (image, role, already_scheduled) = {
+            let store = state.lock();
+            let task = store
+                .fuota_tasks
+                .get(&input.id)
+                .ok_or_else(|| task_not_found(&input.id))?;
+            (
+                task.firmware_update_image.clone(),
+                task.firmware_update_role.clone(),
+                task.start_time.is_some(),
+            )
+        };
 
         // `StartTime` is a `@timestampFormat("date-time")` member, so the caller sent an
         // RFC-3339 string and the codec handed back the instant it names. A start time
@@ -183,18 +194,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A task's session is started once: its start time is the schedule the transfer
         // runs to, so a second start conflicts with the one already set rather than
         // re-scheduling it.
-        if task.start_time.is_some() {
-            return Err(StartFuotaTaskErrorModeled::ConflictException(
-                crate::state::fuota_task_start_time_already_set(&task.id),
-            )
-            .into());
+        if already_scheduled {
+            return Err(task_start_time_already_set(&input.id));
+        }
+
+        // Starting the task is the service taking the task's own firmware image AS the
+        // task's own role, so a start is accepted only where that image can be read under
+        // that role: an object the store holds nothing at, and permissions in force that do
+        // not allow its read, are each refused here with the sentence naming the bucket, the
+        // key and the role — and the task is left unscheduled, which is what makes the
+        // refusal observable through its reader.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(refusal) =
+            crate::state::firmware_image_read_refusal(ctx, &region, &image, &role).await
+        {
+            return Err(StartFuotaTaskErrorModeled::ValidationException(refusal).into());
         }
 
         // An accepted start is written onto the task: the instant its session opens, which
         // `GetFuotaTask` reports as `LoRaWAN.StartTime`, and the status a task with a
-        // session waiting carries.
+        // session waiting carries. The task is resolved again, because the store was not
+        // held across the question above: a task deleted meanwhile is the same 404, and one
+        // started meanwhile is the same conflict.
+        let mut store = state.lock();
+        let task = store
+            .fuota_tasks
+            .get_mut(&input.id)
+            .ok_or_else(|| task_not_found(&input.id))?;
+        if task.start_time.is_some() {
+            return Err(task_start_time_already_set(&input.id));
+        }
         task.schedule_session(start_time);
 
         Ok(StartFuotaTaskOutput {})
     }
+}
+
+/// The modelled 404 for an `Id` this account holds no FUOTA task under.
+fn task_not_found(id: &str) -> StartFuotaTaskError {
+    StartFuotaTaskErrorModeled::ResourceNotFoundException(crate::state::fuota_task_not_found(id))
+        .into()
+}
+
+/// The modelled 409 for a task whose session start time is already set.
+fn task_start_time_already_set(id: &str) -> StartFuotaTaskError {
+    StartFuotaTaskErrorModeled::ConflictException(crate::state::fuota_task_start_time_already_set(
+        id,
+    ))
+    .into()
 }

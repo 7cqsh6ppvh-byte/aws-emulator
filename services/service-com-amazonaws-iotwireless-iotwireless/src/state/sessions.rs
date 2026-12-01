@@ -57,6 +57,31 @@ impl MulticastGroup {
             None => self.lorawan.default_session_parameters.clone(),
         }
     }
+
+    /// The whole multicast session scheduled on this group, as its session reader reports
+    /// it.
+    ///
+    /// The block itself is always reported — the reader answers about the group's session
+    /// slot, which every group has — and its MEMBERS are the scheduled session's, so a group
+    /// holding no session reports a block carrying none of them rather than invented values.
+    /// Every member is the one the accepted `StartMulticastGroupSession` carried, so the read
+    /// answers from the schedule rather than restating a request: the instant the session
+    /// opens goes back out in the `@timestampFormat("date-time")` form its member declares,
+    /// and `PingSlotPeriod` is reported only where the session carries one, because only a
+    /// class-B session does.
+    #[must_use]
+    pub fn reported_session(&self) -> LoRaWANMulticastSession {
+        match self.session.as_ref() {
+            Some(session) => LoRaWANMulticastSession {
+                dl_dr: Some(session.dl_dr),
+                dl_freq: Some(session.dl_freq),
+                session_start_time: Some(::aws_smithy_types::DateTime::from(session.start_time)),
+                session_timeout: Some(session.session_timeout),
+                ping_slot_period: session.ping_slot_period,
+            },
+            None => LoRaWANMulticastSession::default(),
+        }
+    }
 }
 
 /// The multicast session one group has scheduled: when the downlink session opens, how

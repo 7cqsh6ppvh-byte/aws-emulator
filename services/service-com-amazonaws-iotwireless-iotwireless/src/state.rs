@@ -13,9 +13,9 @@ use crate::ops::types::{
     DefaultSessionParametersMulticast, DeviceRegistrationStateEventConfiguration, FPorts,
     JoinEventConfiguration, LoRaWANDevice, LoRaWANDeviceProfile, LoRaWANFuotaTask, LoRaWANGateway,
     LoRaWANGetServiceProfileInfo, LoRaWANConnectionStatusEventNotificationConfigurations,
-    LoRaWANJoinEventNotificationConfigurations, LoRaWANMulticast, LoRaWANServiceProfile,
-    LoRaWANSendDataToDevice, MessageDeliveryStatusEventConfiguration, Positioning,
-    ProximityEventConfiguration, ResourceNotFoundException, SidewalkDevice,
+    LoRaWANJoinEventNotificationConfigurations, LoRaWANMulticast, LoRaWANMulticastSession,
+    LoRaWANServiceProfile, LoRaWANSendDataToDevice, MessageDeliveryStatusEventConfiguration,
+    Positioning, ProximityEventConfiguration, ResourceNotFoundException, SidewalkDevice,
     SidewalkEventNotificationConfigurations, SidewalkPositioning, SidewalkSendDataToDevice, Tag,
     TraceContent, UpdateWirelessGatewayTaskCreate, ValidationException, WirelessMetadata,
 };
@@ -25,8 +25,14 @@ use crate::ops::types::{
 /// with. One concern, so the records below hold the resource and that module holds what
 /// scheduling one is.
 mod sessions;
+/// Whether a FUOTA task's firmware update image can be read under the role that task
+/// carries — the question its start is gated on — and the sentence a start is refused with
+/// when it cannot. One concern, and the only part of this store that asks another service
+/// anything.
+mod firmware_image;
 /// The instants this service stamps a resource with, and the form it renders one in.
 mod instants;
+pub use firmware_image::*;
 /// The downlink queue a wireless device holds: the message a send appends, the order the
 /// queue keeps, and the two ways a message leaves it. One concern, so the records below
 /// hold the device and that module holds what queueing a downlink for one is.
