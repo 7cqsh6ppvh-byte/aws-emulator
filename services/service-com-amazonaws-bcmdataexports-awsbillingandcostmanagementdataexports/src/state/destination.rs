@@ -35,7 +35,9 @@
 //! this module DOES judge about it is the one precondition the service evaluates per call
 //! before it accepts a definition at all — the destination bucket's own policy must grant
 //! this service's principal the object write the delivery performs
-//! ([`validate_delivery_grant`]).
+//! ([`validate_delivery_grant`]) — and the write it PERFORMS against that destination is the
+//! PROOF of that permission: an accepted definition leaves a fixed probe object at the
+//! destination bucket's root ([`prove_destination_write_access`]).
 
 use super::{clip_for_message, field_validation_failed};
 use crate::ops::types::{DestinationConfigurations, S3Destination, ValidationException};
@@ -232,6 +234,81 @@ pub fn validate_delivery_grant<Eng: Send + Sync + 'static>(
         return Ok(());
     }
     Err(delivery_grant_missing())
+}
+
+/// The key of the object this service writes at the destination bucket's ROOT when it
+/// accepts an export definition, as the proof that it can write there.
+///
+/// RECORDED AWS behaviour: the key is fixed text, at the bucket root rather than under the
+/// definition's `S3Prefix`, and carries nothing of the request — the same key for every
+/// export of every account — so a client or operator confirming a destination's delivery
+/// permission looks for exactly this one object.
+pub const WRITE_ACCESS_PROBE_KEY: &str = "aws-programmatic-access-test-object";
+
+/// The body that object carries: fixed text too, and nothing of the export's data.
+pub const WRITE_ACCESS_PROBE_BODY: &[u8] = b"test";
+
+/// PROVE the write access the destination of an ACCEPTED definition grants, the way the
+/// service does: write [`WRITE_ACCESS_PROBE_KEY`], carrying [`WRITE_ACCESS_PROBE_BODY`], at
+/// the destination bucket's root.
+///
+/// RECORDED AWS behaviour: a definition this service accepts leaves that object in the
+/// destination bucket, whatever `S3Prefix` the definition names and before any export file
+/// is written — and an operation that accepts a definition again (another create against
+/// the same bucket, or an update of an export already delivered there) writes it again, so a
+/// caller that removed it sees it reappear. The write is what PROVES the permission
+/// [`validate_delivery_grant`] reads off the bucket's policy, which is why every operation
+/// that accepts a definition performs it and no operation that merely reports one does.
+///
+/// It goes through the Amazon S3 service mounted on this same engine, so what it leaves is
+/// an object that service's own `ListObjectsV2` and `GetObject` then serve.
+///
+/// Like [`validate_delivery_grant`], a destination this emulator's object store can say
+/// nothing about — no object store on this engine, or a bucket it does not hold — is not
+/// refused here: whether the bucket is there at all is a fact about another service, resolved
+/// against that service before this runs
+/// ([`super::referenced_resources::destination_bucket_verdict`]). A bucket the store DOES
+/// hold and whose write it refuses is the one case this reports, because then this service
+/// could not write into the destination at all — which is what the recorded refusal
+/// ([`BUCKET_PERMISSION_VALIDATION_FAILED`]) says.
+pub fn prove_destination_write_access<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    destination: &DestinationConfigurations,
+) -> Result<(), ValidationException> {
+    let s3 = &destination.s3_destination;
+    let Some(objects) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
+        return Ok(());
+    };
+    // Only the object store is locked, and only for the write itself: this service's own
+    // store is never held at the same time.
+    let written = {
+        let mut store = objects.lock();
+        store.put_object(
+            &s3.s3_bucket,
+            WRITE_ACCESS_PROBE_KEY,
+            ::service_com_amazonaws_s3_amazons3::state::Object::stored(
+                WRITE_ACCESS_PROBE_BODY.to_vec(),
+                None,
+            ),
+        )
+    };
+    match written {
+        Some(
+            ::service_com_amazonaws_s3_amazons3::state::ObjectWrite::Created
+            | ::service_com_amazonaws_s3_amazons3::state::ObjectWrite::Replaced,
+        )
+        // The store holds no such bucket, so there is nothing to be said here about this
+        // destination: that is the other service's fact, resolved against it.
+        | None => Ok(()),
+        Some(refusal) => {
+            ::tracing::warn!(
+                bucket = %s3.s3_bucket,
+                ?refusal,
+                "the destination bucket did not take the write-access probe object"
+            );
+            Err(delivery_grant_missing())
+        }
+    }
 }
 
 /// The ARN of the objects a delivery to `s3` writes: the destination bucket and the prefix

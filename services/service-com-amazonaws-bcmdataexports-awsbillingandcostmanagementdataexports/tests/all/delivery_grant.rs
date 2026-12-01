@@ -22,6 +22,11 @@
 //! `Deny` sits beside it and what that `Deny` is conditioned on (including the transport the
 //! delivery itself is made over), which prefix of the bucket the export is delivered under,
 //! and the Region the call is signed for — never along the identity of a bucket.
+//!
+//! The PROOF of that same grant is here too: an operation that accepts a definition does not
+//! only read the policy, it writes the fixed probe object at the destination bucket's ROOT —
+//! outside the definition's `S3Prefix` — which is where a client confirms this service can
+//! write into the destination.
 
 use std::sync::Arc;
 
@@ -31,6 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bcmdataexports_awsbillingandcostmanagementdataexports::state::{
     BUCKET_PERMISSION_VALIDATION_FAILED, DELIVERY_ACTION, DELIVERY_SERVICE_PRINCIPAL,
+    WRITE_ACCESS_PROBE_BODY, WRITE_ACCESS_PROBE_KEY,
 };
 
 use crate::export_lifecycle::{error_code, PINNED_REGION};
@@ -850,4 +856,287 @@ async fn a_destination_the_object_store_reports_it_does_not_hold_is_refused() {
         )
         .await;
     assert_refused("a destination the object store does not hold", status, &body);
+}
+
+/// Every key the bucket holds, read through Amazon S3's own `ListObjectsV2` — so what is
+/// asserted on is what a client listing the destination sees.
+async fn bucket_keys(emulator: &Deliveries, bucket: &str) -> Vec<String> {
+    let (status, body) = emulator
+        .s3_request("GET", &format!("/{bucket}?list-type=2"), &[])
+        .await;
+    assert_eq!(
+        status, 200,
+        "bucket {bucket:?}: expected ListObjectsV2 200, got {status}"
+    );
+    let listing = String::from_utf8_lossy(&body).to_string();
+    listing
+        .split("<Key>")
+        .skip(1)
+        .filter_map(|tail| tail.split("</Key>").next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The keys the bucket holds AT ITS ROOT: the ones naming no path under it.
+///
+/// Every export FILE is written under a path (the export's own name, a data segment and a
+/// billing-period partition, below whatever prefix the definition names), so the root of a
+/// destination holds the write-access probe and nothing else — whether or not a delivery has
+/// fallen due by the time the listing is read.
+async fn root_keys(emulator: &Deliveries, bucket: &str) -> Vec<String> {
+    bucket_keys(emulator, bucket)
+        .await
+        .into_iter()
+        .filter(|key| !key.contains('/'))
+        .collect()
+}
+
+/// The bytes Amazon S3 serves for `key`, through its own `GetObject`.
+async fn object_body(case: &str, emulator: &Deliveries, bucket: &str, key: &str) -> Vec<u8> {
+    let (status, body) = emulator
+        .s3_request("GET", &format!("/{bucket}/{key}"), &[])
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected GetObject 200 for {key:?} of {bucket:?}, got {status}"
+    );
+    body
+}
+
+/// Remove `key` from `bucket` through Amazon S3's own `DeleteObject`.
+async fn delete_object(case: &str, emulator: &Deliveries, bucket: &str, key: &str) {
+    let (status, body) = emulator
+        .s3_request("DELETE", &format!("/{bucket}/{key}"), &[])
+        .await;
+    assert_eq!(
+        status,
+        204,
+        "case {case:?}: expected DeleteObject 204 for {key:?} of {bucket:?}, got {status} with {}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+/// Assert `bucket` carries the write-access probe at its root, and nothing else there, with
+/// the fixed body.
+async fn assert_probe_written(case: &str, emulator: &Deliveries, bucket: &str) {
+    let keys = root_keys(emulator, bucket).await;
+    assert_eq!(
+        keys,
+        vec![WRITE_ACCESS_PROBE_KEY.to_string()],
+        "case {case:?}: expected the write-access probe alone at the root of {bucket:?}, got \
+         {keys:?}"
+    );
+    let body = object_body(case, emulator, bucket, WRITE_ACCESS_PROBE_KEY).await;
+    assert_eq!(
+        body,
+        WRITE_ACCESS_PROBE_BODY.to_vec(),
+        "case {case:?}: expected the probe to carry {:?}, got {:?}",
+        String::from_utf8_lossy(WRITE_ACCESS_PROBE_BODY),
+        String::from_utf8_lossy(&body)
+    );
+}
+
+/// Assert `bucket` carries nothing at its root.
+async fn assert_no_probe(case: &str, emulator: &Deliveries, bucket: &str) {
+    let keys = root_keys(emulator, bucket).await;
+    assert!(
+        keys.is_empty(),
+        "case {case:?}: expected nothing at the root of {bucket:?}, got {keys:?}"
+    );
+}
+
+/// One row of the write-access-probe table.
+struct ProbeRow {
+    label: &'static str,
+    /// The `S3Prefix` the export is delivered under — which the probe is written OUTSIDE of,
+    /// whatever it is.
+    prefix: &'static str,
+    /// The policy put on the destination bucket, built from its own name, or `None` for a
+    /// bucket created without one.
+    policy: fn(&str) -> Option<Value>,
+    /// Whether the definition is accepted, and so whether the probe is written at all.
+    served: bool,
+}
+
+/// The rows differ along the prefix the export is delivered under (none, one segment, a
+/// nested path, a path written with a trailing slash), the FORM the grant takes (the
+/// published conditioned grant, an unconditional one, a wildcard action) and whether the
+/// definition is accepted at all — never along the identity of a bucket.
+fn probe_rows() -> Vec<ProbeRow> {
+    vec![
+        ProbeRow {
+            label: "the published grant, a nested prefix",
+            prefix: "exports/daily",
+            policy: |bucket| Some(published_grant(bucket)),
+            served: true,
+        },
+        ProbeRow {
+            label: "the published grant, no prefix at all",
+            prefix: "",
+            policy: |bucket| Some(published_grant(bucket)),
+            served: true,
+        },
+        ProbeRow {
+            label: "an unconditional grant, one prefix segment",
+            prefix: "cur",
+            policy: |bucket| {
+                Some(policy(grant(
+                    json!({ "Service": DELIVERY_SERVICE_PRINCIPAL }),
+                    json!(DELIVERY_ACTION),
+                    json!(objects_of(bucket)),
+                    None,
+                )))
+            },
+            served: true,
+        },
+        ProbeRow {
+            label: "a wildcard action, a prefix written with a trailing slash",
+            prefix: "focus/",
+            policy: |bucket| {
+                Some(policy(grant(
+                    json!({ "Service": DELIVERY_SERVICE_PRINCIPAL }),
+                    json!("s3:*"),
+                    json!(objects_of(bucket)),
+                    None,
+                )))
+            },
+            served: true,
+        },
+        // A definition that is REFUSED proves nothing, so nothing is written: the probe is
+        // the proof of an ACCEPTED definition's destination grant.
+        ProbeRow {
+            label: "a bucket with no policy at all",
+            prefix: "exports/daily",
+            policy: |_| None,
+            served: false,
+        },
+        ProbeRow {
+            label: "the write granted to another service",
+            prefix: "exports/daily",
+            policy: |bucket| {
+                Some(policy(grant(
+                    json!({ "Service": ["cur.amazonaws.com"] }),
+                    json!([DELIVERY_ACTION]),
+                    json!([objects_of(bucket)]),
+                    None,
+                )))
+            },
+            served: false,
+        },
+    ]
+}
+
+/// RULE: an operation that ACCEPTS an export definition proves its write access to the
+/// destination by writing the fixed probe object at the destination bucket's ROOT — the key
+/// `aws-programmatic-access-test-object`, outside the definition's `S3Prefix`, carrying the
+/// four bytes `test` — and a definition it refuses writes nothing.
+#[tokio::test]
+async fn an_accepted_definition_proves_its_write_access_at_the_bucket_root() {
+    for (index, row) in probe_rows().into_iter().enumerate() {
+        let case = row.label;
+        let emulator = Deliveries::new();
+        let bucket = format!("write-access-probe-{index}");
+        emulator
+            .bucket_with(&bucket, (row.policy)(&bucket).as_ref())
+            .await;
+        // The destination starts out empty, so the probe below is this call's write.
+        assert_no_probe(case, &emulator, &bucket).await;
+
+        let name = format!("write_access_probe_{index}");
+        let (status, body) = emulator
+            .call("CreateExport", &create_request(&name, &bucket, row.prefix))
+            .await;
+        if row.served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a granted destination must be served, got {status} with {body}"
+            );
+            assert_probe_written(case, &emulator, &bucket).await;
+        } else {
+            assert_refused(case, status, &body);
+            assert_no_probe(case, &emulator, &bucket).await;
+        }
+    }
+}
+
+/// RULE applied to the other half of itself: EVERY operation that accepts a definition
+/// performs the proof, against the destination THAT call states, and no operation that only
+/// reports a definition performs it. So a caller that removes the object sees it written
+/// again by the next create or update, and reading the export back never writes it.
+#[tokio::test]
+async fn the_probe_is_written_again_by_every_operation_that_accepts_a_definition() {
+    let emulator = Deliveries::new();
+    let first = "write-access-probe-rewrite";
+    let moved_to = "write-access-probe-moved";
+    emulator
+        .bucket_with(first, Some(&published_grant(first)))
+        .await;
+    emulator
+        .bucket_with(moved_to, Some(&published_grant(moved_to)))
+        .await;
+
+    // A CREATE proves it.
+    let created = emulator
+        .ok(
+            "CreateExport",
+            &create_request("probe_rewrite", first, "exports/daily"),
+        )
+        .await;
+    let arn = created["ExportArn"]
+        .as_str()
+        .expect("CreateExport returns an ExportArn")
+        .to_string();
+    assert_probe_written("the create", &emulator, first).await;
+
+    // The caller takes the object away. READING the export back writes nothing: a reporting
+    // operation performs no proof of anything.
+    delete_object("the create", &emulator, first, WRITE_ACCESS_PROBE_KEY).await;
+    emulator.ok("GetExport", &json!({ "ExportArn": &arn })).await;
+    emulator.ok("ListExports", &json!({})).await;
+    emulator
+        .ok("ListExecutions", &json!({ "ExportArn": &arn }))
+        .await;
+    assert_no_probe("a reporting operation", &emulator, first).await;
+
+    // An UPDATE restating the same destination proves it again.
+    let replacement = |bucket: &str, prefix: &str| {
+        let mut request = create_request("probe_rewrite", bucket, prefix);
+        let object = request
+            .as_object_mut()
+            .expect("the request is a JSON object");
+        object.insert("ExportArn".to_string(), json!(arn));
+        // "All export parameters must be specified in the UpdateExport request".
+        object["Export"]["DataQuery"]
+            .as_object_mut()
+            .expect("DataQuery is a JSON object")
+            .insert(
+                "TableConfigurations".to_string(),
+                json!({ "COST_AND_USAGE_REPORT": {} }),
+            );
+        request
+    };
+    emulator
+        .ok("UpdateExport", &replacement(first, "exports/weekly"))
+        .await;
+    assert_probe_written("the update", &emulator, first).await;
+
+    // An update that MOVES the export proves it against the destination that update states,
+    // and leaves the destination the export no longer names alone.
+    delete_object("the moving update", &emulator, first, WRITE_ACCESS_PROBE_KEY).await;
+    emulator
+        .ok("UpdateExport", &replacement(moved_to, "exports/moved"))
+        .await;
+    assert_probe_written("the moving update", &emulator, moved_to).await;
+    assert_no_probe("the destination left behind", &emulator, first).await;
+
+    // And a SECOND create against a destination already proved proves it once more: the
+    // write is performed per accepted definition, not once per bucket.
+    delete_object("the second create", &emulator, moved_to, WRITE_ACCESS_PROBE_KEY).await;
+    emulator
+        .ok(
+            "CreateExport",
+            &create_request("probe_rewrite_two", moved_to, "exports/second"),
+        )
+        .await;
+    assert_probe_written("the second create", &emulator, moved_to).await;
 }

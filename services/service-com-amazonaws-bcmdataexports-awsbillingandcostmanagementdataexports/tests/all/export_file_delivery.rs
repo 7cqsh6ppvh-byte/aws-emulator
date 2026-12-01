@@ -42,7 +42,7 @@ use service_com_amazonaws_bcmdataexports_awsbillingandcostmanagementdataexports:
     EXECUTION_STATUS_DELIVERY_FAILURE, EXECUTION_STATUS_DELIVERY_SUCCESS,
     EXECUTION_STATUS_QUERY_FAILURE, EXECUTION_STATUS_REASON_INSUFFICIENT_PERMISSION,
     EXECUTION_STATUS_REASON_INTERNAL_FAILURE, MAX_DELIVERED_COLUMNS, OVERWRITE_REPORT,
-    SUPPORTED_OUTPUT_ENCODINGS,
+    SUPPORTED_OUTPUT_ENCODINGS, WRITE_ACCESS_PROBE_KEY,
 };
 
 use crate::delivery_executions::reschedule_delivery;
@@ -266,8 +266,16 @@ async fn only_execution(case: &str, emulator: &Deliveries, export_arn: &str) -> 
     recorded.into_iter().next().expect("one execution")
 }
 
-/// The keys the destination bucket holds under `prefix`, read through Amazon S3's own
-/// `ListObjectsV2` — so what this asserts on is what a client listing the bucket sees.
+/// The EXPORT FILE keys the destination bucket holds under `prefix`, read through Amazon
+/// S3's own `ListObjectsV2` — so what this asserts on is what a client listing the bucket
+/// sees.
+///
+/// The write-access probe an accepted definition leaves at the bucket ROOT
+/// ([`WRITE_ACCESS_PROBE_KEY`]) is not one of them: it carries none of the export's data and
+/// is written by the operation that accepted the definition rather than by a delivery, so a
+/// listing of a destination with no prefix at all would otherwise report it beside the files
+/// this suite is about. It is asserted on where it belongs, beside the grant it proves
+/// (`tests/all/delivery_grant.rs`).
 ///
 /// `pub(crate)` so the suite that asserts on what the CLOCK ALONE delivers
 /// (`tests/all/delivery_clock_burst.rs`) reads the bucket through this ONE listing rather
@@ -289,6 +297,7 @@ pub(crate) async fn listed_keys(emulator: &Deliveries, bucket: &str, prefix: &st
         .split("<Key>")
         .skip(1)
         .filter_map(|tail| tail.split("</Key>").next())
+        .filter(|key| *key != WRITE_ACCESS_PROBE_KEY)
         .map(str::to_string)
         .collect()
 }
@@ -865,8 +874,21 @@ async fn a_destination_that_refuses_the_write_fails_the_delivery() {
             .unwrap_or_else(|| panic!("case {case:?}: CreateExport returns an ExportArn"))
             .to_string();
         if remove_bucket {
-            // `DELETE /<bucket>` — the destination is taken away through Amazon S3's own
-            // `DeleteBucket`, so the delivery finds what a client would have left it.
+            // The destination is taken away through Amazon S3's own calls, so the delivery
+            // finds what a client would have left it. A bucket is deleted EMPTY, and the
+            // create above proved its write access by leaving the probe object at the bucket
+            // root, so that object goes first.
+            let (status, body) = emulator
+                .s3_request("DELETE", &format!("/{bucket}/{WRITE_ACCESS_PROBE_KEY}"), &[])
+                .await;
+            assert_eq!(
+                status,
+                204,
+                "case {case:?}: expected DeleteObject 204 for the write-access probe, got \
+                 {status} with {}",
+                String::from_utf8_lossy(&body)
+            );
+            // `DELETE /<bucket>` — `DeleteBucket`.
             let (status, body) = emulator.s3_request("DELETE", &format!("/{bucket}"), &[]).await;
             assert_eq!(
                 status,

@@ -264,6 +264,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(CreateExportErrorModeled::ValidationException)?;
 
+        // And this definition being accepted, the service PROVES that write rather than
+        // only reading the policy that permits it: the fixed probe object is put at the
+        // destination bucket's root, which is where a client confirms this service can
+        // write into the destination. See `crate::state::destination`.
+        crate::state::prove_destination_write_access(
+            &*self.engine,
+            &export.destination_configurations,
+        )
+        .map_err(CreateExportErrorModeled::ValidationException)?;
+
         // The definition is persisted with the configuration the pass above read in force.
         export.data_query.table_configurations = resolved.table_configurations;
         // ONE instant answers the rest of the request: the `CreatedAt`/`LastUpdatedAt` this

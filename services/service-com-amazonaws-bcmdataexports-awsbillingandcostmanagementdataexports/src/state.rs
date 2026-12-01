@@ -83,9 +83,10 @@ pub use query::{
 // a submitted destination configuration is judged the same way whichever of them
 // accepted it.
 pub use destination::{
-    delivers_output_encoding, supported_compressions, validate_delivery_grant,
-    validate_destination_configurations, BUCKET_PERMISSION_VALIDATION_FAILED, DELIVERY_ACTION,
-    DELIVERY_SERVICE_PRINCIPAL, SUPPORTED_OUTPUT_ENCODINGS,
+    delivers_output_encoding, prove_destination_write_access, supported_compressions,
+    validate_delivery_grant, validate_destination_configurations,
+    BUCKET_PERMISSION_VALIDATION_FAILED, DELIVERY_ACTION, DELIVERY_SERVICE_PRINCIPAL,
+    SUPPORTED_OUTPUT_ENCODINGS, WRITE_ACCESS_PROBE_BODY, WRITE_ACCESS_PROBE_KEY,
 };
 
 // The resources of OTHER services a submitted definition names — the destination bucket and

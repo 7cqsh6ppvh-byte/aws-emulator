@@ -294,6 +294,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(UpdateExportErrorModeled::ValidationException)?;
 
+        // And the replacement definition being accepted, the service PROVES that write
+        // against the destination THIS call states, exactly as a create does against the one
+        // it states: the fixed probe object is put at that bucket's root, so a client
+        // confirming the permission of a destination an update moved the export to finds it
+        // there, and one that removed the object sees it written again. See
+        // `crate::state::destination`.
+        crate::state::prove_destination_write_access(
+            &*self.engine,
+            &input.export.destination_configurations,
+        )
+        .map_err(UpdateExportErrorModeled::ValidationException)?;
+
         // SECOND critical section: the mutation.
         // ONE instant answers the rest of the request: the `LastUpdatedAt` this update
         // reports, the instant it materialises what the clock already owed, and the instant
