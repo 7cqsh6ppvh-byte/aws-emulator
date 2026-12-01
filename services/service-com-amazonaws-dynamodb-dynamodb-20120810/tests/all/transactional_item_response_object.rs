@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the TWO readers which answer in the `ItemResponse` envelope each answer on their OWN
-//! rule, driven end to end over the wire.
+//! That the TWO readers which answer in the `ItemResponse` envelope answer on the ONE rule
+//! the envelope states, driven end to end over the wire.
 //!
-//! RULE under test: whether an `ItemResponse` carries an `Item` is decided by the READER —
-//! `TransactGetItems` carries the member only where the read came to at least one PAIR ("if the
-//! requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map", `TransactGetItems$Responses`), while `ExecuteTransaction` carries it wherever
-//! the key held an item, holding the map with nothing in it where the projection named no
-//! location of the item it found (`smithy_query(query="shape", shape="ItemResponse")` is one
-//! OPTIONAL `Item` member and nothing else, so the model permits either form and neither rule
-//! can be read off it). `TransactGetItems` narrowing a get with a `ProjectionExpression` and
+//! RULE under test: whether an `ItemResponse` carries an `Item` is decided by the KEY, not by
+//! the reader — the member is there wherever the key held an ITEM ("If a requested item could
+//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
+//! has no projected attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`), holding the map with nothing in it where the projection named
+//! no location of the item it found (`smithy_query(query="shape", shape="ItemResponse")` is one
+//! OPTIONAL `Item` member and nothing else, so the model permits either form and the rule is
+//! the doc's). `TransactGetItems` narrowing a get with a `ProjectionExpression` and
 //! `ExecuteTransaction` narrowing a `SELECT` with the same attribute list therefore agree on
-//! the pairs a read came to and on a key that held no item, and part company on a found item
-//! whose projection named nothing of it.
+//! every slot outcome: the pairs a read came to, a found item whose projection named nothing of
+//! it, and a key that held no item.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -53,24 +53,13 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// One row: the case, the attributes both readers are asked for, the partition they address,
-/// and the whole `ItemResponse` object each must report — the PartiQL read transaction's, from
-/// which `TransactGetItems`' is the same object with an EMPTY `Item` member dropped.
+/// and the whole `ItemResponse` object each must report — one object per row, because the two
+/// readers answer the same reads the same way.
 struct Row {
     case: &'static str,
     attributes: &'static str,
     partition: &'static str,
     response: Value,
-}
-
-impl Row {
-    /// The object `TransactGetItems` answers for this row: the member is kept only where the
-    /// read came to a pair.
-    fn get_response(&self) -> Value {
-        match self.response.get("Item") {
-            Some(item) if item == &json!({}) => json!({}),
-            _ => self.response.clone(),
-        }
-    }
 }
 
 /// The rows, over how many of the named attributes the addressed item holds.
@@ -110,7 +99,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
+async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
     let router = seeded().await;
 
     for row in rows() {
@@ -134,7 +123,7 @@ async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
         )
         .await;
         for (reader, answered, expected) in [
-            ("TransactGetItems", &got, row.get_response()),
+            ("TransactGetItems", &got, row.response.clone()),
             ("ExecuteTransaction", &selected, row.response.clone()),
         ] {
             assert_eq!(

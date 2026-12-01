@@ -12,10 +12,9 @@
 //! and the very same request against a cluster the endpoint DOES hold is refused
 //! (or served) about the body member instead. Only the SHAPE of the path
 //! reference itself (a value that is not a cluster ARN at all,
-//! `cluster_arn_refusal.rs`), WHICH members the request carries, and a body value
-//! that references NO RESOURCE AT ALL (an entry of `secretArnList` that is not an
-//! ARN, `scram_secret_reference_order.rs`) are decided earlier, because none of
-//! them names a cluster to resolve or a resource to resolve it against.
+//! `cluster_arn_refusal.rs`) and WHICH members the request carries are decided
+//! earlier, because neither names a cluster to resolve or a resource to resolve
+//! it against.
 //!
 //! An operation whose model binds `NotFoundException` answers the absence as
 //! HTTP 404 with the service's one fixed not-found sentence; one whose model

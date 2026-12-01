@@ -18,14 +18,15 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and WHEN it is there is a fact of the reader:
-//! `TransactGetItems` carries it only where the read came to at least one PAIR — "if the
-//! requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`) — while the PartiQL read transaction carries it
-//! wherever the key held an item, holding the map with nothing in it where the projection named
-//! no location of the item it found. So a slot that came to pairs reports those pairs on both
-//! readers, a key that held no item reports no member on either, and a found item whose
-//! projection named nothing of it is the one outcome the two word differently.
+//! the MAP that slot's read projected to, and WHEN it is there is a fact of the KEY: the member
+//! is there wherever the key held an ITEM — "If a requested item could not be retrieved, the
+//! corresponding ItemResponse object is Null, or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`) — holding the map with nothing in it where the projection
+//! named no location of the item it found. Both readers that answer in that envelope state it
+//! alike, so a slot that came to pairs reports those pairs, a found item whose projection named
+//! nothing of it reports the empty map, and a key that held no item reports no member, on
+//! either reader.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -259,10 +260,10 @@ impl Slot {
         self.reported.clone()
     }
 
-    /// The same member as `TransactGetItems` reports it: kept only where the read came to a
-    /// PAIR, so a found item whose projection named nothing of it carries no member either.
+    /// The same member as `TransactGetItems` reports it, which is the same answer: one rule
+    /// for both readers that answer in this envelope.
     fn in_get_envelope(&self) -> Option<Value> {
-        self.in_envelope().filter(|map| map != &json!({}))
+        self.in_envelope()
     }
 }
 

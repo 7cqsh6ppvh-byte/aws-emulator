@@ -5,11 +5,11 @@
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` —
 //! "If a requested item could not be retrieved, the corresponding ItemResponse object is
 //! Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map". Its `Item` member is therefore the pairs the read
-//! came to, carried only where it came to at least one: a slot that came to none — a key that
-//! held no item, or a projection that named no location of the item it found — is the
-//! structure with nothing in it ([`crate::state::item_response_item`]; the PartiQL read
-//! transaction states the other rule, see that function).
+//! ItemResponse object is an empty Map". Its `Item` member is therefore there wherever the
+//! key held an item, holding the pairs the read projected to — the EMPTY map for an item the
+//! projection named no location of — and absent only for a key that held no item, which is the
+//! structure with nothing in it ([`crate::state::reported_item`], the one rule every read of
+//! this service reports an addressed item through).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
 //! read sees what any earlier write left. An unknown — or not yet `ACTIVE` — table is
@@ -374,14 +374,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
                 // element asked for of the item it found, which is its `Item` member — and
-                // the member is carried only where that came to a pair: "if the requested
-                // item has no projected attributes, the corresponding ItemResponse object is
-                // an empty Map" (`TransactGetItems$Responses`), the one rule
-                // [`crate::state::item_response_item`] states for this reader.
-                item: crate::state::item_response_item(crate::state::reported_item(
-                    item,
-                    projected.as_deref(),
-                )),
+                // the member is carried wherever the key held an item, holding the EMPTY map
+                // where that read projected nothing of it: "if the requested item has no
+                // projected attributes, the corresponding ItemResponse object is an empty
+                // Map" (`TransactGetItems$Responses`), which is the rule
+                // [`crate::state::reported_item`] states for every addressed read.
+                item: crate::state::reported_item(item, projected.as_deref()),
             });
         }
 

@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two readers that report an `ItemResponse` are each pinned on their own rule: a
+//! The two readers that report an `ItemResponse` are pinned on the one rule both state: a
 //! transactional get and a PartiQL read transaction, driven end to end over the wire.
 //!
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
-//! projected to — and WHEN the member is there is a fact of the READER: `TransactGetItems`
-//! carries it only where the read came to at least one pair ("if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`), while `ExecuteTransaction` carries it wherever the key held
-//! an item, holding the map with nothing in it where the projection named no location of the
-//! item it found. So the two agree for a read that came to pairs and for a key that held no
-//! item, and differ for exactly one slot outcome — a found item whose projection named nothing
-//! of it — which is what this suite pins, so neither reader's rule can be given to the other.
+//! projected to — and WHEN the member is there is a fact of the KEY, not of the reader: it is
+//! there wherever the key held an item ("If a requested item could not be retrieved, the
+//! corresponding ItemResponse object is Null, or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`), holding the map with nothing in it where the projection named
+//! no location of the item it found. So the two readers AGREE on every slot outcome — pairs,
+//! a found item the projection named nothing of, and a key that held no item — which is what
+//! this suite pins, so neither reader can drift onto a rule of its own.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
 //! `item_response_projected_pairs` over the PartiQL statements — which is what leaves this
-//! one assertion to make: that each reader keeps its own rule, and that they part company on
-//! one slot outcome only.
+//! one assertion to make: that the two readers answer the same reads the same way.
 //!
 //! The rows differ along what the rule generalises over: what the element came to (an
 //! attribute the item does not hold, a key that holds no item), and the case where it does
@@ -89,7 +88,7 @@ async fn partiql_read(router: &MultiServiceRouter, key: &str, projection: &str) 
 }
 
 #[tokio::test]
-async fn each_reader_reports_the_item_response_its_own_rule_calls_for() {
+async fn each_reader_reports_the_item_response_the_one_rule_calls_for() {
     let router = seeded().await;
 
     // (case, the key, the projection, what TransactGetItems reports, what the PartiQL read
@@ -99,7 +98,7 @@ async fn each_reader_reports_the_item_response_its_own_rule_calls_for() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{}]),
+            json!([{"Item": {}}]),
             json!([{"Item": {}}]),
         ),
         (

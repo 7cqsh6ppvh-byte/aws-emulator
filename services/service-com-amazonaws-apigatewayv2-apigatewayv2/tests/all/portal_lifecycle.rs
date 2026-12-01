@@ -843,21 +843,17 @@ pub(crate) const PORTAL_DOMAIN_ID_PREFIX: &str = "p-";
 pub(crate) const PORTAL_DOMAIN_LABEL: &str = "apigw-portal";
 
 /// Assert `value` is the default domain this emulator publishes for the portal `portal_id`:
-/// the one address a consumer of that portal reaches its site at.
+/// the NAME a consumer of that portal addresses its site by.
 ///
 /// `PortalDefaultDomainName` is "the portal default domain name. This domain name is
 /// generated and managed by API Gateway", typed `__stringMin3Max256`: the service MINTS the
-/// value and SERVES the portal there, so what a client does with it is reach the site on it.
-/// This emulator therefore publishes the `host:port` of the socket the core opened for the
-/// portal ("the `host:port` a client dials … Use it for a field an AWS API returns without a
-/// scheme", `emulator_server::ResourceListener::authority`) and, for a portal it could open no
-/// socket for, the name generated from that portal's own id and Region in the zone this
-/// emulator announces in ([`assert_generated_domain_name`]). Neither form carries a scheme,
-/// userinfo or a path, and neither sits in AWS's own zone, which leads away from this process.
-///
-/// WHICH of the two a row expects is that row's own business — [`assert_dialable_domain`] and
-/// [`assert_generated_domain_name`] are the two readings — and what is asserted here is what
-/// holds of the member whichever address the portal got.
+/// value and ANSWERS for it, and what it mints is a DOMAIN NAME — a host, with no port, no
+/// scheme, no userinfo and no path, generated from the portal's own id and the Region it
+/// lives in, in the zone this emulator announces its own names in
+/// ([`assert_generated_domain_name`]). It never sits in AWS's own zone, which leads away
+/// from this process, and it is never one of this emulator's own listener ADDRESSES, which
+/// carry the port they answer on and belong in the URL-typed members that send a client to
+/// the site ([`assert_dialable_domain`], which is what those carry).
 pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &str) {
     let (min, max) = DOMAIN_NAME_LENGTH;
     let length = value.chars().count();
@@ -865,15 +861,16 @@ pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &
         (min..=max).contains(&length),
         "case {case:?}: expected a value of {min}..{max} characters, got {length} in {value:?}"
     );
-    // A domain-name member carries a host and, where the host is one of this emulator's own
-    // listeners, the port it answers on — never a scheme, userinfo or a path.
+    // A domain-name member carries a host and nothing else: no scheme, userinfo, path — and
+    // no port, which is no part of a name.
     assert!(
         !value.contains("://")
             && !value.contains(' ')
             && !value.contains('@')
-            && !value.contains('/'),
-        "case {case:?}: expected a host, with at most the port it answers on, and no scheme, \
-         userinfo or path, got {value:?} (portal {portal_id})"
+            && !value.contains('/')
+            && !value.contains(':'),
+        "case {case:?}: expected a host with no scheme, userinfo, path or port, got {value:?} \
+         (portal {portal_id})"
     );
     assert!(
         !host_of_published_domain(value)
@@ -885,12 +882,11 @@ pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &
         "case {case:?}: a host in AWS's own zone leads away from this emulator, got {value:?} \
          (portal {portal_id})"
     );
-    // One of the two readings holds: the address of the portal's own socket, or the name a
-    // portal with no socket of its own publishes.
+    // And it is the name generated for THIS portal, which is what makes two portals of one
+    // account publish two names.
     assert!(
-        dialable_published_domain(value).is_some() || generated_domain_labels(value, portal_id),
-        "case {case:?}: expected either the address of the portal's own socket or the name \
-         generated for {portal_id}, got {value:?}"
+        generated_domain_labels(value, portal_id),
+        "case {case:?}: expected the name generated for {portal_id}, got {value:?}"
     );
 }
 
@@ -900,12 +896,11 @@ fn host_of_published_domain(value: &str) -> &str {
     ::service_common::data_plane_addressing::host_only(value)
 }
 
-/// The PORT a published domain names, when the value is an address of this emulator's own: a
-/// host a client of this machine dials as it stands — an address literal of its interfaces, or
-/// the name RFC 6761 reserves for the loopback interface — with a port the core assigned.
+/// The PORT an address of one of this emulator's own listeners names: a host a client of this
+/// machine dials as it stands — an address literal of its interfaces, or the name RFC 6761
+/// reserves for the loopback interface — with a port the core assigned.
 ///
-/// `None` for a value that is no such address, which is what the generated NAME a socketless
-/// portal publishes is.
+/// `None` for a value that is no such address, which is what a generated domain NAME is.
 fn dialable_published_domain(value: &str) -> Option<u16> {
     let host = host_of_published_domain(value).trim_matches(['[', ']']);
     let dialable = host.parse::<std::net::IpAddr>().is_ok()
@@ -929,11 +924,12 @@ fn generated_domain_labels(value: &str, portal_id: &str) -> bool {
         && labels.last().copied() == Some(ANNOUNCED_LOOPBACK_NAME)
 }
 
-/// Assert `value` is an address a client of this machine DIALS — the `host:port` of the socket
-/// this emulator opened for the portal — and answer the port it names.
+/// Assert `value` is an address a client of this machine DIALS — the `host:port` of a socket
+/// this emulator serves a portal's site on — and answer the port it names.
 ///
-/// What a portal that was given a socket of its own publishes as its default domain, which is
-/// every portal of an emulator whose runtime can bind one.
+/// What the URL-typed members that send a client to the site carry (`Preview$PreviewUrl`),
+/// which is NOT what the domain-name member carries
+/// ([`assert_published_domain_name`]).
 pub(crate) fn assert_dialable_domain(case: &str, value: &str) -> u16 {
     let port = dialable_published_domain(value);
     assert!(
@@ -944,8 +940,8 @@ pub(crate) fn assert_dialable_domain(case: &str, value: &str) -> u16 {
     port.unwrap_or_default()
 }
 
-/// Assert `value` is the NAME generated for the portal `portal_id` in `region` — what a portal
-/// this emulator could open NO socket for publishes, since it has no address of its own.
+/// Assert `value` is the NAME generated for the portal `portal_id` in `region` — what every
+/// portal of this service publishes as its default domain.
 pub(crate) fn assert_generated_domain_name(case: &str, value: &str, portal_id: &str, region: &str) {
     assert_eq!(
         value,

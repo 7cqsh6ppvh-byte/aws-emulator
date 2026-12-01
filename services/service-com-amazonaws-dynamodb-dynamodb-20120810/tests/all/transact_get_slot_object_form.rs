@@ -4,13 +4,14 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and WHEN it is there is decided by the reader: `TransactGetItems` carries
-//! it only where the read came to at least one PAIR — "if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — while the PartiQL read transaction carries it wherever the
-//! key held an item, holding the map with nothing in it where the projection named no location
-//! of the item it found. So one transaction answers all three slot shapes at once, and the two
-//! readers answer the same reads differently for exactly one of them.
+//! read projected to, and is there wherever the key held an ITEM — "If a requested item could
+//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
+//! has no projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`) — so a slot whose projection named no location of the item it
+//! found carries the member holding the map with nothing in it and a slot whose key held none
+//! carries no member at all. Both readers that answer in that envelope state it alike, so one
+//! transaction answers all three slot shapes at once and the two readers answer the same reads
+//! the same way.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -88,9 +89,9 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // Each row: the reads, and the whole body each reader must answer with — the PartiQL read
-    // transaction's, and `TransactGetItems`' with an EMPTY `Item` dropped to no member.
-    let rows: Vec<(&str, Vec<Read>, Value, Value)> = vec![
+    // Each row: the reads, and the whole body BOTH readers must answer with — one rule, so one
+    // body per row, read twice.
+    let rows: Vec<(&str, Vec<Read>, Value)> = vec![
         (
             "pairs, an empty projection and a key that holds nothing",
             vec![
@@ -98,7 +99,6 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), {}, {}]),
             json!([pairs.clone(), {"Item": {}}, {}]),
         ),
         (
@@ -108,7 +108,6 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([{}, {}, pairs.clone()]),
             json!([{}, {"Item": {}}, pairs.clone()]),
         ),
         (
@@ -118,25 +117,19 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([{}, {}, {}]),
             json!([{}, {"Item": {}}, {}]),
         ),
         (
             "one read alone, which came to its pair",
             vec![Read { partition: "seed", projection: "note" }],
-            json!([pairs.clone()]),
             json!([pairs]),
         ),
     ];
 
-    for (case, reads, from_get, from_statements) in &rows {
-        for (reader, answered, expected) in [
-            ("TransactGetItems", transacted(&router, reads).await, from_get),
-            (
-                "ExecuteTransaction",
-                selected(&router, reads).await,
-                from_statements,
-            ),
+    for (case, reads, expected) in &rows {
+        for (reader, answered) in [
+            ("TransactGetItems", transacted(&router, reads).await),
+            ("ExecuteTransaction", selected(&router, reads).await),
         ] {
             assert_eq!(
                 answered, *expected,

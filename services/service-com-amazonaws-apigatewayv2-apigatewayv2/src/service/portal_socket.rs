@@ -5,13 +5,14 @@
 //! `CreatePortal` mints a portal whose site a CONSUMER fetches: the portal's default domain
 //! name is "generated and managed by API Gateway"
 //! (`EndpointConfigurationResponse$PortalDefaultDomainName`), and what `PublishPortal` builds
-//! is served under it — so a client that reads that member off the create or off `GetPortal`
+//! is served for it — so a client that reads that member off the create or off `GetPortal`
 //! and asks for its root expects the portal's site, and expects to stop getting it once
 //! `DisablePortal` has taken the publication down.
 //!
-//! A domain name carries no port of AWS's own, so the ADDRESS a client is handed is one of this
-//! emulator's own: each portal is given a socket ([`crate::state::portal_transport`]) whose
-//! `host:port` the portal publishes as its default domain name and as its URL-typed members.
+//! That member carries a NAME, which nothing on this machine resolves, so the ADDRESS the site
+//! is served at is one of this emulator's own: each portal is given a socket
+//! ([`crate::state::portal_transport`]) whose `host:port` the portal's URL-typed members carry,
+//! and which answers for the announced name as well ([`super::portal`] claims both).
 //! This module is the handler the core hands each connection accepted there:
 //!
 //! 1. encryption is negotiated in band, because the address is published for `https` callers

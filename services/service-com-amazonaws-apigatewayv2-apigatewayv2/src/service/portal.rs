@@ -205,21 +205,28 @@ fn resolve<'s, 'r>(
     None
 }
 
-/// The portal whose own domain `host` is, or `None` for a host no portal of this service
-/// records.
+/// The portal whose own address or domain `host` is, or `None` for a host no portal of this
+/// service records.
 ///
-/// Both domains a portal reports are its own: the default one it publishes — the address of
-/// the socket this emulator serves the portal's site on, or the name generated from the
-/// portal's own id and Region for a portal that got no socket
-/// ([`crate::state::announced_portal_default_domain_name`]) — and the `DomainName` the account
-/// brought
-/// ("You can provide a custom domain to override this value").
+/// THREE values of a portal's record are its own, and a request addressed at any of them is
+/// that portal's:
+///
+/// * the `host:port` this emulator SERVES the portal's site at — the socket the core opened
+///   for it ([`Portal::site_base`]), which is what every URL-typed member that sends a client
+///   to the site carries (`Preview$PreviewUrl`), so a client that fetches one of those URLs is
+///   answered by this plane. (A portal this emulator could open no socket for carries its own
+///   path there instead, which the path-style resolution above claims.)
+/// * the default domain it publishes — the NAME generated from the portal's own id and Region
+///   ([`crate::state::announced_portal_default_domain_name`]), which a consumer writes in a
+///   `Host` header;
+/// * and the `DomainName` the account brought ("You can provide a custom domain to override
+///   this value").
 ///
 /// A host is compared case-insensitively (RFC 4343) and without its userinfo, BOTH as the
-/// request wrote it (with the `:port`, which is what matches a published address) and with the
+/// request wrote it (with the `:port`, which is what matches a served address) and with the
 /// port removed (which is what matches a name, where the port is no part of it).
 ///
-/// Only a portal the account still HOLDS claims its domains: a portal `DeletePortal` has
+/// Only a portal the account still HOLDS claims its addresses: a portal `DeletePortal` has
 /// taken away serves nothing, so the host it recorded is a host this service answers for no
 /// longer, whatever tombstone of it the store keeps for `GetPortal` to report.
 fn portal_of_host<'s>(
@@ -236,7 +243,10 @@ fn portal_of_host<'s>(
     };
     store.live_portals().find(|portal| {
         let endpoint = &portal.endpoint_configuration;
-        addresses(&endpoint.portal_default_domain_name)
+        // The served address only where it IS an authority: a site_base carrying the portal's
+        // own path is reached path-style, not host-style.
+        (!portal.site_base.contains('/') && addresses(&portal.site_base))
+            || addresses(&endpoint.portal_default_domain_name)
             || endpoint.domain_name.as_deref().is_some_and(addresses)
     })
 }

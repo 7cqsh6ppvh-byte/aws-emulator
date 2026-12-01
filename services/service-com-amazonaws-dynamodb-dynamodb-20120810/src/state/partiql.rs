@@ -2077,14 +2077,12 @@ impl StatementParser<'_> {
     /// which is what makes quoting the way a name that collides with a keyword is
     /// spelled.
     ///
-    /// Text that STOPS where the name belongs spells no name either, so it earns the same
-    /// defect as text that spells the wrong token there
-    /// ([`ParseDefect::Identifier`]): what the position needed is a name, whether the
-    /// statement wrote something else or nothing at all.
+    /// Text that STOPS where the name belongs spells no TOKEN at all, so the parse stopped
+    /// with nothing at the position to read: that is the defect text running out anywhere a
+    /// term is required earns ([`ParseDefect::UnexpectedTerm`], which [`Self::bump`] reports
+    /// for every such position), and not the phrase for a token that IS there and is no name
+    /// ([`ParseDefect::Identifier`]).
     fn identifier(&mut self) -> Result<String, RequestError> {
-        if self.at_end() {
-            return Err(statement_parse_error(ParseDefect::Identifier));
-        }
         match self.bump()? {
             Token::Word(word) if is_statement_keyword(word) => Err(unexpected_word(word)),
             Token::Word(word) => Ok(word.clone()),

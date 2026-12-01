@@ -18,14 +18,12 @@
 //! cluster whose client authentication does not turn SASL/SCRAM on has nothing
 //! to authenticate with those secrets ([`crate::state::SASL_SCRAM_NOT_ENABLED_MESSAGE`]).
 //! The ORDER between them follows what each decision has to READ. The addressed
-//! `ClusterArn`'s own shape, and a `SecretArnList` entry that is no ARN AT ALL,
-//! are functions of the request alone — such an entry references no resource of
-//! any service, so a batch carrying one is refused as a bad request whether or not
-//! this endpoint holds the cluster it addresses. The cluster is resolved next, so a
-//! readable request against a cluster this endpoint holds no record of is answered
-//! about that cluster. An entry that IS an ARN and still references no Secrets
-//! Manager secret is decided after it, since it does name a resource and the
-//! cluster is what the batch would have acted on.
+//! `ClusterArn`'s own shape is a function of the request alone, so it is decided
+//! first: a value that is no cluster ARN addresses nothing to resolve. The
+//! cluster is resolved next, so a readable request against a cluster this
+//! endpoint holds no record of is answered about that cluster — ahead of every
+//! member the BODY carries, `SecretArnList` among them, whether its entries
+//! reference a resource or are no ARN at all.
 //! Before the client-authentication test, the cluster's STATE is what decides
 //! whether its secret set can be acted on at all: a cluster outside
 //! [`crate::state::CLUSTER_STATES_SCRAM_SECRETS_ARE_SERVED_FROM`] is refused on
@@ -228,24 +226,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // An entry that is no ARN AT ALL references no resource, of this service
-        // or of any other, so nothing the request names has to be resolved for it
-        // to be unusable: it is decided from the REQUEST alone, ahead of the
-        // cluster the batch addresses. A batch carrying one is refused whole and
-        // associates none of its secrets.
-        if input
-            .secret_arn_list
-            .iter()
-            .any(|arn| !crate::state::is_arn(arn))
-        {
-            return Err(secret_arn_invalid());
-        }
-
         // The CLUSTER the call is ADDRESSED to is resolved next: the batch names
         // secrets of one cluster, so a request whose cluster this endpoint holds
         // none of acts on nothing, and the caller is told about the cluster rather
-        // than sent to correct an entry that REFERENCES a resource on a call that
-        // could not have been served anyway. Resolved through
+        // than sent to correct an entry of the BODY on a call that could not have
+        // been served anyway. Resolved through
         // the settling lookup, as every operation that reaches a cluster does,
         // so this writer and the readers agree about which clusters this
         // endpoint holds and about what the clock already owed them; the lock is
@@ -263,12 +248,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // And an entry that IS an ARN but references no Secrets Manager SECRET —
-        // an ARN of another service, or one of Secrets Manager naming no secret —
-        // is a reference this cluster's secret set cannot hold: the same refusal,
-        // decided here, after the addressed cluster, because such an entry does
-        // reference a resource and the cluster is what the batch would have acted
-        // on.
+        // And an entry of the BODY this cluster's secret set cannot hold — one that
+        // is no ARN at all, an ARN of another service, or one of Secrets Manager
+        // naming no secret — is refused here, AFTER the addressed cluster: the
+        // `ClusterArn` the request ADDRESSES is resolved before anything the body
+        // carries is judged, so a batch against a cluster this endpoint holds no
+        // record of is answered about that cluster whatever its `SecretArnList`
+        // spells.
         if input
             .secret_arn_list
             .iter()

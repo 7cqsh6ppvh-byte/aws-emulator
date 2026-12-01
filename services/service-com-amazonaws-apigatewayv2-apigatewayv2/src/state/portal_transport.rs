@@ -5,15 +5,16 @@
 //!
 //! `EndpointConfigurationResponse$PortalDefaultDomainName` is the domain a CONSUMER of a
 //! developer portal is handed — "this domain name is generated and managed by API Gateway" —
-//! and what that consumer does with it is REACH the site on it. A name under API Gateway's own
-//! zone resolves to nothing on the machine this emulator runs on, so what this emulator
-//! announces is an ADDRESS of its own: each portal gets a socket opened through the core
-//! (`engine.listeners()`, which owns the socket, the bind interface, the port range and the
-//! connection caps), and the record keeps the `host:port` that socket answers on as the domain
-//! it publishes and as the base of every URL-typed member that sends a client to the site — the
-//! same practice a custom domain name follows for its own published address
-//! ([`super::domain_name_transport`]). A client dials exactly what it was told
-//! (`crate::state::announced_portal_default_domain_name`).
+//! and what that consumer does with it is ADDRESS the site by it. That member carries a NAME,
+//! generated from the portal's own id and Region
+//! (`crate::state::announced_portal_default_domain_name`), which this service ANSWERS for
+//! host-style; the socket is the ADDRESS the site is served at, and it is what every URL-typed
+//! member that sends a client to the site carries, because a client FETCHES those. Each portal
+//! gets one opened through the core (`engine.listeners()`, which owns the socket, the bind
+//! interface, the port range and the connection caps), and the record keeps the `host:port` it
+//! answers on as that base — the same practice a custom domain name follows for its own
+//! published address ([`super::domain_name_transport`]). A client dials exactly what it was
+//! told.
 //!
 //! The socket is the ADDRESS, not the data plane: what a request it accepts is answered BY —
 //! the build of the portal's last settled publish, its preview, or the refusal a portal

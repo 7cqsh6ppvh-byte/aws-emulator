@@ -11,11 +11,11 @@
 //! > name. This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). The service MINTS
-//! > the value — no caller supplies it — and SERVES the portal on it, so what a client does
-//! > with it is reach the portal's site there. This emulator therefore announces the
-//! > `host:port` of the socket it opened for that portal; it is settled ONCE, by the create,
-//! > so every later reader reports that one value; and the service MANAGES what answers
-//! > there, so the value is a host this emulator claims for that portal.
+//! > the value — no caller supplies it — and it is a DOMAIN NAME, so this emulator mints a
+//! > name: the portal's own id and the Region it lives in, in the zone it may announce a name
+//! > of its own in, with no port and no path in it. It is settled ONCE, by the create, so
+//! > every later reader reports that one value; and the service MANAGES what answers there, so
+//! > the value is a host this emulator claims for that portal.
 //!
 //! The rows span what the rule generalises over: the Region the calls are signed for, the
 //! endpoint the calls reach this emulator at (a loopback address with a port, the loopback
@@ -31,7 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{fetch, refused, FORBIDDEN, FORBIDDEN_MESSAGE};
 use crate::portal_lifecycle::{
-    assert_dialable_domain, assert_published_domain_name, portal_content,
+    assert_generated_domain_name, assert_published_domain_name, portal_content,
 };
 
 /// The status and sentence a portal's domain answers for a path the portal serves no page at
@@ -142,8 +142,8 @@ async fn portal_of_row(emulator: &MultiServiceRouter, row: &Row, index: usize) -
 }
 
 /// RULE: every operation that reports a portal reports the one value the service minted for
-/// it — the address this emulator serves that portal's site at — and never an address of
-/// another portal's or of the endpoint the reading call reached.
+/// it — the name generated from that portal's own id and Region — and never a name of another
+/// portal's or of the endpoint the reading call reached.
 #[tokio::test]
 async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
     for row in rows() {
@@ -155,18 +155,19 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
             let (portal_id, created) = portal_of_row(&emulator, &row, index).await;
             let name = reported_name(case, "CreatePortal", &created);
             assert_published_domain_name(&format!("{case}: CreatePortal"), &name, &portal_id);
-            // The address of the socket THIS portal was given: a host a client of this machine
-            // dials, with the port the core assigned it — so it is no endpoint of the control
-            // plane the create was addressed at, and no other portal's.
-            let port = assert_dialable_domain(&format!("{case}: CreatePortal"), &name);
+            // The name minted for THIS portal: its own id and Region, in the zone this
+            // emulator announces its own names in — so it is no endpoint of the control plane
+            // the create was addressed at, and no other portal's.
+            assert_generated_domain_name(
+                &format!("{case}: CreatePortal"),
+                &name,
+                &portal_id,
+                row.region,
+            );
             assert_ne!(
                 name, row.host,
                 "case {case:?}: the endpoint this create reached is not the portal's own site \
                  address, got {created}"
-            );
-            assert!(
-                port > 0,
-                "case {case:?}: expected the port the portal's socket answers on, got {created}"
             );
             // A domain the account brought is reported beside it and displaces nothing.
             let brought = created

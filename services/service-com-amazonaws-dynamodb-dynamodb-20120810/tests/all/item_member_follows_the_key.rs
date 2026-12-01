@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! WHICH fact decides that an `ItemResponse` carries its `Item` member, driven end to end over
+//! the wire: the KEY, not the reader and not what the projection came to.
+//!
+//! RULE under test: the one optional `Item` member of an `ItemResponse`
+//! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
+//! projected to and is there wherever the key held an ITEM — "If a requested item could not be
+//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`): the EMPTY MAP is what the member holds for an item that WAS
+//! retrieved and projected nothing, and only a key that held no item leaves the member out. It
+//! is the same rule the single-item reader states in its own `Item` member ("If there is no
+//! matching item, GetItem does not return any data and there will be no Item element in the
+//! response"), so `GetItem` is the reference every transactional slot is held to.
+//!
+//! The rows differ along what the rule generalises over: what the key holds (an item with the
+//! projected attribute, an item without it, no item at all), the FORM of the projection that
+//! comes to nothing (a missing attribute, a path into a map, a path past the end of a list, a
+//! path through a scalar, no projection at all), how many slots the transaction carries and in
+//! which position such a slot sits, and both readers that answer in this envelope
+//! (`TransactGetItems` and the PartiQL read transaction).
+
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use crate::emulator::{emulator, ok};
+use crate::table_items::create_active_table;
+
+/// The table every read below addresses, named in lower case so a statement can address it
+/// unquoted.
+const TABLE: &str = "itemmemberfollowskey";
+
+/// The item the projections are applied to: attributes of several shapes, so a path can come to
+/// nothing inside a map, past the end of a list and through a scalar.
+fn stored_item(partition: &str) -> Value {
+    json!({
+        "pk": {"S": partition},
+        "note": {"S": "hello"},
+        "doc": {"M": {"leaf": {"S": "deep"}}},
+        "parts": {"L": [{"S": "zero"}, {"S": "one"}]},
+    })
+}
+
+/// The emulator holding that table with two items in it: "Transaction requests cannot include
+/// multiple operations on one item", so a slot read BESIDE another addresses its own key.
+async fn seeded() -> MultiServiceRouter {
+    let router = emulator();
+    create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
+    for partition in ["seed", "other"] {
+        ok(
+            &router,
+            "PutItem",
+            json!({"TableName": TABLE, "Item": stored_item(partition)}),
+        )
+        .await;
+    }
+    router
+}
+
+/// One row: the key a slot addresses, the projection it states (`None` for a read that states
+/// none), and the `Item` member every reader must report for it.
+struct Row {
+    case: &'static str,
+    partition: &'static str,
+    projection: Option<&'static str>,
+    reported: Option<Value>,
+}
+
+fn rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "an item whose projection names an attribute it holds",
+            partition: "seed",
+            projection: Some("note"),
+            reported: Some(json!({"note": {"S": "hello"}})),
+        },
+        Row {
+            case: "an item read with no projection at all",
+            partition: "other",
+            projection: None,
+            reported: Some(stored_item("other")),
+        },
+        Row {
+            case: "an item whose projection names an attribute it does not hold",
+            partition: "seed",
+            projection: Some("absent"),
+            reported: Some(json!({})),
+        },
+        Row {
+            case: "an item whose projection steps into a map that holds nothing there",
+            partition: "seed",
+            projection: Some("doc.gap"),
+            reported: Some(json!({})),
+        },
+        Row {
+            case: "an item whose projection steps past the end of a stored list",
+            partition: "seed",
+            projection: Some("parts[9]"),
+            reported: Some(json!({})),
+        },
+        Row {
+            case: "an item whose projection steps through a scalar",
+            partition: "seed",
+            projection: Some("note.gap"),
+            reported: Some(json!({})),
+        },
+        Row {
+            case: "a key that holds no item",
+            partition: "nothing",
+            projection: Some("note"),
+            reported: None,
+        },
+        Row {
+            case: "a key that holds no item, read with a projection naming nothing",
+            partition: "nothing",
+            projection: Some("absent"),
+            reported: None,
+        },
+    ]
+}
+
+/// The `Get` element a row submits.
+fn element(row: &Row) -> Value {
+    let mut get = json!({"TableName": TABLE, "Key": {"pk": {"S": row.partition}}});
+    if let Some(projection) = row.projection {
+        get["ProjectionExpression"] = Value::String(projection.to_string());
+    }
+    json!({"Get": get})
+}
+
+/// The `Item` member the SINGLE-ITEM reader reports for a row: the reference every slot is held
+/// to.
+async fn single_item_member(router: &MultiServiceRouter, row: &Row) -> Option<Value> {
+    let mut request = json!({
+        "TableName": TABLE,
+        "Key": {"pk": {"S": row.partition}},
+        "ConsistentRead": true,
+    });
+    if let Some(projection) = row.projection {
+        request["ProjectionExpression"] = Value::String(projection.to_string());
+    }
+    ok(router, "GetItem", request).await.get("Item").cloned()
+}
+
+/// The `Responses` a `TransactGetItems` over `elements` reports.
+async fn transacted(router: &MultiServiceRouter, elements: Vec<Value>) -> Value {
+    ok(
+        router,
+        "TransactGetItems",
+        json!({"TransactItems": elements}),
+    )
+    .await["Responses"]
+        .clone()
+}
+
+#[tokio::test]
+async fn every_slot_reports_the_member_its_own_key_decides() {
+    let router = seeded().await;
+
+    for row in rows() {
+        // The reference answer: the reader whose `Item` member states those same two facts for
+        // the same key and the same projection.
+        let reference = single_item_member(&router, &row).await;
+        assert_eq!(
+            reference, row.reported,
+            "case {:?}: GetItem must report Item {:?}, got {reference:?}",
+            row.case, row.reported
+        );
+
+        let responses = transacted(&router, vec![element(&row)]).await;
+        assert_eq!(
+            responses.as_array().map(Vec::len),
+            Some(1),
+            "case {:?}: one ItemResponse per element, got {responses}",
+            row.case
+        );
+        assert_eq!(
+            responses[0].get("Item").cloned(),
+            row.reported,
+            "case {:?} (TransactGetItems): expected Item {:?}, got {responses}",
+            row.case,
+            row.reported
+        );
+        // The envelope carries that one member and nothing else, and carries it exactly where
+        // the reference reader does.
+        assert_eq!(
+            responses[0].as_object().map(serde_json::Map::len),
+            Some(usize::from(row.reported.is_some())),
+            "case {:?} (TransactGetItems): expected the ItemResponse to carry {} member(s), got \
+             {responses}",
+            row.case,
+            usize::from(row.reported.is_some())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
+    let router = seeded().await;
+
+    // Each row read BESIDE a slot that comes to a pair, in both orders: an `ItemResponse`
+    // "corresponds to the TransactGetItem object in the same position", so one slot's outcome
+    // changes nothing about its neighbour's member.
+    let neighbour = Row {
+        case: "the neighbour, which comes to its pair",
+        partition: "other",
+        projection: Some("note"),
+        reported: Some(json!({"note": {"S": "hello"}})),
+    };
+    for row in rows() {
+        if row.partition == neighbour.partition {
+            continue;
+        }
+        for (case, elements, at, other) in [
+            (
+                format!("{} first", row.case),
+                vec![element(&row), element(&neighbour)],
+                0usize,
+                1usize,
+            ),
+            (
+                format!("{} last", row.case),
+                vec![element(&neighbour), element(&row)],
+                1usize,
+                0usize,
+            ),
+        ] {
+            let responses = transacted(&router, elements).await;
+            assert_eq!(
+                responses.as_array().map(Vec::len),
+                Some(2),
+                "case {case:?}: one ItemResponse per element, got {responses}"
+            );
+            assert_eq!(
+                responses[at].get("Item").cloned(),
+                row.reported,
+                "case {case:?}: expected Item {:?} at {at}, got {responses}",
+                row.reported
+            );
+            assert_eq!(
+                responses[other].get("Item").cloned(),
+                neighbour.reported,
+                "case {case:?}: the neighbouring slot reports its own projection, got \
+                 {responses}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_partiql_read_transaction_reports_the_same_member() {
+    let router = seeded().await;
+
+    // The other reader of this envelope answers the same reads the same way: the rule is the
+    // envelope's, so a statement that projected nothing of an item it FOUND carries the member
+    // holding the map with nothing in it, and one whose key held no item carries none.
+    for row in rows() {
+        let projection = row.projection.unwrap_or("*");
+        let answered = ok(
+            &router,
+            "ExecuteTransaction",
+            json!({"TransactStatements": [{"Statement": format!(
+                "SELECT {projection} FROM {TABLE} WHERE pk = '{}'",
+                row.partition
+            )}]}),
+        )
+        .await;
+        assert_eq!(
+            answered["Responses"][0].get("Item").cloned(),
+            row.reported,
+            "case {:?} (ExecuteTransaction): expected Item {:?}, got {answered}",
+            row.case,
+            row.reported
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_transactional_reads_leave_every_addressed_key_as_it_was() {
+    let router = seeded().await;
+
+    for row in rows() {
+        transacted(&router, vec![element(&row)]).await;
+    }
+    // A read reports what a projection came to: it neither narrows a stored item nor mints one
+    // at a key that held none.
+    for partition in ["seed", "other"] {
+        let read = ok(
+            &router,
+            "GetItem",
+            json!({"TableName": TABLE, "Key": {"pk": {"S": partition}},
+                   "ConsistentRead": true}),
+        )
+        .await;
+        assert_eq!(
+            read["Item"],
+            stored_item(partition),
+            "case {partition:?}: the projected reads must leave the stored item whole, got \
+             {read}"
+        );
+    }
+    let absent = ok(
+        &router,
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "nothing"}}, "ConsistentRead": true}),
+    )
+    .await;
+    assert_eq!(
+        absent.get("Item"),
+        None::<&Value>,
+        "the read must not mint the item its slot reported nothing for, got {absent}"
+    );
+}

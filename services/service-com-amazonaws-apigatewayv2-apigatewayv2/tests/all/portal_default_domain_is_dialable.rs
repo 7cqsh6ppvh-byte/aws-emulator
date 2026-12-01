@@ -1,26 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The default domain a portal announces is an address a consumer DIALS, and the portal's site
-//! answers there only while it is published.
+//! The default domain a portal announces is a NAME a consumer ADDRESSES the site by, and the
+//! portal's site answers for that name only while it is published.
 //!
-//! The rule, one level above the recorded cases (two behavioural checks that read
-//! `endpointConfiguration.portalDefaultDomainName` off `CreatePortal`/`GetPortal`, built
-//! `https://<that value>/` and could not address this emulator with it at all):
+//! (The file's name predates the rule below, and the tooling a fix is made with cannot rename
+//! a file.)
 //!
-//! > A member that hands a caller the address a resource's own data plane is reached at
-//! > carries an address THIS EMULATOR answers at: the `host:port` of the listener the core
-//! > opened for that resource ("the `host:port` a client dials … Use it for a field an AWS API
-//! > returns without a scheme", `emulator_server::ResourceListener::authority`), which is what
-//! > this service already publishes for every other such member it mints
-//! > (`DomainName$ApiGatewayDomainName`, `Api$ApiEndpoint`). So
-//! > `EndpointConfigurationResponse$PortalDefaultDomainName` — "the portal default domain
-//! > name. This domain name is generated and managed by API Gateway", the one address a
-//! > portal's create and every later reader hand a consumer — is an address a client of this
-//! > machine opens a connection to and fetches the site on. AWS's own form is a NAME that AWS
-//! > answers for; a name of this emulator's own minting resolves to no port anything here
-//! > listens on, so publishing one publishes an address nothing reaches. What answers there is
-//! > the portal's publication: the site once `PublishPortal` has settled in `PUBLISHED`, and
-//! > never again on that address once `DisablePortal` has driven the portal to `DISABLED`.
+//! The rule, one level above the recorded cases (a `CreatePortal` whose
+//! `endpointConfiguration.portalDefaultDomainName` was asserted by shape rather than by
+//! value):
+//!
+//! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
+//! > name. This domain name is generated and managed by API Gateway", typed
+//! > `__stringMin3Max256`
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): a DOMAIN NAME, so
+//! > the member carries a name — a host with no scheme, no path and no PORT, which is what a
+//! > consumer writes in a `Host` header and points a DNS alias at (the
+//! > `PortalDomainHostedZoneId` beside it is for exactly that). This emulator mints it from the
+//! > portal's own id and the Region it lives in, in the zone it may announce a name of its own
+//! > in, and never in AWS's own zone, which leads away from this process. The ADDRESS this
+//! > emulator serves the site at — the `host:port` of the listener the core opened for that
+//! > portal — is what the URL-typed members that send a client to the site carry
+//! > (`Preview$PreviewUrl`), because a client fetches those. So a consumer that dials the
+//! > address the site is served at, addressing the announced name, reaches the portal's own
+//! > site: refused while nothing is live, served once `PublishPortal` has settled in
+//! > `PUBLISHED`, and refused again, on every later probe, once `DisablePortal` has driven the
+//! > portal to `DISABLED`.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at (a
 //! loopback literal with a port, the loopback name with a port, one of AWS's own hosts), the
@@ -29,11 +34,11 @@
 //! `Authorization` alternative (`None` and a `CognitoConfig`) and how many portal products the
 //! portal includes. The recorded cases are the first row.
 //!
-//! Every probe here is a REAL connection to the address the response published — nothing is
-//! addressed through this emulator's front door — because a value that passes every in-process
-//! check and is still not an address on this machine is exactly the defect this pins. Nothing
-//! is timed: a wait is for the CONDITION the control plane reports, bounded only so a case
-//! that will never hold cannot hang the suite.
+//! Every probe here is a REAL connection to the address the response published the site at —
+//! nothing is addressed through this emulator's front door — because a value that passes every
+//! in-process check and is still not served on this machine is exactly the defect this pins.
+//! Nothing is timed: a wait is for the CONDITION the control plane reports, bounded only so a
+//! case that will never hold cannot hang the suite.
 
 use std::time::Duration;
 
@@ -44,10 +49,11 @@ use tokio::net::TcpStream;
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::custom_domain_mapping_invoke::{request_as, Answer};
 use crate::portal_lifecycle::{
-    assert_dialable_domain, assert_published_domain_name, custom_colors, portal_content,
+    assert_dialable_domain, assert_generated_domain_name, assert_published_domain_name,
+    custom_colors, portal_content,
 };
 
-/// The statuses the published address answers with: the portal's page, and the refusal a site
+/// The statuses the published site answers with: the portal's page, and the refusal a site
 /// with nothing live earns.
 const SERVED: u16 = 200;
 const FORBIDDEN: u16 = 403;
@@ -72,6 +78,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How many times a row re-probes the address after the portal reports `DISABLED`: a
 /// revocation holds, so every probe after it answers non-200, not just the first.
 const PROBES_AFTER_DISABLE: usize = 3;
+
+/// The path a preview is served under, which is what the announced preview URL ends with.
+const PREVIEW_SEGMENT: &str = "preview";
 
 /// One row: the endpoint the row's control-plane calls are addressed at, the Region they are
 /// signed for, the request `CreatePortal` is given, and how many portal products the portal
@@ -118,7 +127,7 @@ fn brought_domain_portal(region: &str) -> Value {
         },
         "portalContent": {
             "displayName": "Brought Domain Dialable Portal",
-            "description": "A portal whose consumers dial the address it publishes",
+            "description": "A portal whose consumers address the name it publishes",
             "theme": { "customColors": custom_colors() }
         }
     })
@@ -204,9 +213,14 @@ fn announced(case: &str, source: &str, body: &Value) -> String {
 
 /// The `PublishStatus` a portal reports now, read through `GetPortal` — the reader a consumer
 /// of the portal has.
-async fn publish_status(emulator: &MultiServiceRouter, row: &Row, portal_id: &str) -> (String, Value) {
+async fn publish_status(
+    emulator: &MultiServiceRouter,
+    row: &Row,
+    portal_id: &str,
+) -> (String, Value) {
     let case = row.case;
-    let (status, read) = control(emulator, row, "GET", &format!("/v2/portals/{portal_id}"), None).await;
+    let (status, read) =
+        control(emulator, row, "GET", &format!("/v2/portals/{portal_id}"), None).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected 200 from GetPortal, got {status} {read}"
@@ -241,9 +255,69 @@ async fn until_publish_status(
     }
 }
 
-/// Open a connection to the address the portal published, so the case fails on the address
-/// rather than on the answer when nothing is listening there.
-async fn assert_accepts_a_connection(case: &str, announced: &str, port: u16) {
+/// The `PreviewStatus` a settled preview reports
+/// (`smithy_query(query="shape",shape="PreviewStatus")`).
+const PREVIEW_READY: &str = "PREVIEW_READY";
+
+/// The `host:port` this emulator SERVES the portal's site at, read off the URL-typed member
+/// that sends a client there: `Preview$PreviewUrl`, which a `PreviewPortal` starts.
+///
+/// Asserted to be an address a client of this machine dials, which is what a URL a client
+/// FETCHES has to carry, and answered as that address so the probes below can open a real
+/// connection to it. The wait is for the CONDITION the control plane reports — a preview only
+/// STARTS a build, and a portal with one in flight publishes nothing until it settles — so the
+/// publish below is not racing this one.
+async fn served_address(emulator: &MultiServiceRouter, row: &Row, portal_id: &str) -> String {
+    let case = row.case;
+    let (status, body) = control(
+        emulator,
+        row,
+        "POST",
+        &format!("/v2/portals/{portal_id}/{PREVIEW_SEGMENT}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected 202 from PreviewPortal, got {status} {body}"
+    );
+    let deadline = std::time::Instant::now() + CONDITION_DEADLINE;
+    let url = loop {
+        let (_, read) = publish_status(emulator, row, portal_id).await;
+        let preview = read.get("preview").cloned().unwrap_or(Value::Null);
+        let reported = preview
+            .get("previewStatus")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if reported == PREVIEW_READY {
+            break preview
+                .get("previewUrl")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: {portal_id} never reported {PREVIEW_READY}, last read {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    let authority = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.strip_suffix(&format!("/{PREVIEW_SEGMENT}")))
+        .unwrap_or_default()
+        .to_string();
+    assert_dialable_domain(
+        &format!("{case}: the address the preview URL carries"),
+        &authority,
+    );
+    authority
+}
+
+/// Open a connection to the address the portal's site is served at, so the case fails on the
+/// address rather than on the answer when nothing is listening there.
+async fn assert_accepts_a_connection(case: &str, served_at: &str, port: u16) {
     let dialled = tokio::time::timeout(
         CONDITION_DEADLINE,
         TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
@@ -251,7 +325,7 @@ async fn assert_accepts_a_connection(case: &str, announced: &str, port: u16) {
     .await;
     assert!(
         dialled.is_ok_and(|connected| connected.is_ok()),
-        "case {case:?}: expected the announced domain {announced:?} to accept a connection"
+        "case {case:?}: expected the served address {served_at:?} to accept a connection"
     );
 }
 
@@ -270,11 +344,13 @@ fn assert_refused(case: &str, answer: &Answer) {
     );
 }
 
-/// RULE: a client that reads `portalDefaultDomainName` and dials it reaches the portal's own
-/// site — refused while nothing is live, served once the publish has settled, and refused
-/// again, on every later probe, once `DisablePortal` has driven the portal to `DISABLED`.
+/// RULE: the announced default domain is the NAME generated for the portal, and a consumer
+/// that dials the address this emulator serves the site at, addressing that name, reaches the
+/// portal's own site — refused while nothing is live, served once the publish has settled, and
+/// refused again, on every later probe, once `DisablePortal` has driven the portal to
+/// `DISABLED`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_dials_the_announced_default_domain_reaches_the_portals_site() {
+async fn a_client_that_addresses_the_announced_default_domain_reaches_the_portals_site() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -292,14 +368,19 @@ async fn a_client_that_dials_the_announced_default_domain_reaches_the_portals_si
         let portal_id = as_str(&created, "portalId");
         let published = announced(case, "CreatePortal", &created);
         assert_published_domain_name(case, &published, &portal_id);
-        // The whole point of the member: it is an address on this machine, with the port the
-        // core assigned the portal's own listener, and that address accepts a connection.
-        let port = assert_dialable_domain(case, &published);
-        assert_accepts_a_connection(case, &published, port).await;
+        // The member is a NAME: the portal's own id and Region, in the zone this emulator
+        // announces its own names in, with no port of any listener in it.
+        assert_generated_domain_name(case, &published, &portal_id, row.region);
 
-        // The reader a consumer that did not make the create uses announces the same address,
-        // and the portal starts out publishing nothing: the address answers the refusal a site
-        // with nothing live earns, which is an answer OF this service.
+        // And the address the site is SERVED at is an address on this machine, with the port
+        // the core assigned the portal's own listener, which accepts a connection.
+        let served_at = served_address(&emulator, &row, &portal_id).await;
+        let port = assert_dialable_domain(case, &served_at);
+        assert_accepts_a_connection(case, &served_at, port).await;
+
+        // The reader a consumer that did not make the create uses announces the same name, and
+        // the portal starts out publishing nothing: a request addressing that name answers the
+        // refusal a site with nothing live earns, which is an answer OF this service.
         let (reported, read) = publish_status(&emulator, &row, &portal_id).await;
         assert_eq!(
             announced(case, "GetPortal", &read),
@@ -314,7 +395,7 @@ async fn a_client_that_dials_the_announced_default_domain_reaches_the_portals_si
         );
         assert_refused(
             &format!("{case}: before the first publish"),
-            &request_as(case, &published, "/", &published).await,
+            &request_as(case, &served_at, "/", &published).await,
         );
 
         let (status, body) = control(
@@ -330,11 +411,11 @@ async fn a_client_that_dials_the_announced_default_domain_reaches_the_portals_si
             "case {case:?}: expected 202 from PublishPortal, got {status} {body}"
         );
 
-        // Once the portal REPORTS itself published, the address serves its page: the two are
-        // the same fact of the record, so a consumer that polled the control plane and then
-        // fetched the published address is served the site.
+        // Once the portal REPORTS itself published, the announced name serves its page: the
+        // two are the same fact of the record, so a consumer that polled the control plane and
+        // then addressed the published name is served the site.
         until_publish_status(&emulator, &row, &portal_id, PUBLISHED).await;
-        let answer = request_as(case, &published, "/", &published).await;
+        let answer = request_as(case, &served_at, "/", &published).await;
         assert_eq!(
             answer.status, SERVED,
             "case {case:?}: expected the portal's page on the announced domain once it reports \
@@ -366,13 +447,13 @@ async fn a_client_that_dials_the_announced_default_domain_reaches_the_portals_si
         // reports DISABLED, is refused rather than served.
         assert_refused(
             &format!("{case}: straight after the disable"),
-            &request_as(case, &published, "/", &published).await,
+            &request_as(case, &served_at, "/", &published).await,
         );
         until_publish_status(&emulator, &row, &portal_id, DISABLED).await;
         for probe in 0..PROBES_AFTER_DISABLE {
             assert_refused(
                 &format!("{case}: probe {probe} after the portal reported {DISABLED}"),
-                &request_as(case, &published, "/", &published).await,
+                &request_as(case, &served_at, "/", &published).await,
             );
         }
     }

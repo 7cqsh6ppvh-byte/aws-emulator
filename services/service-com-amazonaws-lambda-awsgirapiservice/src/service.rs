@@ -653,7 +653,7 @@ fn stated_refusal<O: Operation>(
         unapplied,
     ));
     collections.extend(validation::submitted_maps(req, &violations));
-    let stated = stated_violations(&violations, &collections)?;
+    let stated = stated_violations(Some(O::NAME), &violations, &collections)?;
     Some((violations, stated))
 }
 
@@ -676,8 +676,9 @@ fn stated_in_order(violations: Vec<Violation>) -> Vec<Violation> {
 
 /// How this service words a constraint refusal, from the violations alone: the code and the
 /// envelope are `service-common`'s, the expression a `@pattern` requirement quotes is
-/// [`published_patterns`]'s, and the ORDER an enum's value set is listed in is this service's
-/// ([`reported_enum_order`]).
+/// [`published_patterns`]'s — which for one member depends on the OPERATION that refused, so
+/// `operation` names it where the refusal path knows it and is `None` where it does not — and
+/// the ORDER an enum's value set is listed in is this service's ([`reported_enum_order`]).
 ///
 /// The ONE renderer both refusal paths go through — [`StatedPerOperation`] for a request a
 /// wrapped operation refuses, and [`Service::override_refusal`] for one the centralized
@@ -699,6 +700,7 @@ fn stated_in_order(violations: Vec<Violation>) -> Vec<Violation> {
 /// it is stated through the same grouping ([`grouped_onto_its_collection`]) rather than beside
 /// it: one member, one value, one nested set, deduped however many entries broke it.
 fn stated_violations(
+    operation: Option<&str>,
     violations: &[Violation],
     collections: &std::collections::HashMap<String, String>,
 ) -> Option<Refused> {
@@ -724,14 +726,14 @@ fn stated_violations(
                     ..violation.clone()
                 },
             };
-            // And WHICH published constraint a value broke, where the snapshot folded two of
+            // And WHICH constraint a value broke, where one reading of a member folds two of
             // them into one (see [`published_patterns`]).
-            published_patterns::as_published_constraint(stated)
+            published_patterns::as_published_constraint_for(operation, stated)
         })
         .collect();
     service_common::validation_message::aws_validation_refusal_over_elements_stating(
         &Refusal::Invalid(restated),
-        published_patterns::quoted_pattern,
+        |pattern| published_patterns::quoted_pattern_for(operation, pattern),
         |collection| collections.get(collection).cloned(),
         validation::element_set,
     )
@@ -1117,8 +1119,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   protocol, so it lives in `service-common` and is delegated to rather than
         //   restated — the CHECK still uses the model's pattern as written, and only
         //   the rendering drops the pair.
-        // * WHICH expression that requirement quotes for a shape whose snapshot text is not
-        //   the one the service publishes (see [`published_patterns`]).
+        // * WHICH expression that requirement quotes, and which constraint a value broke, for
+        //   a member whose constraints are read differently by different operations (see
+        //   [`published_patterns`]). A refusal reaches HERE with the violations alone, naming
+        //   no operation, so it states the reading the refused member TARGETS — which is the
+        //   right answer on this path because EVERY modelled operation of this service is
+        //   served wrapped ([`StatedPerOperation`], mounted for every routing key below), so a
+        //   refusal that reaches here is one no modelled operation saw and no layer operation
+        //   can produce.
         //
         // Both live in [`stated_violations`], which is also what every wrapped operation
         // words its refusal through. What this path cannot do is quote the value as
@@ -1133,7 +1141,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // states (see [`stated_in_order`]), so the two cannot report one request's two broken
         // requirements in two orders.
         let ordered = stated_in_order(violations.clone());
-        stated_violations(&ordered, &std::collections::HashMap::new())
+        stated_violations(None, &ordered, &std::collections::HashMap::new())
     }
 
     fn override_routing_error(
