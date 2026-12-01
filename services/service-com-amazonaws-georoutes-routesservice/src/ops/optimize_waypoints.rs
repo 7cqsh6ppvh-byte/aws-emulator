@@ -18,6 +18,13 @@
 //! model's only `@required` member, and a request that sets neither `Destination` nor a
 //! non-empty `Waypoints` is refused rather than answered with a route to nowhere.
 //!
+//! Every stop the answer names is named by ITS OWN id: the one the caller gave it, or — a
+//! waypoint's `Id` is optional while every id the answer reports is `@required` — the one this
+//! service generates for the role the stop plays, which for one of the indexed `Waypoints` is
+//! that role's name followed by the stop's own zero-based position in the submitted list
+//! ([`GENERATED_ID_OF_ROLE`]). The same token names the stop everywhere the answer mentions it,
+//! so `OptimizedWaypoints`, the `Connections` chain and `ImpedingWaypoints` can be joined on it.
+//!
 //! `Before` is HONOURED where it can be: a waypoint another unvisited waypoint requires
 //! to come after it is not a candidate for the next place in the order, so the computed
 //! sequence satisfies the constraint whenever the constraints are satisfiable at all.
@@ -476,13 +483,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         let mut taken: Vec<String> = id_slots.into_iter().map(|(_, id)| id).collect();
-        let origin_id = assign_id(supplied_origin_id, "Origin", &mut taken);
+        let origin_id = assign_id(supplied_origin_id, GENERATED_ID_OF_ROLE[0], &mut taken);
         let waypoint_ids: Vec<String> = submitted
             .iter()
             .enumerate()
-            .map(|(index, waypoint)| assign_id(waypoint.id.clone(), &index.to_string(), &mut taken))
+            .map(|(index, waypoint)| {
+                assign_id(
+                    waypoint.id.clone(),
+                    &generated_waypoint_id(index),
+                    &mut taken,
+                )
+            })
             .collect();
-        let destination_id = assign_id(supplied_destination_id, "Destination", &mut taken);
+        let destination_id = assign_id(supplied_destination_id, GENERATED_ID_OF_ROLE[2], &mut taken);
 
         // The origin, every waypoint and the destination, as the sequencer sees them.
         let origin = Stop {
@@ -1342,6 +1355,26 @@ fn impeding_waypoint(stop: &Stop, constraint: &str, reason: String) -> WaypointO
         id: stop.id.clone(),
         position: state::echoed_position(stop.position),
     }
+}
+
+/// The id this service gives a stop the caller left unnamed: the name of the ROLE the stop
+/// plays in the request — and for one of the indexed `Waypoints`, that role's name followed by
+/// the stop's own zero-based index in that list ([`generated_waypoint_id`]).
+///
+/// `WaypointOptimizationWaypoint$Id` is optional while
+/// `WaypointOptimizationOptimizedWaypoint$Id` and `WaypointOptimizationConnection$From`/`$To`
+/// are `@required`, so a stop with no id of its own still has to be named in the answer. The
+/// generated id is the only handle a client has on such a stop and the join key between the
+/// sequence and the connections, so it is the token this service is observed to generate and
+/// not one of this emulator's choosing.
+const GENERATED_ID_OF_ROLE: [&str; 3] = ["Origin", "Waypoint", "Destination"];
+
+/// The id of the `Waypoints` entry at `index` when the caller named none: its role's name and
+/// the entry's own zero-based position in the list it was submitted in, with nothing between
+/// them. It names the SUBMITTED entry, so it does not move when the sequencer reorders the
+/// stops.
+fn generated_waypoint_id(index: usize) -> String {
+    format!("{}{index}", GENERATED_ID_OF_ROLE[1])
 }
 
 /// The members that are each sufficient on their own to say where this journey goes.

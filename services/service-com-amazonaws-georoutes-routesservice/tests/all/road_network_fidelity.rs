@@ -71,6 +71,16 @@ type Tour = (&'static str, [f64; 2], Vec<(&'static str, [f64; 2])>, Option<[f64;
 fn tours() -> Vec<Tour> {
     vec![
         (
+            // Nothing to sequence: the degenerate tour, whose sole connection and whose
+            // totals are that one routed leg.
+            "no waypoints, origin to destination",
+            [-122.3321, 47.6062],
+            vec![],
+            Some([-122.3405, 47.6097]),
+            "Car",
+            "FastestRoute",
+        ),
+        (
             "one stop, no destination",
             [-122.3321, 47.6062],
             vec![("market", [-122.3405, 47.6097])],

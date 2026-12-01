@@ -1920,70 +1920,330 @@ async fn optimize_waypoints_sequences_the_submitted_ids_and_sums_its_connections
     }
 }
 
-/// A made-up id for a waypoint the caller left unnamed never collides with an id the
-/// caller did supply: a connection names its endpoints by id, so every stop must be
-/// distinguishable.
+// ---------------------------------------------------------------------------
+// How a stop the caller left unnamed is NAMED
+// ---------------------------------------------------------------------------
+
+/// One submitted stop: the `Id` the caller gave it, if any, and its position.
+type NamedStop = (Option<&'static str>, [f64; 2]);
+
+/// One row of [`generated_id_cases`]: the case, the origin, the waypoints in submitted order,
+/// the destination where the journey has one, and the id each of those stops must come back
+/// under — `None` where the rule fixes no token because the generated one is already taken by
+/// an id the caller supplied, and only distinctness is required.
+type GeneratedIdCase = (
+    &'static str,
+    NamedStop,
+    Vec<NamedStop>,
+    Option<NamedStop>,
+    Vec<Option<&'static str>>,
+);
+
+/// The requests the generated-id rule is checked over. Rows differ along what the rule
+/// generalises over: how many waypoints there are, which of them the caller named, where in
+/// the list the named ones sit, whether the journey carries an origin id, a destination and a
+/// destination id, and whether a supplied id is spelled the way a generated one is. The stops
+/// are a few hundred metres to a few kilometres apart in two cities, so each is on the network.
+fn generated_id_cases() -> Vec<GeneratedIdCase> {
+    vec![
+        (
+            "nothing is named, one waypoint, open-ended",
+            (None, [-123.1, 49.28]),
+            vec![(None, [-123.112, 49.272])],
+            None,
+            vec![Some("Origin"), Some("Waypoint0")],
+        ),
+        (
+            "nothing is named, three waypoints and a destination",
+            (None, [-123.1, 49.28]),
+            vec![
+                (None, [-123.112, 49.272]),
+                (None, [-123.085, 49.262]),
+                (None, [-123.104, 49.291]),
+            ],
+            Some((None, [-123.07, 49.3])),
+            vec![
+                Some("Origin"),
+                Some("Waypoint0"),
+                Some("Waypoint1"),
+                Some("Waypoint2"),
+                Some("Destination"),
+            ],
+        ),
+        (
+            "the middle waypoint is the only named one, so the others keep their own places",
+            (None, [-123.1, 49.28]),
+            vec![
+                (None, [-123.112, 49.272]),
+                (Some("depot"), [-123.085, 49.262]),
+                (None, [-123.104, 49.291]),
+            ],
+            None,
+            vec![Some("Origin"), Some("Waypoint0"), Some("depot"), Some("Waypoint2")],
+        ),
+        (
+            "four waypoints in the southern hemisphere, the last one named",
+            (None, [151.21, -33.87]),
+            vec![
+                (None, [151.222, -33.862]),
+                (None, [151.196, -33.879]),
+                (None, [151.204, -33.855]),
+                (Some("quay"), [151.2086, -33.8599]),
+            ],
+            None,
+            vec![
+                Some("Origin"),
+                Some("Waypoint0"),
+                Some("Waypoint1"),
+                Some("Waypoint2"),
+                Some("quay"),
+            ],
+        ),
+        (
+            "every stop is named",
+            (Some("start"), [-123.1, 49.28]),
+            vec![
+                (Some("alpha"), [-123.112, 49.272]),
+                (Some("bravo"), [-123.085, 49.262]),
+            ],
+            Some((Some("finish"), [-123.07, 49.3])),
+            vec![Some("start"), Some("alpha"), Some("bravo"), Some("finish")],
+        ),
+        (
+            "the ends are named and the waypoints are not",
+            (Some("start"), [-123.1, 49.28]),
+            vec![(None, [-123.112, 49.272]), (None, [-123.085, 49.262])],
+            Some((Some("finish"), [-123.07, 49.3])),
+            vec![Some("start"), Some("Waypoint0"), Some("Waypoint1"), Some("finish")],
+        ),
+        (
+            "a caller's own id is spelled the way a generated one is",
+            (None, [-123.1, 49.28]),
+            vec![
+                (Some("Waypoint1"), [-123.112, 49.272]),
+                (None, [-123.085, 49.262]),
+            ],
+            None,
+            // The id the second waypoint would be given is the one the first was submitted
+            // under, so the rule leaves it to the distinctness every stop's id must keep.
+            vec![Some("Origin"), Some("Waypoint1"), None],
+        ),
+    ]
+}
+
+/// `WaypointOptimizationWaypoint$Id` is optional while `WaypointOptimizationOptimizedWaypoint$Id`
+/// and `WaypointOptimizationConnection$From`/`$To` are `@required`, so a stop the caller left
+/// unnamed still has to be named in the answer. It is named for the ROLE it plays in the
+/// request — and one of the indexed `Waypoints` by that role's name followed by its own
+/// zero-based position in the submitted list, so the id is a handle on the entry the caller
+/// submitted rather than on the place the sequencer gave it — the same token everywhere the
+/// answer mentions the stop, and distinct from every other stop's.
 #[tokio::test]
-async fn an_unnamed_waypoint_is_identified_by_its_index() {
+async fn an_unnamed_stop_is_named_for_its_role_and_its_place_in_the_request() {
     let router = routes_service();
+
+    for (case, origin, waypoints, destination, expected) in generated_id_cases() {
+        let answer = optimize_stops(&router, origin, &waypoints, destination, case).await;
+
+        // The stops as submitted, in request order, beside the id each must come back under.
+        let submitted: Vec<NamedStop> = std::iter::once(origin)
+            .chain(waypoints.iter().copied())
+            .chain(destination)
+            .collect();
+        assert_eq!(
+            submitted.len(),
+            expected.len(),
+            "case {case:?}: the row states one expected id per submitted stop"
+        );
+
+        let optimized = answer["OptimizedWaypoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: OptimizedWaypoints is required, got {answer:?}"))
+            .clone();
+        assert_eq!(
+            optimized.len(),
+            submitted.len(),
+            "case {case:?}: every submitted stop is sequenced once, got {optimized:?}"
+        );
+        let reported: Vec<String> = optimized
+            .iter()
+            .map(|waypoint| {
+                waypoint["Id"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: every optimized waypoint carries an Id, got {waypoint:?}")
+                    })
+                    .to_string()
+            })
+            .collect();
+
+        // Every stop is distinguishable: a connection names its endpoints by id.
+        let mut distinct = reported.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            reported.len(),
+            "case {case:?}: every stop carries a distinct id, got {reported:?}"
+        );
+
+        for (index, ((supplied, place), want)) in submitted.iter().zip(expected.iter()).enumerate() {
+            let case = &format!("{case} / stop {index} {supplied:?}");
+            match want {
+                Some(want) => {
+                    // That id is in the answer, and it names THIS stop: the position it
+                    // reports is the one submitted under it.
+                    let entry = optimized
+                        .iter()
+                        .find(|waypoint| waypoint["Id"] == json!(want))
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: the stop at {place:?} is named {want:?}, got {reported:?}")
+                        });
+                    assert_eq!(
+                        position(&entry["Position"], case),
+                        *place,
+                        "case {case:?}: {want:?} names the stop submitted at {place:?}, got {entry:?}"
+                    );
+                }
+                None => {
+                    // No token is fixed, but the stop still carries an id of its own, and it
+                    // is not one the caller supplied for another stop.
+                    let entry = optimized
+                        .iter()
+                        .find(|waypoint| position(&waypoint["Position"], case) == *place)
+                        .unwrap_or_else(|| panic!("case {case:?}: the stop at {place:?} is not reported"));
+                    let id = entry["Id"].as_str().unwrap_or_default();
+                    assert!(
+                        !id.is_empty(),
+                        "case {case:?}: the stop at {place:?} carries an id of its own, got {entry:?}"
+                    );
+                    assert!(
+                        submitted
+                            .iter()
+                            .enumerate()
+                            .all(|(other, (other_id, _))| other == index || *other_id != Some(id)),
+                        "case {case:?}: the generated id {id:?} is one the caller supplied for \
+                         another stop, got {reported:?}"
+                    );
+                }
+            }
+        }
+
+        // One token per stop, everywhere: the connections chain walks the very ids the
+        // optimized waypoints carry, so a client can join the two.
+        let connections = answer["Connections"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: Connections is required, got {answer:?}"));
+        assert_eq!(
+            connections.len(),
+            reported.len() - 1,
+            "case {case:?}: one connection per consecutive pair of the sequence, got {connections:?}"
+        );
+        for (index, connection) in connections.iter().enumerate() {
+            assert_eq!(
+                connection["From"], json!(reported[index]),
+                "case {case:?}: connection {index} starts at {:?}, got {connection:?}",
+                reported[index]
+            );
+            assert_eq!(
+                connection["To"], json!(reported[index + 1]),
+                "case {case:?}: connection {index} ends at {:?}, got {connection:?}",
+                reported[index + 1]
+            );
+        }
+    }
+}
+
+/// A waypoint reported as impeding the optimization is named by the same id the rest of the
+/// answer names it by, generated form included — that id is the only handle a client has on a
+/// stop it did not name.
+///
+/// The constraints here name a cycle (each of the two waypoints requires the other to come
+/// after it), which no order satisfies, so both come back as `ImpedingWaypoints`.
+#[tokio::test]
+async fn an_impeding_waypoint_is_named_by_its_generated_id() {
+    let router = routes_service();
+    let submitted = [[-123.5, 49.6], [-123.105, 49.277]];
     let (status, answer, _) = post(
         &router,
         OPTIMIZE,
         &json!({
             "Origin": [-123.1, 49.28],
             "Waypoints": [
-                { "Position": [-123.2, 49.3] },
-                { "Id": "named", "Position": [-123.11, 49.27] },
-                { "Position": [-123.05, 49.25] }
+                { "Position": submitted[0], "Before": [1] },
+                { "Position": submitted[1], "Before": [0] }
             ],
         }),
     )
     .await;
     assert_eq!(status, 200, "expected 200, got {status} with {answer:?}");
-    let mut ids: Vec<&str> = answer["OptimizedWaypoints"]
-        .as_array()
-        .expect("OptimizedWaypoints is required")
-        .iter()
-        .filter_map(|waypoint| waypoint["Id"].as_str())
-        .collect();
-    ids.sort_unstable();
-    assert_eq!(
-        ids, vec!["0", "2", "Origin", "named"],
-        "an unnamed waypoint takes its index as its id, got {ids:?}"
-    );
 
-    // The caller used "0" and "Origin" itself, so the stops that need a made-up id get a
-    // different one and nothing is refused.
-    let (status, answer, _) = post(
-        &router,
-        OPTIMIZE,
-        &json!({
-            "Origin": [-123.1, 49.28],
-            "Waypoints": [
-                { "Position": [-123.2, 49.3] },
-                { "Id": "0", "Position": [-123.11, 49.27] },
-                { "Id": "Origin", "Position": [-123.05, 49.25] }
-            ],
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "ids the caller did not duplicate must not be refused, got {status} with {answer:?}"
+    let impeding = answer["ImpedingWaypoints"]
+        .as_array()
+        .expect("ImpedingWaypoints is required")
+        .clone();
+    assert!(
+        !impeding.is_empty(),
+        "a cyclic constraint cannot be satisfied by any order, so it is reported, got {answer:?}"
     );
-    let ids: Vec<&str> = answer["OptimizedWaypoints"]
+    let sequenced: Vec<&str> = answer["OptimizedWaypoints"]
         .as_array()
         .expect("OptimizedWaypoints is required")
         .iter()
         .filter_map(|waypoint| waypoint["Id"].as_str())
         .collect();
-    let mut unique = ids.clone();
-    unique.sort_unstable();
-    unique.dedup();
-    assert_eq!(
-        unique.len(), ids.len(),
-        "every stop must carry a distinct id, got {ids:?}"
-    );
+    for entry in &impeding {
+        let case = "a cyclic Before over unnamed waypoints";
+        let place = position(&entry["Position"], case);
+        let index = submitted
+            .iter()
+            .position(|waypoint| *waypoint == place)
+            .unwrap_or_else(|| panic!("case {case:?}: {entry:?} reports a position nothing submitted"));
+        assert_eq!(
+            entry["Id"], json!(format!("Waypoint{index}")),
+            "case {case:?}: the waypoint submitted at index {index} is reported under its \
+             generated id, got {entry:?}"
+        );
+        let id = entry["Id"].as_str().unwrap_or_default();
+        assert!(
+            sequenced.contains(&id),
+            "case {case:?}: the impeding waypoint {id:?} is one of the sequenced stops, got \
+             {sequenced:?}"
+        );
+    }
+}
+
+/// An `OptimizeWaypoints` answer for one row of [`generated_id_cases`]: a stop with an id of
+/// its own carries it, and one without carries no `Id` member at all.
+async fn optimize_stops(
+    router: &MultiServiceRouter,
+    origin: NamedStop,
+    waypoints: &[NamedStop],
+    destination: Option<NamedStop>,
+    case: &str,
+) -> Value {
+    let mut body = json!({
+        "Origin": origin.1,
+        "Waypoints": waypoints
+            .iter()
+            .map(|(id, place)| match id {
+                Some(id) => json!({ "Id": id, "Position": place }),
+                None => json!({ "Position": place }),
+            })
+            .collect::<Vec<Value>>(),
+    });
+    if let Some(id) = origin.0 {
+        body["OriginOptions"] = json!({ "Id": id });
+    }
+    if let Some((id, place)) = destination {
+        body["Destination"] = json!(place);
+        if let Some(id) = id {
+            body["DestinationOptions"] = json!({ "Id": id });
+        }
+    }
+    let (status, answer, _) = post(router, OPTIMIZE, &body).await;
+    assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+    answer
 }
 
 /// Two stops cannot share one id: a connection names its endpoints by id, so the answer
