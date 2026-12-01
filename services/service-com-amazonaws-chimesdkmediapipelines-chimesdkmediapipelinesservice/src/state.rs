@@ -1470,6 +1470,61 @@ impl ComAmazonawsChimesdkmediapipelinesChimesdkmediapipelinesserviceState {
         self.concatenation_pipeline(id)
     }
 
+    /// Remove the media pipeline `media_pipeline_id` names, WHATEVER KIND it is, together
+    /// with everything addressed under it — its idempotency record, and for a media
+    /// insights pipeline the tasks started on it — and answer its ARN so the caller can
+    /// drop its tags. `None` when no live pipeline of any kind carries that id.
+    ///
+    /// One id space across the kinds, exactly as [`Self::page_media_pipelines`] reads over
+    /// them: the id is looked for among every kind the store holds, so the kinds share this
+    /// one removal path rather than each needing its own.
+    pub fn remove_media_pipeline(&mut self, media_pipeline_id: &str) -> Option<String> {
+        if let Some(arn) = self
+            .capture_pipeline(media_pipeline_id)
+            .map(|pipeline| pipeline.media_pipeline_arn.clone())
+        {
+            self.remove_capture_pipeline(media_pipeline_id);
+            return Some(arn);
+        }
+        if let Some(arn) = self
+            .insights_pipelines
+            .iter()
+            .find(|pipeline| pipeline.media_pipeline_id == media_pipeline_id)
+            .map(|pipeline| pipeline.media_pipeline_arn.clone())
+        {
+            self.insights_pipelines
+                .retain(|pipeline| pipeline.media_pipeline_id != media_pipeline_id);
+            self.insights_pipeline_tokens
+                .retain(|_, minted| minted != media_pipeline_id);
+            // A task is addressed under the pipeline it was started on, so the pipeline
+            // going away takes its tasks — and their idempotency records — with it.
+            let orphaned: Vec<String> = self
+                .speaker_search_tasks
+                .iter()
+                .filter(|task| task.media_pipeline_id == media_pipeline_id)
+                .map(|task| task.speaker_search_task_id.clone())
+                .collect();
+            self.speaker_search_tasks
+                .retain(|task| task.media_pipeline_id != media_pipeline_id);
+            self.speaker_search_task_tokens
+                .retain(|_, minted| !orphaned.contains(minted));
+            return Some(arn);
+        }
+        if let Some(arn) = self
+            .concatenation_pipelines
+            .iter()
+            .find(|pipeline| pipeline.media_pipeline_id == media_pipeline_id)
+            .map(|pipeline| pipeline.media_pipeline_arn.clone())
+        {
+            self.concatenation_pipelines
+                .retain(|pipeline| pipeline.media_pipeline_id != media_pipeline_id);
+            self.concatenation_pipeline_tokens
+                .retain(|_, minted| minted != media_pipeline_id);
+            return Some(arn);
+        }
+        None
+    }
+
     /// Pause or resume the media insights pipeline `identifier` names.
     ///
     /// `pause` is the requested change (`UpdateStatus` `Pause` / `Resume`). A pause is

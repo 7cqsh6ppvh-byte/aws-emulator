@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteMediaPipeline
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteMediaPipeline`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteMediaPipeline::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes the persisted media pipeline with the requested id, whatever kind it is,
+//! so every later read of that id reports it absent. Capture, insights and
+//! concatenation pipelines are the kinds wired so far; the others still answer 501 at
+//! their own create operations, so no id of theirs can be in the store.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +170,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteMediaPipeline` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteMediaPipelineErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteMediaPipeline"))
+        let _ = ctx;
+        // A malformed `MediaPipelineId` never reaches here: the label's modelled
+        // 36-character GUID pattern is refused up front, and `service.rs` words
+        // that refusal as this service's 400 `BadRequestException`.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteMediaPipelineErrorModeled::ServiceFailureException(
+                crate::state::service_failure("The media pipeline store is unavailable."),
+            )
+            .into());
+        };
+        // A deleted pipeline leaves no tags behind: its tags live in the family's shared
+        // ARN-keyed directory, so they are dropped there rather than with the record.
+        let Some(tag_directory) = crate::state::chime_tags(&*self.engine) else {
+            return Err(DeleteMediaPipelineErrorModeled::ServiceFailureException(
+                crate::state::service_failure("The Chime tag directory is unavailable."),
+            )
+            .into());
+        };
+
+        // One id space across the kinds, as `GetMediaPipeline` reads over them: the id is
+        // removed from whichever kind holds it, and an id no live pipeline of any kind
+        // carries is this operation's modelled 404 — the normal outcome of a
+        // delete-if-exists cleanup path. The refusal carries this service's one fixed
+        // not-found message, which names no resource and echoes no part of the request.
+        let removed_arn = state.lock().remove_media_pipeline(&input.media_pipeline_id);
+        let Some(arn) = removed_arn else {
+            return Err(
+                DeleteMediaPipelineErrorModeled::NotFoundException(crate::state::not_found())
+                    .into(),
+            );
+        };
+        tag_directory.lock().forget(&arn);
+
+        // 204, empty body: the modelled output shape has no members.
+        Ok(DeleteMediaPipelineOutput)
     }
 }
