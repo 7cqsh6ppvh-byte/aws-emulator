@@ -258,8 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response it never saw, so a request carrying a token this service has already
         // served is that retry and is answered with the cluster that call minted — not with
         // a second cluster, and not with the refusal of the name the first call took.
-        // Resolved before anything is minted or opened, so a retry costs no cluster, no
-        // identity and no socket.
+        // Resolved before anything is minted or opened, so a retry of a call this service
+        // has already finished costs no cluster, no identity and no socket; the ledger is
+        // judged a second time under the lock that writes it, below, so a retry that
+        // OVERLAPS the call it repeats is answered the same way.
         let client_token = input.client_token.clone();
         if let Some(cluster) =
             store
@@ -306,6 +308,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // block.
         let cluster = {
             let mut guard = store.lock();
+            // The lock was released while the socket was opened, which is exactly the span
+            // a retry of this call arrives in — the SDK reuses the token when it never saw
+            // the response, and the call it repeats may still be running. So the ledger is
+            // judged AGAIN here, in the same critical section that writes it: a token the
+            // call this one repeats has recorded in the meantime is answered with the
+            // cluster that call minted, not with the refusal of the name it took and not
+            // with a refusal about capacity. Returning here drops the plane opened above
+            // unused, which closes the port with it.
+            if let Some(cluster) =
+                guard.replayed_cluster(Self::NAME, client_token.as_deref(), None)
+            {
+                return Ok(CreateClusterOutput { cluster });
+            }
             // The store lives for the life of the process and is reclaimed only by an
             // explicit delete, so the record count is capped.
             state::ensure_cluster_capacity(guard.clusters.len())
