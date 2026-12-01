@@ -1451,6 +1451,69 @@ async fn an_ml_configuration_is_refused_for_a_membership_clean_rooms_does_not_ho
     }
 }
 
+/// Whether the service access role an output configuration carries may WRITE the Amazon S3
+/// location it names is decided by the ACCOUNT's own records — the role's identity policies and
+/// the destination bucket's policy — so an endpoint carrying neither IAM nor an object store to
+/// ask establishes nothing about that write and refuses nothing: every assignment here is
+/// accepted and reported back, whichever role and destination it carries. A service access role
+/// is routinely provisioned out of band, so refusing on evidence this emulator does not have
+/// would deny a call AWS permits.
+///
+/// The rows span the forms a destination takes — a prefix, a bucket root, a deep path, a value
+/// naming no Amazon S3 location at all, and no destination at all — and the role ARNs that name
+/// them. The DECISION itself, over roles and bucket policies the owning services hold, is
+/// `core/router/tests/all/cleanroomsml_ml_configuration_output_write_access.rs`, which needs
+/// those services mounted.
+#[tokio::test]
+async fn an_output_location_nothing_can_be_asked_about_is_assigned() {
+    let router = emulator();
+
+    for (case, role_arn, s3_uri) in [
+        ("a prefix", ROLE_ARN.to_string(), Some("s3://ml-unasked/runs/")),
+        (
+            "a bucket root under a role beneath a path",
+            format!("arn:aws:iam::{ACCOUNT}:role/service-role/writer"),
+            Some("s3://ml-unasked"),
+        ),
+        (
+            "a deep path",
+            ROLE_ARN.to_string(),
+            Some("s3://bucket.with.dots/deep/path/under/it"),
+        ),
+        (
+            // `S3Path`'s pattern is `^s3://.+$`, which admits an authority Amazon S3 holds no
+            // bucket under: there is no location to decide a write for.
+            "a value that names no Amazon S3 location",
+            ROLE_ARN.to_string(),
+            Some("s3://Not-A-Bucket/runs/"),
+        ),
+        (
+            "no destination at all",
+            format!("arn:aws:iam::{OTHER_ACCOUNT}:role/writer"),
+            None,
+        ),
+    ] {
+        let (_, membership) = collaboration_with_membership(&router, REGION, case).await;
+        let location = ml_output_location(&role_arn, s3_uri);
+
+        let assigned = put_ml_configuration(&router, REGION, &membership, location.clone()).await;
+        assert_eq!(
+            assigned.status, 200,
+            "case {case:?}: nothing establishes that {location:?} cannot be written, so the \
+             assignment must be accepted, got {} with {:?}",
+            assigned.status, assigned.body
+        );
+        assert_member_round_trips(
+            case,
+            "defaultOutputLocation",
+            &location,
+            &get_ml_configuration(&router, REGION, &membership)
+                .await
+                .at("defaultOutputLocation"),
+        );
+    }
+}
+
 /// One emulator carrying both services over one shared engine, with the handle to that
 /// engine: the store the handlers read is the store the case below fills to its bound.
 fn ml_configuration_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {

@@ -7,7 +7,9 @@
 //! location that one carried — `GetMLConfiguration` then reports the location this call
 //! carried, under the instant the membership was first configured. The membership is the
 //! resource the configuration belongs to, so it is read from the service that owns it
-//! ([`crate::state::membership_collaboration`]) before anything is persisted.
+//! ([`crate::state::membership_collaboration`]) before anything is persisted, and the
+//! service access role the configuration carries has to be able to WRITE the location it
+//! points at ([`crate::state::ml_output_location`]) for the assignment to mean anything.
 //!
 //! ## Reaching this service's state
 //!
@@ -179,6 +181,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .message,
                 },
+            )
+            .into());
+        }
+
+        // The configuration names where ML output goes and the service access role it is
+        // stored under, so an output location that role may not WRITE is a location no output
+        // could ever reach: it is refused with the modelled `AccessDeniedException` (403) and
+        // nothing is persisted for it, which is the whole question
+        // [`crate::state::ml_output_location`] answers. Asked before this service's store is
+        // locked, because it awaits the two services that hold the answer.
+        if let Some(refusal) = crate::state::ml_output_location::withheld_output_write_access(
+            ctx,
+            &region,
+            &input.default_output_location,
+        )
+        .await
+        {
+            return Err(PutMLConfigurationErrorModeled::AccessDeniedException(
+                AccessDeniedException { message: refusal },
             )
             .into());
         }

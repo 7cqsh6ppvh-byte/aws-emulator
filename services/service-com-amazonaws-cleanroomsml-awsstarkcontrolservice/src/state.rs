@@ -52,6 +52,10 @@ pub mod role_authorization;
 /// sentences every refusal of that class is worded with.
 pub mod resource_authorization;
 
+/// Whether the service access role an ML output configuration carries may write the Amazon S3
+/// location that configuration points at.
+pub mod ml_output_location;
+
 // Clean Rooms' own store, which is where a membership lives: Clean Rooms ML
 // resources are created under a membership, and a membership is a Clean Rooms
 // resource, so this service reads one from the service that owns it rather than
