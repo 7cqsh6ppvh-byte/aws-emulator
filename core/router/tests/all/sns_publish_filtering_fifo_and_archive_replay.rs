@@ -1040,9 +1040,10 @@ async fn a_body_scoped_policy_traverses_an_array_of_objects() {
     }
 }
 
-/// RULE: a topic's TYPE is decided when the topic is created, so `SetTopicAttributes` refuses
-/// `FifoTopic` as a modification it does not perform — naming the attribute — rather than as a
-/// name it does not define, and the topic keeps the type it has.
+/// RULE: a topic's TYPE is decided when the topic is created, so it is not among the names
+/// `SetTopicAttributes` writes: the write is refused the way every name that call does not
+/// accept is — the bare sentence naming the request MEMBER the name arrived in, with nothing
+/// of the request in it — and the topic keeps the type it has.
 ///
 /// The rows differ along what the rule generalises over: the kind of topic written to, the
 /// value the write asks for (the other type and the type the topic already has) and, as the
@@ -1053,7 +1054,7 @@ async fn set_topic_attributes_refuses_the_topic_type_as_immutable() {
     let fifo = given_fifo_topic(&router, "setup", "immutable-type").await;
     let standard = given_topic(&router, "setup", "immutable-type-standard", &[]).await;
 
-    let immutable = "Invalid parameter: FifoTopic: Modifying topic type is not supported";
+    let immutable = "Invalid parameter: AttributeName";
     // (case, the topic, the attribute, the value, the sentence the write is refused with)
     let rows: &[(&str, &str, &str, &str, &str)] = &[
         ("a FIFO topic converted to standard", &fifo, "FifoTopic", "false", immutable),

@@ -361,7 +361,7 @@ async fn a_refused_condition_answers_the_services_sentence_for_it() {
             ]),
             status: 400,
             code: "InvalidParameter",
-            message: "Invalid parameter: FifoTopic: Modifying topic type is not supported",
+            message: "Invalid parameter: AttributeName",
         },
         Refusal {
             case: "SetTopicAttributes with a sample rate above the range",

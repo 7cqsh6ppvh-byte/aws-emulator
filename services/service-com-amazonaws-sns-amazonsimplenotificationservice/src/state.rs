@@ -344,6 +344,20 @@ pub fn is_topic_attribute(name: &str) -> bool {
     TOPIC_ATTRIBUTE_NAMES.contains(&name)
 }
 
+/// The topic attributes only the CREATE call writes: a topic's kind is decided when the
+/// topic is minted and is never changed afterwards, so `FifoTopic` is carried in
+/// `CreateTopic`'s `Attributes` map alone and is NOT among the names
+/// `SetTopicAttributesInput$AttributeName` documents as settable.
+pub const CREATE_ONLY_TOPIC_ATTRIBUTES: &[&str] = &[FIFO_TOPIC_ATTRIBUTE];
+
+/// Whether `name` is an attribute a write of ONE topic attribute BY NAME sets: a topic
+/// attribute SNS defines ([`is_topic_attribute`]) that the create call does not keep to
+/// itself ([`CREATE_ONLY_TOPIC_ATTRIBUTES`]). Any other name is a name that write does
+/// not accept, and is refused with [`INVALID_ATTRIBUTE_NAME_REFUSAL`].
+pub fn is_settable_topic_attribute(name: &str) -> bool {
+    is_topic_attribute(name) && !CREATE_ONLY_TOPIC_ATTRIBUTES.contains(&name)
+}
+
 /// Whether `name` is an attribute SNS defines for a subscription.
 pub fn is_subscription_attribute(name: &str) -> bool {
     SUBSCRIPTION_ATTRIBUTE_NAMES.contains(&name)
