@@ -35,7 +35,10 @@ use crate::stack_lifecycle::{
 const STACK: &str = "secret-reference-teardown";
 
 /// The reserved Parameter Store hierarchy a secret is read through, as AWS publishes it.
-const REFERENCE_ROOT: &str = "/aws/reference/secretsmanager";
+///
+/// `pub(crate)`: a sibling suite that reads a secret through that hierarchy builds its names
+/// on THIS root rather than carrying a second copy of it.
+pub(crate) const REFERENCE_ROOT: &str = "/aws/reference/secretsmanager";
 
 /// AWS Secrets Manager's `X-Amz-Target` prefix, from its model's service shape
 /// (`com.amazonaws.secretsmanager#secretsmanager`), which speaks awsJson1_1.
@@ -50,12 +53,18 @@ pub(crate) const SECRET_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The error code Parameter Store refuses a read of a name it resolves no parameter for with
 /// (`ParameterNotFound`, Systems Manager's own modelled refusal of `GetParameter`).
-const PARAMETER_NOT_FOUND: &str = "ParameterNotFound";
+///
+/// `pub(crate)`: a sibling suite asserting the same refusal reads THIS name rather than
+/// carrying a second copy of it.
+pub(crate) const PARAMETER_NOT_FOUND: &str = "ParameterNotFound";
 
 /// The message that refusal carries for a read of the reserved hierarchy: it names the
 /// reference canonically (no leading `/`) and carries Secrets Manager's own sentence for a
 /// secret it holds none of.
-fn expected_reference_miss(name: &str) -> String {
+///
+/// `pub(crate)`: a sibling suite asserting the same refusal reads THIS template rather than
+/// carrying a second copy of it, so the two cannot disagree about the wording.
+pub(crate) fn expected_reference_miss(name: &str) -> String {
     format!(
         "An error occurred ({PARAMETER_NOT_FOUND}) when referencing Secrets Manager: Secret \
          {}/{name} not found. Secrets Manager can't find the specified secret.",
