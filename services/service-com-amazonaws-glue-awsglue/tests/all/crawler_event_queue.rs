@@ -25,13 +25,17 @@
 //! and asks for no grant.
 //!
 //! For a DynamoDB target they are the reads the crawl makes on the table it names — its
-//! definition and the scan of its items — and the refusal names that whole grant.
+//! definition and the scan of its items — and the create RESOLVES that target by making the
+//! first of them as a session of the role, so the refusal is the answer that read came back
+//! with: the table service's own authorization sentence, naming the session, the call it was
+//! denied, the table's ARN and which of IAM's rules withheld it, inside the clause naming
+//! THAT service, the status and the code it answered under and the id of its own request.
 //!
-//! Either refusal is Glue's OWN sentence for a store a crawl cannot read, not that store's
+//! The QUEUE refusal is Glue's OWN sentence for a store a crawl cannot read, not that store's
 //! authorization answer: its one variable part is the target the request carried, and it names
 //! neither the identity the crawl would run as nor which of IAM's rules withheld the grant. So
 //! no clause of an identity-authorization answer may appear in it
-//! ([`assert_discloses_no_decision`], asserted on every refusal here): not the acting
+//! ([`assert_discloses_no_decision`], asserted on every queue refusal here): not the acting
 //! principal, not the calling principal, not the policy class a decision is reached on, and
 //! not the explicit-deny clause — and the sentence reads the same whichever of them decided
 //! it, so a client keyed on Glue's wording matches every one of those readings.
@@ -867,29 +871,54 @@ fn table_arn(table: &str) -> String {
     format!("arn:aws:dynamodb:{REGION}:{ACCOUNT_ID}:table/{table}")
 }
 
-/// The whole sentence Glue refuses a create with when the crawler's role may not read the
-/// DynamoDB table a target names: the table as the request supplied it inside fixed text that
-/// conflates the table's absence with the role's access to it, then the grant the crawl needs
-/// on it — the ACTIONS written out here in the order the crawl makes them — and last the
-/// clause naming the component that refused, its status, its code and the id of the request
-/// it refused. Written out here rather than read from the crate's own constructor, so the
-/// wording this suite pins is the test's and not the code's; the request id is the clause's
-/// one per-run field, so it is matched by [`without_request_id`] instead.
-pub(crate) fn expected_table_grant_missing(table: &str) -> String {
+/// The whole message Glue refuses a create with when the crawler's role may not read the
+/// DynamoDB table a target names: the TABLE SERVICE's own authorization sentence — the session
+/// the crawl would have read the table as, the call that session was denied, the table's own
+/// ARN and which of IAM's rules withheld it — followed by the clause naming that service, the
+/// status and the code it answered under, and the id of its own request. Written out here
+/// rather than read from the crate's own constructor, so the wording this suite pins is the
+/// test's and not the code's; the request id is the clause's one per-run field, so it is
+/// matched by [`without_request_id`] instead.
+pub(crate) fn expected_table_denial(
+    role_name: &str,
+    action: &str,
+    table: &str,
+    reason: &str,
+) -> String {
     format!(
-        "DynamoDB table {table} does not exist or the role provided does not have access to \
-         it. Please make sure the role has dynamodb:DescribeTable and dynamodb:Scan \
-         permissions on the table. (Service: glue; Status Code: 400; Error Code: \
-         InvalidInputException; Request ID: <id>; Proxy: null)"
+        "User: arn:aws:sts::{ACCOUNT_ID}:assumed-role/{role_name}/AWS-Crawler is not \
+         authorized to perform: {action} on resource: {} {reason} (Service: AmazonDynamoDBv2; \
+         Status Code: 400; Error Code: AccessDeniedException; Request ID: <id>; Proxy: null)",
+        table_arn(table)
     )
 }
+
+/// The reason clause the table service words a call NOTHING in force on the role grants with:
+/// IAM's default deny, which names the call that was not granted.
+pub(crate) fn no_policy_allows(action: &str) -> String {
+    format!("because no identity-based policy allows the {action} action")
+}
+
+/// The reason clause it words a call an explicit `Deny` refuses with, which names the document
+/// class that refused rather than the call.
+pub(crate) const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+
+/// How many characters the relayed request id carries. The table service reports every one of
+/// its request ids at this one width, so the width is part of the FORM a client parses rather
+/// than something drawn per answer; spelled out here, so this suite pins it and not the code.
+///
+/// Source: every sample response in the Amazon DynamoDB API reference names the request by a
+/// token of this length.
+pub(crate) const RELAYED_REQUEST_ID_WIDTH: usize = 52;
 
 /// `message` with the id of the request the refusal names replaced by a placeholder, so the
 /// sentence a suite compares is everything BUT that per-run field.
 ///
-/// The id is asserted to be there and to have the form this emulator's refusals report an id
-/// in (`service_common::query_error_envelope::is_request_id`, the 8-4-4-4-12 form), and only
-/// then taken out of the comparison.
+/// The id is asserted to be there and to have the form the TABLE SERVICE spells its own
+/// request ids in — one unbroken run of [`RELAYED_REQUEST_ID_WIDTH`] uppercase letters and
+/// digits, never the hyphenated UUID most services report — and only then taken out of the
+/// comparison. Spelled out here, so a client (or an operator correlating by that id) that reads
+/// the form this suite pins reads the test's statement of it and not the code's.
 pub(crate) fn without_request_id(case: &str, message: &str) -> String {
     let Some((head, tail)) = message.split_once("Request ID: ") else {
         panic!("case {case:?}: the refusal must name the request it answers, got {message:?}");
@@ -897,10 +926,19 @@ pub(crate) fn without_request_id(case: &str, message: &str) -> String {
     let Some((id, rest)) = tail.split_once(';') else {
         panic!("case {case:?}: the request id must end its clause, got {message:?}");
     };
+    assert_eq!(
+        id.len(),
+        RELAYED_REQUEST_ID_WIDTH,
+        "case {case:?}: a relayed answer names its request by a token of \
+         {RELAYED_REQUEST_ID_WIDTH} characters, got {id:?}"
+    );
     assert!(
-        service_common::query_error_envelope::is_request_id(id),
-        "case {case:?}: the refusal must name the request by an id of the form every other \
-         refusal reports, got {id:?}"
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()),
+        "case {case:?}: a relayed answer names its request by one unbroken run of uppercase \
+         letters and digits, got {id:?}"
     );
     format!("{head}Request ID: <id>;{rest}")
 }
@@ -924,8 +962,9 @@ pub(crate) fn dynamodb_crawler(name: &str, role: &str, table: &str) -> Value {
 /// turn), an explicit `Deny` beside an `Allow` of all, and the full grant — written as the
 /// exact ARN, through a wildcard, and spread over two documents. A role the account holds no
 /// document for is shown nothing about the table, so it is admitted: only what the records
-/// SHOW refuses a create. A refused row is told which
-/// call was withheld: the first the crawl makes that the documents do not admit.
+/// SHOW refuses a create. A refused row carries the answer the table read came back with,
+/// which names the FIRST call the crawl makes that the documents do not admit and which of
+/// IAM's rules withheld that one — so the rows also differ along both of those.
 #[tokio::test]
 async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -937,41 +976,42 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
     let first_action = every_action[0];
     let last_action = every_action[every_action.len() - 1];
 
-    // (case, the documents the role carries, whether they admit the whole crawl)
-    let mut rows: Vec<(String, Vec<Value>, bool)> = vec![
+    // (case, the documents the role carries, which read they withhold — `None` when they
+    // admit the whole crawl)
+    let mut rows: Vec<(String, Vec<Value>, Option<Withheld>)> = vec![
         // A role the account holds no document for is shown NOTHING about the table, so it
         // grounds no refusal — the reading the crawl's own read authorization makes of the
         // same records.
-        ("no policy at all".to_string(), Vec::new(), true),
+        ("no policy at all".to_string(), Vec::new(), None),
         (
             "the crawl's reads on the data bucket, and nothing on the table".to_string(),
             vec![data_read_grant(TARGET_BUCKET)],
-            false,
+            Some(Withheld::ungranted(first_action)),
         ),
         (
             "the table reads on another table".to_string(),
             vec![allow(&every_action, &table_arn("some-other-table"))],
-            false,
+            Some(Withheld::ungranted(first_action)),
         ),
         (
             "another service's action on the table's own ARN".to_string(),
             vec![allow(&["s3:GetObject"], &arn)],
-            false,
+            Some(Withheld::ungranted(first_action)),
         ),
         (
             "one DynamoDB call on the table, and none of the crawl's".to_string(),
             vec![allow(&["dynamodb:PutItem"], &arn)],
-            false,
+            Some(Withheld::ungranted(first_action)),
         ),
         (
             "every read the crawl makes, named exactly".to_string(),
             vec![allow(&every_action, &arn)],
-            true,
+            None,
         ),
         (
             "every read the crawl makes, through a wildcard".to_string(),
             vec![allow(&["dynamodb:*"], &format!("{}*", table_arn("")))],
-            true,
+            None,
         ),
         (
             "every read the crawl makes, spread over two documents".to_string(),
@@ -979,21 +1019,22 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
                 allow(&every_action[..1], &arn),
                 allow(&every_action[1..], &arn),
             ],
-            true,
+            None,
         ),
         (
             "an explicit deny of the first read beside the grant".to_string(),
             vec![allow(&every_action, &arn), deny(&[first_action], &arn)],
-            false,
+            Some(Withheld::denied(first_action)),
         ),
         (
             "an explicit deny of the last read beside the grant".to_string(),
             vec![allow(&every_action, &arn), deny(&[last_action], &arn)],
-            false,
+            Some(Withheld::denied(last_action)),
         ),
     ];
     // One row per read the crawl makes, each one missing from an otherwise complete grant:
-    // every one of them is required, so each omission refuses on its own.
+    // every one of them is required, so each omission refuses on its own — and the answer
+    // names the one that was missing, not the first the crawl makes.
     for missing in service_com_amazonaws_glue_awsglue::state::DYNAMODB_TARGET_ACTIONS {
         let granted: Vec<&str> = every_action
             .iter()
@@ -1003,11 +1044,11 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
         rows.push((
             format!("every read the crawl makes except {missing}"),
             vec![allow(&granted, &arn)],
-            false,
+            Some(Withheld::ungranted(missing)),
         ));
     }
 
-    for (index, (case, documents, admitted)) in rows.iter().enumerate() {
+    for (index, (case, documents, withheld)) in rows.iter().enumerate() {
         let role_name = format!("ddb-crawler-role-{index}");
         let role = seed_role(&engine, &role_name, documents);
         let crawler = format!("ddb-crawler-{index}");
@@ -1018,7 +1059,7 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
         )
         .await;
 
-        if *admitted {
+        let Some(withheld) = withheld else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: the role holds the grant, so the create must be admitted, \
@@ -1031,7 +1072,7 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
                 "case {case:?}: the created crawler must be readable, got {read}"
             );
             continue;
-        }
+        };
 
         assert_eq!(
             status, 400,
@@ -1043,15 +1084,11 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
             error_code(&body)
         );
         let message = error_message(&body);
-        // Glue states its own refusal about the other store a target is read through too, so
-        // no part of the reading that decided it — the identity, the policy class, the
-        // explicit deny — is in it either.
-        assert_discloses_no_decision(case, &message, &role, &role_name);
         assert_eq!(
             without_request_id(case, &message),
-            expected_table_grant_missing(table),
-            "case {case:?}: expected the refusal naming the table {table} and the grant the \
-             crawl needs, got {message:?}"
+            expected_table_denial(&role_name, withheld.action, table, &withheld.reason()),
+            "case {case:?}: expected the table service's own answer to the read the crawl \
+             makes as the role's session, got {message:?}"
         );
         // No crawler was stored: the refused create left nothing behind.
         let (status, body) = call(&router, "GetCrawler", &json!({ "Name": crawler })).await;
@@ -1064,6 +1101,43 @@ async fn a_dynamodb_target_needs_its_role_to_read_the_table() {
             "case {case:?}: expected EntityNotFoundException, got {}",
             error_code(&body)
         );
+    }
+}
+
+/// Which table read a refused row's documents withhold, and which of IAM's rules withheld it:
+/// the two facts the answer the create relayed names.
+#[derive(Clone, Copy, Debug)]
+struct Withheld {
+    /// The first call the crawl makes that the documents do not admit.
+    action: &'static str,
+    /// Whether an explicit `Deny` withheld it, rather than nothing granting it at all.
+    explicit_deny: bool,
+}
+
+impl Withheld {
+    /// A call nothing in force on the role grants.
+    fn ungranted(action: &'static str) -> Self {
+        Self {
+            action,
+            explicit_deny: false,
+        }
+    }
+
+    /// A call an explicit `Deny` refuses.
+    fn denied(action: &'static str) -> Self {
+        Self {
+            action,
+            explicit_deny: true,
+        }
+    }
+
+    /// The reason clause the answer states for that reading.
+    fn reason(self) -> String {
+        if self.explicit_deny {
+            EXPLICIT_DENY.to_string()
+        } else {
+            no_policy_allows(self.action)
+        }
     }
 }
 
@@ -1123,11 +1197,16 @@ async fn the_check_covers_every_dynamodb_table_a_target_names() {
         "case \"a second target the role may not read\": expected 400, got {status} with {body}"
     );
     let message = error_message(&body);
+    let case = "a second target the role may not read";
     assert_eq!(
-        without_request_id("a second target the role may not read", &message),
-        expected_table_grant_missing("closed-items"),
-        "case \"a second target the role may not read\": the refusal names that table, got \
-         {message:?}"
+        without_request_id(case, &message),
+        expected_table_denial(
+            "one-table-role",
+            "dynamodb:DescribeTable",
+            "closed-items",
+            &no_policy_allows("dynamodb:DescribeTable")
+        ),
+        "case {case:?}: the answer names that table, got {message:?}"
     );
 
     // A crawler with no DynamoDB target has no table to decide about, so the same role —

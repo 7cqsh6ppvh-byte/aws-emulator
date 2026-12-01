@@ -1,28 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An end-to-end test for WHAT a `CreateCrawler` refusal about a store the crawl reads a
-//! target through is allowed to say.
+//! An end-to-end test for WHOSE words a `CreateCrawler` refusal about a store the crawl reads
+//! a target through carries.
 //!
-//! The rule under test: when the policies in force on the crawler's `Role` do not admit the
-//! calls a crawl makes on the store a target names, Glue refuses the create with its OWN
+//! The rule under test has two halves, one per store a target is read through, and they differ
+//! because what the create DOES for each of them differs.
+//!
+//! For the Amazon SQS queue an S3 target is crawled from, Glue refuses the create with its OWN
 //! sentence for that store — fixed text whose variable part is the target the request carried,
 //! exactly as sent — and never with the authorization decision it reached internally. That
 //! decision is a reading of the role's identity policies, so its answer (the acting principal,
-//! the call it asked about, the policy class the grant was withheld by) is exactly what a Glue
-//! control-plane refusal may not relay: a client, a log rule or a deployment tool keyed on
-//! Glue's wording matches the sentence and not that answer.
+//! the call it asked about, the policy class the grant was withheld by) is exactly what that
+//! refusal may not relay: a client, a log rule or a deployment tool keyed on Glue's wording
+//! matches the sentence and not that answer.
 //!
-//! The rule is asserted here on the role shape such a crawler carries in practice — the
-//! crawl's own reads granted on the data behind the target and nothing granted on the store
-//! that target is reached through — for BOTH stores a target is read through: the Amazon SQS
-//! queue an S3 target is crawled from, and the Amazon DynamoDB table a `DynamoDBTarget` names.
+//! For the Amazon DynamoDB table a `DynamoDBTarget` names it is the other way round, because
+//! the create resolves that target by READING the table as a session of the crawler's role: the
+//! refusal is the answer that read came back with, carried through verbatim — the table
+//! service's own authorization sentence inside the clause naming THAT service, the status and
+//! the code it answered under and the id of its own request — and Glue stamps none of its own
+//! name, code or id into it.
+//!
 //! The tables that span the other ways that reading can come out against the role (no document
 //! at all, a grant pointing at another queue, another account or another service, an explicit
 //! `Deny`, every call the queue's service publishes granted one at a time) live in
-//! [`crate::crawler_event_queue`], which asserts the same property on every one of them
-//! through the same [`crate::crawler_event_queue::assert_discloses_no_decision`] — so this
-//! suite adds the rule's statement for the recorded request's own shape and copies none of
-//! those rows.
+//! [`crate::crawler_event_queue`] — so this suite adds each half's statement for the recorded
+//! request's own shape and copies none of those rows.
 
 use std::sync::Arc;
 
@@ -31,16 +34,16 @@ use service_com_amazonaws_glue_awsglue::state::EVENT_QUEUE_ACTIONS;
 
 use crate::crawler_event_queue::{
     assert_discloses_no_decision, data_read_grant, dynamodb_crawler, event_mode_crawler,
-    expected_inaccessible, expected_table_grant_missing, queue_arn, seed_role, without_request_id,
-    TARGET_BUCKET,
+    expected_inaccessible, expected_table_denial, no_policy_allows, queue_arn, seed_role,
+    without_request_id, TARGET_BUCKET,
 };
 use crate::wire::{call, emulator_on, error_code, error_message};
 
 /// Glue's refusal of a crawler whose role cannot read the store one of its targets names
-/// states Glue's own sentence about that store and nothing of the authorization decision it
-/// made to get there — on either store a target is read through.
+/// carries, per store, the words of whoever answered: Glue's own sentence about the queue it
+/// could not read, and the table service's own answer to the read it made.
 #[tokio::test]
-async fn a_target_store_refusal_states_glues_own_sentence_only() {
+async fn a_target_store_refusal_states_the_answering_services_words() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(engine.clone());
     let queue = queue_arn("own-sentence-events");
@@ -103,12 +106,16 @@ async fn a_target_store_refusal_states_glues_own_sentence_only() {
         error_code(&body)
     );
     let message = error_message(&body);
-    assert_discloses_no_decision(case, &message, &role, role_name);
     assert_eq!(
         without_request_id(case, &message),
-        expected_table_grant_missing(table),
-        "case {case:?}: expected Glue's own sentence naming the table the target carried, got \
-         {message:?}"
+        expected_table_denial(
+            role_name,
+            "dynamodb:DescribeTable",
+            table,
+            &no_policy_allows("dynamodb:DescribeTable")
+        ),
+        "case {case:?}: expected the table service's own answer to the read the crawl makes as \
+         the role's session, got {message:?}"
     );
 
     // Neither refused create left a crawler behind.

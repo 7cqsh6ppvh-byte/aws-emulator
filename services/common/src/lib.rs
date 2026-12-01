@@ -1071,6 +1071,10 @@ pub mod temporary_credential_classes;
 /// The ONE token bucket an emulated service meters a caller-driven request rate with, for
 /// every service whose model publishes a rate-and-burst pair.
 pub mod token_bucket;
+/// The ONE home for the request-id form of a service that spells one as a single unbroken
+/// uppercase-alphanumeric token rather than as a UUID, for the service that answers under it
+/// and every service that RELAYS such an answer inside a refusal of its own.
+pub mod unbroken_request_id;
 /// What a request left UNSTATED about the shapes its operation's input is read into — every
 /// `@required` member it omits and every union member it does not set exactly one variant
 /// of — for a service whose pre-handler refusal states one clause per violation rather than

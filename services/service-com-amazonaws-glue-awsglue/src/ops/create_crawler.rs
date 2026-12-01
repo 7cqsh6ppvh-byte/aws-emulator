@@ -14,11 +14,15 @@
 //!
 //! An S3 target that names an `EventQueueArn` (or the `DlqEventQueueArn` beside it) is
 //! crawled FROM that queue, and a `DynamoDBTarget` names a table the crawl reads through
-//! Amazon DynamoDB; the crawl runs as the crawler's `Role`, so the create is refused with
-//! `InvalidInputException` when the policies in force on that role do not admit the calls the
-//! crawl makes on either store — the account's own IAM records are the authority, the refusal
-//! NAMES the grant those policies withhold, and a role nothing can be shown about is not
-//! refused (see [`crate::state::crawl_target_grant_refusal`]).
+//! Amazon DynamoDB; the crawl runs as a session of the crawler's `Role`, so the create is
+//! refused with `InvalidInputException` when the policies in force on that role do not admit
+//! the calls the crawl makes on either store — the account's own IAM records are the
+//! authority, and a role nothing can be shown about is not refused (see
+//! [`crate::state::crawl_target_grant_refusal`]). WHAT that refusal says is each store's own:
+//! Glue states its own sentence about a queue it could not read, while the table read is MADE
+//! as that session, so its refusal carries the table service's own authorization answer —
+//! sentence, status, error code and request id — rather than anything Glue worded (see
+//! [`crate::state::messages::dynamodb_target_read_denied`]).
 //!
 //! An S3 target's `Path` names the data a LATER crawl walks rather than a resource this
 //! service owns, so it is persisted as written: this operation states no precondition that the
@@ -277,13 +281,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A target the crawl reads through ANOTHER service's data plane is read as the
-        // crawler's `Role`, so the policies in force on that role have to admit the calls
-        // the crawl makes there: the queue operations of an S3 target crawled in event mode,
-        // and the table reads of a DynamoDB target. Glue decides that at CREATE time, and
-        // this refuses only what the account's own IAM records SHOW (see
+        // A target the crawl reads through ANOTHER service's data plane is read as a session
+        // of the crawler's `Role`, so the policies in force on that role have to admit the
+        // calls the crawl makes there: the queue operations of an S3 target crawled in event
+        // mode, and the table reads of a DynamoDB target. Glue decides that at CREATE time,
+        // and this refuses only what the account's own IAM records SHOW (see
         // `crate::state::crawl_target_grant_refusal`), so a role nothing can be read about is
-        // not refused.
+        // not refused. The `Role` the read would be made as travels with the decision, because
+        // a refusal that carries the read's own answer names the session it was refused for.
         //
         // The work this costs is bounded on both factors: the number of DISTINCT targets one
         // request may have decided about (`MAX_CHECKED_EVENT_QUEUES`,
@@ -331,6 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let refusal = crate::state::crawl_target_grant_refusal(
                     &prepared,
                     &region,
+                    &input.role,
                     &input.targets,
                 );
                 if let Some(message) = refusal {

@@ -211,25 +211,15 @@ pub fn event_queue_actions_clause() -> String {
 /// The Amazon DynamoDB actions a crawl of a DynamoDB target performs against the table it
 /// names: it READS the table's definition, to learn the key attributes the dataset's columns
 /// are declared from, and then SCANS its items to read those columns off the data. Listed in
-/// the order the crawl makes them, which is the order a refusal states the grant it needs in
-/// ([`dynamodb_target_actions_clause`]).
+/// the ORDER the crawl makes them, which is what decides the call a refusal names: the first
+/// of them the role's documents withhold is the call that came back denied
+/// ([`dynamodb_target_refusal`]).
 ///
 /// Each is qualified the way the table's OWN service qualifies its actions — the API name
 /// behind `dynamodb:`, the spelling its own authorization decisions carry — so the action a
 /// refusal names is spelled as the service that owns it spells it. IAM compares an action
 /// name without regard to case.
 pub const DYNAMODB_TARGET_ACTIONS: [&str; 2] = ["dynamodb:DescribeTable", "dynamodb:Scan"];
-
-/// The table calls a crawl makes, as a refusal lists them: each action in the order the crawl
-/// makes them ([`DYNAMODB_TARGET_ACTIONS`]), comma-separated and closed by `and`.
-///
-/// The REQUIREMENT clause of [`messages::dynamodb_target_grant_missing`] states the whole
-/// grant the crawl needs rather than the one call that happened to be withheld first, for the
-/// reason [`event_queue_actions_clause`] gives: every one of them has to be admitted for the
-/// crawl to read the table at all.
-pub fn dynamodb_target_actions_clause() -> String {
-    actions_clause(&DYNAMODB_TARGET_ACTIONS)
-}
 
 /// `actions` as a refusal lists them: comma-separated, with the last one closed by `and`.
 ///
@@ -408,12 +398,17 @@ pub fn event_queue_refusal(
 /// account's own IAM records through the shared evaluator, so no two services answer
 /// differently.
 ///
+/// `role` is the request's own `Role`, in either form that member takes
+/// ([`glue_role_reference`]): a refusal that relays the answer of the store the crawl reads
+/// through names the session the read was made as, which is a session of that role.
+///
 /// The documents are PREPARED once per request and passed in, so a request naming several
 /// targets parses them once rather than once per target, and the caller holds no IAM guard
 /// while this runs.
 pub fn crawl_target_grant_refusal(
     prepared: &[::service_common::iam_authorization::PreparedDocument],
     region: &str,
+    role: &str,
     targets: &CrawlerTargets,
 ) -> Option<String> {
     crawl_event_queues(targets)
@@ -422,24 +417,38 @@ pub fn crawl_target_grant_refusal(
         .or_else(|| {
             crawl_dynamodb_tables(targets)
                 .iter()
-                .find_map(|table| dynamodb_target_refusal(prepared, region, table))
+                .find_map(|table| dynamodb_target_refusal(prepared, region, role, table))
         })
 }
+
+/// The ROLE-SESSION NAME Glue reads a crawl's targets under, and performs the crawl as.
+///
+/// RECORDED: the principal the table service names when it refuses one of a crawl's own reads
+/// is `arn:aws:sts::<account>:assumed-role/<the crawler's role>/AWS-Crawler` — Glue opens a
+/// crawler's session under this ONE name, whichever crawler it is and whichever target it
+/// reads, so the session name is not a value of one request and never the crawler's own name.
+/// The role and the account in that principal are the crawler's and this account's; this is
+/// the whole of the rest, as it is for the session a job run's calls are made under
+/// ([`super::JOB_RUN_ROLE_SESSION_NAME`]).
+pub const CRAWL_ROLE_SESSION_NAME: &str = "AWS-Crawler";
 
 /// Why the crawler role whose policies are `prepared` cannot read the Amazon DynamoDB table
 /// `table`, or `None` when those documents admit the whole crawl of it.
 ///
-/// A crawler with a DynamoDB target reads that table AS its `Role`, so the policies in force
-/// on the role must admit the table calls the crawl makes ([`DYNAMODB_TARGET_ACTIONS`]) on the
-/// table itself ([`dynamodb_table_arn`]). The decision is made against the account's own IAM
-/// records — the ones `CreateRole`/`PutRolePolicy`/`AttachRolePolicy` wrote, collected by
+/// A crawler with a DynamoDB target reads that table AS a session of its `Role`
+/// ([`CRAWL_ROLE_SESSION_NAME`]), so the policies in force on the role must admit the table
+/// calls the crawl makes ([`DYNAMODB_TARGET_ACTIONS`]) on the table itself
+/// ([`dynamodb_table_arn`]). The decision is made against the account's own IAM records — the
+/// ones `CreateRole`/`PutRolePolicy`/`AttachRolePolicy` wrote, collected by
 /// [`role_policy_documents`] — through the shared evaluator every service that decides
 /// authorization uses.
 ///
-/// EVERY action the crawl makes has to be admitted, so one the documents do not admit settles
-/// that the write is refused; which of IAM's rules withheld it (an explicit `Deny`, or no
-/// grant at all) decides nothing, because Glue states its own refusal rather than the table
-/// service's authorization answer ([`messages::dynamodb_target_grant_missing`]).
+/// EVERY action the crawl makes has to be admitted, and the create resolves the target by
+/// MAKING the first of them as that session — so the refusal is the answer that read came back
+/// with ([`messages::dynamodb_target_read_denied`]): it names the session that was refused,
+/// the first call of the crawl the documents withhold, the table ARN it was withheld on and
+/// which of IAM's rules withheld it (an explicit `Deny`, or no grant at all), which is how the
+/// store that owns the table words its own refusal ([`withheld_table_read`]).
 ///
 /// A role the account holds NO document for is shown nothing about the table, so it is not
 /// refused: a role is routinely provisioned with its grant out of band, and a call no document
@@ -448,19 +457,53 @@ pub fn crawl_target_grant_refusal(
 pub fn dynamodb_target_refusal(
     prepared: &[::service_common::iam_authorization::PreparedDocument],
     region: &str,
+    role: &str,
     table: &str,
 ) -> Option<String> {
     if prepared.is_empty() {
         return None;
     }
     let resource = dynamodb_table_arn(region, table);
-    if DYNAMODB_TARGET_ACTIONS
-        .iter()
-        .all(|action| admits_call(prepared, action, &resource))
-    {
-        return None;
-    }
-    Some(messages::dynamodb_target_grant_missing(table))
+    let (action, reason) = withheld_table_read(prepared, &resource)?;
+    let principal = ::service_common::iam_role::assumed_role_session_arn(
+        &glue_role_reference(role).arn,
+        CRAWL_ROLE_SESSION_NAME,
+    );
+    Some(messages::dynamodb_target_read_denied(
+        &principal, action, &resource, &reason,
+    ))
+}
+
+/// The first table call a crawl makes ([`DYNAMODB_TARGET_ACTIONS`], in that order) that the
+/// policies `prepared` do not admit on `resource`, and WHICH of IAM's rules withheld it —
+/// `None` when they admit the whole crawl of that table.
+///
+/// The reason clauses are the shared ones every service that decides an identity-based
+/// question words its refusal with
+/// ([`::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY`] and
+/// [`::service_common::iam_authorization::no_identity_policy_allows`]), because the refusal
+/// this feeds is the TABLE service's answer rather than Glue's own: a call an explicit `Deny`
+/// refuses and a call nothing grants need different fixes, and the store that answered says
+/// which it was.
+fn withheld_table_read(
+    prepared: &[::service_common::iam_authorization::PreparedDocument],
+    resource: &str,
+) -> Option<(&'static str, String)> {
+    use ::service_common::iam_authorization as authorization;
+
+    DYNAMODB_TARGET_ACTIONS.iter().find_map(|action| {
+        let request = authorization::Request::new(action, resource, &[]);
+        match authorization::identity_decision_prepared(prepared, &request) {
+            authorization::Decision::Allowed => None,
+            authorization::Decision::Denied => Some((
+                *action,
+                authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string(),
+            )),
+            authorization::Decision::NotStated => {
+                Some((*action, authorization::no_identity_policy_allows(action)))
+            }
+        }
+    })
 }
 
 /// The resource a policy statement about the Amazon DynamoDB table `table` names:

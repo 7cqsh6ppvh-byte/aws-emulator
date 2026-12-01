@@ -685,31 +685,62 @@ pub fn event_queue_grant_missing(queue_arn: &str) -> String {
 /// `CreateCrawler` for a DynamoDB target whose table the crawler's `Role` may not read
 /// ([`super::dynamodb_target_refusal`]).
 ///
-/// Stated the way this service states the same refusal about the other store it reaches a
-/// target through ([`event_queue_grant_missing`]): one sentence that CONFLATES the table not
-/// being there with the role not being allowed to read it, because a role whose policies
-/// withhold those reads cannot be shown the table is there, then the REQUIREMENT the crawl
-/// holds the table to — the table calls a crawl makes on it
-/// ([`super::DYNAMODB_TARGET_ACTIONS`], in the order it makes them) — and last the diagnostic
-/// clause this service appends to a refusal its framework raised ([`with_diagnostic`]), which
-/// states the component, the status, the code and the id of the request it refused.
+/// RECORDED template: this refusal is NOT worded by Glue. A crawl of such a target is
+/// performed by Glue acting as the crawler's `Role` ([`super::CRAWL_ROLE_SESSION_NAME`]), and
+/// the create resolves the target by making that store's own read as that session — so what a
+/// client is shown is the ANSWER that read came back with, carried through verbatim: the
+/// table service's own authorization sentence
+/// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`], the tree's one
+/// wording of it), followed by the clause the SDK that relayed the call states around a caught
+/// service exception ([`::service_common::relayed_refusal::caught_exception_message`]). That
+/// clause names the component that ANSWERED, the status and the code IT answered under, and
+/// the id of ITS request — never this service's own, which the clause of a refusal Glue itself
+/// raised states ([`with_diagnostic`]).
 ///
-/// Its variable parts are read off the request and the clause's own per-call id: the table
-/// the target named, exactly as the request supplied it, and the request id. The identity the
-/// crawl would run as is not disclosed, and neither is which of IAM's rules withheld the
-/// grant.
-pub fn dynamodb_target_grant_missing(table: &str) -> String {
-    with_diagnostic(
-        &format!(
-            "DynamoDB table {table} does not exist or the role provided does not have access \
-             to it. Please make sure the role has {} permissions on the table.",
-            super::dynamodb_target_actions_clause()
+/// Every variable part is read off the request, the account's own IAM records and that
+/// answer: `principal` is the session the crawl would read the table as, `action` the first
+/// table call the crawl makes that those records withhold, `table_arn` the resource it was
+/// withheld on, `reason` which of IAM's rules withheld it — and the clause's request id,
+/// which belongs to the relayed answer and is therefore minted per call in the form the table
+/// service spells its own ids in
+/// ([`::service_common::unbroken_request_id::new_unbroken_request_id`]).
+pub fn dynamodb_target_read_denied(
+    principal: &str,
+    action: &str,
+    table_arn: &str,
+    reason: &str,
+) -> String {
+    use ::service_common::relayed_refusal::{caught_exception_message, CaughtCall};
+
+    caught_exception_message(
+        // Glue states no opening of its own and names no exception class: the message a
+        // client reads is the relayed answer's sentence and the clause around it.
+        "",
+        "",
+        &::service_common::iam_authorization::not_authorized_by_identity_policy(
+            principal, action, table_arn, reason,
         ),
-        DIAGNOSTIC_SERVICE_GLUE,
-        DIAGNOSTIC_STATUS_VALIDATION,
-        DIAGNOSTIC_CODE_INVALID_INPUT,
+        CaughtCall {
+            service: RELAYED_SERVICE_DYNAMODB,
+            status: RELAYED_STATUS_ACCESS_DENIED,
+            code: RELAYED_CODE_ACCESS_DENIED,
+            request_id: &::service_common::unbroken_request_id::new_unbroken_request_id(),
+        },
     )
 }
+
+/// The component a RELAYED clause names for an answer the Amazon DynamoDB table service gave:
+/// the name its own SDK client carries, which is neither its endpoint prefix nor its `sdkId`.
+/// As recorded.
+const RELAYED_SERVICE_DYNAMODB: &str = "AmazonDynamoDBv2";
+
+/// The `Error Code` that service answers an unauthorized call under, which is the simple name
+/// of the exception class the relaying SDK caught.
+const RELAYED_CODE_ACCESS_DENIED: &str = "AccessDeniedException";
+
+/// The `Status Code` that answer carried: the client-error status its protocol answers a
+/// refused call with, as recorded.
+const RELAYED_STATUS_ACCESS_DENIED: u16 = 400;
 
 /// A job run addressed by the (job name, run id) PAIR that this endpoint holds no run
 /// under — the read (`GetJobRun`) and the retry a start names (`StartJobRun$JobRunId`).
