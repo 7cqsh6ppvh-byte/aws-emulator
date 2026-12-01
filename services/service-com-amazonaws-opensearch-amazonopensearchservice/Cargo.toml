@@ -201,6 +201,11 @@ aws-sdk-sqs = { version = "1", default-features = false }
 # through its own `ImportCertificate`, so the names a domain's custom endpoint is judged
 # against are read out of a real X.509 body rather than written into the test. TEST-ONLY.
 rcgen = "0.13"
+# The SDK's own SigV4 signer, so the suite that drives a domain's published listener on an
+# emulator with request authentication ON signs each request the way a client signs it —
+# with a real signature over the request, which is what that surface verifies. TEST-ONLY.
+aws-sigv4 = { workspace = true }
+aws-credential-types = { workspace = true }
 
 [lints]
 workspace = true

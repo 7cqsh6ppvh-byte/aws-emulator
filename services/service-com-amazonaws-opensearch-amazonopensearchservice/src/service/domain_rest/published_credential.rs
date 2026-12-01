@@ -14,54 +14,108 @@
 //!
 //! So the one reading this module performs is: ask the emulator's own authenticator
 //! ([`SigV4Authenticator`], the very one the router is built with) to verify the request —
-//! over the method, the URI, the headers and the body as they arrived — and answer whether it
-//! did. A request whose credential did not verify is reported as presenting NO AWS credential
-//! at all, so the cluster and the IAM decision treat it exactly as they treat an unsigned one
-//! ([`super::answered`]) rather than promoting it to a named principal.
+//! over the method, the URI, the headers and the body as they arrived, against the CREDENTIALS
+//! THAT EMULATOR HOLDS — and answer whether it did. A request whose credential did not verify
+//! is reported as presenting NO AWS credential at all, so the cluster and the IAM decision
+//! treat it exactly as they treat an unsigned one ([`super::answered`]) rather than promoting
+//! it to a named principal.
+//!
+//! The credentials it is verified against are the ones the EMULATOR SERVING the request holds:
+//! its published key pair and every credential its operations created — the session an
+//! `sts:AssumeRole` vended among them, which is the credential a client of a domain whose
+//! fine-grained access control names an IAM role as its master user signs with. They are
+//! reached through the handle onto that emulator the listener was opened with
+//! ([`crate::state::domain_plane`]), because a request on this surface has no operation context
+//! of its own: the framework's own context constructor over that handle is what vends the
+//! credential store, the seam another data plane of this emulator reaches it through as well
+//! (`service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice`'s
+//! `service::graphql_api::role_session`). Verifying against anything less would refuse every
+//! credential this emulator itself minted, which is every caller such a domain has.
 //!
 //! Two configurations, and the answer tracks the front door in both:
 //!
-//! * request authentication ON (`--auth on`): the signature is verified here, as the router
-//!   verifies it there. The credentials this emulator's OPERATIONS created live in the
-//!   router's own credential store, which this socket holds no handle onto, so a request
-//!   signed with one of those verifies at the front door and is read here as carrying no
-//!   credential — this surface fails closed rather than trusting an access key id it cannot
-//!   check;
-//! * request authentication OFF (the default): nothing verifies a signature anywhere in the
-//!   emulator — the router registers no authenticator at all — so the credential a request
-//!   presents is read here exactly as the front door reads it, by the scheme it presents.
+//! * request authentication ON: the signature is verified here, as the router verifies it
+//!   there, against the same credentials;
+//! * request authentication OFF: nothing verifies a signature anywhere in the emulator — the
+//!   router registers no authenticator at all — so the credential a request presents is read
+//!   here exactly as the front door reads it, by the scheme it presents.
+//!
+//! Which of the two this is, is asked of the HANDLE onto the emulator serving the request
+//! rather than of the process: a host that embeds this emulator switches request
+//! authentication on its own router ([`EmbeddedEmulator`] carries what that router VENDS), and
+//! a surface that read the process-wide switch instead would check a signature no front door
+//! of that emulator checks, or skip one it does. A surface holding no handle at all can verify
+//! nothing, so it reports the credential as not presented wherever signatures are checked —
+//! the fail-closed direction, which is what keeps a caller the front door would refuse from
+//! being promoted to the principal its access key id names.
 
-use ::emulator_server::{CredentialStore, RequestAuthenticator, SigV4Authenticator};
+use ::emulator_server::{RequestAuthenticator, SigV4Authenticator, VendedCredentials};
+use ::smithy_server_runtime::{EmbeddedEmulator, OperationContext, ServiceIdentity};
+
+/// This service's own identity, as its model publishes it (`smithy_query(query="service_info")`:
+/// the service shape and its `sigv4Name`). It names the context this module builds to reach the
+/// credentials the emulator serving the request holds; nothing of it travels on the wire.
+const SERVICE_SHAPE_ID: &str = "com.amazonaws.opensearch#AmazonOpenSearchService";
 
 /// Whether `req`, which arrived on a domain's own listener, presents an AWS credential this
 /// surface may resolve a principal from: see the module docs.
 ///
 /// `signing_name` is the credential scope a client signs a request to this address with, which
 /// is the one the address was published under ([`crate::state::domain_plane`]).
-pub(super) fn presents_verified_sigv4(req: &::http::Request<Vec<u8>>, signing_name: &str) -> bool {
-    verified(
-        req,
-        signing_name,
-        ::emulator_server::request_authentication::authentication_enabled(),
-    )
-}
-
-/// The reading itself, with `enforced` saying whether this process verifies signatures at all
-/// — taken from the process-wide switch by the caller above, and passed in here so both
-/// answers are decidable without it.
-fn verified(req: &::http::Request<Vec<u8>>, signing_name: &str, enforced: bool) -> bool {
+///
+/// `served_through` is the handle onto the emulator serving the request — the one the listener
+/// was opened with — and `None` only for a caller that holds none, which can verify nothing.
+pub(super) fn presents_verified_sigv4(
+    req: &::http::Request<Vec<u8>>,
+    signing_name: &'static str,
+    served_through: Option<&EmbeddedEmulator>,
+) -> bool {
     let presents = super::presents_sigv4(
         req.headers()
             .get("authorization")
             .and_then(|value| value.to_str().ok()),
         &req.uri().to_string(),
     );
-    if !enforced {
-        return presents;
-    }
     if !presents {
         return false;
     }
+    if !verifies_signatures(served_through) {
+        return presents;
+    }
+    // Past this guard the emulator DOES check signatures, so a surface that cannot check one is
+    // not the surface that admits: a request is read as presenting no credential rather than as
+    // the principal its access key id names.
+    let Some(served_through) = served_through else {
+        return false;
+    };
+    verified(req, signing_name, served_through)
+}
+
+/// Whether the emulator `served_through` reaches verifies a SIGNATURE at all: one of the
+/// credentials it VENDS is an AWS access key, which is what a SigV4 signature is verified
+/// against.
+///
+/// `false` for an emulator that vends none — one serving with request authentication off, where
+/// every credential is accepted as presented and no signature is checked anywhere. `None` is a
+/// caller holding no handle onto any emulator, where the process-wide switch is all that is
+/// left to ask.
+fn verifies_signatures(served_through: Option<&EmbeddedEmulator>) -> bool {
+    match served_through {
+        Some(served_through) => served_through
+            .credentials()
+            .iter()
+            .any(|credential| matches!(credential, VendedCredentials::AwsAccessKey { .. })),
+        None => ::emulator_server::request_authentication::authentication_enabled(),
+    }
+}
+
+/// The verification itself: the emulator's own authenticator, over the request as it arrived
+/// and against the credentials the emulator serving it holds.
+fn verified(
+    req: &::http::Request<Vec<u8>>,
+    signing_name: &'static str,
+    served_through: &EmbeddedEmulator,
+) -> bool {
     // The authenticator the router itself is built with, so one credential is verified against
     // one set of keys however it arrives. A process that registered none verifies nothing,
     // which is a request this surface reads as carrying no credential.
@@ -71,8 +125,14 @@ fn verified(req: &::http::Request<Vec<u8>>, signing_name: &str, enforced: bool) 
     let Some(parts) = signed_parts(req) else {
         return false;
     };
+    // The credential store of the emulator serving this request, reached through the
+    // framework's own context constructor over the handle this surface holds (see the module
+    // docs): the store itself is vended by an operation context, and a request on a domain's
+    // own listener has none of its own.
+    let identity = ServiceIdentity::new(SERVICE_SHAPE_ID, signing_name);
+    let ctx = OperationContext::new(&parts, &identity, served_through.clone());
     authenticator
-        .verify(&parts, req.body(), signing_name, &CredentialStore::default())
+        .verify(&parts, req.body(), signing_name, ctx.credential_store())
         .is_ok()
 }
 
@@ -110,16 +170,19 @@ mod tests {
             .expect("the request is well formed")
     }
 
-    /// RULE: with nothing verifying a signature in this process, the credential a request
-    /// presents is read by the scheme it presents — the front door's own reading — and a
-    /// request presenting none presents none.
+    /// A handle onto an emulator whose request authentication is `enabled`, which is what
+    /// decides whether this surface verifies a signature at all.
+    fn served_through(enabled: bool) -> EmbeddedEmulator {
+        let mut router = ::smithy_server_runtime::MultiServiceRouter::new();
+        router.set_request_authentication(enabled);
+        EmbeddedEmulator::from_router(router)
+    }
+
+    /// RULE: with nothing verifying a signature in the emulator serving the request, the
+    /// credential a request presents is read by the scheme it presents — the front door's own
+    /// reading — and a request presenting none presents none.
     #[test]
     fn a_request_is_read_as_the_front_door_reads_it() {
-        assert!(
-            !::emulator_server::request_authentication::authentication_enabled(),
-            "case \"the test process\": expected request authentication to be off, which is \
-             what the rows below are about"
-        );
         let rows: [(&str, Option<&str>, bool); 4] = [
             ("no Authorization header at all", None, false),
             ("a Basic credential", Some("Basic dXNlcjpwYXNz"), false),
@@ -140,8 +203,10 @@ mod tests {
                 true,
             ),
         ];
+        let callback = served_through(false);
         for (case, authorization, expected) in rows {
-            let answered = presents_verified_sigv4(&presented(authorization), "es");
+            let answered =
+                presents_verified_sigv4(&presented(authorization), "es", Some(&callback));
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected}, got {answered}"
@@ -149,20 +214,19 @@ mod tests {
         }
     }
 
-    /// RULE: where this process DOES verify signatures, a credential that does not verify is
-    /// read as no credential at all — the fail-closed direction, which is what keeps a caller
-    /// the front door would refuse from being promoted to the principal its access key id
-    /// names.
+    /// RULE: where the emulator serving the request DOES verify signatures, a credential that
+    /// does not verify is read as no credential at all — the fail-closed direction, which is
+    /// what keeps a caller the front door would refuse from being promoted to the principal its
+    /// access key id names.
     #[test]
     fn a_credential_that_does_not_verify_is_read_as_none() {
-        // The keys this process would verify against, minted here so the rows below are
-        // refused by the SIGNATURE CHECK rather than by a process that registered no
-        // authenticator at all.
-        let keys = SigV4Authenticator::for_this_process();
+        // An emulator that verifies signatures, so the rows below are refused by the SIGNATURE
+        // CHECK rather than by one that checks nothing at all.
+        let callback = served_through(true);
         let own_key = format!(
             "AWS4-HMAC-SHA256 Credential={}/20260101/us-east-1/es/aws4_request, \
              SignedHeaders=host, Signature=0",
-            keys.access_key_id
+            SigV4Authenticator::for_this_process().access_key_id
         );
         let rows: [(&str, Option<&str>); 5] = [
             ("no Authorization header at all", None),
@@ -187,12 +251,37 @@ mod tests {
             ),
         ];
         for (case, authorization) in rows {
-            let answered = verified(&presented(authorization), "es", true);
+            let answered =
+                presents_verified_sigv4(&presented(authorization), "es", Some(&callback));
             assert!(
                 !answered,
                 "case {case:?}: expected the request to be read as presenting no credential, \
                  got {answered}"
             );
         }
+    }
+
+    /// RULE: a caller that holds no handle onto the emulator serving the request can verify
+    /// nothing, so it reports a presented credential as not presented wherever signatures are
+    /// checked at all.
+    #[test]
+    fn a_caller_holding_no_handle_verifies_nothing() {
+        let signed = Some(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/es/aws4_request, \
+             SignedHeaders=host, Signature=0",
+        );
+        // This process leaves request authentication off, which is the one configuration a
+        // handle-less caller can be served under without a check it cannot make.
+        assert!(
+            !::emulator_server::request_authentication::authentication_enabled(),
+            "case \"the test process\": expected request authentication to be off, which is \
+             what this row is about"
+        );
+        let answered = presents_verified_sigv4(&presented(signed), "es", None);
+        assert!(
+            answered,
+            "case \"no handle, a process that checks no signature\": expected the credential to \
+             be read as presented, got {answered}"
+        );
     }
 }

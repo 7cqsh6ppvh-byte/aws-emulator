@@ -834,9 +834,12 @@ pub fn served<Eng: Send + Sync + 'static>(
 /// `callback` is the handle onto this emulator the listener was opened with
 /// ([`crate::state::domain_plane`]), which is the in-process route to another service's own
 /// operations: a monitor run accepted here hands its notifications over through it, exactly as
-/// a run accepted at the front door hands them over through the operation context's. A caller
-/// holding no such handle passes `None`, and a run it drives traces what it owed rather than
-/// reporting a send nothing performed.
+/// a run accepted at the front door hands them over through the operation context's. It is also
+/// what the CREDENTIAL this request presents is verified against — the credentials that
+/// emulator holds, its operations' own among them ([`published_credential`]). A caller holding
+/// no such handle passes `None`: a run it drives traces what it owed rather than reporting a
+/// send nothing performed, and a credential it presents is read as not presented wherever
+/// signatures are checked, since nothing there can check one.
 pub async fn serve_published<Eng: Send + Sync + 'static>(
     engine: &Eng,
     domain_name: &str,
@@ -850,10 +853,12 @@ pub async fn serve_published<Eng: Send + Sync + 'static>(
     // The credential this request presents, VERIFIED as the front door verifies it: the core
     // hands this socket's requests straight to this handler, so the credential check the
     // router performs for a front-door request is performed here
-    // ([`published_credential`]). A request whose credential did not verify is read as
-    // presenting none, so the cluster and the IAM decision treat it as they treat an unsigned
-    // one rather than as the principal its access key id names.
-    let verified = published_credential::presents_verified_sigv4(req, state::ARN_NAMESPACE);
+    // ([`published_credential`]) — against the credentials the emulator serving the request
+    // holds, which the handle below is what reaches. A request whose credential did not verify
+    // is read as presenting none, so the cluster and the IAM decision treat it as they treat
+    // an unsigned one rather than as the principal its access key id names.
+    let verified =
+        published_credential::presents_verified_sigv4(req, state::ARN_NAMESPACE, callback);
     // As at the front door: resolved BEFORE this service's store is locked, and from the
     // credential the request presents, read by the emulator's OWN reading of a SigV4
     // `Authorization` header — the one `state::authorization::request_principal_arn` reads at
