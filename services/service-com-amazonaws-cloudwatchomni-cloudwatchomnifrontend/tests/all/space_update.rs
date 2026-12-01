@@ -502,6 +502,7 @@ async fn update_space_changes_only_the_members_the_request_carries() {
                 name: row.patch_name.clone(),
                 agent_core_evaluation_role_arn: row.patch_role.map(str::to_string),
                 encryption_configuration: row.patch_encryption.map(encryption),
+                identity_center_configuration: None,
             })
             .await
             .unwrap_or_else(|error| panic!("case {case:?}: UpdateSpace failed: {error:?}"))

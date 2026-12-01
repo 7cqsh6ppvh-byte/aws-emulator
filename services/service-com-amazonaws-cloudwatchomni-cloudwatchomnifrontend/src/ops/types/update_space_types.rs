@@ -15,6 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchomni-cloudwat
 #[derive(Debug, Clone, Default)]
 pub struct UpdateSpaceInput {
     pub space_id: String,
+    pub identity_center_configuration: Option<SpaceIdentityCenterConfiguration>,
     pub name: Option<String>,
     pub agent_core_evaluation_role_arn: Option<String>,
     pub encryption_configuration: Option<EncryptionConfiguration>,

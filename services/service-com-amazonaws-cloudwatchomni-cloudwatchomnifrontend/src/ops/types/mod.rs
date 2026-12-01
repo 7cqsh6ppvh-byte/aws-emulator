@@ -14,6 +14,7 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod batch_get_omni_slo_report_types;
 pub mod create_access_grant_types;
 pub mod create_access_profile_types;
 pub mod create_alert_types;
@@ -21,8 +22,11 @@ pub mod create_domain_access_grant_for_organization_types;
 pub mod create_domain_for_organization_types;
 pub mod create_domain_types;
 pub mod create_integration_types;
+pub mod create_lookup_types;
 pub mod create_omni_dashboard_types;
+pub mod create_omni_slo_types;
 pub mod create_one_time_deep_link_code_types;
+pub mod create_provisioning_roles_for_organization_types;
 pub mod create_space_types;
 pub mod create_view_types;
 pub mod delete_access_grant_types;
@@ -31,8 +35,12 @@ pub mod delete_alert_types;
 pub mod delete_domain_access_grant_for_organization_types;
 pub mod delete_domain_for_organization_types;
 pub mod delete_domain_types;
+pub mod delete_experiment_run_types;
+pub mod delete_experiment_types;
 pub mod delete_integration_types;
+pub mod delete_lookup_types;
 pub mod delete_omni_dashboard_types;
+pub mod delete_omni_slo_types;
 pub mod delete_space_types;
 pub mod delete_view_types;
 pub mod get_access_grant_types;
@@ -44,7 +52,10 @@ pub mod get_domain_for_organization_types;
 pub mod get_domain_types;
 pub mod get_integration_types;
 pub mod get_intelligence_configuration_types;
+pub mod get_lookup_data_types;
+pub mod get_lookup_types;
 pub mod get_omni_dashboard_types;
+pub mod get_omni_slo_types;
 pub mod get_space_credentials_for_organization_types;
 pub mod get_space_data_access_types;
 pub mod get_space_types;
@@ -53,10 +64,15 @@ pub mod get_view_types;
 pub mod list_access_grants_types;
 pub mod list_access_profiles_types;
 pub mod list_alerts_types;
+pub mod list_anomalies_types;
 pub mod list_domain_access_grants_for_organization_types;
 pub mod list_domains_types;
+pub mod list_experiment_runs_types;
 pub mod list_integrations_types;
+pub mod list_lookups_types;
+pub mod list_observations_types;
 pub mod list_omni_dashboards_types;
+pub mod list_omni_slos_types;
 pub mod list_spaces_for_organization_types;
 pub mod list_spaces_types;
 pub mod list_telemetry_fields_types;
@@ -69,15 +85,20 @@ pub mod start_telemetry_query_session_types;
 pub mod start_telemetry_query_types;
 pub mod stop_telemetry_query_session_types;
 pub mod stop_telemetry_query_types;
+pub mod submit_feedback_types;
 pub mod update_access_profile_types;
 pub mod update_alert_types;
 pub mod update_domain_for_organization_types;
 pub mod update_domain_types;
 pub mod update_integration_types;
+pub mod update_lookup_types;
 pub mod update_omni_dashboard_types;
+pub mod update_omni_slo_types;
 pub mod update_space_types;
 pub mod update_view_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_omni_slo_report_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_access_grant_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -93,9 +114,15 @@ pub use create_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_lookup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_omni_dashboard_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_omni_slo_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_one_time_deep_link_code_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_provisioning_roles_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_space_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -113,9 +140,17 @@ pub use delete_domain_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_experiment_run_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_experiment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_lookup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_omni_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_omni_slo_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_space_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -139,7 +174,13 @@ pub use get_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_intelligence_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_lookup_data_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_lookup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_omni_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_omni_slo_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_space_credentials_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -157,13 +198,23 @@ pub use list_access_profiles_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_alerts_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_anomalies_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_domain_access_grants_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_domains_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_experiment_runs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_integrations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_lookups_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_observations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_omni_dashboards_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_omni_slos_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_spaces_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -189,6 +240,8 @@ pub use stop_telemetry_query_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use stop_telemetry_query_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use submit_feedback_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_access_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_alert_types::*;
@@ -199,7 +252,11 @@ pub use update_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_lookup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_omni_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_omni_slo_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_space_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

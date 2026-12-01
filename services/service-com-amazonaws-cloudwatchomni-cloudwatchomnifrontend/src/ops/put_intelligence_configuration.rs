@@ -101,6 +101,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchomni-cloudwat
 #[derive(Debug)]
 pub enum PutIntelligenceConfigurationErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),

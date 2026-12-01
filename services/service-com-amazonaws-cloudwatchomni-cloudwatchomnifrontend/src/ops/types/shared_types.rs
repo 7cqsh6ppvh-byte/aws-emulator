@@ -11,6 +11,43 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchomni-cloudwatchomnifrontend.json");
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AccessDeniedException")]
+#[derive(Debug, Clone, Default)]
+pub struct AccessDeniedException {
+    pub message: String,
+    pub error_code: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#InternalServerException")]
+#[derive(Debug, Clone, Default)]
+pub struct InternalServerException {
+    pub message: String,
+    pub error_code: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
+    pub message: String,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+    pub error_code: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ThrottlingException")]
+#[derive(Debug, Clone, Default)]
+pub struct ThrottlingException {
+    pub message: String,
+    pub retry_after_seconds: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ValidationException")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationException {
+    pub message: String,
+    pub error_code: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AccessGrantPrincipal")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessGrantPrincipal {
@@ -70,12 +107,6 @@ pub struct AccessGrant {
     pub scoped_actions: Option<Vec<ScopedActions>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AccessDeniedException")]
-#[derive(Debug, Clone, Default)]
-pub struct AccessDeniedException {
-    pub message: String,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
@@ -86,40 +117,10 @@ pub struct ConflictException {
     pub error_code: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#InternalServerException")]
-#[derive(Debug, Clone, Default)]
-pub struct InternalServerException {
-    pub message: String,
-    pub error_code: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ResourceNotFoundException")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceNotFoundException {
-    pub message: String,
-    pub resource_type: Option<String>,
-    pub resource_id: Option<String>,
-    pub error_code: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ServiceQuotaExceededException")]
 #[derive(Debug, Clone, Default)]
 pub struct ServiceQuotaExceededException {
     pub message: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ThrottlingException")]
-#[derive(Debug, Clone, Default)]
-pub struct ThrottlingException {
-    pub message: String,
-    pub retry_after_seconds: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ValidationException")]
-#[derive(Debug, Clone, Default)]
-pub struct ValidationException {
-    pub message: String,
-    pub error_code: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AccessProfile")]
@@ -141,6 +142,7 @@ pub struct AccessProfile {
 #[derive(Debug, Clone)]
 pub enum Rule {
     telemetryRule(TelemetryRule),
+    sloRule(SloRule),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#TelemetryRule")]
@@ -181,6 +183,39 @@ pub struct AlertEvaluation {
 #[derive(Debug, Clone, Default)]
 pub struct NoData {
     pub treat_as: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloRule")]
+#[derive(Debug, Clone, Default)]
+pub struct SloRule {
+    pub slo_id: Option<String>,
+    pub condition: Option<SloAlertCondition>,
+    pub evaluation: Option<AlertEvaluation>,
+    pub no_data: Option<NoData>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.cloudwatchomni#SloAlertCondition")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SloAlertCondition {
+    burnRate(SloBurnRateCondition),
+    errorBudget(SloErrorBudgetCondition),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloBurnRateCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct SloBurnRateCondition {
+    pub window_minutes: i32,
+    pub short_window_minutes: Option<i32>,
+    pub warning_threshold: Option<f64>,
+    pub critical_threshold: Option<f64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloErrorBudgetCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct SloErrorBudgetCondition {
+    pub warning_threshold: Option<f64>,
+    pub critical_threshold: Option<f64>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#NotificationRule")]
@@ -254,6 +289,13 @@ pub struct IdentityProviderConfiguration {
 #[derive(Debug, Clone, Default)]
 pub struct IdentityCenterConfiguration {
     pub identity_center_instance_arn: Option<String>,
+    pub cross_region_configuration: Option<IdentityCenterCrossRegionConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#IdentityCenterCrossRegionConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct IdentityCenterCrossRegionConfiguration {
+    pub enabled: bool,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#Domain")]
@@ -378,6 +420,127 @@ pub struct OmniDashboard {
     pub updated_at: ::aws_smithy_types::DateTime,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloServiceAttributes")]
+#[derive(Debug, Clone, Default)]
+pub struct SloServiceAttributes {
+    pub service_name: String,
+    pub service_namespace: Option<String>,
+    pub cloud_provider: Option<String>,
+    pub cloud_account_id: Option<String>,
+    pub cloud_region: Option<String>,
+    pub deployment_environment_name: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.cloudwatchomni#Sli")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum Sli {
+    Events(SliEvents),
+    Periods(SliPeriods),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SliEvents")]
+#[derive(Debug, Clone, Default)]
+pub struct SliEvents {
+    pub bad: Option<AlertRuleQuery>,
+    pub good: Option<AlertRuleQuery>,
+    pub total: AlertRuleQuery,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SliPeriods")]
+#[derive(Debug, Clone, Default)]
+pub struct SliPeriods {
+    pub period_minutes: Option<i32>,
+    pub query: AlertRuleQuery,
+    pub good: Option<SliPeriodCondition>,
+    pub bad: Option<SliPeriodCondition>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SliPeriodCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct SliPeriodCondition {
+    pub comparator: String,
+    pub threshold: f64,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloObjective")]
+#[derive(Debug, Clone)]
+pub struct SloObjective {
+    pub target: f64,
+    pub warning_budget_consumed_ratio: Option<f64>,
+    pub time_window: SloTimeWindow,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.cloudwatchomni#SloTimeWindow")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SloTimeWindow {
+    Rolling(SloRollingWindow),
+    Calendar(SloCalendarWindow),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloRollingWindow")]
+#[derive(Debug, Clone, Default)]
+pub struct SloRollingWindow {
+    pub days: i32,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloCalendarWindow")]
+#[derive(Debug, Clone, Default)]
+pub struct SloCalendarWindow {
+    pub unit: String,
+    pub week_start_day: Option<String>,
+    pub time_zone: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#OmniSlo")]
+#[derive(Debug, Clone)]
+pub struct OmniSlo {
+    pub name: String,
+    pub slo_id: String,
+    pub description: Option<String>,
+    pub account_id: String,
+    pub space_id: String,
+    pub service_attributes: Option<SloServiceAttributes>,
+    pub sli: Sli,
+    pub objective: SloObjective,
+    pub revision: i32,
+    pub state: Option<SloStateInfo>,
+    pub updated_at: ::aws_smithy_types::DateTime,
+    pub slo_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloStateInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct SloStateInfo {
+    pub value: String,
+    pub no_data_reason: Option<String>,
+    pub transitioned_at: Option<::aws_smithy_types::DateTime>,
+    pub state_transition_measurement: Option<SloStateTransitionMeasurement>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloStateTransitionMeasurement")]
+#[derive(Debug, Clone, Default)]
+pub struct SloStateTransitionMeasurement {
+    pub attainment: Option<f64>,
+    pub error_budget_consumed_ratio: Option<f64>,
+    pub error_budget: Option<SloErrorBudget>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SloErrorBudget")]
+#[derive(Debug, Clone, Default)]
+pub struct SloErrorBudget {
+    pub unit: String,
+    pub total: Option<f64>,
+    pub consumed: Option<f64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SpaceIdentityCenterConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SpaceIdentityCenterConfiguration {
+    pub region: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#EncryptionConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct EncryptionConfiguration {
@@ -393,6 +556,7 @@ pub struct Space {
     pub space_arn: String,
     pub domain_arn: Option<String>,
     pub region: String,
+    pub identity_center_configuration: Option<SpaceIdentityCenterConfiguration>,
     pub owner_account_id: String,
     pub data_access_role_arn: String,
     pub created_at: ::aws_smithy_types::DateTime,
@@ -412,6 +576,36 @@ pub enum IntegrationIdentifier {
     integrationName(String),
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#IntelligenceNotificationTargetEntry")]
+#[derive(Debug, Clone, Default)]
+pub struct IntelligenceNotificationTargetEntry {
+    pub target_id: Option<String>,
+    pub target: IntelligenceNotificationTarget,
+    pub filter: Option<IntelligenceNotificationFilter>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#IntelligenceNotificationTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct IntelligenceNotificationTarget {
+    pub r#type: String,
+    pub arn: String,
+    pub metadata: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#IntelligenceNotificationFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct IntelligenceNotificationFilter {
+    pub services: Option<Vec<String>>,
+    pub minimum_severity: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AutoInvestigationEntry")]
+#[derive(Debug, Clone, Default)]
+pub struct AutoInvestigationEntry {
+    pub integration_arn: String,
+    pub minimum_severity: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#AwsCredentials")]
 #[derive(Debug, Clone)]
 pub struct AwsCredentials {
@@ -419,6 +613,13 @@ pub struct AwsCredentials {
     pub secret_access_key: String,
     pub session_token: String,
     pub expiration: ::aws_smithy_types::DateTime,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#IntelligenceTimeRange")]
+#[derive(Debug, Clone, Default)]
+pub struct IntelligenceTimeRange {
+    pub start: Option<::aws_smithy_types::DateTime>,
+    pub end: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#SpaceSummary")]
@@ -441,7 +642,7 @@ pub const ACCESS_GRANT_PERMISSION_VALUES: &[&str] = &["CUSTOM", "READ", "READ_WR
 
 
 /// The values `AccessGrantPrincipalType` accepts on the wire.
-pub const ACCESS_GRANT_PRINCIPAL_TYPE_VALUES: &[&str] = &["ACCESS_PROFILE", "AGENT", "ALERT", "IAM_ROLE", "IAM_ROOT", "IAM_USER", "IDC_GROUP", "IDC_USER"];
+pub const ACCESS_GRANT_PRINCIPAL_TYPE_VALUES: &[&str] = &["ACCESS_PROFILE", "AGENT", "ALERT", "IAM_ROLE", "IAM_ROOT", "IAM_USER", "IDC_GROUP", "IDC_USER", "SLO"];
 
 
 /// The values `AccessGrantType` accepts on the wire.
@@ -464,6 +665,10 @@ pub const ALERT_SORT_ORDER_VALUES: &[&str] = &["ASC", "DESC"];
 pub const ALERT_STATE_VALUES: &[&str] = &["CRITICAL", "NODATA", "OK", "WARNING"];
 
 
+/// The values `AnomalySignalType` accepts on the wire.
+pub const ANOMALY_SIGNAL_TYPE_VALUES: &[&str] = &["logs", "metrics", "traces"];
+
+
 /// The values `AssumeStatus` accepts on the wire.
 pub const ASSUME_STATUS_VALUES: &[&str] = &["ALLOWED", "DENIED"];
 
@@ -474,6 +679,10 @@ pub const AUTH_TYPE_VALUES: &[&str] = &["API_KEY", "NONE", "OAUTH2"];
 
 /// The values `Comparator` accepts on the wire.
 pub const COMPARATOR_VALUES: &[&str] = &["GT", "GTE", "LT", "LTE"];
+
+
+/// The values `DatasetSourceType` accepts on the wire.
+pub const DATASET_SOURCE_TYPE_VALUES: &[&str] = &["AGENTCORE", "FILE", "OTHER"];
 
 
 /// The values `DomainStatus` accepts on the wire.
@@ -488,6 +697,18 @@ pub const EDGE_TYPE_VALUES: &[&str] = &["ACCESSES", "CALLS", "RUNS_ON"];
 pub const ENCRYPTION_STRATEGY_VALUES: &[&str] = &["AWS_OWNED", "CUSTOMER_MANAGED"];
 
 
+/// The values `ExperimentRunSource` accepts on the wire.
+pub const EXPERIMENT_RUN_SOURCE_VALUES: &[&str] = &["HOSTED", "REPORTED"];
+
+
+/// The values `ExperimentRunStatus` accepts on the wire.
+pub const EXPERIMENT_RUN_STATUS_VALUES: &[&str] = &["COMPLETED", "DID_NOT_FINISH", "RUNNING", "STOPPING"];
+
+
+/// The values `ExperimentRunStatusReason` accepts on the wire.
+pub const EXPERIMENT_RUN_STATUS_REASON_VALUES: &[&str] = &["INTERNAL_ERROR", "RESULTS_WRITE_DENIED", "RESULTS_WRITE_FAILED", "RUNNER_FAILED", "STOPPED"];
+
+
 /// The values `IdentityProvider` accepts on the wire.
 pub const IDENTITY_PROVIDER_VALUES: &[&str] = &["IAM", "IDC"];
 
@@ -497,7 +718,11 @@ pub const INTEGRATION_STATUS_VALUES: &[&str] = &["ACTIVE", "DELETED", "ERROR", "
 
 
 /// The values `IntegrationType` accepts on the wire.
-pub const INTEGRATION_TYPE_VALUES: &[&str] = &["AWS_CONFIG_AZURE_SLREC", "AWS_CONFIG_SLREC", "AWS_INTEGRATION", "EXTERNAL_AGENT", "SLACK"];
+pub const INTEGRATION_TYPE_VALUES: &[&str] = &["AWS_CONFIG_AZURE_SLREC", "AWS_CONFIG_SLREC", "AWS_INTEGRATION", "EXTERNAL_AGENT", "GITHUB", "GITHUB_ENTERPRISE", "PAGERDUTY", "SLACK"];
+
+
+/// The values `IntelligenceNotificationTargetType` accepts on the wire.
+pub const INTELLIGENCE_NOTIFICATION_TARGET_TYPE_VALUES: &[&str] = &["pagerduty", "slack", "sns"];
 
 
 /// The values `MetricAggregationTemporality` accepts on the wire.
@@ -521,11 +746,19 @@ pub const NOTIFICATION_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `NotificationTargetType` accepts on the wire.
-pub const NOTIFICATION_TARGET_TYPE_VALUES: &[&str] = &["pagerduty", "slack", "sns"];
+pub const NOTIFICATION_TARGET_TYPE_VALUES: &[&str] = &["investigation", "pagerduty", "slack", "sns"];
+
+
+/// The values `ObservationSeverity` accepts on the wire.
+pub const OBSERVATION_SEVERITY_VALUES: &[&str] = &["HIGH", "LOW", "MEDIUM"];
+
+
+/// The values `ObservationStatus` accepts on the wire.
+pub const OBSERVATION_STATUS_VALUES: &[&str] = &["ACTIVE", "INACTIVE"];
 
 
 /// The values `OrganizationCredentialType` accepts on the wire.
-pub const ORGANIZATION_CREDENTIAL_TYPE_VALUES: &[&str] = &["SPACE_OPERATION"];
+pub const ORGANIZATION_CREDENTIAL_TYPE_VALUES: &[&str] = &["PROVISIONING", "SPACE_OPERATION"];
 
 
 /// The values `OrganizationGrantPermission` accepts on the wire.
@@ -540,6 +773,10 @@ pub const ORGANIZATION_GRANT_PRINCIPAL_TYPE_VALUES: &[&str] = &["IAM_ROLE", "IAM
 pub const PRINCIPAL_TYPE_VALUES: &[&str] = &["GROUP", "USER"];
 
 
+/// The values `ProducerKind` accepts on the wire.
+pub const PRODUCER_KIND_VALUES: &[&str] = &["CUSTOM", "SDK"];
+
+
 /// The values `QueryLanguage` accepts on the wire.
 pub const QUERY_LANGUAGE_VALUES: &[&str] = &["PROMQL", "SQL"];
 
@@ -548,24 +785,68 @@ pub const QUERY_LANGUAGE_VALUES: &[&str] = &["PROMQL", "SQL"];
 pub const QUERY_STATUS_VALUES: &[&str] = &["Cancelled", "Complete", "Failed", "Running"];
 
 
+/// The values `RelatedChangeType` accepts on the wire.
+pub const RELATED_CHANGE_TYPE_VALUES: &[&str] = &["CONFIG_CHANGE", "DEPLOY"];
+
+
 /// The values `RowScopeOperator` accepts on the wire.
 pub const ROW_SCOPE_OPERATOR_VALUES: &[&str] = &["IN"];
+
+
+/// The values `RunRole` accepts on the wire.
+pub const RUN_ROLE_VALUES: &[&str] = &["CONTROL", "TARGET"];
 
 
 /// The values `Scope` accepts on the wire.
 pub const SCOPE_VALUES: &[&str] = &["ACCOUNT", "ORGANIZATION"];
 
 
+/// The values `Severity` accepts on the wire.
+pub const SEVERITY_VALUES: &[&str] = &["critical", "high", "info", "low", "medium"];
+
+
 /// The values `Signal` accepts on the wire.
-pub const SIGNAL_VALUES: &[&str] = &["CONFIG", "LOGS", "METRICS", "TRACES", "UNKNOWN"];
+pub const SIGNAL_VALUES: &[&str] = &["CONFIG", "LOGS", "METRICS", "PROFILES", "TRACES", "UNKNOWN"];
 
 
 /// The values `SignalType` accepts on the wire.
 pub const SIGNAL_TYPE_VALUES: &[&str] = &["LOGS", "TRACES"];
 
 
+/// The values `SloBudgetUnit` accepts on the wire.
+pub const SLO_BUDGET_UNIT_VALUES: &[&str] = &["EVENTS", "PERIODS"];
+
+
+/// The values `SloCalendarUnit` accepts on the wire.
+pub const SLO_CALENDAR_UNIT_VALUES: &[&str] = &["MONTH", "WEEK"];
+
+
+/// The values `SloReportErrorCode` accepts on the wire.
+pub const SLO_REPORT_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
+
+
+/// The values `SloSortField` accepts on the wire.
+pub const SLO_SORT_FIELD_VALUES: &[&str] = &["NAME", "STATE"];
+
+
+/// The values `SloSortOrder` accepts on the wire.
+pub const SLO_SORT_ORDER_VALUES: &[&str] = &["ASC", "DESC"];
+
+
+/// The values `SloState` accepts on the wire.
+pub const SLO_STATE_VALUES: &[&str] = &["CRITICAL", "NODATA", "OK", "WARNING"];
+
+
+/// The values `SloWeekDay` accepts on the wire.
+pub const SLO_WEEK_DAY_VALUES: &[&str] = &["FRIDAY", "MONDAY", "SATURDAY", "SUNDAY", "THURSDAY", "TUESDAY", "WEDNESDAY"];
+
+
 /// The values `Source` accepts on the wire.
 pub const SOURCE_VALUES: &[&str] = &["AWS_INTEGRATION", "AZURE_VNET_FLOW_LOG", "CLOUDFRONT_ACCESS_LOG", "CLOUDTRAIL", "CODE_SEMANTICS", "CONFIG", "ELB_ACCESS_LOG", "IAM_POLICY", "S3_ACCESS_LOG", "TELEMETRY", "VPC_FLOW_LOG", "WAF_ACCESS_LOG"];
+
+
+/// The values `SpaceDataAccessRoleManagedPolicy` accepts on the wire.
+pub const SPACE_DATA_ACCESS_ROLE_MANAGED_POLICY_VALUES: &[&str] = &["AWS_INTEGRATION", "DEVOPS_AGENT", "MODEL_INFERENCE"];
 
 
 /// The values `SpaceStatus` accepts on the wire.
@@ -578,6 +859,30 @@ pub const TELEMETRY_TYPE_VALUES: &[&str] = &["LOGS", "TRACES"];
 
 /// The values `ThresholdMode` accepts on the wire.
 pub const THRESHOLD_MODE_VALUES: &[&str] = &["COUNT_OF_RESULTS", "FIELD_VALUE"];
+
+
+/// The values `TraceAttributeName` accepts on the wire.
+pub const TRACE_ATTRIBUTE_NAME_VALUES: &[&str] = &["MODEL", "SYSTEM_INSTRUCTIONS", "TOOL_NAME"];
+
+
+/// The values `TraceMetricName` accepts on the wire.
+pub const TRACE_METRIC_NAME_VALUES: &[&str] = &["FAILED", "INPUT_TOKENS", "MODEL_CALLS", "OUTPUT_TOKENS", "TOOL_CALLS", "TURN_LATENCY_MS"];
+
+
+/// The values `TraceStatsStatus` accepts on the wire.
+pub const TRACE_STATS_STATUS_VALUES: &[&str] = &["AVAILABLE", "PENDING", "UNAVAILABLE"];
+
+
+/// The values `TraceStatsStatusReason` accepts on the wire.
+pub const TRACE_STATS_STATUS_REASON_VALUES: &[&str] = &["ACCESS_DENIED", "INTERNAL_ERROR", "NO_TRACES", "QUERY_FAILED", "SCAN_LIMIT", "SPANS_NOT_FOUND"];
+
+
+/// The values `Verdict` accepts on the wire.
+pub const VERDICT_VALUES: &[&str] = &["DID_NOT_FINISH", "FAILED", "PASSED"];
+
+
+/// The values `VerdictReasonCode` accepts on the wire.
+pub const VERDICT_REASON_CODE_VALUES: &[&str] = &["AVERAGE_ABOVE_MAX", "AVERAGE_BELOW_MIN", "BELOW_CONTROL", "CONTROL_DID_NOT_FINISH", "FIXED_CASES_BELOW_MIN", "INTERNAL_ERROR", "NOT_SCORED_RATE_ABOVE_MAX", "PASSED", "PASS_RATE_BELOW_MIN", "REGRESSED_CASES_ABOVE_MAX", "RESULTS_WRITE_DENIED", "RESULTS_WRITE_FAILED", "RUNNER_FAILED", "SCORE_REGRESSED", "STOPPED", "UNPAIRED_CASE_RATE_ABOVE_MAX"];
 
 
 /// The values `ViewType` accepts on the wire.

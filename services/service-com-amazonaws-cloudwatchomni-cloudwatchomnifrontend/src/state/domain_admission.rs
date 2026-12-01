@@ -97,6 +97,7 @@ mod tests {
         IdentityProviderConfiguration {
             identity_center_configuration: instance.map(|arn| IdentityCenterConfiguration {
                 identity_center_instance_arn: Some(arn.to_string()),
+                cross_region_configuration: None,
             }),
         }
     }

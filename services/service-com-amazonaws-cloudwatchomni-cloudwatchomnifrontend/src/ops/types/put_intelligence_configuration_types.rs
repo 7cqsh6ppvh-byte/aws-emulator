@@ -14,17 +14,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchomni-cloudwat
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#PutIntelligenceConfigurationInput")]
 #[derive(Debug, Clone, Default)]
 pub struct PutIntelligenceConfigurationInput {
+    pub intelligence_enabled: Option<bool>,
     pub kms_key_arn: Option<String>,
     pub remove_kms_key: Option<bool>,
     pub client_token: Option<String>,
+    pub notification_targets: Option<Vec<IntelligenceNotificationTargetEntry>>,
+    pub auto_investigations: Option<Vec<AutoInvestigationEntry>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#PutIntelligenceConfigurationOutput")]
 #[derive(Debug, Clone)]
 pub struct PutIntelligenceConfigurationOutput {
     pub account_id: String,
+    pub intelligence_enabled: Option<bool>,
     pub kms_key_arn: Option<String>,
     pub updated_at: ::aws_smithy_types::DateTime,
     pub created_at: ::aws_smithy_types::DateTime,
+    pub notification_targets: Option<Vec<IntelligenceNotificationTargetEntry>>,
+    pub auto_investigations: Option<Vec<AutoInvestigationEntry>>,
 }
 

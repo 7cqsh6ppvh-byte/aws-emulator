@@ -47,6 +47,8 @@
 //! * `encryptionConfiguration` (EncryptionConfiguration) — How to encrypt the space's data at
 //!   rest. Omit for service owned encryption, which is equivalent to passing
 //!   `encryptionStrategy` AWS_OWNED.
+//! * `identityCenterConfiguration` (SpaceIdentityCenterConfiguration) — Identity Center
+//!   settings for this space. Omit to use the space's Region.
 //! * `name` (String) **required** — A name that identifies the space. Must be 3-64
 //!   characters: lowercase letters, numbers, and hyphens. It must begin and end with a letter
 //!   or number and cannot contain consecutive hyphens.
@@ -210,6 +212,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let parent_domain_arn = parent.domain.domain_arn.clone();
+        // Where the space sends its Identity Center requests is decided by its PARENT
+        // domain — the providers it lists and whether it lets its spaces reach Identity
+        // Center in another Region — so the request is judged against that domain before
+        // anything is minted, and the settings the space reports are resolved from it.
+        if let Some(message) = crate::state::space_identity_center_rejection(
+            &parent.domain,
+            &region,
+            input.identity_center_configuration.as_ref(),
+        ) {
+            return Err(CreateSpaceErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    error_code: None,
+                },
+            )
+            .into());
+        }
+        let identity_center_configuration = crate::state::space_identity_center_configuration(
+            &parent.domain,
+            &region,
+            input.identity_center_configuration,
+        );
 
         // A space is the account's single resource of its kind in a Region, so a create
         // made while the account already holds one in the Region this request is signed
@@ -260,6 +284,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::SPACE_STATUS_ACTIVE.to_string(),
             status_reason: None,
             encryption_configuration: Some(encryption_configuration),
+            // "Absent for IAM-only spaces" per the `Space$identityCenterConfiguration`
+            // member doc, and "Omit to use the space's Region" per the create's own: the
+            // settings are resolved from the parent domain above rather than echoed.
+            identity_center_configuration,
             name: input.name,
             space_id: space_id.clone(),
         };

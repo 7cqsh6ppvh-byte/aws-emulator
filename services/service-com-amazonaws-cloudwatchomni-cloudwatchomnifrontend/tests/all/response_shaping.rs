@@ -825,6 +825,7 @@ async fn a_resources_own_aggregate_members_are_reported_empty_rather_than_omitte
                     identity_center_instance_arn: Some(
                         "arn:aws:sso:::instance/ssoins-1234567890abcdef".to_string(),
                     ),
+                    cross_region_configuration: None,
                 }),
             }),
         ),

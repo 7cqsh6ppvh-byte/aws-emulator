@@ -30,6 +30,7 @@ pub struct AlertFilterCriteria {
     pub ids: Option<Vec<String>>,
     pub state_value: Option<Vec<String>>,
     pub notifications_enabled: Option<bool>,
+    pub slo_ids: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ListAlertsOutput")]
@@ -45,6 +46,7 @@ pub struct AlertSummary {
     pub name: String,
     pub alert_id: Option<String>,
     pub space_id: Option<String>,
+    pub slo_id: Option<String>,
     pub profile_id: Option<String>,
     pub notification_status: Option<String>,
     pub state: AlertStateInfo,

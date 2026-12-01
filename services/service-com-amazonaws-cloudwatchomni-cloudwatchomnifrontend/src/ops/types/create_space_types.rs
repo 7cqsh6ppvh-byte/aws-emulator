@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchomni-cloudwat
 pub struct CreateSpaceInput {
     pub name: String,
     pub domain_id: String,
+    pub identity_center_configuration: Option<SpaceIdentityCenterConfiguration>,
     pub data_access_role_arn: String,
     pub agent_core_evaluation_role_arn: Option<String>,
     pub encryption_configuration: Option<EncryptionConfiguration>,

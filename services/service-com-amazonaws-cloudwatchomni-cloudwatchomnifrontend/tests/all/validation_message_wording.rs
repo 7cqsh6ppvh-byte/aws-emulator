@@ -84,6 +84,7 @@ const MODELLED_ENUMS: &[(&str, &[&str])] = &[
             "ACCESS_PROFILE",
             "ALERT",
             "AGENT",
+            "SLO",
         ],
     ),
     ("IdentityProvider", &["IAM", "IDC"]),

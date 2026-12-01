@@ -638,6 +638,7 @@ async fn create_domain_persists_a_record_get_domain_returns_it_verbatim() {
                     identity_center_instance_arn: Some(
                         "arn:aws:sso:::instance/ssoins-1234567890abcdef".to_string(),
                     ),
+                    cross_region_configuration: None,
                 }),
             });
         }
@@ -1237,6 +1238,7 @@ async fn a_create_domain_without_a_client_token_is_refused_and_mints_nothing() {
             identity_center_instance.map(|arn| IdentityProviderConfiguration {
                 identity_center_configuration: Some(IdentityCenterConfiguration {
                     identity_center_instance_arn: Some(arn.to_string()),
+                    cross_region_configuration: None,
                 }),
             });
         input.client_token = None;
@@ -2003,6 +2005,7 @@ fn idc_configuration(instance_arn: &str) -> IdentityProviderConfiguration {
     IdentityProviderConfiguration {
         identity_center_configuration: Some(IdentityCenterConfiguration {
             identity_center_instance_arn: Some(instance_arn.to_string()),
+            cross_region_configuration: None,
         }),
     }
 }

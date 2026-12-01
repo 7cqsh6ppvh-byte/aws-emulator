@@ -238,6 +238,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A rule built on an SLO measures THAT SLO: its `sloId` "must be in the same
+        // space as the alert", so the SLO is resolved from the store the SLO operations
+        // write rather than taken on trust, and an alert is never recorded against an
+        // SLO that is not there.
+        if let Some(slo_id) = crate::state::alert_slo_id(&input.rule) {
+            if store.slo_in_space(&input.space_id, slo_id).is_none() {
+                audit(ctx, &input.space_id, &input.name, "", "refused_unknown_slo");
+                return Err(CreateAlertErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::slo_not_found_message(slo_id),
+                        resource_type: Some(crate::state::SLO_RESOURCE_TYPE.to_string()),
+                        resource_id: Some(slo_id.to_string()),
+                        error_code: None,
+                    },
+                )
+                .into());
+            }
+        }
+
         // An access profile is addressed by its space AND its id, so a profile of
         // another space is not this request's profile.
         let profile_in_space = store

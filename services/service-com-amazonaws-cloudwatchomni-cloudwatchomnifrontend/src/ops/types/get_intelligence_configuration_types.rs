@@ -20,8 +20,11 @@ pub struct GetIntelligenceConfigurationInput {
 #[derive(Debug, Clone)]
 pub struct GetIntelligenceConfigurationOutput {
     pub account_id: String,
+    pub intelligence_enabled: Option<bool>,
     pub kms_key_arn: Option<String>,
     pub updated_at: ::aws_smithy_types::DateTime,
     pub created_at: ::aws_smithy_types::DateTime,
+    pub notification_targets: Option<Vec<IntelligenceNotificationTargetEntry>>,
+    pub auto_investigations: Option<Vec<AutoInvestigationEntry>>,
 }
 

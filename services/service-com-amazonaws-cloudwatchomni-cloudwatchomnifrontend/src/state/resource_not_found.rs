@@ -37,6 +37,10 @@ pub const DASHBOARD_NOT_FOUND_RESOURCE: &str = "Dashboard";
 /// How a miss names a view.
 pub const VIEW_NOT_FOUND_RESOURCE: &str = "View";
 
+/// How a miss names an SLO: the resource as every operation's own doc names it
+/// ("Deletes an SLO by its identifier"), rather than by its modelled shape name.
+pub const SLO_NOT_FOUND_RESOURCE: &str = "SLO";
+
 /// The message a request for a domain the store holds nothing under earns, whichever
 /// operation addressed it — a read, an update, or a call that names the domain as the
 /// parent of what it addresses.
@@ -87,6 +91,13 @@ pub fn dashboard_not_found_message(dashboard_id: &str) -> String {
 /// operation addressed it: the view name the request carried, which is a view's identity.
 pub fn view_not_found_message(name: &str) -> String {
     not_found_message(VIEW_NOT_FOUND_RESOURCE, name)
+}
+
+/// The message a request for an SLO the store holds nothing under earns, whichever
+/// operation addressed it: the `sloId` the request addressed it by, which is an SLO's
+/// identity inside its space.
+pub fn slo_not_found_message(slo_id: &str) -> String {
+    not_found_message(SLO_NOT_FOUND_RESOURCE, slo_id)
 }
 
 /// The message a request for an alert the store holds nothing under earns.

@@ -34,6 +34,8 @@
 //! * `encryptionConfiguration` (EncryptionConfiguration) — How to encrypt the space's data at
 //!   rest. Omit to leave encryption unchanged. Pass `encryptionStrategy` AWS_OWNED to stop
 //!   using a customer managed key and revert to service owned encryption.
+//! * `identityCenterConfiguration` (SpaceIdentityCenterConfiguration) — Identity Center
+//!   settings for this space. Omit to leave the configuration unchanged.
 //! * `name` (String) — A new name for the space. Omit to leave unchanged. Must be 3-64
 //!   characters: lowercase letters, numbers, and hyphens. It must begin and end with a letter
 //!   or number and cannot contain consecutive hyphens.
@@ -159,6 +161,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateSpaceErrorModeled::AccessDeniedException(refused).into());
         }
 
+        // Where the space may send its Identity Center requests is decided by its parent
+        // domain, exactly as it is on the create: the patch is judged against that
+        // domain before the store is touched, so a refused request leaves the space as it
+        // was.
+        if let Some(requested) = input.identity_center_configuration.as_ref() {
+            // The authorization decision above resolved the space, so both the Region it
+            // lives in and the domain it belongs to are the record's own.
+            let parent = store.spaces.get(&input.space_id).map(|stored| {
+                (
+                    stored.space.region.clone(),
+                    store.domains.get(&stored.domain_id),
+                )
+            });
+            let refusal = match parent {
+                Some((space_region, Some(parent))) => crate::state::space_identity_center_rejection(
+                    &parent.domain,
+                    &space_region,
+                    Some(requested),
+                ),
+                // A space whose domain the store no longer holds lists no provider that
+                // could serve Identity Center, so the request asks for settings it
+                // cannot have.
+                _ => Some(crate::state::IDENTITY_CENTER_NOT_CONFIGURED_FOR_DOMAIN.to_string()),
+            };
+            if let Some(message) = refusal {
+                return Err(UpdateSpaceErrorModeled::ValidationException(ValidationException {
+                    message,
+                    error_code: None,
+                })
+                .into());
+            }
+        }
+
         // The requested encryption is judged before the store is touched, so a refused
         // request leaves the space exactly as it was. The rule is
         // `EncryptionConfiguration`'s own, shared with every operation that accepts one.
@@ -202,6 +237,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let encryption_configuration = input
             .encryption_configuration
             .or_else(|| stored.space.encryption_configuration.clone());
+        // `identityCenterConfiguration`'s member doc: "Omit to leave the configuration
+        // unchanged" — so a supplied block replaces the stored settings, which the rule
+        // above already admitted, and an omitted member leaves them where they stand.
+        let identity_center_configuration = input
+            .identity_center_configuration
+            .or_else(|| stored.space.identity_center_configuration.clone());
         // The encryption moves only when the request named one that differs from the stored
         // one: resolved from an omitted member it IS the stored one, so it never reads as a
         // change on its own.
@@ -218,7 +259,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // space already holds leaves the record, its timestamp included, where it was.
         let changed = name != stored.space.name
             || agent_core_evaluation_role_arn != stored.space.agent_core_evaluation_role_arn
-            || encryption_changed;
+            || encryption_changed
+            || identity_center_configuration.as_ref().map(|configuration| {
+                configuration.region.as_str()
+            }) != stored
+                .space
+                .identity_center_configuration
+                .as_ref()
+                .map(|configuration| configuration.region.as_str());
         let updated_at = if changed {
             crate::state::now()
         } else {
@@ -229,6 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name,
             agent_core_evaluation_role_arn,
             encryption_configuration,
+            identity_center_configuration,
             updated_at,
             ..stored.space.clone()
         };

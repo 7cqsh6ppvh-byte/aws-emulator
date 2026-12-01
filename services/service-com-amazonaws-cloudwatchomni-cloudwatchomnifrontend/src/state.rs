@@ -18,10 +18,11 @@ use std::collections::HashMap;
 
 use crate::ops::types::{
     AccessGrant, AccessGrantPrincipal, AccessGrantSummary, AccessProfile, AccessProfileSummary,
-    Alert, AlertStateInfo, Domain, DomainSummary, EncryptionConfiguration,
-    IdentityProviderConfiguration, NotificationRule, OmniDashboard, OmniDashboardSummary, Rule,
-    Space, SpaceSummary, ALERT_STATE_VALUES, COMPARATOR_VALUES, ENCRYPTION_STRATEGY_VALUES,
-    NOTIFICATION_TARGET_TYPE_VALUES, QUERY_LANGUAGE_VALUES, THRESHOLD_MODE_VALUES,
+    Alert, AlertEvaluation, AlertStateInfo, Domain, DomainSummary, EncryptionConfiguration,
+    IdentityProviderConfiguration, NoData, NotificationRule, OmniDashboard, OmniDashboardSummary,
+    Rule, Space, SpaceSummary, TelemetryRule, ALERT_STATE_VALUES, COMPARATOR_VALUES,
+    ENCRYPTION_STRATEGY_VALUES, NOTIFICATION_TARGET_TYPE_VALUES, QUERY_LANGUAGE_VALUES,
+    THRESHOLD_MODE_VALUES,
 };
 
 /// The region a resource is recorded in when the request carries no SigV4
@@ -356,7 +357,8 @@ pub struct StoredView {
 /// [`ACCESS_PROFILE_QUOTA`], `access_grants` (and the token map keyed to a live grant)
 /// by [`ACCESS_GRANT_QUOTA`], `omni_dashboards` (and the token map keyed to a live
 /// dashboard) by [`OMNI_DASHBOARD_QUOTA`], `alerts` (and the token map keyed to a live
-/// alert) by [`ALERT_QUOTA`], `views` by
+/// alert) by [`ALERT_QUOTA`], `slos` (and the token map keyed to a live SLO) by
+/// [`SLO_QUOTA`], `views` by
 /// [`VIEW_QUOTA`], and `query_sessions` by [`QUERY_SESSION_QUOTA`]. The quota-bounded
 /// creates refuse with the modelled
 /// `ServiceQuotaExceededException` once their bound is reached, and the deletes release
@@ -400,6 +402,15 @@ pub struct ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     pub alerts: HashMap<String, StoredAlert>,
     /// `CreateAlert` `clientToken` -> the `alertId` that token created.
     pub create_alert_tokens: HashMap<String, String>,
+    /// Every persisted service level objective, keyed by its `sloId`. Bounded by
+    /// [`SLO_QUOTA`], past which `CreateOmniSlo` refuses with the modelled
+    /// `ServiceQuotaExceededException`.
+    pub slos: HashMap<String, StoredSlo>,
+    /// (`spaceId`, `CreateOmniSlo` `clientToken`) -> the `sloId` that token created in
+    /// that space. Keyed by the space as well as the token, because an SLO belongs to
+    /// one space: a token presented against another space resolves nothing rather than
+    /// reporting an SLO of a space the caller was not authorized for.
+    pub create_slo_tokens: HashMap<(String, String), String>,
     /// Every persisted view, keyed by its name — which is a view's identity, since
     /// `CreateView`'s doc reads "View names must be unique within the account and
     /// region" and every view operation addresses one by name. A create under a live name
@@ -1345,12 +1356,27 @@ impl AccessGrantFilters<'_> {
 /// so the rule's own `treatAs` decides, and a rule that configures none reports
 /// [`ALERT_STATE_NODATA`].
 pub fn alert_no_data_state(rule: &Rule) -> String {
-    let Rule::telemetryRule(telemetry) = rule;
-    telemetry
-        .no_data
-        .as_ref()
+    let no_data = match rule {
+        Rule::telemetryRule(telemetry) => telemetry.no_data.as_ref(),
+        Rule::sloRule(slo) => slo.no_data.as_ref(),
+    };
+    no_data
         .map(|no_data| no_data.treat_as.clone())
         .unwrap_or_else(|| ALERT_STATE_NODATA.to_string())
+}
+
+/// The SLO an alert's rule is built on, or `None` for a rule that is not built on one.
+///
+/// `Rule`'s model doc: "Exactly one member is set", and only `sloRule` names an SLO —
+/// so this is what records an alert against an SLO, which is the reference
+/// [`alerts_referencing_slo`] reads back.
+///
+/// [`alerts_referencing_slo`]: ComAmazonawsCloudwatchomniCloudwatchomnifrontendState::alerts_referencing_slo
+pub fn alert_slo_id(rule: &Rule) -> Option<&str> {
+    match rule {
+        Rule::telemetryRule(_) => None,
+        Rule::sloRule(slo) => slo.slo_id.as_deref(),
+    }
 }
 
 /// Project a stored alert into the `Alert` a reporting operation returns.
@@ -1379,18 +1405,27 @@ pub fn alert_view(stored: &StoredAlert) -> Alert {
 
 /// Why `rule` is not a complete alert rule, or `None` when it is one.
 ///
-/// `Rule`'s model doc: "`telemetryRule` members are optional at the Smithy level to
-/// support PATCH semantics on UpdateAlert (send only the sub-blocks you want to
-/// change). On CreateAlert, presence is enforced by the service-side validator" — so a
-/// rule that defines an alert carries the query to run, the condition that fires it and
-/// the cadence it runs at, and this is that validator. `noData` stays optional: its
-/// model doc gives it a default.
+/// `Rule`'s model doc: "Exactly one member is set. Rule members are optional at the
+/// Smithy level to support PATCH semantics on UpdateAlert ... CreateAlert requires a
+/// complete rule through service-side validation" — so a rule that defines an alert
+/// carries everything its kind needs, and this is that validator, dispatching to the
+/// kind the rule is. `noData` stays optional for both kinds: its model doc gives it a
+/// default.
 ///
 /// The returned text names the member and what was wrong with it, which is all a caller
 /// has to fix the request from.
 pub fn alert_rule_rejection(rule: &Rule) -> Option<String> {
-    let Rule::telemetryRule(telemetry) = rule;
+    match rule {
+        Rule::telemetryRule(telemetry) => telemetry_rule_rejection(telemetry),
+        Rule::sloRule(slo) => slo_rule_rejection(slo),
+    }
+}
 
+/// Why `telemetry` is not a complete telemetry alert rule, or `None` when it is one.
+///
+/// A telemetry rule carries the query to run, the condition that fires it and the
+/// cadence it runs at.
+fn telemetry_rule_rejection(telemetry: &TelemetryRule) -> Option<String> {
     let Some(query) = telemetry.query.as_ref() else {
         return Some("rule.telemetryRule.query is required.".to_string());
     };
@@ -1448,15 +1483,27 @@ pub fn alert_rule_rejection(rule: &Rule) -> Option<String> {
     let Some(evaluation) = telemetry.evaluation.as_ref() else {
         return Some("rule.telemetryRule.evaluation is required.".to_string());
     };
-    // `AlertEvaluation`'s model doc: "`intervalSeconds` must be one of {30, 60, 120,
-    // 300, 600, 900, 1800, 3600}; `pendingDurationSeconds` and
-    // `recoveryDurationSeconds` must be multiples of `intervalSeconds`. A duration of 0
-    // means fire/clear immediately with no delay."
+    if let Some(reason) = alert_evaluation_rejection("rule.telemetryRule.evaluation", evaluation) {
+        return Some(reason);
+    }
+
+    no_data_rejection("rule.telemetryRule.noData", telemetry.no_data.as_ref())
+}
+
+/// Why `evaluation` is not a cadence an alert can be evaluated on, or `None` when it is.
+///
+/// `AlertEvaluation`'s model doc: "`intervalSeconds` must be one of {30, 60, 120, 300,
+/// 600, 900, 1800, 3600}; `pendingDurationSeconds` and `recoveryDurationSeconds` must
+/// be multiples of `intervalSeconds`. A duration of 0 means fire/clear immediately with
+/// no delay." ONE rule for every rule kind that carries an evaluation — the block is
+/// the same shape wherever it appears, so `path` is the member path the refusal names
+/// and nothing else differs.
+fn alert_evaluation_rejection(path: &str, evaluation: &AlertEvaluation) -> Option<String> {
     let interval = evaluation.interval_seconds;
     if !ALERT_EVALUATION_INTERVALS.contains(&interval) {
         return Some(format!(
-            "rule.telemetryRule.evaluation.intervalSeconds: {interval} is not a supported \
-             evaluation interval; expected one of [{}]",
+            "{path}.intervalSeconds: {interval} is not a supported evaluation interval; \
+             expected one of [{}]",
             ALERT_EVALUATION_INTERVALS
                 .iter()
                 .map(i32::to_string)
@@ -1477,25 +1524,31 @@ pub fn alert_rule_rejection(rule: &Rule) -> Option<String> {
         if let Some(duration) = duration {
             if duration < 0 || duration % interval != 0 {
                 return Some(format!(
-                    "rule.telemetryRule.evaluation.{member}: {duration} must be a non-negative \
-                     multiple of intervalSeconds {interval}"
+                    "{path}.{member}: {duration} must be a non-negative multiple of \
+                     intervalSeconds {interval}"
                 ));
             }
         }
     }
-
-    if let Some(no_data) = telemetry.no_data.as_ref() {
-        if !ALERT_STATE_VALUES.contains(&no_data.treat_as.as_str()) {
-            return Some(format!(
-                "rule.telemetryRule.noData.treatAs: '{}' is not a valid AlertState; \
-                 expected one of [{}]",
-                no_data.treat_as,
-                ALERT_STATE_VALUES.join(", ")
-            ));
-        }
-    }
-
     None
+}
+
+/// Why `no_data` is not a no-data behaviour an alert can take, or `None` when it is (an
+/// absent block included: its model doc gives it a default).
+///
+/// `NoData.treatAs` is an enumerated member, which arrives as text, so the value set the
+/// model declares for it is checked here — for every rule kind that carries the block,
+/// with `path` the member path the refusal names.
+fn no_data_rejection(path: &str, no_data: Option<&NoData>) -> Option<String> {
+    let no_data = no_data?;
+    if ALERT_STATE_VALUES.contains(&no_data.treat_as.as_str()) {
+        return None;
+    }
+    Some(format!(
+        "{path}.treatAs: '{}' is not a valid AlertState; expected one of [{}]",
+        no_data.treat_as,
+        ALERT_STATE_VALUES.join(", ")
+    ))
 }
 
 /// Why `rules` are not notification rules this service can act on, or `None` when they
@@ -1596,6 +1649,17 @@ mod space_admission;
 /// that addresses a space reads too.
 mod space_authorization;
 
+/// Where a space sends its Identity Center requests, and the rules a request asking for
+/// a Region is admitted under. It lives beside the store because the decision is read
+/// from the space's parent domain, which this store holds.
+mod space_identity_center;
+
+pub use space_identity_center::{
+    cross_region_identity_center_message, domain_allows_cross_region_identity_center,
+    space_identity_center_configuration, space_identity_center_rejection,
+    IDENTITY_CENTER_NOT_CONFIGURED_FOR_DOMAIN,
+};
+
 pub use space_authorization::{authorization_failed, AUTHORIZATION_FAILED};
 
 pub use domain_admission::{
@@ -1606,10 +1670,25 @@ pub use domain_admission::{
 pub use space_admission::space_already_exists_message;
 
 pub use resource_not_found::{
-    alert_not_found_message, dashboard_not_found_message, view_not_found_message,
-    ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE, DASHBOARD_NOT_FOUND_RESOURCE,
-    DOMAIN_NOT_FOUND_MESSAGE, QUERY_SESSION_NOT_FOUND_MESSAGE, SPACE_NOT_FOUND_MESSAGE,
-    VIEW_NOT_FOUND_RESOURCE,
+    alert_not_found_message, dashboard_not_found_message, slo_not_found_message,
+    view_not_found_message, ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE,
+    DASHBOARD_NOT_FOUND_RESOURCE, DOMAIN_NOT_FOUND_MESSAGE, QUERY_SESSION_NOT_FOUND_MESSAGE,
+    SLO_NOT_FOUND_RESOURCE, SPACE_NOT_FOUND_MESSAGE, VIEW_NOT_FOUND_RESOURCE,
+};
+
+/// The SLO record, the rules an SLO definition and an SLO-based alert rule are admitted
+/// under, and the projections the reporting operations answer from. It lives beside the
+/// store because an SLO is the store's own resource: the create, the read, the listing,
+/// the update, the delete and an alert built on one all reach the same record.
+mod omni_slo;
+
+pub use omni_slo::{
+    decode_slo_page_token, encode_slo_page_token, mint_slo_id, slo_arn, slo_definition_rejection,
+    slo_filter_rejection, slo_in_use_message, slo_matches_filter, slo_rule_rejection,
+    slo_state_rank, slo_summary, slo_view, StoredSlo, BURN_RATE_WINDOW_GRANULARITY_MINUTES,
+    CONFLICT_TYPE_RESOURCE_IN_USE, DEFAULT_SLO_PAGE_SIZE, SLI_PERIOD_MINUTES,
+    SLO_ARN_RESOURCE_TYPE, SLO_FIRST_REVISION, SLO_QUOTA, SLO_RESOURCE_TYPE,
+    SLO_ROLLING_WINDOW_DAYS, SLO_STATE_NODATA,
 };
 
 pub use resource_conflict::{

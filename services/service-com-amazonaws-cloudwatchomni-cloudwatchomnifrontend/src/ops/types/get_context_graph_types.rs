@@ -105,6 +105,7 @@ pub struct Metadata {
     pub semantics: Option<NodeSemantics>,
     pub logs: Option<Vec<LogMetadata>>,
     pub traces: Option<Vec<TraceMetadata>>,
+    pub profiles: Option<Vec<ProfileMetadata>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#MetricMetadata")]
@@ -117,6 +118,7 @@ pub struct MetricMetadata {
     pub semantics: Option<MetricSemantics>,
     pub aggregation_temporality: Option<String>,
     pub monotonicity: Option<String>,
+    pub operations: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#MetricSemantics")]
@@ -145,6 +147,12 @@ pub struct LogMetadata {
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#TraceMetadata")]
 #[derive(Debug, Clone, Default)]
 pub struct TraceMetadata {
+    pub attributes: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchomni#ProfileMetadata")]
+#[derive(Debug, Clone, Default)]
+pub struct ProfileMetadata {
     pub attributes: Option<std::collections::HashMap<String, String>>,
 }
 

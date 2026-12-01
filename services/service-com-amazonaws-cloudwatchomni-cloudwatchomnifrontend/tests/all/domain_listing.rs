@@ -125,6 +125,7 @@ impl Omni {
                         IdentityProviderConfiguration {
                             identity_center_configuration: Some(IdentityCenterConfiguration {
                                 identity_center_instance_arn: Some(arn.to_string()),
+                                cross_region_configuration: None,
                             }),
                         }
                     }),

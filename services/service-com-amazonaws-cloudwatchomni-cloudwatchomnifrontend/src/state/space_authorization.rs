@@ -46,6 +46,7 @@ pub const AUTHORIZATION_FAILED: &str = "Authorization failed";
 pub fn authorization_failed() -> AccessDeniedException {
     AccessDeniedException {
         message: AUTHORIZATION_FAILED.to_string(),
+        error_code: None,
     }
 }
 
@@ -117,6 +118,7 @@ mod tests {
                     status: SPACE_STATUS_ACTIVE.to_string(),
                     status_reason: None,
                     encryption_configuration: None,
+                    identity_center_configuration: None,
                 },
                 tags: HashMap::new(),
             },
