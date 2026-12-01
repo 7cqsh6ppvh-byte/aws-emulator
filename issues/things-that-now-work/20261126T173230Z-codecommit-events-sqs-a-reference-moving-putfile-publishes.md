@@ -38,3 +38,49 @@ Actual (emulator): nothing is ever delivered; the check never passes its positiv
 5. cc.put_file(repositoryName=R, branchName='main', filePath='seed.txt', fileContent=b'seed\n', commitMessage='seed').
 6. sqs.receive_message on the queue (long poll) -> expect an envelope naming the returned commitId within seconds; observe no message at all until the deadline.
 7. Re-replay the check id in trace_ids.
+
+## Resolution
+
+Cause 1 is SERVED on this checkout, and served for every face of the service that moves a
+reference — measured here rather than assumed, so the next reader does not re-file it.
+
+What the service does now, at the one place a reference moves and the one place it is
+removed: it renders the envelope from the STORED repository and hands it over, after the
+write was accepted and once the store guard is gone, onto the account's default event bus
+of the Region the repository lives in. Every write face goes through that seam — `PutFile`,
+`CreateCommit`, `DeleteFile`, `CreateBranch`, `DeleteBranch`, the three branch merges and
+the three pull-request merges — so a face cannot move a reference without publishing the
+event it owes, and a call the service refuses moves nothing and publishes nothing.
+
+What this change adds is the evidence over the class that was missing, as a suite of its
+own (`core/router/tests/all/codecommit_reference_event_in_the_callers_region.rs`), driven
+over the BINARY a client starts, with request authentication on, over TLS:
+
+* a row per Region (`us-east-1`, `us-west-2`, `eu-central-1`), each with its own
+  repository, queue and rule, where the queue's grant admits only the deliveries of its own
+  rule by an `aws:SourceArn` condition on the rule ARN a client CONSTRUCTS before the rule
+  exists: the branch-creating write, the fast-forward that moves it, the write refused for a
+  parent the branch has moved past, and the same content committed against the current tip —
+  whose envelope is the only one that arrives, which is what says the refused write published
+  nothing;
+* a row per write FACE on one wiring: `CreateBranch`, `CreateCommit` and
+  `MergeBranchesByFastForward` beside `PutFile`, each read off the one queue, so a face that
+  publishes nothing leaves its row's envelope missing.
+
+Why the replay still reports `Check timed out after 60.0s` at the check's `_drain`, from two
+experiments against the replayed unit (both reverted — this change touches no Amazon SQS
+code):
+
+* with `ReceiveMessage` answering at ONCE (the `WaitTimeSeconds` the check asks for ignored),
+  the unit PASSES: every assertion of the check, the absence leg included, is satisfied by
+  this checkout;
+* with the honoured wait merely capped at 4 s it passes too, and at the 5 s the check asks
+  for it does not. The check's drains are on the order of a dozen-and-a-half receives on an
+  EMPTY queue, each asking for 5 s — more client-side waiting than the harness's whole 60 s
+  per-check budget.
+
+The emulator answers such a receive the way the service does: it waits the span the caller
+asked for and returns as soon as a message arrives (every send signals the waiting consumers,
+with a 50 ms look-again cadence bounding a signal that did not reach one). The delivery it is
+waiting on is not what spends the budget — a whole wiring per Region, the four writes and all
+their envelopes included, costs the started binary about 1.6 s for three Regions.
