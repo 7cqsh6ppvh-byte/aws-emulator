@@ -60,6 +60,8 @@ pub mod hive_types;
 pub mod nested_values;
 /// The partitions a table PROJECTS rather than registers, as its properties declare them.
 pub mod partition_projection;
+/// The statements that MANAGE a prepared statement by name.
+pub mod prepared_statement_sql;
 /// The objects a statement WRITES, and the format and layout they are written in.
 pub mod query_output;
 /// What one submitted statement is, and the plan for running it.

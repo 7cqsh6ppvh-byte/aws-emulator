@@ -153,6 +153,22 @@ pub fn malformed_statement(sql: &str) -> String {
             Some(&expected_statement_start()),
         );
     }
+    // The statement a submission PREPARES under a name is read as a statement of its own —
+    // `PREPARE <name> FROM <statement>` is a production of this grammar
+    // ([`super::prepared_statement_sql`]) — so a submission whose prepared statement begins
+    // no statement of this grammar is a mismatch THERE, at the word that statement starts
+    // with, and not at the clause that introduced it.
+    let prepared_word = prepared_statement(&tokens)
+        .and_then(|prepared| prepared.first())
+        .filter(|first| matches!(first.token, Token::Word(..)))
+        .filter(|first| !accepts(&STATEMENT_START, first) && !accepts(&QUERY_START, first));
+    if let Some(first) = prepared_word {
+        return mismatched_input(
+            position_of(first),
+            &token_text(first),
+            Some(&expected_statement_start()),
+        );
+    }
     // Everything else is reported where the parser itself stopped reading. A statement
     // past the bound this emulator reads one under is not parsed again here — the bound is
     // what keeps the tree a parse builds, and the recursive walks over it, inside the
@@ -230,6 +246,19 @@ fn after_table_name(tokens: &[TokenWithSpan]) -> Option<&TokenWithSpan> {
         rest = after;
     }
     rest.first()
+}
+
+/// The tokens of the statement a submission PREPARES under a name, or `None` for text that
+/// is not of that form.
+///
+/// `PREPARE <name> FROM <statement>` is a production of this grammar
+/// ([`super::prepared_statement_sql`]), so the grammar reading such a submission reads a
+/// STATEMENT after its `FROM`: what it stops on there is a token of that statement, reported
+/// at the position that statement holds in the submitted text.
+fn prepared_statement(tokens: &[TokenWithSpan]) -> Option<&[TokenWithSpan]> {
+    let rest = after_word(tokens, "PREPARE")?;
+    let rest = after_name(rest)?;
+    after_word(rest, "FROM")
 }
 
 /// What is left after the word `word`, or `None` when the next token is not that word.

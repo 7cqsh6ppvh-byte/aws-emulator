@@ -6,7 +6,12 @@
 //! `EXECUTE <statement_name> USING <arguments>` submission, the query statement the named
 //! workgroup's prepared statement holds, with those arguments bound to its placeholders —
 //! persists the execution and the result set it produced, and answers with the id it minted —
-//! the same id, and no second execution, for a repeated `ClientRequestToken`. A statement whose
+//! the same id, and no second execution, for a repeated `ClientRequestToken`. A submission
+//! that MANAGES a prepared statement of that workgroup instead of querying data
+//! (`PREPARE <statement_name> FROM <statement>`, `DEALLOCATE PREPARE <statement_name>`) is
+//! performed against the same registry the control-plane calls write, so the statement a
+//! `PREPARE` registered is the one `GetPreparedStatement` reports and an `EXECUTE` runs
+//! (`crate::state::catalog_sql::prepared_statement_sql`). A statement whose
 //! result is OBJECTS rather than rows (`CREATE TABLE … AS <query>`, `UNLOAD (<query>) TO …`)
 //! has the rows its query produced WRITTEN into the object store under the location it names,
 //! in the format its `format` property names and partitioned as its `partitioned_by` asks,
@@ -255,6 +260,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let planning_started = ::std::time::Instant::now();
         let parsed = catalog_sql::statement::parse_statements(&query_string);
         let execute = catalog_sql::statement::execution_of(parsed.as_deref());
+        // `PREPARE <name> FROM <statement>` and `DEALLOCATE PREPARE <name>` MANAGE the
+        // prepared statements of the workgroup the submission was made in rather than
+        // querying data: Athena's grammar has a production for each, so such a submission is
+        // a statement of this language — read off the submitted text here
+        // (`catalog_sql::prepared_statement_sql`) because what it addresses is a statement of
+        // a WORKGROUP, which the statement layer knows nothing about, exactly as the
+        // `EXECUTE` above is. It runs on no SQL engine at all: its whole effect is on the
+        // registry this call holds the store of, applied below.
+        let managed = catalog_sql::prepared_statement_sql::read(&query_string);
         let prepared_statement = match &execute {
             None => None,
             Some(execute) => {
@@ -278,6 +292,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
+        // A submission that names an EXISTING prepared statement resolves that name in the
+        // workgroup it was made in, so a workgroup holding none under it refuses the
+        // submission itself and mints no execution — the one rule both forms that name one
+        // are held to, whether the submission RUNS the statement (the `EXECUTE` above) or
+        // REMOVES it.
+        if let Some(name) = managed
+            .as_ref()
+            .and_then(catalog_sql::prepared_statement_sql::PreparedStatementStatement::removed)
+        {
+            let store = state.lock();
+            if store.holds_work_group(&work_group)
+                && !store.work_group_is_disabled(&work_group)
+                && store
+                    .prepared_statements
+                    .statement(&work_group, name)
+                    .is_none()
+            {
+                return Err(invalid_request(
+                    crate::state::PREPARED_STATEMENT_NOT_FOUND_IN_WORK_GROUP,
+                ));
+            }
+        }
         // What BINDS to the statement's placeholders: the `USING` arguments of an `EXECUTE`,
         // and otherwise the `ExecutionParameters` the request carried — "applied
         // sequentially to the parameters in the query in the order in which the parameters
@@ -303,12 +339,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What RUNS, and what reading it established: the statement the submission carried,
         // read off the parse already made of it, or the one the prepared statement it named
         // stands for, which is text this submission did not carry and so is read on its own.
-        let (statement_sql, reading) = match prepared_statement {
-            Some(stored) => {
+        let (statement_sql, reading) = match (&managed, prepared_statement) {
+            // A statement that MANAGES a prepared statement is read off the submitted text
+            // itself, and the reading of it says what kind of statement it is: there is
+            // nothing further to plan, because what it acts on is the workgroup's registry
+            // rather than any relation the catalog resolves.
+            (Some(managed), _) => (query_string.clone(), managed.reading()),
+            (None, Some(stored)) => {
                 let reading = catalog_sql::statement::read(&stored, &query_context);
                 (stored, reading)
             }
-            None => {
+            (None, None) => {
                 let reading = catalog_sql::statement::read_parsed(
                     &query_string,
                     parsed,
@@ -638,7 +679,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 query_string: query_string.clone(),
                 statement_type: statement_type.map(str::to_string),
                 substatement_type: substatement_type.map(str::to_string),
-                work_group,
+                work_group: work_group.clone(),
                 context,
                 result_configuration,
                 managed_query_results,
@@ -682,14 +723,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (handle, reused)
         };
 
-        let completion = match (catalog_refusal, reused) {
+        let completion = match (&managed, catalog_refusal, reused) {
+            // A statement that MANAGES a prepared statement of this workgroup is performed
+            // HERE, by the submission itself: the registry it acts on is this service's own,
+            // reached under the same store guard every other read and write of it takes
+            // (`catalog_sql::prepared_statement_sql::applied`), and no SQL engine is handed
+            // anything. It addresses no data catalog, so no catalog decision bears on it,
+            // and it is of no class whose results an earlier execution's could stand in for.
+            (Some(managed), ..) => {
+                let started = ::std::time::Instant::now();
+                let outcome = {
+                    let mut store = state.lock();
+                    catalog_sql::prepared_statement_sql::applied(
+                        &mut store,
+                        &work_group,
+                        managed,
+                        SystemTime::now(),
+                    )
+                };
+                query_engine::Completion {
+                    outcome,
+                    engine_time: started.elapsed(),
+                    // The whole of its run is the registry write above; the reading of the
+                    // statement is planning this call already measured.
+                    planning_time: Duration::ZERO,
+                }
+            }
             // The catalog this statement addresses is not one this caller may reach, so
             // nothing is planned against it and nothing is read: the execution this
             // submission minted settles FAILED carrying IAM's refusal, which is where
             // Athena reports a catalog permission the caller does not hold. Judged before
             // the reuse below, so a caller the catalog refuses is answered out of no
             // earlier execution's results.
-            (Some(reason), _) => query_engine::Completion {
+            (None, Some(reason), _) => query_engine::Completion {
                 outcome: catalog_sql::Failure::user(reason).outcome(),
                 engine_time: Duration::ZERO,
                 planning_time: Duration::ZERO,
@@ -697,12 +763,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The statement was NOT run: this execution is answered out of the earlier
             // execution's own result, which is what its submission asked for. No engine ran
             // and no catalog was read, so neither span is charged to it.
-            (None, Some(reused)) => query_engine::Completion {
+            (None, None, Some(reused)) => query_engine::Completion {
                 outcome: reused.outcome,
                 engine_time: Duration::ZERO,
                 planning_time: Duration::ZERO,
             },
-            (None, None) => match (bound_value_refusal, reading.statements) {
+            (None, None, None) => match (bound_value_refusal, reading.statements) {
                 // A value bound into the statement failed Athena's ANALYSIS of it, so nothing
                 // is planned and no engine runs: the execution reports the analysis's own
                 // refusal, exactly as a statement its type analysis refuses does.

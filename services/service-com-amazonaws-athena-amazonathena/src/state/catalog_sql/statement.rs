@@ -87,6 +87,16 @@ pub const SUBSTATEMENT_DROP_VIEW: &str = "DROP_VIEW";
 /// `EXECUTE`, whatever the prepared statement it runs happens to be, and it belongs to the
 /// `StatementType` class that queries or changes data.
 pub const SUBSTATEMENT_EXECUTE: &str = "EXECUTE";
+/// The `SubstatementType` of a statement that REGISTERS a prepared statement under a name:
+/// `PREPARE <name> FROM <statement>` (see [`super::prepared_statement_sql`]).
+///
+/// Named the way Athena names every other kind here — the statement's own words, upper
+/// case, joined by `_` — which is what `SELECT`, `DROP_TABLE` and
+/// `CREATE_TABLE_AS_SELECT` beside it are.
+pub const SUBSTATEMENT_PREPARE: &str = "PREPARE";
+/// The `SubstatementType` of a statement that REMOVES one: `DEALLOCATE PREPARE <name>`; see
+/// [`SUBSTATEMENT_PREPARE`].
+pub const SUBSTATEMENT_DEALLOCATE_PREPARE: &str = "DEALLOCATE_PREPARE";
 /// The `SubstatementType` of a statement that WRITES the rows a query produced as objects
 /// of the object store.
 pub const SUBSTATEMENT_UNLOAD: &str = "UNLOAD";
