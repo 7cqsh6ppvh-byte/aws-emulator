@@ -22,7 +22,8 @@
 //! position of a page and over a walk of one page and of many; the set holds more
 //! destinations than any single recorded listing; and one destination is UPDATED, so the
 //! listing is asserted over an instant the service re-stamped as well as over the ones it
-//! minted.
+//! minted. The listings narrowed by the OTHER selections this operation admits are walked
+//! through the same harness by `api_destination_listing_instant_resolution`.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -39,7 +40,7 @@ const MAX_FRACTIONAL_DIGITS: usize = 3;
 /// The instant members every element of an `ApiDestinationResponseList` carries. Source:
 /// `smithy_query(query="shape",shape="ApiDestination")` — `CreationTime` and
 /// `LastModifiedTime`, both `Timestamp`.
-const INSTANT_MEMBERS: [&str; 2] = ["CreationTime", "LastModifiedTime"];
+pub(crate) const INSTANT_MEMBERS: [&str; 2] = ["CreationTime", "LastModifiedTime"];
 
 /// The prefix the listed destinations share, so one `NamePrefix` selects exactly them.
 const PREFIX: &str = "listed-instant";
@@ -47,6 +48,12 @@ const PREFIX: &str = "listed-instant";
 /// The destinations the walk below pages through, in the NAME ORDER the listing reports them
 /// in — more of them than any one page of the rows below holds.
 const SUFFIXES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+/// A bound on a walk, so a page token that never clears fails the row rather than looping: a
+/// page carries at least one entry, so no correct walk of a destination set either suite
+/// stores takes more turns than this. It is a property of the HELPER rather than of one
+/// suite's fixture set, which is why it is stated here and not derived from [`SUFFIXES`].
+const MAX_PAGES_WALKED: usize = 64;
 
 /// One `awsJson1_1` call to this service, answered as the status and the response BYTES as
 /// text: the rule is about what was written, so nothing re-renders the number first.
@@ -141,27 +148,27 @@ fn assert_written_instants(case: &str, text: &str, expected: usize) {
 }
 
 /// The `Name` an entry reports.
-fn name_of(case: &str, entry: &Value) -> String {
+pub(crate) fn name_of(case: &str, entry: &Value) -> String {
     entry["Name"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: a listed destination reports no Name: {entry}"))
         .to_string()
 }
 
-/// Walk the whole listing under [`PREFIX`] with `limit` as the page size (`None` for no
-/// `Limit` at all), asserting the rule on the bytes of every page; answers every entry the
-/// walk reported, in the order the pages reported them.
-async fn walked_listing(
+/// Walk the whole listing the members of `filter` select, with `limit` as the page size
+/// (`None` for no `Limit` at all), asserting the rule on the bytes of every page; answers
+/// every entry the walk reported, in the order the pages reported them.
+pub(crate) async fn walked_listing(
     router: &MultiServiceRouter,
     case: &str,
+    filter: &Value,
     limit: Option<usize>,
 ) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
-    // A bound on the walk, so a token that never clears is a failure rather than a loop: a
-    // page carries at least one entry, so no correct walk of this set takes more turns.
-    for page_number in 1..=SUFFIXES.len() + 1 {
-        let mut request = json!({ "NamePrefix": PREFIX });
+    // A bound on the walk, so a token that never clears is a failure rather than a loop.
+    for page_number in 1..=MAX_PAGES_WALKED {
+        let mut request = filter.clone();
         if let Some(limit) = limit {
             request["Limit"] = json!(limit);
         }
@@ -224,7 +231,7 @@ async fn every_listed_destination_writes_its_instants_to_the_millisecond() {
     ];
 
     for (case, limit) in rows {
-        let entries = walked_listing(&router, case, limit).await;
+        let entries = walked_listing(&router, case, &json!({ "NamePrefix": PREFIX }), limit).await;
         let listed: Vec<String> = entries.iter().map(|entry| name_of(case, entry)).collect();
         assert_eq!(
             listed, names,
@@ -303,7 +310,13 @@ async fn an_updated_destination_writes_its_restamped_instant_to_the_millisecond(
          the minted one ({minted}), got {stamped}"
     );
 
-    let entries = walked_listing(&router, "the listing after an update", Some(1)).await;
+    let entries = walked_listing(
+        &router,
+        "the listing after an update",
+        &json!({ "NamePrefix": PREFIX }),
+        Some(1),
+    )
+    .await;
     assert_eq!(
         entries.len(),
         1,
