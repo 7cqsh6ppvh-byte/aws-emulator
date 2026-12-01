@@ -75,13 +75,18 @@ const REFERENCE_TYPE_KNOWLEDGE_BASE: &str = "KNOWLEDGE_BASE";
 
 /// The fixed sentences each failure in this suite is worded with, written out here rather
 /// than imported from the implementation so the assertions pin the wording a client reads.
-/// Each is FIXED text for its class, with no part taken from the request, and each is carried
-/// both by the per-association entry of a multi-source request and by the refusal of a
-/// request that named that source alone.
+/// Each is FIXED text for its class and context, with no part taken from the request: the
+/// per-association ENTRY of a multi-source request and the REFUSAL of a request that named
+/// that source alone are worded differently, and neither is worded as the direct read of the
+/// same missing resource.
 const MESSAGE_ASSISTANT_NOT_FOUND: &str = "Assistant does not exist.";
-const MESSAGE_ASSOCIATION_NOT_FOUND: &str = "Assistant Association does not exist.";
-const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
-const MESSAGE_KNOWLEDGE_BASE_NOT_SERVING: &str = "Knowledge Base is not serving.";
+const MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND: &str = "Could not find the specified association.";
+const MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE: &str =
+    "Associated knowledge base does not exist or is not active.";
+const MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION: &str =
+    "Could not find Active Association of type KNOWLEDGE_BASE";
+const MESSAGE_REFUSAL_KNOWLEDGE_BASE_NOT_ACTIVE: &str = "Associated knowledge base is not active.";
+const MESSAGE_REFUSAL_KNOWLEDGE_BASE_MISSING: &str = "Associated knowledge base does not exist.";
 const MESSAGE_DEPENDENCY_FAILED: &str =
     "The request failed because it depends on another request that failed.";
 
@@ -1029,16 +1034,18 @@ async fn a_filter_selects_on_the_metadata_the_contents_carry() {
 }
 
 /// One source a retrieval cannot read: how the request names it, the code and the message its
-/// per-association entry carries, and the status, error code and refusal members a request
-/// naming it ALONE must answer with. The entry is keyed by `label` itself — the identifier the
-/// request named — and worded by the same `message`, so no row states either twice.
+/// per-association entry carries, and the status, error code, message and refusal members a
+/// request naming it ALONE must answer with. The entry is keyed by `label` itself — the
+/// identifier the request named — so no row states that twice; the two messages are stated
+/// separately because this endpoint words an entry and a refusal differently.
 struct Unreadable {
     case: &'static str,
     label: String,
     code: &'static str,
-    message: &'static str,
+    entry_message: &'static str,
     status: u16,
     error_type: &'static str,
+    refusal_message: &'static str,
     resource_name: Option<String>,
 }
 
@@ -1066,7 +1073,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
             case: "an association id nothing is held under",
             label: ABSENT_UUID.to_string(),
             code: CODE_RESOURCE_NOT_FOUND,
-            message: MESSAGE_ASSOCIATION_NOT_FOUND,
+            entry_message: MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND,
+            refusal_message: MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION,
             status: 404,
             error_type: "ResourceNotFoundException",
             resource_name: Some(ABSENT_UUID.to_string()),
@@ -1079,7 +1087,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
                 fixture.assistant_id
             ),
             code: CODE_RESOURCE_NOT_FOUND,
-            message: MESSAGE_ASSOCIATION_NOT_FOUND,
+            entry_message: MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND,
+            refusal_message: MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION,
             status: 404,
             error_type: "ResourceNotFoundException",
             resource_name: Some(format!(
@@ -1095,7 +1104,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
                 fixture.assistant_id, fixture.support
             ),
             code: CODE_RESOURCE_NOT_FOUND,
-            message: MESSAGE_ASSOCIATION_NOT_FOUND,
+            entry_message: MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND,
+            refusal_message: MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION,
             status: 404,
             error_type: "ResourceNotFoundException",
             resource_name: Some(format!(
@@ -1107,7 +1117,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
             case: "a live association of another assistant",
             label: other_association,
             code: CODE_RESOURCE_NOT_FOUND,
-            message: MESSAGE_ASSOCIATION_NOT_FOUND,
+            entry_message: MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND,
+            refusal_message: MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION,
             status: 404,
             error_type: "ResourceNotFoundException",
             resource_name: None,
@@ -1116,7 +1127,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
             case: "an association whose knowledge base this account no longer holds",
             label: fixture.orphaned.clone(),
             code: CODE_RESOURCE_NOT_FOUND,
-            message: MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
+            entry_message: MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE,
+            refusal_message: MESSAGE_REFUSAL_KNOWLEDGE_BASE_MISSING,
             status: 404,
             error_type: "ResourceNotFoundException",
             resource_name: Some(fixture.orphaned_knowledge_base.clone()),
@@ -1125,7 +1137,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
             case: "an association whose knowledge base has no ingestion of its documents",
             label: fixture.unindexed.clone(),
             code: CODE_RESOURCE_NOT_FOUND,
-            message: MESSAGE_KNOWLEDGE_BASE_NOT_SERVING,
+            entry_message: MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE,
+            refusal_message: MESSAGE_REFUSAL_KNOWLEDGE_BASE_NOT_ACTIVE,
             status: 404,
             error_type: "ResourceNotFoundException",
             resource_name: Some(fixture.unindexed_knowledge_base.clone()),
@@ -1134,7 +1147,8 @@ async fn unreadable_sources(emulator: &Emulator, fixture: &Fixture) -> Vec<Unrea
             case: "an association naming data outside this service",
             label: fixture.bedrock.clone(),
             code: CODE_DEPENDENCY_FAILED,
-            message: MESSAGE_DEPENDENCY_FAILED,
+            entry_message: MESSAGE_DEPENDENCY_FAILED,
+            refusal_message: MESSAGE_DEPENDENCY_FAILED,
             status: 424,
             error_type: "DependencyFailedException",
             resource_name: None,
@@ -1169,7 +1183,7 @@ async fn a_failed_source_of_a_multi_source_request_is_reported_in_errors() {
             vec![(
                 row.label.clone(),
                 row.code.to_string(),
-                row.message.to_string()
+                row.entry_message.to_string()
             )],
             "case {case:?}: expected one errors entry keyed by the identifier the request \
              named, got {errors:?}"
@@ -1268,8 +1282,8 @@ async fn a_single_failed_source_refuses_the_whole_call() {
         );
         assert_eq!(
             reply.string("/message"),
-            row.message,
-            "case {case:?}: expected the class's own sentence, got {}",
+            row.refusal_message,
+            "case {case:?}: expected the refusal's own sentence for this class, got {}",
             reply.body
         );
         if let Some(resource_name) = &row.resource_name {
@@ -1312,17 +1326,17 @@ async fn every_unreadable_source_of_a_multi_source_request_is_reported_in_errors
         (
             ABSENT_UUID.to_string(),
             CODE_RESOURCE_NOT_FOUND.to_string(),
-            MESSAGE_ASSOCIATION_NOT_FOUND.to_string(),
+            MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND.to_string(),
         ),
         (
             fixture.orphaned.clone(),
             CODE_RESOURCE_NOT_FOUND.to_string(),
-            MESSAGE_KNOWLEDGE_BASE_NOT_FOUND.to_string(),
+            MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE.to_string(),
         ),
         (
             absent_arn.clone(),
             CODE_RESOURCE_NOT_FOUND.to_string(),
-            MESSAGE_ASSOCIATION_NOT_FOUND.to_string(),
+            MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND.to_string(),
         ),
         (
             fixture.bedrock.clone(),

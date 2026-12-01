@@ -28,7 +28,10 @@
 //! class ("The overall operation still succeeds and returns the results from the associations
 //! that were queried successfully", as the `errors` member documents), while a request naming
 //! a SINGLE association has nothing left to answer with and is refused with the modelled
-//! exception of that same class.
+//! exception of that same class. The two are worded differently, and neither is worded as the
+//! DIRECT read of the same missing resource: the entry describes one source of a retrieval
+//! that still succeeded, the refusal states what the whole call could not do, and
+//! `GetAssistantAssociation`/`GetKnowledgeBase` speak of the resource the request addressed.
 //!
 //! ## Shape of an operation
 //!
@@ -543,30 +546,58 @@ impl Failure {
         }
     }
 
-    /// The sentence the per-association entry describes this failure with: the same fixed
-    /// text a request that named this source ALONE is refused with, so one logical failure
-    /// reads alike whether it is this entry's message or the refusal's.
+    /// The sentence the per-association ENTRY describes this failure with.
+    ///
+    /// A per-association entry of a batch and the refusal of a whole call are worded
+    /// differently by this endpoint, and neither is worded as a DIRECT read of the same
+    /// missing resource (`GetAssistantAssociation`, `GetKnowledgeBase`): an entry describes
+    /// one source of a retrieval that still succeeded, so it names the class that source's
+    /// failure falls in, while the refusal names what the call as a whole could not do (see
+    /// [`Failure::refusal_message`]).
     fn entry_message(&self) -> &'static str {
         match self.kind {
-            FailureKind::UnknownAssociation => crate::state::MESSAGE_ASSOCIATION_NOT_FOUND,
-            FailureKind::MissingKnowledgeBase => crate::state::MESSAGE_KNOWLEDGE_BASE_NOT_FOUND,
-            FailureKind::UnindexedKnowledgeBase => MESSAGE_KNOWLEDGE_BASE_NOT_SERVING,
+            FailureKind::UnknownAssociation => MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND,
+            FailureKind::MissingKnowledgeBase | FailureKind::UnindexedKnowledgeBase => {
+                MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE
+            }
             FailureKind::SourceOutsideService => MESSAGE_DEPENDENCY_FAILED,
         }
     }
 
-    /// This failure as the REFUSAL of a request that named this source alone: the modelled
-    /// error of the same class the per-association entry carries the code of, worded with the
-    /// same sentence and naming the resource it is about.
-    fn refusal(&self) -> RetrieveError {
+    /// The sentence the REFUSAL of a request that named this source alone is worded with:
+    /// what the call as a whole could not do, which states the ONE condition that stopped it
+    /// rather than the class the batch entry reports.
+    fn refusal_message(&self) -> String {
         match self.kind {
-            FailureKind::UnknownAssociation => not_found(self.entry_message(), &self.requested),
+            // Nothing of the type a knowledge source is served out of resolved, so the
+            // retrieval has no association to read at all — which is what the refusal states,
+            // naming the `AssociationType` it needed.
+            FailureKind::UnknownAssociation => format!(
+                "{MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION_PREFIX} {ASSOCIATION_TYPE_KNOWLEDGE_BASE}"
+            ),
+            FailureKind::MissingKnowledgeBase => {
+                MESSAGE_REFUSAL_KNOWLEDGE_BASE_MISSING.to_string()
+            }
+            FailureKind::UnindexedKnowledgeBase => {
+                MESSAGE_REFUSAL_KNOWLEDGE_BASE_NOT_ACTIVE.to_string()
+            }
+            FailureKind::SourceOutsideService => MESSAGE_DEPENDENCY_FAILED.to_string(),
+        }
+    }
+
+    /// This failure as the REFUSAL of a request that named this source alone: the modelled
+    /// error of the same class the per-association entry carries the code of, worded by
+    /// [`Failure::refusal_message`] and naming the resource it is about.
+    fn refusal(&self) -> RetrieveError {
+        let message = self.refusal_message();
+        match self.kind {
+            FailureKind::UnknownAssociation => not_found(&message, &self.requested),
             FailureKind::MissingKnowledgeBase | FailureKind::UnindexedKnowledgeBase => {
-                not_found(self.entry_message(), &self.resource_name)
+                not_found(&message, &self.resource_name)
             }
             FailureKind::SourceOutsideService => {
                 RetrieveErrorModeled::DependencyFailedException(DependencyFailedException {
-                    message: Some(self.entry_message().to_string()),
+                    message: Some(message),
                 })
                 .into()
             }
@@ -574,13 +605,61 @@ impl Failure {
     }
 }
 
-/// The fixed text an association whose knowledge base serves no retrieval is answered with.
+/// The fixed text the per-association entry for an association this assistant holds none of
+/// describes that source with.
 ///
-/// It states the class the recorded answers of this endpoint report for such a source — a
-/// knowledge base that is not serving retrieval, rather than one that does not exist — worded
-/// as this service's other fixed sentences word a knowledge base, and carrying nothing from
-/// the request.
-const MESSAGE_KNOWLEDGE_BASE_NOT_SERVING: &str = "Knowledge Base is not serving.";
+/// The wording of a per-association ENTRY, not of a direct read of a missing association
+/// ([`crate::state::MESSAGE_ASSOCIATION_NOT_FOUND`], which `GetAssistantAssociation` and
+/// `DeleteAssistantAssociation` are refused with): an entry describes ONE source of a
+/// retrieval that still succeeded. Fixed text carrying nothing from the request — the entry
+/// names the source it is about in its own `associationId`.
+const MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND: &str = "Could not find the specified association.";
+
+/// The fixed text the per-association entry for an association whose knowledge base is not
+/// there to be retrieved out of describes that source with — one whose knowledge base this
+/// account no longer holds, and one whose knowledge base has no ingestion for a retrieval to
+/// read ([`serves_retrieval`]).
+///
+/// ONE sentence for both conditions, because the entry reports them as one class: the code it
+/// carries is the single `RESOURCE_NOT_FOUND`, documented as "the assistant association or its
+/// knowledge base could not be found"
+/// (`smithy_query(query="shape",shape="RetrieveErrorCode")`), and the sentence states the two
+/// conditions together rather than telling them apart. Fixed text, carrying nothing from the
+/// request — it names neither the knowledge base nor the association, which the entry's own
+/// `associationId` identifies.
+const MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE: &str =
+    "Associated knowledge base does not exist or is not active.";
+
+/// The text a request naming a SINGLE association this assistant holds none of is refused
+/// with, up to the association type that completes it.
+///
+/// The refusal states what the CALL could not do — find an active association of the type a
+/// knowledge source is served out of — rather than the class the batch entry reports for that
+/// same source ([`MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND`]). The type is the sentence's one
+/// variable part, completed by the `AssociationType` the retrieval needed.
+const MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION_PREFIX: &str =
+    "Could not find Active Association of type";
+
+/// The `AssociationType` a knowledge source of a retrieval is served out of, from the model's
+/// own catalog (`smithy_query(query="shape",shape="AssociationType")`, which also declares
+/// `EXTERNAL_BEDROCK_KNOWLEDGE_BASE` — an association naming data outside this service, whose
+/// retrieval falls in the dependency class instead).
+const ASSOCIATION_TYPE_KNOWLEDGE_BASE: &str = "KNOWLEDGE_BASE";
+
+/// The fixed text a request naming a SINGLE association whose knowledge base has no ingestion
+/// for a retrieval to read is refused with.
+///
+/// The refusal names the ONE condition that stopped the call — the knowledge base behind the
+/// named association is not active for retrieval — where the batch entry states the whole
+/// class ([`MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE`]). Fixed text, carrying nothing from the
+/// request; the resource it is about is reported in the exception's own `resourceName`.
+const MESSAGE_REFUSAL_KNOWLEDGE_BASE_NOT_ACTIVE: &str = "Associated knowledge base is not active.";
+
+/// The fixed text a request naming a SINGLE association whose knowledge base this account no
+/// longer holds is refused with: the other condition the batch entry states together with the
+/// one above ([`MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE`]), worded as
+/// [`MESSAGE_REFUSAL_KNOWLEDGE_BASE_NOT_ACTIVE`] words its own.
+const MESSAGE_REFUSAL_KNOWLEDGE_BASE_MISSING: &str = "Associated knowledge base does not exist.";
 
 /// The fixed text a failure that depends on a service outside this one is described with: the
 /// sentence this model states for that class

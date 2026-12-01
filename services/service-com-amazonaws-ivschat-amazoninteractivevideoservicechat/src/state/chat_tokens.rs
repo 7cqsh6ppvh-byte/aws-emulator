@@ -655,13 +655,22 @@ mod tests {
             // What the request supplied is not readable from the token: the claim set carries
             // the sealed envelope, and the members the model marks `@sensitive` — the
             // participant and the session's attributes — are inside it.
+            //
+            // Only the claims a client can READ are searched for them. The sealed session is
+            // ciphertext over a fresh nonce, so a run in which its base64 spells a secret by
+            // chance says nothing about what the token discloses — and the envelope is already
+            // asserted above to be an envelope, and elsewhere to differ between two mints.
+            let mut readable = claim_set.clone();
+            if let Some(members) = readable.as_object_mut() {
+                members.remove(CHAT_TOKEN_SESSION_CLAIM);
+            }
             let mut secrets = vec![claims.user_id.clone()];
             secrets.extend(claims.attributes.values().cloned());
             for secret in secrets {
                 assert!(
-                    !claim_set.to_string().contains(&secret),
+                    !readable.to_string().contains(&secret),
                     "case {case:?}: expected {secret:?} to be readable only by this service, \
-                     got it in {claim_set}"
+                     got it in {readable}"
                 );
             }
             // The signature covers the header and the claim set as the token carries them,
