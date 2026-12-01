@@ -252,7 +252,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 description: Some(application.description.clone()),
                 runtime_environment: Some(application.runtime_environment.clone()),
                 executable_path: Some(application.executable_path.clone()),
-                application_log_paths: Some(application.application_log_paths.clone()),
+                application_log_paths: (!application.application_log_paths.is_empty())
+                    .then(|| application.application_log_paths.clone()),
                 application_log_output_uri: application.application_log_output_uri.clone(),
                 application_source_uri: Some(application.application_source_uri.clone()),
                 id: Some(application.id.clone()),

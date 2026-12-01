@@ -31,12 +31,16 @@
 //! * [`content`] is the one read of the content an application is created from: how
 //!   many bytes the Amazon S3 location named by `ApplicationSourceUri` holds, which
 //!   is what the application's read path reports as `StorageBytes`.
+//! * [`log_destination`] is the one read of whether the Amazon S3 bucket an
+//!   application's `ApplicationLogOutputUri` names is open to the log files this
+//!   service writes into it.
 //! * [`exported_files`] is the one write of a stream session's exported files: where
 //!   the archive `ExportStreamSessionFiles` delivers lands in the caller's Amazon S3
 //!   bucket, what it holds, and the record the export leaves on the session.
 
 pub mod content;
 pub mod exported_files;
+pub mod log_destination;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
@@ -670,6 +674,43 @@ pub fn source_uri_access_denied() -> AccessDeniedException {
         message: with_internal_id(
             "Access was denied for s3:ListBucket and s3:GetObject actions on the specified \
              source URI",
+        ),
+    }
+}
+
+/// The refusal the log settings of an application get when the pair of members that
+/// configures them is left half-set.
+///
+/// `ApplicationLogOutputUri` is "Required if you specify one or more
+/// ApplicationLogPaths" (`CreateApplication`, `UpdateApplication`), a dependency the
+/// model cannot express, so every operation that configures the pair refuses it here
+/// with the modelled client-input error. The sentence names the two MODEL members and
+/// carries no value of the request, and it ends in the per-request suffix every
+/// handler-side message of this service carries.
+pub fn log_settings_set_independently() -> ValidationException {
+    ValidationException {
+        message: with_internal_id(
+            "'ApplicationLogOutputUri' and 'ApplicationLogPaths' cannot be set \
+             independently, they must both be specified or both be empty",
+        ),
+    }
+}
+
+/// The refusal a log destination whose bucket opens nothing to this service carries.
+///
+/// "The log bucket must have permissions that give Amazon GameLift Streams access to
+/// write the log files" (`ApplicationLogOutputUri`), and the service performs that
+/// write itself, so a bucket whose permissions the object store answers do not admit
+/// it is a permission the caller has to correct rather than a value outside a
+/// constraint: it is answered with the modelled `AccessDeniedException` ("You don't
+/// have the required permissions to access this Amazon GameLift Streams resource.
+/// Correct the permissions before you try again."), worded like this service's other
+/// denial of an Amazon S3 location ([`source_uri_access_denied`]) — the action that
+/// was denied, and otherwise fixed.
+pub fn log_output_uri_access_denied() -> AccessDeniedException {
+    AccessDeniedException {
+        message: with_internal_id(
+            "Access was denied for s3:PutObject action on the specified log output URI",
         ),
     }
 }

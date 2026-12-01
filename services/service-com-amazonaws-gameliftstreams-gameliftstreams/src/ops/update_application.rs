@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateApplication
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateApplication`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Updates and PERSISTS the mutable settings of an application — its `Description` and the
+//! log settings that say where a stream session's logs are collected — and answers from the
+//! stored record.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateApplication::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Two rules the model cannot express are applied here, both to the settings the application
+//! is LEFT with rather than to the members one request carries: a log destination is required
+//! as soon as any log path is collected ([`crate::state::log_settings_set_independently`]),
+//! and the bucket a destination names has to be open to this service's own log writes
+//! ([`crate::state::log_destination`]).
 //!
 //! ## Shape of an operation
 //!
@@ -228,18 +228,159 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateApplication` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateApplicationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The `Identifier` has to resolve to the ARN of the resource this operation
+        // addresses, which is checked BEFORE the store is read: a value that resolves to
+        // no application ARN is a bad value for the member, not an application that is
+        // missing.
+        if let Some(refusal) = crate::state::invalid_resource_arn(
+            crate::state::IDENTIFIER_MEMBER,
+            &input.identifier,
+            crate::state::APPLICATION_RESOURCE,
+        ) {
+            return Err(UpdateApplicationErrorModeled::ValidationException(refusal).into());
+        }
+        // The region an identifier this call cannot resolve is NAMED in: a not-found
+        // message names the resolved ARN of the resource that is missing, which is built
+        // from the credential scope of the request that asked for it.
+        let region = crate::state::region_of(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateApplicationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::with_internal_id(
+                        "the gameliftstreams emulator holds no state on this engine",
+                    ),
+                },
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // ---- the application this call updates, and the settings it already holds ----
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateApplication"))
+        // Read under the guard, which is RELEASED before the awaited Amazon S3 hop below:
+        // this service's state is held under a non-async lock.
+        let (application_arn, stored_log_paths, stored_log_output_uri) = {
+            let mut state = state.lock();
+            // Materialise the transitions the clock had already made due at `now`, which
+            // were owed whether or not anybody called.
+            state.materialize(now);
+            let Some(application) = state.application(&input.identifier) else {
+                // The message names the ARN the request's `Identifier` resolves to.
+                return Err(UpdateApplicationErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(&crate::state::resolved_arn(
+                        &region,
+                        &input.identifier,
+                        crate::state::APPLICATION_RESOURCE,
+                    )),
+                )
+                .into());
+            };
+            (
+                application.arn.clone(),
+                application.application_log_paths.clone(),
+                application.application_log_output_uri.clone(),
+            )
+        };
+
+        // ---- the settings this call would LEAVE the application with ----
+        //
+        // "To update application settings, specify the application ID and provide the new
+        // values": on `PATCH /applications/{Identifier}` a member the request carries
+        // replaces the stored value and one it omits keeps it. An EMPTY value is a value —
+        // the model admits both an empty `ApplicationLogPaths` (`FilePaths`, `length
+        // 0..10`) and an empty `ApplicationLogOutputUri` (`pattern ^$|^s3://…`) — so a
+        // request carrying them turns log collection off.
+        let log_paths = input
+            .application_log_paths
+            .clone()
+            .unwrap_or(stored_log_paths);
+        let log_output_uri = match input.application_log_output_uri.as_deref() {
+            Some(configured) => (!configured.is_empty()).then(|| configured.to_string()),
+            None => stored_log_output_uri,
+        };
+
+        // The pair rule holds over the settings the application is LEFT with, not just over
+        // the members one request carries: a call that clears the destination while the
+        // stored paths remain would leave the collected logs with nowhere to go.
+        if !log_paths.is_empty() && log_output_uri.is_none() {
+            return Err(UpdateApplicationErrorModeled::ValidationException(
+                crate::state::log_settings_set_independently(),
+            )
+            .into());
+        }
+
+        // ---- the destination this call configures, judged by its bucket's permissions ----
+        //
+        // "The log bucket must have permissions that give Amazon GameLift Streams access to
+        // write the log files", so a destination the object store answers nothing opens to
+        // this service is refused BEFORE anything is stored. Only a destination this request
+        // CONFIGURES is asked about: a call that leaves the stored one alone asks nothing of
+        // a bucket it does not touch.
+        if let Some(configured) = input
+            .application_log_output_uri
+            .as_deref()
+            .filter(|uri| !uri.is_empty())
+        {
+            let answered = crate::state::log_destination::log_destination(
+                ctx,
+                &region,
+                configured,
+                &application_arn,
+            )
+            .await;
+            if answered == crate::state::log_destination::LogDestination::Unwritable {
+                return Err(UpdateApplicationErrorModeled::AccessDeniedException(
+                    crate::state::log_output_uri_access_denied(),
+                )
+                .into());
+            }
+        }
+
+        // ---- apply the update ----
+        let mut state = state.lock();
+        state.materialize(now);
+        let Some(application) = state.application_mut(&input.identifier) else {
+            // The record was released while the destination above was being resolved.
+            return Err(UpdateApplicationErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(&crate::state::resolved_arn(
+                    &region,
+                    &input.identifier,
+                    crate::state::APPLICATION_RESOURCE,
+                )),
+            )
+            .into());
+        };
+        if let Some(description) = input.description {
+            application.description = description;
+        }
+        application.application_log_paths = log_paths;
+        application.application_log_output_uri = log_output_uri;
+        application.last_updated_at = now;
+        let id = application.id.clone();
+
+        // "If the operation is successful, it returns the complete updated set of settings
+        // for the application" — read back out of the stored record, exactly as
+        // `GetApplication` reports it.
+        let application = state
+            .applications
+            .get(&id)
+            .expect("the application was just updated under this id");
+        Ok(UpdateApplicationOutput {
+            arn: application.arn.clone(),
+            description: Some(application.description.clone()),
+            runtime_environment: Some(application.runtime_environment.clone()),
+            executable_path: Some(application.executable_path.clone()),
+            application_log_paths: (!application.application_log_paths.is_empty())
+                .then(|| application.application_log_paths.clone()),
+            application_log_output_uri: application.application_log_output_uri.clone(),
+            application_source_uri: Some(application.application_source_uri.clone()),
+            id: Some(application.id.clone()),
+            status: Some(application.status.clone()),
+            status_reason: application.status_reason.clone(),
+            replication_statuses: Some(state.replication_statuses(application)),
+            created_at: Some(crate::state::timestamp(application.created_at)),
+            last_updated_at: Some(crate::state::timestamp(application.last_updated_at)),
+            associated_stream_groups: Some(application.associated_stream_groups.clone()),
+        })
     }
 }
