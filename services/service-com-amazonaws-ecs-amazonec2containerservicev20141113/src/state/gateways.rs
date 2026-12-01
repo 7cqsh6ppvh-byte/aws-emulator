@@ -60,6 +60,12 @@ pub const GATEWAY_NAMES_FILTER: &str = "gateway names";
 /// operation and the gateway is returned with a status of ACTIVE."
 pub const GATEWAY_ACTIVE: &str = "ACTIVE";
 
+/// `GatewayStatus` of a gateway whose delete has been carried out —
+/// `DeleteGatewayResponse$status`: "After a successful delete, the status is DELETED." The
+/// delete is synchronous, so this is the status the DELETE itself reports and no read after it
+/// does: the gateway is gone, and reading it answers that it is not found.
+pub const GATEWAY_DELETED: &str = "DELETED";
+
 /// The two `GatewayElbScheme` values, as the model spells them.
 pub const GATEWAY_SCHEME_INTERNET_FACING: &str = "internet-facing";
 pub const GATEWAY_SCHEME_INTERNAL: &str = "internal";
@@ -127,6 +133,17 @@ pub const GATEWAY_NOT_FOUND_MESSAGE: &str = "Gateway not found.";
 /// the class for the creates of this service that take a `clientToken`
 /// ([`super::SERVICE_CREATION_NOT_IDEMPOTENT_MESSAGE`]), for the resource this one creates.
 pub const GATEWAY_CREATION_NOT_IDEMPOTENT_MESSAGE: &str = "Creation of gateway was not idempotent.";
+
+/// `InvalidParameterException$message` for a `DeleteGateway` of a gateway whose own deletion
+/// protection is still on.
+///
+/// The MODEL states this precondition as one sentence on the operation itself — `DeleteGateway`:
+/// "Before you can delete a gateway, deletion protection must be disabled." — so the refusal is
+/// that sentence: the whole of it fixed text, naming nothing the request carried, since the
+/// gateway the caller named is the gateway it already holds and what it has to change is that
+/// gateway's own setting.
+pub const GATEWAY_DELETION_PROTECTED_MESSAGE: &str =
+    "Before you can delete a gateway, deletion protection must be disabled.";
 
 /// The ARN of a gateway: `arn:aws:ecs:<region>:<account>:gateway/<name>`.
 pub fn gateway_arn(region: &str, name: &str) -> String {
@@ -313,11 +330,61 @@ impl GatewayRecord {
     }
 }
 
+/// Why the DELETE of a gateway is refused before anything of it is removed — the two
+/// conditions
+/// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::delete_gateway`] tells apart.
+///
+/// Each is a different answer to the caller: one says there is no such gateway to delete, the
+/// other that the gateway is there and something about it has to be turned off first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayDeleteRefusal {
+    /// The reference names no gateway this account holds in this Region.
+    NotFound,
+    /// It names one whose own deletion protection is still on.
+    DeletionProtected,
+}
+
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The gateway a `gateway` reference names, and `None` for one this account holds none
     /// under — whichever of the two documented forms the reference is spelled in
     /// ([`gateway_name_from_reference`]).
     pub fn gateway(&self, reference: &str) -> Option<&GatewayRecord> {
         self.gateways.get(gateway_name_from_reference(reference))
+    }
+
+    /// Carry out the DELETE of the gateway `reference` names, handing back the record it
+    /// removed, or the reason the delete is refused with nothing removed.
+    ///
+    /// "DeleteGateway is a synchronous operation. After you delete a gateway, subsequent
+    /// requests for it return a GatewayNotFoundException" — so the delete is not a status the
+    /// clock later carries out: the record GOES in this call, which is what makes every later
+    /// read of that name or ARN answer that there is no such gateway and what takes it out of
+    /// every listing.
+    ///
+    /// The documented preconditions are answered here rather than in the handler, so whatever
+    /// else comes to delete a gateway meets the same ones. Deletion protection is the one this
+    /// store holds the state for: "Before you can delete a gateway, deletion protection must be
+    /// disabled." The other is the gateway's CLUSTER ASSOCIATIONS ("the gateway must not have
+    /// any cluster associations that are in the ACTIVE or DISASSOCIATING state") — an
+    /// association is written by `AssociateGatewayWithCluster` alone, which this emulator does
+    /// not serve yet, so no gateway this store holds carries one for a delete to be blocked by.
+    pub fn delete_gateway(
+        &mut self,
+        reference: &str,
+    ) -> Result<GatewayRecord, GatewayDeleteRefusal> {
+        use ::std::collections::hash_map::Entry;
+
+        // ONE lookup decides all three answers, so the record the delete refuses over and the
+        // record it removes cannot be two different readings of this store.
+        match self
+            .gateways
+            .entry(gateway_name_from_reference(reference).to_string())
+        {
+            Entry::Vacant(_) => Err(GatewayDeleteRefusal::NotFound),
+            Entry::Occupied(held) if held.get().deletion_protection => {
+                Err(GatewayDeleteRefusal::DeletionProtected)
+            }
+            Entry::Occupied(held) => Ok(held.remove()),
+        }
     }
 }

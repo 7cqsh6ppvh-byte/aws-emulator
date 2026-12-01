@@ -388,6 +388,23 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:Describe*","Resource":"*"},{"Effect":"Allow","Action":"elasticloadbalancing:Describe*","Resource":"*"},{"Effect":"Allow","Action":["cloudwatch:ListMetrics","cloudwatch:GetMetricStatistics","cloudwatch:Describe*"],"Resource":"*"},{"Effect":"Allow","Action":"autoscaling:Describe*","Resource":"*"}]}"#),
     },
+    // The policy AWS publishes for the INFRASTRUCTURE ROLE an Amazon ECS gateway is created
+    // with: `CreateGateway$infrastructureRoleArn` is "the IAM role that grants Amazon ECS
+    // permissions to manage the gateway's infrastructure on your behalf", and a client
+    // provisioning a host-shared-ALB gateway attaches this policy to the role it passes before
+    // it creates one. It is therefore an ARN an account has to resolve to provision a gateway
+    // at all; its document is a grant this project has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonECSInfrastructureRoleForGatewayHostSharedALB",
+        policy_id: "ANPAGW7QZJM5TKVPNHLRD",
+        // Published at its first version and not revised since, so the two instants are one.
+        default_version_id: "v1",
+        published: "2025-11-20T18:14:52Z",
+        revised: "2025-11-20T18:14:52Z",
+        is_attachable: true,
+        document: None,
+    },
     // The policy an EKS cluster's own service role carries, published at the account
     // root: the grant the control plane manages a cluster's EC2 network interfaces,
     // load balancers and volumes through.
