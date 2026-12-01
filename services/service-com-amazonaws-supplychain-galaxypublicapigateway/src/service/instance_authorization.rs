@@ -21,11 +21,12 @@
 //!    and not told to correct a flow name in a request that could not have been served
 //!    either way.
 //!
-//! The recorded refusals of `GetDataIntegrationFlowExecution` pin both halves of that
-//! order: a call carrying a malformed `executionId` is refused about that member, while a
-//! call whose `flowName` is outside its modelled expression and whose `instanceId` names no
-//! instance of the account is refused as the authorization failure — the flow name is never
-//! mentioned.
+//! The recorded refusals of the flow-execution routes pin both halves of that order: a call
+//! carrying a malformed `executionId` is refused about that member, while a call whose
+//! `flowName` is outside its modelled expression and whose `instanceId` names no instance of
+//! the account is refused as the authorization failure — the flow name is never mentioned.
+//! Both the single-run read and the listing of a flow's runs are recorded answering that
+//! way, so the order holds for the whole surface rather than for one route.
 //!
 //! WHAT LIVES HERE is step 3 for this service's flow-execution surface: the constraint the
 //! `flowName` label is held to once the instance is authorized, and the clause it is refused
@@ -33,7 +34,8 @@
 //! (`vendor/smithy-server-runtime/src/operation.rs`: deserialize -> validate -> handle), so
 //! a member it validates can never be refused after the store is read; the label is
 //! therefore kept off that walk (`skip_validation` on
-//! [`crate::ops::types::GetDataIntegrationFlowExecutionInput`]) and held to the same
+//! [`crate::ops::types::GetDataIntegrationFlowExecutionInput`] and on
+//! [`crate::ops::types::ListDataIntegrationFlowExecutionsInput`]) and held to the same
 //! constraint here instead. The CLAUSE and the envelope are the ones every constraint
 //! refusal of this service states ([`super::validation`]), so moving WHEN the label is
 //! judged does not change what a caller is told when it is.
@@ -45,10 +47,12 @@ use ::smithy_server_runtime::{Violation, ViolationKind};
 /// `flowName` targets `DataIntegrationFlowName`, `@length(min: 1, max: 256)` with
 /// `@pattern`).
 ///
-/// Stated here because this operation's own member schema no longer carries the traits the
-/// boundary walk reads; [`tests::the_stated_constraint_is_the_one_the_model_declares`] holds
-/// the three values below against the generated schema of the SIBLING route that does carry
-/// them, so a model refresh cannot move the constraint without failing that test.
+/// Stated here because the member schema of neither flow-execution route carries the traits
+/// the boundary walk reads any more;
+/// [`tests::the_stated_constraint_is_the_one_the_model_declares`] holds the three values
+/// below against the generated schema of the `DataIntegrationFlowExecution` shape, which
+/// binds the same `flowName` member to the same target and does carry them, so a model
+/// refresh cannot move the constraint without failing that test.
 const FLOW_NAME_MIN_LENGTH: i64 = 1;
 
 /// The published maximum length of `DataIntegrationFlowName`.
@@ -62,7 +66,7 @@ const FLOW_NAME_PATTERN: &str = "^[A-Za-z0-9-]+$";
 /// The `ValidationException` message a `flowName` outside its modelled constraint is refused
 /// with, or `None` for a name the model admits.
 ///
-/// Reached by the flow-execution handler AFTER it has authorized the addressed instance,
+/// Reached by each flow-execution handler AFTER it has authorized the addressed instance,
 /// which is the whole point of the ordering above. The constraints are taken in the order
 /// the framework's own leaf walk takes them — `@length` before `@pattern` — and EVERY one the
 /// value fails is reported, in that order, so a name refused here carries exactly the
@@ -109,15 +113,16 @@ mod tests {
 
     use super::*;
 
-    /// The `flowName` member of the route whose schema still carries the modelled traits:
-    /// `ListDataIntegrationFlowExecutions` binds the same label to the same shape.
+    /// The `flowName` member whose schema still carries the modelled traits: the
+    /// `DataIntegrationFlowExecution` shape both flow-execution routes REPORT binds the same
+    /// member name to the same `DataIntegrationFlowName` target.
     fn sibling_flow_name_member() -> &'static ::aws_smithy_schema::Schema {
-        crate::ops::types::LIST_DATA_INTEGRATION_FLOW_EXECUTIONS_INPUT_SCHEMA
+        crate::ops::types::DataIntegrationFlowExecution::SCHEMA
             .members()
             .iter()
             .copied()
             .find(|member| member.member_name() == Some("flowName"))
-            .expect("the sibling route declares a flowName member")
+            .expect("the reported execution shape declares a flowName member")
     }
 
     /// RULE: the bounds and the expression stated above are the ones the MODEL declares, so

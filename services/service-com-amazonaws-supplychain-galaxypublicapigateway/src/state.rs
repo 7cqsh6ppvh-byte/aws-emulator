@@ -1726,6 +1726,26 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .get(&flow_execution_key(instance_id, flow_name, execution_id))
     }
 
+    /// Every stored run of flow `flow_name` of instance `instance_id` whose `executionId`
+    /// sorts at or after `from` (`""` for the whole flow), in `executionId` order: the
+    /// contiguous span of the key space that flow's runs occupy ([`flow_execution_key`] puts
+    /// the instance and the flow first), which is the order `ListDataIntegrationFlowExecutions`
+    /// pages through. The span is SEEKED to `from` rather than scanned from the flow's first
+    /// run, so resuming a page costs the same whatever sits behind the resume key.
+    pub fn flow_executions_from<'a>(
+        &'a self,
+        instance_id: &'a str,
+        flow_name: &'a str,
+        from: &str,
+    ) -> impl Iterator<Item = &'a DataIntegrationFlowExecutionRecord> + 'a {
+        self.flow_executions
+            .range(flow_execution_key(instance_id, flow_name, from)..)
+            .take_while(move |((instance, flow, _), _)| {
+                instance == instance_id && flow == flow_name
+            })
+            .map(|(_, record)| record)
+    }
+
     /// Drop every flow execution of `instance_id`, for the same reason as
     /// [`Self::drop_instance_flows`]: an execution belongs to a flow of that instance, so
     /// it does not outlive the instance whose deletion removed it.

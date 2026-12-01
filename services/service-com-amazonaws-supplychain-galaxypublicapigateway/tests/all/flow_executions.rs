@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end behaviour of `GetDataIntegrationFlowExecution`, driven over the real wire
-//! path (a restJson1 request through the multi-service router into the mounted service), so
-//! every assertion is about what a client observes.
+//! End-to-end behaviour of `GetDataIntegrationFlowExecution` and of
+//! `ListDataIntegrationFlowExecutions`, driven over the real wire path (a restJson1 request
+//! through the multi-service router into the mounted service), so every assertion is about
+//! what a client observes.
 //!
 //! RULES under test:
 //!
 //! * the read reports exactly the flow-execution record the store holds for the addressed
 //!   triple — every member of it, and nothing invented for the members a run left absent;
-//! * the gateway authorizes an instance-scoped call against the INSTANCE before it looks
-//!   the addressed resource up, so an `instanceId` naming no instance of this account is
-//!   `AccessDeniedException` (HTTP 403) carrying the gateway's authorization sentence and
-//!   NOT a not-found — whatever flow or execution id the request named;
+//! * the listing reports exactly the stored runs of the addressed flow, in `executionId`
+//!   order, projected the way the single-run read projects them, and pages them with
+//!   `maxResults` and an opaque `nextToken`;
+//! * the gateway authorizes an instance-scoped call against the INSTANCE before it judges
+//!   the request's remaining resource labels, so an `instanceId` naming no instance of this
+//!   account is `AccessDeniedException` (HTTP 403) carrying the gateway's authorization
+//!   sentence and NOT a not-found and NOT a refusal about a flow name — whatever flow,
+//!   execution id or flow-name spelling the request named;
 //! * within a live instance, a flow the instance does not hold and an `executionId` that
 //!   flow does not hold are each `ResourceNotFoundException` (HTTP 404), with the
-//!   sentence of the resource that is missing;
+//!   sentence of the resource that is missing, and a `flowName` outside its modelled
+//!   constraint is `ValidationException` (HTTP 400) naming that member;
 //! * the read changes nothing a later caller sees.
 //!
 //! The executions the cases read are seeded into the shared store through the same
@@ -174,6 +180,45 @@ impl Emulator {
             None,
         )
         .await
+    }
+
+    /// `ListDataIntegrationFlowExecutions` for one (instance, flow) pair, with `query` (a
+    /// leading `?` included, or `""` for none) appended as the caller sent it.
+    async fn list_executions(
+        &self,
+        instance_id: &str,
+        flow_name: &str,
+        query: &str,
+    ) -> (u16, Value) {
+        self.send(
+            "GET",
+            &format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-flows/\
+                 {flow_name}/executions{query}"
+            ),
+            None,
+        )
+        .await
+    }
+
+    /// The `executionId`s one page of the listing reported, in the order it reported them.
+    async fn listed_ids(&self, instance_id: &str, flow_name: &str, query: &str) -> Vec<String> {
+        let (status, body) = self.list_executions(instance_id, flow_name, query).await;
+        assert_eq!(
+            status, 200,
+            "ListDataIntegrationFlowExecutions{query}: expected 200, got {status} with {body}"
+        );
+        body["flowExecutions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the listing carried no flowExecutions array: {body}"))
+            .iter()
+            .map(|entry| {
+                entry["executionId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("a listed run carried no executionId: {entry}"))
+                    .to_string()
+            })
+            .collect()
     }
 
     /// `DeleteDataIntegrationFlow` for one (instance, flow) pair.
@@ -674,6 +719,529 @@ async fn a_run_does_not_outlive_the_flow_whose_delete_removed_it() {
             expected_flow_execution_not_found_sentence("orders-flow", &execution_id(index)),
             "case \"re-created flow, run {index}\": a run of the removed flow must not come \
              back, got {body}"
+        );
+    }
+}
+
+/// Seed `count` runs of `flow_name`, ids `execution_id(1)`..=`execution_id(count)`, and
+/// report those ids in the order the store holds them.
+fn seed_runs(emulator: &Emulator, instance_id: &str, flow_name: &str, count: u64) -> Vec<String> {
+    (1..=count)
+        .map(|index| {
+            let id = execution_id(index);
+            emulator.given_execution(DataIntegrationFlowExecutionRecord {
+                instance_id: instance_id.to_string(),
+                flow_name: flow_name.to_string(),
+                execution_id: id.clone(),
+                status: Some("SUCCEEDED".to_string()),
+                source_info: None,
+                message: None,
+                start_time: None,
+                end_time: None,
+                output_metadata: None,
+            });
+            id
+        })
+        .collect()
+}
+
+/// RULE: the listing reports exactly the stored runs of the ADDRESSED flow — none of another
+/// flow's — in `executionId` order, and each entry is the projection the single-run read
+/// reports for the same run. A flow that has never run lists nothing; neither call changes
+/// what a later caller sees.
+#[tokio::test]
+async fn the_listing_reports_the_addressed_flows_runs_as_the_single_run_read_projects_them() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    for flow_name in ["orders-flow", "returns-flow", "quiet-flow"] {
+        emulator.given_flow(&instance_id, flow_name).await;
+    }
+    // Rows differ along how many runs the addressed flow holds: several, one, and none.
+    let orders = seed_runs(&emulator, &instance_id, "orders-flow", 3);
+    let returns = seed_runs(&emulator, &instance_id, "returns-flow", 1);
+
+    for (case, flow_name, expected) in [
+        ("a flow holding several runs", "orders-flow", orders),
+        ("a flow holding one run", "returns-flow", returns),
+        ("a flow that has never run", "quiet-flow", Vec::new()),
+    ] {
+        let (status, body) = emulator.list_executions(&instance_id, flow_name, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {body}"
+        );
+        let listed = emulator.listed_ids(&instance_id, flow_name, "").await;
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected the flow's own runs in executionId order {expected:?}, \
+             got {listed:?}"
+        );
+        assert!(
+            body.get("nextToken").is_none(),
+            "case {case:?}: a page that holds every remaining run carries no token, got {body}"
+        );
+
+        // Every entry is the single-run read's projection of the same stored record.
+        for id in &expected_ids(&body) {
+            let (read_status, read_body) = emulator.get_execution(&instance_id, flow_name, id).await;
+            assert_eq!(
+                read_status, 200,
+                "case {case:?}, run {id}: expected 200 from the read, got {read_status} with \
+                 {read_body}"
+            );
+            let listed_entry = body["flowExecutions"]
+                .as_array()
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|entry| entry["executionId"].as_str() == Some(id.as_str()))
+                })
+                .unwrap_or_else(|| panic!("case {case:?}: the listing dropped run {id}: {body}"));
+            assert_eq!(
+                Some(listed_entry),
+                read_body.get("flowExecution"),
+                "case {case:?}, run {id}: a listed entry must be the read's projection, got \
+                 {listed_entry}"
+            );
+        }
+
+        // A listing is a report: looking again answers identically.
+        let (again_status, again_body) = emulator.list_executions(&instance_id, flow_name, "").await;
+        assert_eq!(
+            (again_status, &again_body),
+            (status, &body),
+            "case {case:?}: a repeated listing must answer identically, got {again_body}"
+        );
+    }
+}
+
+/// The `executionId`s a listing body carries, in the order it carries them.
+fn expected_ids(body: &Value) -> Vec<String> {
+    body["flowExecutions"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry["executionId"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// RULE: `maxResults` bounds ONE page and `nextToken` resumes the next exactly where the
+/// previous stopped, so paging a flow's runs at any admitted page size yields every run once,
+/// in `executionId` order, and the last page carries no token.
+///
+/// Rows span the published range of `DataIntegrationFlowExecutionMaxResults`
+/// (`smithy_query(query="shape", shape="DataIntegrationFlowExecutionMaxResults")`:
+/// `@range(min: 1, max: 20)`, `@default(10)`) — both bounds, sizes that do and do not divide
+/// the run count, a size larger than the count, and the default that applies when the member
+/// is absent.
+#[tokio::test]
+async fn the_listing_pages_the_flows_runs_at_every_admitted_page_size() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_flow(&instance_id, "orders-flow").await;
+    let all = seed_runs(&emulator, &instance_id, "orders-flow", 7);
+
+    // Rows: (case, the query the caller sends, the page size it asks for).
+    let rows = [
+        ("the smallest page the shape admits", "?maxResults=1", 1),
+        ("a page size that does not divide the run count", "?maxResults=2", 2),
+        ("a page size that divides it exactly", "?maxResults=7", 7),
+        ("the largest page the shape admits", "?maxResults=20", 20),
+        ("no maxResults at all, so the modelled default", "", 10),
+    ];
+
+    for (case, query, size) in rows {
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        // At most one page per run, plus one: a loop that cannot terminate is a failure of
+        // the rule, not a reason to spin.
+        for _ in 0..=all.len() {
+            let page_query = match &token {
+                Some(value) => format!("{query}{}nextToken={value}", separator(query)),
+                None => query.to_string(),
+            };
+            let (status, body) = emulator
+                .list_executions(&instance_id, "orders-flow", &page_query)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with {body}"
+            );
+            let page = expected_ids(&body);
+            assert!(
+                !page.is_empty() && page.len() <= size,
+                "case {case:?}: a page must hold between one and {size} runs, got {page:?}"
+            );
+            seen.extend(page);
+            token = body
+                .get("nextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert!(
+            token.is_none(),
+            "case {case:?}: paging must terminate, still holding a token after {} pages",
+            all.len() + 1
+        );
+        assert_eq!(
+            seen, all,
+            "case {case:?}: paging must yield every run once in executionId order, got {seen:?}"
+        );
+    }
+}
+
+/// `?` or `&`, whichever continues `query`.
+fn separator(query: &str) -> &'static str {
+    if query.is_empty() {
+        "?"
+    } else {
+        "&"
+    }
+}
+
+/// RULE: `maxResults` is held to the range its shape declares, and a value outside it is
+/// `ValidationException` (HTTP 400) naming that member — the declared constraint of a member
+/// the request carries, judged before the store is read.
+///
+/// Rows are each published bound of `DataIntegrationFlowExecutionMaxResults`
+/// (`@range(min: 1, max: 20)`) and one past each.
+#[tokio::test]
+async fn a_max_results_outside_the_published_range_is_refused_about_that_member() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_flow(&instance_id, "orders-flow").await;
+    seed_runs(&emulator, &instance_id, "orders-flow", 2);
+
+    // Rows: (case, the maxResults sent, the expected status).
+    for (case, value, expected) in [
+        ("the published minimum", "1", 200),
+        ("the published maximum", "20", 200),
+        ("one below the minimum", "0", 400),
+        ("one above the maximum", "21", 400),
+    ] {
+        let (status, body) = emulator
+            .list_executions(&instance_id, "orders-flow", &format!("?maxResults={value}"))
+            .await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected {expected}, got {status} with {body}"
+        );
+        if expected == 400 {
+            assert_eq!(
+                (error_code(&body).as_str(), error_message(&body).as_str()),
+                (
+                    "ValidationException",
+                    format!(
+                        "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                         constraint: Member must have value {} than or equal to {}",
+                        if value == "0" { "greater" } else { "less" },
+                        if value == "0" { 1 } else { 20 }
+                    )
+                    .as_str()
+                ),
+                "case {case:?}: the refusal must name maxResults and its bound, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE (the one this suite's listing cases exist for): the gateway authorizes an
+/// instance-scoped call against the INSTANCE before it judges the request's remaining
+/// resource labels, so an `instanceId` naming no instance of this account is 403
+/// `AccessDeniedException` carrying the gateway's authorization sentence — never a refusal
+/// about the flow NAME, whatever that name is spelled like.
+///
+/// Rows cross WHY the instance is not this account's with the form of the `flowName` label:
+/// a name the modelled expression admits (`smithy_query(query="shape",
+/// shape="DataIntegrationFlowName")`: `@length(min: 1, max: 256)`, `@pattern
+/// ^[A-Za-z0-9-]+$`), names outside that expression, and one past the published maximum
+/// length.
+#[tokio::test]
+async fn an_unknown_instance_is_an_authorization_failure_whatever_flow_name_the_listing_names() {
+    let emulator = Emulator::new();
+    let live = emulator.given_instance().await;
+    emulator.given_flow(&live, "orders-flow").await;
+    seed_runs(&emulator, &live, "orders-flow", 1);
+
+    // The second row's instance was this account's until its accepted deletion settled.
+    let deleted = emulator.given_instance().await;
+    let (status, body) = emulator
+        .send("DELETE", &format!("/api/instance/{deleted}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "DeleteInstance expected 200, got {status} with {body}"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (status, _) = emulator
+            .send("GET", &format!("/api/instance/{deleted}"), None)
+            .await;
+        if status == 404 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the deletion of {deleted} never settled"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let too_long = "f".repeat(257);
+    for (case, instance_id) in [
+        (
+            "an instance nothing created",
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        ("an instance this account deleted", deleted),
+    ] {
+        for (what, flow_name) in [
+            ("a flow that exists under the live instance", "orders-flow"),
+            ("a name the expression admits but nothing created", "never-created"),
+            ("a name carrying an underscore", "orders_flow"),
+            ("a name carrying a dot", "orders.flow"),
+            ("a name carrying a plus", "orders+flow"),
+            ("a name past the published maximum length", too_long.as_str()),
+        ] {
+            for query in ["", "?maxResults=1", "?nextToken=zz"] {
+                let (status, body) = emulator
+                    .list_executions(&instance_id, flow_name, query)
+                    .await;
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (403, "AccessDeniedException"),
+                    "case {case:?} with {what} and query {query:?}: expected 403 \
+                     AccessDeniedException, got {status} with {body}"
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    message,
+                    expected_authorization_failure(&instance_id),
+                    "case {case:?} with {what} and query {query:?}: the refusal must carry the \
+                     gateway's authorization sentence, got {message:?}"
+                );
+                assert!(
+                    !message.contains("flowName") && !message.contains("nextToken"),
+                    "case {case:?} with {what} and query {query:?}: the refusal must not send \
+                     the caller to correct another member, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: inside an AUTHORIZED instance the `flowName` label is still held to its modelled
+/// constraint, so a name outside it is `ValidationException` (HTTP 400) naming that member —
+/// authorizing the instance first moves WHEN the name is judged, not whether it is.
+///
+/// Rows span the forms of `DataIntegrationFlowName` (`@length(min: 1, max: 256)`, `@pattern
+/// ^[A-Za-z0-9-]+$`): the published length bounds, one past the maximum, and names outside
+/// the expression.
+#[tokio::test]
+async fn inside_a_live_instance_a_flow_name_outside_the_modelled_constraint_is_refused() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let longest = "f".repeat(256);
+    for flow_name in ["a", longest.as_str(), "Orders-Flow-2026"] {
+        emulator.given_flow(&instance_id, flow_name).await;
+    }
+
+    let pattern_clause = "1 validation error detected: Value at 'flowName' failed to satisfy \
+                          constraint: Member must satisfy regular expression pattern: \
+                          [A-Za-z0-9-]+";
+    let length_clause = "1 validation error detected: Value at 'flowName' failed to satisfy \
+                         constraint: Member must have length less than or equal to 256";
+    let too_long = "f".repeat(257);
+
+    // Rows: (case, the flowName sent, the expected status, the expected sentence).
+    let rows: Vec<(&str, &str, u16, Option<&str>)> = vec![
+        ("the shortest name the shape admits", "a", 200, None),
+        ("the longest name the shape admits", longest.as_str(), 200, None),
+        (
+            "a mixed-case, digit-bearing, hyphenated name",
+            "Orders-Flow-2026",
+            200,
+            None,
+        ),
+        (
+            "one character past the longest name",
+            too_long.as_str(),
+            400,
+            Some(length_clause),
+        ),
+        (
+            "a name carrying an underscore",
+            "orders_flow",
+            400,
+            Some(pattern_clause),
+        ),
+        ("a name carrying a dot", "orders.flow", 400, Some(pattern_clause)),
+        ("a name carrying a plus", "orders+flow", 400, Some(pattern_clause)),
+    ];
+
+    for (case, flow_name, expected, sentence) in rows {
+        let (status, body) = emulator.list_executions(&instance_id, flow_name, "").await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected {expected}, got {status} with {body}"
+        );
+        if let Some(sentence) = sentence {
+            assert_eq!(
+                (error_code(&body).as_str(), error_message(&body).as_str()),
+                ("ValidationException", sentence),
+                "case {case:?}: the refusal must name flowName and the constraint it broke, \
+                 got {body}"
+            );
+        }
+    }
+
+    // The IDENTIFIER label is judged before the instance is authorized, so an `instanceId`
+    // outside the modelled `UUID` form is refused about that member and not as an
+    // authorization failure.
+    let (status, body) = emulator.list_executions("not-a-uuid", "orders_flow", "").await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case \"a malformed instanceId\": expected 400 ValidationException, got {status} with \
+         {body}"
+    );
+    assert!(
+        error_message(&body).contains("'instanceId'"),
+        "case \"a malformed instanceId\": the refusal must name instanceId, got {body}"
+    );
+}
+
+/// RULE: a run is addressed THROUGH its flow, so a flow the instance does not hold has no
+/// runs to list: the listing reports that flow's own not-found (HTTP 404), the same sentence
+/// the single-run read states for the same missing flow, rather than an empty page.
+#[tokio::test]
+async fn a_flow_the_instance_does_not_hold_has_no_runs_to_list() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_flow(&instance_id, "orders-flow").await;
+    seed_runs(&emulator, &instance_id, "orders-flow", 1);
+
+    // Rows differ along how the named flow misses: never created, one character off a live
+    // one, and a live one the delete removed.
+    emulator.given_flow(&instance_id, "returns-flow").await;
+    let (status, body) = emulator.delete_flow(&instance_id, "returns-flow").await;
+    assert_eq!(
+        status, 200,
+        "DeleteDataIntegrationFlow expected 200, got {status} with {body}"
+    );
+
+    for (case, flow_name) in [
+        ("a flow that was never created", "never-created"),
+        ("a flow name one character off a live one", "orders-flo"),
+        ("a flow the delete removed", "returns-flow"),
+    ] {
+        let (status, body) = emulator.list_executions(&instance_id, flow_name, "").await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected 404 ResourceNotFoundException, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_flow_not_found_sentence(flow_name, &instance_id),
+            "case {case:?}: the refusal must carry the flow's own not-found sentence, got {body}"
+        );
+    }
+
+    // The flow that IS there still lists its run: none of the refusals touched the store.
+    let listed = emulator.listed_ids(&instance_id, "orders-flow", "").await;
+    assert_eq!(
+        listed,
+        vec![execution_id(1)],
+        "case \"the live flow survives\": expected its one run, got {listed:?}"
+    );
+}
+
+/// RULE: a `nextToken` is a boundary for the QUERY it was cut from, so a value this listing
+/// did not issue for this instance and flow is `ValidationException` (HTTP 400) rather than a
+/// silently truncated or restarted page.
+#[tokio::test]
+async fn a_next_token_this_query_did_not_issue_is_refused() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let other_instance = emulator.given_instance().await;
+    for flow_name in ["orders-flow", "returns-flow"] {
+        emulator.given_flow(&instance_id, flow_name).await;
+        seed_runs(&emulator, &instance_id, flow_name, 2);
+    }
+    emulator.given_flow(&other_instance, "orders-flow").await;
+    seed_runs(&emulator, &other_instance, "orders-flow", 2);
+
+    let (status, body) = emulator
+        .list_executions(&instance_id, "orders-flow", "?maxResults=1")
+        .await;
+    assert_eq!(
+        status, 200,
+        "the first page expected 200, got {status} with {body}"
+    );
+    let token = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the truncated page carried no nextToken: {body}"))
+        .to_string();
+
+    // Rows differ along WHOSE boundary the token is: this query's, another flow's of the
+    // same instance, another instance's same-named flow, and values no listing ever issued.
+    let rows: Vec<(&str, String, &str, u16)> = vec![
+        ("the token this query issued", instance_id.clone(), "orders-flow", 200),
+        (
+            "the same token handed to another flow of the instance",
+            instance_id.clone(),
+            "returns-flow",
+            400,
+        ),
+        (
+            "the same token handed to another instance's same-named flow",
+            other_instance.clone(),
+            "orders-flow",
+            400,
+        ),
+    ];
+    for (case, instance, flow_name, expected) in rows {
+        let (status, body) = emulator
+            .list_executions(&instance, flow_name, &format!("?nextToken={token}"))
+            .await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected {expected}, got {status} with {body}"
+        );
+        if expected == 400 {
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {body}"
+            );
+        }
+    }
+
+    // Values no listing ever issued, differing along the form they take.
+    for (case, value) in [
+        ("a value that is not hex at all", "not-a-token"),
+        ("hex that decodes to another service's stamp", "73636e3a313a78"),
+        (
+            "this listing's stamp with a resume key outside the UUID form",
+            &::hex::encode(format!(
+                "scn:1:data-integration-flow-execution:{instance_id}:orders-flow:nope"
+            )),
+        ),
+    ] {
+        let (status, body) = emulator
+            .list_executions(&instance_id, "orders-flow", &format!("?nextToken={value}"))
+            .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {body}"
         );
     }
 }

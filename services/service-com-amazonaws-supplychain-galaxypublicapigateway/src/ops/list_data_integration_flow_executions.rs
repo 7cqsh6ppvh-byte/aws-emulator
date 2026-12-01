@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDataIntegrationFlowExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDataIntegrationFlowExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDataIntegrationFlowExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: pages through the stored runs of one data-integration flow from
+//! [`crate::state`], in `executionId` order. The gateway authorizes the call against the
+//! addressed INSTANCE first, so an `instanceId` naming no instance of this account is an
+//! `AccessDeniedException` (403) and not a refusal about the flow NAME, which is held to
+//! its own modelled constraint only once the instance is authorized
+//! ([`crate::service::instance_authorization`] states that order and the clause). Within a
+//! live instance, a flow the instance does not hold is a `ResourceNotFoundException` (404),
+//! the same sentence the single-run read states for it.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +156,198 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDataIntegrationFlowExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDataIntegrationFlowExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDataIntegrationFlowExecutions"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListDataIntegrationFlowExecutionsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the supplychain data integration store is unavailable on this engine"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `maxResults` carries `@range(1..20)` and `@default(10)`, both applied before this
+        // handler runs, so the value is already in range here. Stating the bound where it is
+        // relied on keeps a value outside it — which this listing could only read as a page
+        // of nothing — out of the paging loop: it is refused as the modelled
+        // `ValidationException` instead.
+        let page_size = usize::try_from(input.max_results)
+            .ok()
+            .filter(|size| (MIN_PAGE_SIZE..=MAX_PAGE_SIZE).contains(size))
+            .ok_or_else(|| {
+                ListDataIntegrationFlowExecutionsError::from(
+                    ListDataIntegrationFlowExecutionsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(format!(
+                                "maxResults must be between {MIN_PAGE_SIZE} and {MAX_PAGE_SIZE}, \
+                                 got {}",
+                                input.max_results
+                            )),
+                        },
+                    ),
+                )
+            })?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The only write a read performs: the instance transitions the clock owed at `now`,
+        // which were due whether or not anybody read anything.
+        store.materialize_due_transitions(now);
+
+        // Same gateway rule as every instance-scoped call: an `instanceId` naming no
+        // instance of this account is refused by the authorization step, before the
+        // addressed flow and its runs are looked up at all.
+        if !store.instances.contains_key(&input.instance_id) {
+            return Err(
+                ListDataIntegrationFlowExecutionsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::instance_authorization_failure_message(
+                            input.instance_id.as_str(),
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Inside an authorized instance, the flow NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]).
+        if let Some(message) =
+            crate::service::instance_authorization::flow_name_refusal(&input.flow_name)
+        {
+            return Err(
+                ListDataIntegrationFlowExecutionsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A run is addressed THROUGH its flow, so a flow the instance does not hold has no
+        // runs to page: the listing reports the flow's own not-found, the one sentence the
+        // single-run read states for the same missing flow, rather than an empty page that
+        // would read as "this flow has never run".
+        if store.flow(&input.instance_id, &input.flow_name).is_none() {
+            return Err(
+                ListDataIntegrationFlowExecutionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::flow_not_found_message(
+                            &input.flow_name,
+                            &input.instance_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Where this page resumes, read AFTER the authorization step so an unknown instance
+        // is answered as the authorization failure it is rather than as a bad token. A token
+        // carries the query it was cut from, so one this operation did not issue for THIS
+        // instance and flow is a bad request rather than a silently truncated or restarted
+        // page.
+        let resume_at = match input.next_token.as_deref() {
+            Some(token) => Some(
+                decode_page_token(token, &input.instance_id, &input.flow_name).ok_or_else(|| {
+                    ListDataIntegrationFlowExecutionsError::from(
+                        ListDataIntegrationFlowExecutionsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: Some(
+                                    "nextToken is not a pagination token this service issued for \
+                                     this query"
+                                        .to_string(),
+                                ),
+                            },
+                        ),
+                    )
+                })?,
+            ),
+            None => None,
+        };
+
+        let mut flow_executions = Vec::new();
+        let mut next_token = None;
+        // The page starts AT the resume key rather than scanning the runs behind it, so the
+        // cost of a page does not grow with how far into the flow's runs it sits.
+        for record in store.flow_executions_from(
+            &input.instance_id,
+            &input.flow_name,
+            resume_at.as_deref().unwrap_or_default(),
+        ) {
+            if flow_executions.len() >= page_size {
+                // One more run remains than fits: the token names it, so the next page
+                // resumes exactly where this one stopped.
+                next_token = Some(encode_page_token(
+                    &input.instance_id,
+                    &input.flow_name,
+                    &record.execution_id,
+                ));
+                break;
+            }
+            // Every entry is projected from the same stored record the single-run read
+            // projects, so no value a listed run carries can differ from the one
+            // `GetDataIntegrationFlowExecution` reports.
+            flow_executions.push(record.to_wire());
+        }
+
+        Ok(ListDataIntegrationFlowExecutionsOutput {
+            flow_executions,
+            next_token,
+        })
     }
+}
+
+/// The published bounds of `DataIntegrationFlowExecutionMaxResults` (`@range(min: 1, max: 20)`),
+/// which is what one page of this listing holds.
+const MIN_PAGE_SIZE: usize = 1;
+const MAX_PAGE_SIZE: usize = 20;
+
+/// The stamp every token this operation issues carries: this service, the token format
+/// version, and the list it is a boundary for.
+const PAGE_STAMP: &str = "scn:1:data-integration-flow-execution:";
+
+/// The page token naming the run `execution_id`, for the query it was cut from: the instance
+/// and the flow addressed.
+///
+/// `DataIntegrationFlowExecutionNextToken` is modelled as a string of length 1..65535 and
+/// nothing else, so the token is the stamped payload hex-encoded: one value for a client to
+/// hand back, well inside the modelled bound at the modelled maxima, and read only through
+/// [`decode_page_token`]. The encoding is reversible and is no part of the check: carrying the
+/// query identity is what lets a value this operation did not issue, or one issued for another
+/// instance or flow, be refused instead of honoured as a boundary for THIS query. The three
+/// fields it holds are values the caller addressed the listing with or already read in a page
+/// of it.
+///
+/// `:` separates the fields because none of them can contain one: an `instanceId` and an
+/// `executionId` are hyphenated hex UUIDs and `DataIntegrationFlowName` is `^[A-Za-z0-9-]+$`.
+fn encode_page_token(instance_id: &str, flow_name: &str, execution_id: &str) -> String {
+    ::hex::encode(format!("{PAGE_STAMP}{instance_id}:{flow_name}:{execution_id}").as_bytes())
+}
+
+/// The resume key a token names, or `None` when `token` is not one this operation issued for
+/// this instance and flow — which the caller is told as a `ValidationException`, never as a
+/// silently truncated or restarted page.
+fn decode_page_token(token: &str, instance_id: &str, flow_name: &str) -> Option<String> {
+    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    let mut fields = decoded.strip_prefix(PAGE_STAMP)?.split(':');
+    let token_instance = fields.next()?;
+    let token_flow = fields.next()?;
+    let token_key = fields.next()?;
+    // Every key this operation pages on is the `executionId` of a run of the flow the page
+    // was cut from, so anything else is a boundary this service could not have issued for
+    // this query.
+    (fields.next().is_none()
+        && token_instance == instance_id
+        && token_flow == flow_name
+        && crate::state::is_modelled_uuid(token_key))
+    .then(|| token_key.to_string())
 }
