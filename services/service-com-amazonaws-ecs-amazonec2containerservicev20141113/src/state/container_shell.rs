@@ -277,6 +277,9 @@ use ::service_common::posix_shell_files::{
 
 use super::*;
 
+/// The FUNCTIONS a program defines, and the bodies calling one of them runs.
+pub mod functions;
+
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
 
@@ -341,6 +344,11 @@ const EXIT_FAILURE: i32 = 1;
 /// specified to exit with on a syntax error it detects.
 const EXIT_SYNTAX_ERROR: i32 = 2;
 
+/// The exit status a shell answers for a USAGE failure of one of its own special built-ins: the
+/// status `return` answers for an operand that is not a number at all ("if n is not a number, an
+/// error message is printed and the return status is 2").
+const EXIT_USAGE_ERROR: i32 = 2;
+
 /// The exit status a shell reports when "the utility to be executed could not be found",
 /// which is what this container answers for every command it provides no program for, and
 /// for a command form it does not perform.
@@ -390,6 +398,25 @@ const SIGTERM_NAMES: [&str; 3] = ["TERM", "SIGTERM", "15"];
 /// `set -e` around them.
 const BREAK_COMMAND: &str = "break";
 const CONTINUE_COMMAND: &str = "continue";
+
+/// The special built-in that leaves the FUNCTION being called: "return — return from a
+/// function", with "the value of the expression n" as the status the call answers, and the
+/// status of the last command performed where the program names none.
+///
+/// It is a command of the function CALLS this walk performs
+/// ([`ContainerShell::run_function_call`]) for the same reason `break` is a command of its
+/// loops: a program that factors its work into a function written as "do the work; on this
+/// condition return early" is a program no session that performs the one without the other
+/// performs at all.
+const RETURN_COMMAND: &str = "return";
+
+/// How many function CALLS one walk may be inside at once.
+///
+/// A capacity bound of this emulator rather than a shell limit — a call is one more level of
+/// this walk, so a program whose function calls itself would otherwise be bounded only by the
+/// thread's stack. A call nested past it is one this container does not perform, exactly as a
+/// compound form nested past [`MAX_COMPOUND_DEPTH`] is.
+const MAX_FUNCTION_CALL_DEPTH: usize = 16;
 
 /// The utility that WRITES a format with its arguments substituted: "the `printf` utility shall
 /// write formatted operands to the standard output". Its whole effect is the container's own
@@ -445,7 +472,7 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     "wait", "test", "[", "set", "exec", "hostname", "pwd", "id", "ulimit", "df", CLOCK_COMMAND,
     PROCESS_LISTING_COMMAND,
     BREAK_COMMAND,
-    CONTINUE_COMMAND, "stty", "tput",
+    CONTINUE_COMMAND, RETURN_COMMAND, "stty", "tput",
 ];
 
 /// The command of [`BUILT_IN_COMMANDS`] that lists the PROCESSES this container can see:
@@ -467,7 +494,7 @@ const PROCESS_LISTING_COMMAND: &str = "ps";
 /// container's namespace for as long as it runs ([`super::container_pid_namespace`]): that is
 /// what makes a program that reads the process table find the utility reading it, and a
 /// container's `sleep` visible to a sibling sharing its namespace.
-const SHELL_BUILT_IN_COMMANDS: [&str; 18] = [
+const SHELL_BUILT_IN_COMMANDS: [&str; 19] = [
     "echo",
     PRINTF_COMMAND,
     "true",
@@ -486,6 +513,7 @@ const SHELL_BUILT_IN_COMMANDS: [&str; 18] = [
     "ulimit",
     BREAK_COMMAND,
     CONTINUE_COMMAND,
+    RETURN_COMMAND,
 ];
 
 /// The command of [`BUILT_IN_COMMANDS`] that reads the CLOCK: "write the date and time".
@@ -519,6 +547,11 @@ const PROCESS_REPORT_COMMANDS: [&str; 4] = ["pwd", "id", "ulimit", "df"];
 /// The commands an assignment written before them persists in the session for: POSIX's
 /// special built-in utilities, for which "variable assignments specified with special
 /// built-in utilities remain in effect after the built-in completes".
+///
+/// They are also the commands a FUNCTION of the same name does not stand in for, because the
+/// order a simple command's name is resolved in is "special built-in utilities", then
+/// "functions", then the regular built-ins and the utilities
+/// ([`ContainerShell::run_named_command`]).
 const PERSISTING_COMMANDS: &[&str] = &[
     ":",
     "exit",
@@ -527,6 +560,7 @@ const PERSISTING_COMMANDS: &[&str] = &[
     "trap",
     BREAK_COMMAND,
     CONTINUE_COMMAND,
+    RETURN_COMMAND,
 ];
 
 /// The shells this session reads a `-c` PROGRAM from, by the name they are invoked under.
@@ -1182,6 +1216,17 @@ pub struct ContainerShell {
     /// for the session performing its program. `None` until it is put there, and for a session
     /// whose namespace was already holding as many processes as it may.
     pid_entry: Option<ProcessEntry>,
+    /// The FUNCTIONS this session's program has defined, which is what a simple command
+    /// naming one of them runs ([`functions`]).
+    functions: functions::ShellFunctions,
+    /// How many function CALLS this walk is inside right now, which is what decides whether a
+    /// `return` has a call to leave at all and what [`MAX_FUNCTION_CALL_DEPTH`] bounds.
+    function_depth: usize,
+    /// The status a `return` the call being performed asked to answer with — `None` while no
+    /// `return` is in flight. Set by that command and taken by the call that honours it
+    /// ([`ContainerShell::run_function_call`]), and what makes the lists between the two stop
+    /// where they stand ([`ContainerShell::unwinding`]).
+    returning: Option<i32>,
 }
 
 impl ContainerShell {
@@ -1252,6 +1297,9 @@ impl ContainerShell {
             allocations: container_byte_copy::ContainerAllocations::new(),
             pid_namespace: ContainerPidNamespace::default(),
             pid_entry: None,
+            functions: functions::ShellFunctions::default(),
+            function_depth: 0,
+            returning: None,
         }
     }
 
@@ -1585,7 +1633,10 @@ impl ContainerShell {
     ///
     /// A subshell's effects are NOT confined to a child session here: there is no process
     /// to fork, so a variable it sets is set in this one. Every other compound form — an
-    /// arithmetic command, a function definition — is one this container does not perform.
+    /// arithmetic command — is one this container does not perform. A function DEFINITION is
+    /// not a compound form: it is a command of its own, performed where every other command is
+    /// ([`Self::run_command`], [`functions`]), and the body a call of it runs reaches this walk
+    /// as the compound command it was written as.
     ///
     /// This is the ONE place the walk re-enters a compound form, so it is where the walk's own
     /// nesting is bounded ([`MAX_COMPOUND_DEPTH`]): a form nested past that bound is one this
@@ -1696,7 +1747,7 @@ impl ContainerShell {
     ) -> ShellFuture<'a, i32> {
         Box::pin(async move {
             let condition = self.run_condition(&clause.condition).await;
-            if self.stopped() {
+            if self.unwinding() {
                 return condition;
             }
             if condition == EXIT_SUCCESS {
@@ -1707,7 +1758,7 @@ impl ContainerShell {
                     // An `elif`, which carries its own condition and its own branch.
                     Some(condition) => {
                         let answered = self.run_condition(condition).await;
-                        if self.stopped() {
+                        if self.unwinding() {
                             return answered;
                         }
                         if answered == EXIT_SUCCESS {
@@ -1766,7 +1817,7 @@ impl ContainerShell {
                     return status;
                 }
                 let condition = self.run_condition(&clause.0).await;
-                if self.stopped() {
+                if self.unwinding() {
                     return status;
                 }
                 let again = if while_zero {
@@ -1778,7 +1829,7 @@ impl ContainerShell {
                     return status;
                 }
                 status = self.run_compound_list(&clause.1.list).await;
-                if self.stopped() {
+                if self.unwinding() {
                     return status;
                 }
                 match self.taken_loop_control() {
@@ -1839,7 +1890,7 @@ impl ContainerShell {
                     return self.declined();
                 }
                 status = self.run_compound_list(&clause.body.list).await;
-                if self.stopped() {
+                if self.unwinding() {
                     return status;
                 }
                 match self.taken_loop_control() {
@@ -1867,7 +1918,7 @@ impl ContainerShell {
             let mut status = EXIT_SUCCESS;
             for item in &list.0 {
                 status = self.run_and_or_list(&item.0).await;
-                if self.stopped() || self.loop_control.is_some() {
+                if self.unwinding() || self.loop_control.is_some() {
                     return status;
                 }
             }
@@ -1956,6 +2007,14 @@ impl ContainerShell {
     /// status, or a bound of this emulator was spent.
     fn stopped(&self) -> bool {
         self.exit_status.is_some() || self.abandoned
+    }
+
+    /// Whether the walk is LEAVING the commands it stands inside: this session has stopped
+    /// ([`Self::stopped`]), or a `return` is in flight — which ends every list between that
+    /// command and the function call honouring it ([`Self::run_function_call`]) exactly as the
+    /// program's own `exit` ends them.
+    fn unwinding(&self) -> bool {
+        self.stopped() || self.returning.is_some()
     }
 
     /// Take one STEP out of this run's budget, hand the runtime back every
@@ -2250,7 +2309,7 @@ impl ContainerShell {
             let mut ran_last = list.additional.is_empty();
             let last = list.additional.len().saturating_sub(1);
             for (index, next) in list.additional.iter().enumerate() {
-                if self.stopped() {
+                if self.unwinding() {
                     break;
                 }
                 let ran = match next {
@@ -2333,7 +2392,7 @@ impl ContainerShell {
                     }
                     upstream = Some(captured.text);
                 }
-                if self.stopped() {
+                if self.unwinding() {
                     break;
                 }
             }
@@ -2359,12 +2418,14 @@ impl ContainerShell {
         })
     }
 
-    /// Run one command of a pipeline: a SIMPLE command, or one of the compound forms this
-    /// container performs ([`Self::run_compound_command`]).
+    /// Run one command of a pipeline: a SIMPLE command, one of the compound forms this
+    /// container performs ([`Self::run_compound_command`]), or a FUNCTION DEFINITION, which
+    /// binds the name it declares to the compound command it was written with
+    /// ([`functions`]).
     ///
-    /// Every other form a shell grammar admits — a function definition, an extended test —
-    /// is one this container does not perform, and a command that did not run answers as
-    /// one that could not be run rather than as one that succeeded.
+    /// Every other form a shell grammar admits — an extended test — is one this container does
+    /// not perform, and a command that did not run answers as one that could not be run rather
+    /// than as one that succeeded.
     fn run_command<'a>(
         &'a mut self,
         command: &'a ::brush_parser::ast::Command,
@@ -2388,9 +2449,113 @@ impl ContainerShell {
                     }
                     self.run_compound_command(compound).await
                 }
+                // "The function shall be defined": the definition RUNS as a command of the
+                // program, and what it does is bind the name — so every command after it that
+                // names the function runs the body this bound
+                // ([`Self::run_named_command`]).
+                ::brush_parser::ast::Command::Function(definition) => {
+                    if self
+                        .functions
+                        .define(&definition.fname.value, &definition.body)
+                    {
+                        EXIT_SUCCESS
+                    } else {
+                        // This session is holding as many functions as it may, so the name was
+                        // not bound and nothing would run under it.
+                        self.declined()
+                    }
+                }
                 _ => self.declined(),
             }
         })
+    }
+
+    /// CALL the function `name` is bound to: the body it was defined with, run with the
+    /// POSITIONAL PARAMETERS of the call.
+    ///
+    /// "A function is a user-defined name that is used as a simple command to call a compound
+    /// command with new positional parameters", so `$1`, `$2` and `$#` inside the body are the
+    /// call's own arguments and the ones around the call are put back when it ends, while `$0`
+    /// is left alone — it is "the name of the shell or shell script", which a call does not
+    /// change. The body is performed by the SAME walk every compound command goes through, so a
+    /// call spends the run's step budget and the walk's nesting exactly as the body written
+    /// where the call stands would.
+    ///
+    /// A `return` performed inside it is what the call answers ([`RETURN_COMMAND`]); a body
+    /// carrying a REDIRECTION of its own is a form this container does not perform, for the
+    /// reason a redirected compound command is.
+    fn run_function_call<'a>(
+        &'a mut self,
+        body: &'a ::brush_parser::ast::FunctionBody,
+        arguments: &'a [String],
+    ) -> ShellFuture<'a, i32> {
+        Box::pin(async move {
+            if body.1.is_some() || self.function_depth >= MAX_FUNCTION_CALL_DEPTH {
+                return self.declined();
+            }
+            let mut positional = Vec::with_capacity(arguments.len().saturating_add(1));
+            positional.push(
+                self.positional
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| SHELL_NAME.to_string()),
+            );
+            positional.extend(arguments.iter().cloned());
+            let held = ::std::mem::replace(&mut self.positional, positional);
+            self.function_depth = self.function_depth.saturating_add(1);
+            let status = self.run_compound_command(&body.0).await;
+            self.function_depth = self.function_depth.saturating_sub(1);
+            self.positional = held;
+            // "return ... shall cause the function to complete with the value of n": the
+            // status the `return` named is the call's, and the lists it unwound are done with.
+            self.returning.take().unwrap_or(status)
+        })
+    }
+
+    /// Perform `return [n]`: end the function CALL being performed with the status `n` names,
+    /// defaulting to "the exit status of the last command executed".
+    ///
+    /// "return [n] — return from a function": a `return` written where no function is being
+    /// called returns from nothing, which is the shell's own usage failure, reported the way a
+    /// shell reports it. A status outside 0..=255 is taken modulo 256, the way a shell takes
+    /// one, and an operand that is not a number at all is the OTHER usage failure a shell
+    /// reports — "if n is not a number, an error message is printed and the return status is 2"
+    /// ([`EXIT_USAGE_ERROR`]) — which still ends the call.
+    async fn run_return(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        if self.function_depth == 0 {
+            self.write_stderr(
+                &format!(
+                    "{SHELL_NAME}: {RETURN_COMMAND}: can only `{RETURN_COMMAND}' from a \
+                     function or sourced script\n"
+                ),
+                redirections,
+            )
+            .await;
+            return EXIT_FAILURE;
+        }
+        // "return [n] … If n is omitted, the return status is that of the last command
+        // executed".
+        let mut status = self.last_status;
+        if let Some(argument) = arguments.first() {
+            match argument.parse::<i64>() {
+                Ok(named) => {
+                    status = i32::try_from(named.rem_euclid(256)).unwrap_or(EXIT_FAILURE);
+                }
+                Err(_) => {
+                    self.write_stderr(
+                        &format!(
+                            "{SHELL_NAME}: {RETURN_COMMAND}: {argument}: numeric argument \
+                             required\n"
+                        ),
+                        redirections,
+                    )
+                    .await;
+                    status = EXIT_USAGE_ERROR;
+                }
+            }
+        }
+        self.returning = Some(status);
+        status
     }
 
     /// Run a simple command: its variable assignments and its REDIRECTIONS, then the command
@@ -2840,6 +3005,16 @@ impl ContainerShell {
         forks: bool,
     ) -> ShellFuture<'a, i32> {
         Box::pin(async move {
+            // A FUNCTION the program defined is what the name resolves to: the order a simple
+            // command's name is resolved in is "special built-in utilities", then "functions",
+            // then the regular built-ins and the utilities ([`PERSISTING_COMMANDS`] is this
+            // session's special built-ins), and a call forks no process of its own — the body
+            // is performed by this session ([`Self::run_function_call`]).
+            if !PERSISTING_COMMANDS.contains(&name) {
+                if let Some(body) = self.functions.defined(name) {
+                    return self.run_function_call(&body, arguments).await;
+                }
+            }
             // Held for the whole of the command: the process is in the namespace's table while
             // it runs and leaves it when it ends, however it ends.
             let _process = (forks && !SHELL_BUILT_IN_COMMANDS.contains(&name))
@@ -2977,6 +3152,9 @@ impl ContainerShell {
                 // loops its argument names ([`Self::run_loop_control`]).
                 BREAK_COMMAND => self.run_loop_control(false, arguments),
                 CONTINUE_COMMAND => self.run_loop_control(true, arguments),
+                // The command of the function CALLS this walk performs: it ends the call being
+                // performed ([`Self::run_return`]).
+                RETURN_COMMAND => self.run_return(arguments, redirections).await,
                 SLEEP_COMMAND => self.run_sleep(arguments).await,
                 // "wait: ... If no process ID is given, waits for all currently active
                 // child processes" — this session has none, so there is nothing to wait

@@ -16,9 +16,11 @@
 //! there is nothing outside this process for any of them to reach.
 //!
 //! What a container has no program for is unchanged by that: a question about a FILE needs a
-//! filesystem this container does not have, and a function definition is a form it does not
-//! perform, so a program that reaches one of those ran none of the program its image holds
-//! and claims no status at all — which is the rule `container_program_not_performed` pins.
+//! filesystem this container does not have, and a compound command carrying a REDIRECTION is a
+//! form it does not perform, so a program that reaches one of those ran none of the program its
+//! image holds and claims no status at all — which is the rule `container_program_not_performed`
+//! pins. A function definition is NOT one of them: the name it binds and the body a call of it
+//! runs are performed, which `container_program_function_calls` pins.
 //!
 //! The rows differ along what the rule generalises over: WHICH form decides the status (a
 //! `test` string comparison, a `test` integer comparison, a negated `test`, an `if`, an
@@ -227,8 +229,8 @@ const UNPERFORMED: &[Row] = &[
         exit_code: 0,
     },
     Row {
-        case: "a function definition, a form this container does not perform",
-        program: "greet() { echo hello; }; greet; exit 33",
+        case: "a compound command carrying a redirection, a form it does not perform",
+        program: "{ echo hello; } > /collected; exit 33",
         exit_code: 0,
     },
 ];
