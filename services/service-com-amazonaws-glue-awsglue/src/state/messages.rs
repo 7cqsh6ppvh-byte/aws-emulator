@@ -1647,16 +1647,60 @@ pub fn connection_did_not_reach_the_source(connection_type: &str) -> String {
     format!("Unable to connect to the {connection_type} data source.")
 }
 
-/// An entity read (`ListEntities`) that names no connection to read the entities of. The
-/// member is optional on its own (`ListEntitiesRequest$ConnectionName`) and nothing else in
-/// the request names a data source, so a request carrying none asks for the entities of
-/// nothing.
+/// The member a clause about the name of the CONNECTION a call addresses names: the
+/// connection's own `name`, lower-camel cased the way every clause of this envelope spells a
+/// member — the member of the addressed RESOURCE whose value was missing, not the wire
+/// member it travelled in, exactly as a catalog-name clause names the catalog's own name
+/// ([`CATALOG_NAME_MEMBER`]).
+const CONNECTION_NAME_MEMBER: &str = "name";
+
+/// The report the layer in FRONT of this service answers a request that carries no value at
+/// all for a member it requires with: that layer judges such a member before any handler
+/// runs, and states every member the request left out in one report.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `InvalidInputException` — and the sentence names the member the request has to carry, as
-/// this service states the same requirement over the connection test
-/// ([`TEST_CONNECTION_NAMES_NO_CONNECTION`]).
-pub const ENTITY_READ_NAMES_NO_CONNECTION: &str = "ConnectionName must be provided in the request.";
+/// RECORDED template, and nothing of its wording is spelled here: each clause is the
+/// framework's own rendering of an absent member
+/// (`aws_smithy_schema_server::Violation::message`) and the counting envelope around them is
+/// the cross-service one ([`::service_common::validation_message::envelope_over`]), so this
+/// report reads exactly like one the validating walk could have made. Its variable parts are
+/// the member paths that layer spells and, through them, the number of clauses the envelope
+/// counts. The refusal carrying it is that layer's 400 `ValidationException`, whose lowercase
+/// `message` the text travels in (`crate::scaffolded::Scaffolded::validation`) — not an
+/// operation's own `InvalidInputException`, which is the class the SERVICE judges a value it
+/// was given in.
+pub fn members_must_not_be_null(member_paths: &[&str]) -> String {
+    let clauses: Vec<String> = member_paths
+        .iter()
+        .map(|path| {
+            ::aws_smithy_schema_server::Violation {
+                path: (*path).to_string(),
+                kind: ::aws_smithy_schema_server::ViolationKind::MissingRequiredMember,
+                // A member supplied no value has none for the clause to quote.
+                value: None,
+                sensitive: false,
+            }
+            .message()
+        })
+        .collect();
+    // `envelope_over` answers `None` only for NO clause at all, and every caller states at
+    // least one; the clauses alone still state the requirement if one ever did not.
+    ::service_common::validation_message::envelope_over(&clauses)
+        .unwrap_or_else(|| clauses.concat())
+}
+
+/// An entity read (`ListEntities`) that names no connection to read the entities of. The
+/// member is optional in the model (`ListEntitiesRequest$ConnectionName`) and nothing else in
+/// the request names a data source, so the layer in front of this service requires it and
+/// refuses a request carrying no value for it before the read is served at all.
+///
+/// RECORDED: the refusal is that layer's own — 400 `ValidationException` carrying the
+/// validation report over the one member the request left out
+/// ([`members_must_not_be_null`]) — and the member it names is the connection's own `name`
+/// ([`CONNECTION_NAME_MEMBER`]), the member of the addressed resource rather than the wire
+/// member the name travels in.
+pub fn entity_read_names_no_connection() -> String {
+    members_must_not_be_null(&[CONNECTION_NAME_MEMBER])
+}
 
 /// An entity read whose `ParentEntityName` names no entity the source behind the connection
 /// holds ("Name of the parent entity for which you want to list the children").

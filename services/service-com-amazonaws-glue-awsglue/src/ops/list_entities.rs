@@ -5,6 +5,13 @@
 //! through that source's own listing, and refuses a `ConnectionName` the addressed Data
 //! Catalog holds no connection under with the modelled `EntityNotFoundException`.
 //!
+//! A request carrying NO VALUE for `ConnectionName` names no data source at all, and the
+//! layer in front of this service requires that member even though the model marks it
+//! optional: such a request is refused with that layer's own 400 `ValidationException`
+//! carrying its validation report over the member
+//! ([`crate::state::messages::entity_read_names_no_connection`]), before the catalog is
+//! resolved.
+//!
 //! An entity is an object of the SOURCE, not a record of this service, so what can be
 //! reported about one is decided by the connector behind the connection
 //! ([`crate::state::connector_entities`]): a connection whose source is another service of
@@ -223,6 +230,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "A name for the connection that has required credentials to query any connection
+        // type": the connection is what names the data source whose entities are listed, and
+        // nothing else in the request names one, so the layer in FRONT of this service
+        // requires the member even though the model marks it optional. A request carrying no
+        // value for it is therefore refused by that layer — its own 400 `ValidationException`
+        // carrying the validation report over the member it was given none of
+        // (`crate::state::messages::entity_read_names_no_connection`) — and not by this
+        // operation's own `InvalidInputException`, which is the class a caller catches for a
+        // value the SERVICE judged. Decided from the request alone, so it is answered before
+        // the catalog is resolved and before the store is read at all.
+        let Some(connection_name) = input.connection_name.as_deref() else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::messages::entity_read_names_no_connection(),
+            ));
+        };
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(invalid_input(
                 "the Glue Data Catalog store is unavailable".to_string(),
@@ -253,16 +276,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
         }
-
-        // "A name for the connection that has required credentials to query any connection
-        // type": the connection is what names the data source whose entities are listed, and
-        // nothing else in the request names one, so a request carrying no name asks for the
-        // entities of nothing.
-        let Some(connection_name) = input.connection_name.as_deref() else {
-            return Err(invalid_input(
-                crate::state::messages::ENTITY_READ_NAMES_NO_CONNECTION.to_string(),
-            ));
-        };
 
         let token_scope = page_token_scope(Self::NAME, &catalog_id, &region, connection_name);
         // Read-only, and the store is released before the source is read: the stored

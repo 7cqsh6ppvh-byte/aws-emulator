@@ -21,7 +21,9 @@
 //!    the segment stopped — a token this store did not mint for THIS connection's listing
 //!    naming no position at all.
 //! 3. A `ConnectionName` the addressed Data Catalog holds no connection under is the
-//!    connection read's own miss, and a request naming no connection names no data source.
+//!    connection read's own miss, and a request carrying no value for the member at all is
+//!    refused by the layer in front of the service, in its own validation report
+//!    ([`crate::entity_read_required_members`] pins that class).
 //! 4. A connection whose source is outside this emulator has no connector here, so the read
 //!    reports a federation failure rather than an empty page.
 //! 5. `ParentEntityName` asks for the children of ONE entity: an entity the source holds has
@@ -42,7 +44,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::ENTITIES_PER_PAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, error_code, error_message, ok, ACCOUNT_ID, REGION};
+use crate::wire::{call, constraint_message, error_code, error_message, ok, ACCOUNT_ID, REGION};
 
 /// The connection type whose data source this emulator serves itself: Amazon DynamoDB, one
 /// of the modelled `ConnectionType` values.
@@ -338,7 +340,8 @@ async fn a_continuation_token_this_store_did_not_mint_names_no_position() {
 
 /// Rule 3: a `ConnectionName` the addressed Data Catalog holds no connection under earns the
 /// connection read's own miss — the account-scoped sentence, with the name as the request
-/// spelled it — and a request naming no connection at all names no data source.
+/// spelled it — and a request carrying no value for the member at all is refused one layer
+/// earlier, in that layer's own validation report.
 ///
 /// The rows differ along how the name misses (nothing created, another casing, created then
 /// deleted) and how it is spelled, plus a `CatalogId` this account holds no catalog under,
@@ -385,16 +388,24 @@ async fn a_connection_the_catalog_does_not_hold_is_refused_as_a_missing_entity()
         );
     }
 
-    // A request that names no connection names no data source.
+    // A request that names no connection names no data source, and the member is required by
+    // the layer in front of the service: that layer's validation report answers it, as
+    // [`crate::entity_read_required_members`] pins over the whole class of such requests.
     let (status, refused) = call(&router, "ListEntities", &json!({})).await;
     assert_eq!(
         status, 400,
         "a request naming no connection must be refused, got {refused}"
     );
+    assert!(
+        error_code(&refused).ends_with("ValidationException"),
+        "expected the front-end ValidationException, got {} in {refused}",
+        error_code(&refused)
+    );
     assert_eq!(
-        error_message(&refused),
-        "ConnectionName must be provided in the request.",
-        "expected the missing-connection refusal, got {refused}"
+        constraint_message(&refused),
+        "1 validation error detected: Value null at 'name' failed to satisfy constraint: \
+         Member must not be null",
+        "expected the missing-connection report, got {refused}"
     );
 
     // The catalog is resolved first, so an id this account holds no catalog under is the
