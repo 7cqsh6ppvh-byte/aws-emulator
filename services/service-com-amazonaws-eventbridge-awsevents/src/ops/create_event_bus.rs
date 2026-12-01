@@ -226,6 +226,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
 
+        // Encrypting the events on a bus means having a data key generated under the
+        // bus's key, which only a symmetric encryption key can produce — so an
+        // identifier resolving (directly or through an alias) to a key of any other
+        // kind is refused before the bus exists, rather than stored as a bus encrypted
+        // under a key that can encrypt nothing
+        // (`crate::state::customer_managed_key`). The same check every other writer of
+        // a `KmsKeyIdentifier` in this service makes, and asked before the key's policy
+        // below because it is a verdict on the value the request carried.
+        if let Some(reason) = input
+            .kms_key_identifier
+            .as_deref()
+            .filter(|identifier| !identifier.is_empty())
+            .and_then(|identifier| {
+                crate::state::customer_managed_key::non_symmetric_key_violation(
+                    &*self.engine,
+                    &region,
+                    identifier,
+                )
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+
         // A bus that names a customer managed key has every event on it encrypted under
         // that key BY THIS SERVICE, so a key whose own policy does not admit this
         // service is a bus that could never carry an event: the configuration is refused

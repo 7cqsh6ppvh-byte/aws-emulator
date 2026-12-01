@@ -206,6 +206,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+        // Encrypting a connection means having a data key generated under the key it
+        // names, which only a symmetric encryption key can produce — so an identifier
+        // resolving (directly or through an alias) to a key of any other kind is
+        // refused and the connection keeps the key it has, rather than being re-keyed
+        // onto a key that can encrypt nothing
+        // (`crate::state::customer_managed_key`). The same check `CreateConnection`
+        // makes, so both writers of a connection's key admit exactly the same keys.
+        // Asked with no store of this service locked, because the decision is taken in
+        // the KMS store.
+        if let Some(reason) = input
+            .kms_key_identifier
+            .as_deref()
+            .filter(|identifier| !identifier.is_empty())
+            .and_then(|identifier| {
+                crate::state::customer_managed_key::non_symmetric_key_violation(
+                    &*self.engine,
+                    &region,
+                    identifier,
+                )
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refused(&reason)));
+        }
         let now = ::std::time::SystemTime::now();
         // The update is WRITTEN first, under the lock, and only then is anything
         // requested on the connection's behalf: a refused update makes no

@@ -4892,6 +4892,11 @@ pub mod bus_encryption;
 /// `KmsKeyIdentifier`.
 pub mod archive_encryption;
 
+/// WHICH KMS keys a resource of this service may be configured with at all: the kind
+/// of key a `KmsKeyIdentifier` has to resolve to for this service to encrypt under
+/// it, asked by every writer of one.
+pub mod customer_managed_key;
+
 /// The order this service lists an enumerated type's admissible values in when a HANDLER
 /// refuses a value outside that type, beside the other refusal wording above.
 pub mod enum_value_set;

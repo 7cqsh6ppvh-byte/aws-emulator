@@ -221,6 +221,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // Sealing what an archive keeps means having a data key generated under the
+        // archive's key, which only a symmetric encryption key can produce — so an
+        // identifier resolving (directly or through an alias) to a key of any other
+        // kind is refused before the archive exists, rather than stored as an archive
+        // encrypted under a key that can encrypt nothing
+        // (`crate::state::customer_managed_key`). The same check every other writer of
+        // a `KmsKeyIdentifier` in this service makes.
+        if let Some(reason) = input
+            .kms_key_identifier
+            .as_deref()
+            .filter(|identifier| !identifier.is_empty())
+            .and_then(|identifier| {
+                crate::state::customer_managed_key::non_symmetric_key_violation(
+                    &*self.engine,
+                    &region,
+                    identifier,
+                )
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
+        }
+
         // An archive that names a customer managed key has everything it keeps
         // encrypted under that key BY THIS SERVICE, so a key whose own policy does
         // not admit this service is an archive that could never keep an event: the
