@@ -180,16 +180,6 @@ const DESCRIPTION_WITHHELD: &[(&str, &str)] = &[
     ("wafv2", "L-BF0029B0"),
     ("wafv2", "L-D6DA96AE"),
     ("wafv2", "L-D95DED7E"),
-    ("workspaces", "L-40A36AF9"),
-    ("workspaces", "L-63F14199"),
-    ("workspaces", "L-8C70C791"),
-    ("workspaces", "L-BD784BE1"),
-    ("workspaces", "L-F64A92CF"),
-    ("xray", "L-428FB8E0"),
-    ("xray", "L-5DB17969"),
-    ("xray", "L-8C0C998A"),
-    ("xray", "L-998BFF16"),
-    ("xray", "L-DB51D338"),
 ];
 
 /// The `UsageMetric` a pinned row publishes, where it publishes one.
@@ -497,7 +487,7 @@ const ROWS: &[Row] = &[
         value: 25.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of custom sampling rules per region.",
         period: None,
         metric: Metric::None,
         resource_plane: None,
@@ -1348,6 +1338,7 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("xray", "Trace retention"),
     ("xray", "Groups"),
     ("xray", "Rate of GetServiceGraph requests"),
+    ("xray", "Rate of GetSamplingRules requests"),
 ];
 
 /// Every member of the row published under a code is the one the service publishes for

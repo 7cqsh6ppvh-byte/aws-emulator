@@ -16,22 +16,38 @@ use super::*;
 /// increase — beside the image, directory and access-control planes of the account and
 /// the request rate of each of its APIs. A rate row is built by [`request_rate`], so it
 /// carries the one-second window AWS publishes it over and the `AWS/Usage` `CallCount` of
-/// the API it throttles; a bundle row is metered instead by the `AWS/Usage`
-/// `ResourceCount` of that bundle's own series, which carries the window those counts are
-/// published over ([`graphics_bundle`]).
+/// the API it throttles; a plane row is metered instead by the `AWS/Usage` `ResourceCount`
+/// of that plane's own series, which carries the window those counts are published over,
+/// and is described by the sentence AWS publishes for a counted plane
+/// ([`resource_count_plane`]).
 ///
 /// The recorded listing states the quota published under `L-40A36AF9`
 /// (`Graphics.g6.4xlarge WorkSpaces`), under `L-BD784BE1` (`Graphics.g6.16xlarge
 /// WorkSpaces`), under `L-63F14199` (`Graphics.g7.2xlarge WorkSpaces`), under
-/// `L-F64A92CF` (`Graphics.g7.4xlarge WorkSpaces`) and under `L-8C70C791` (the General
-/// Purpose Value streaming instances of the account's WorkSpaces Pools, 50), every one of
-/// them metered by that plane's resource count. The connection-alias association count,
-/// the `DescribeAccount` and `CreateTags` rates, the per-directory certificate count and
-/// the `StartWorkspaces` rate this catalog used to key on those codes are NOT published
-/// here: no source available here states AWS's code for them, so they are left to the
-/// default-quota-set gap rather than served under another quota's code. A row whose
-/// published `Description` no source available here states carries none, rather than a
-/// sentence this emulator words itself.
+/// `L-F64A92CF` (`Graphics.g7.4xlarge WorkSpaces`), under `L-8C70C791` (the General
+/// Purpose Value streaming instances of the account's WorkSpaces Pools, 50) and under
+/// `L-9A67B5CB` (the account's `Standby WorkSpaces`, 5), every one of them metered by that
+/// plane's resource count and described by that plane's own sentence. The connection-alias
+/// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
+/// certificate count and the `StartWorkspaces` rate this catalog used to key on those
+/// codes are NOT published here: no source available here states AWS's code for them, so
+/// they are left to the default-quota-set gap rather than served under another quota's
+/// code. A row whose published `Description` no source available here states carries none,
+/// rather than a sentence this emulator words itself.
+///
+/// THE CODE NO SOURCE BINDS. `L-158CE743` is a code this catalog publishes whose own quota
+/// no source available here names: the recording fixes its limit (0) and its adjustability
+/// and nothing else, so the row keeps that limit and carries the plane the `L-9A67B5CB`
+/// binding displaced — the `DeleteIpGroup` rate — for the members no source states, as the
+/// module header says such a row does. That is not a claim that AWS publishes that rate
+/// under that code.
+///
+/// WHAT IS STILL UNBOUND. The recorded listing shows that the quota published under each of
+/// this catalog's REMAINING codes is not the row served under it here, but states neither
+/// the quota nor any of its members, so no pairing for them can be sourced. Each of those
+/// codes therefore keeps the row it carries until a source binds it: minting a pairing here
+/// would publish one quota's metadata under another quota's code, which is the fault this
+/// rule exists to prevent.
 pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
     let rate = |code: &str, api: &str, per_second: f64| {
         request_rate(code, WORKSPACES_USAGE_SERVICE, api, per_second)
@@ -66,12 +82,13 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
                 "The maximum number of GraphicsPro.g4dn WorkSpaces in this account in the \
                  current Region.",
             ),
-        quota("Standby WorkSpaces", 0.0)
-            .code("L-158CE743")
-            .describe(
-                "The maximum number of standby WorkSpaces in this account in the current \
-                 Region.",
-            ),
+        // A code whose own published quota no source available here states. The recorded
+        // listing fixes its LIMIT and its adjustability but not WHICH quota it publishes,
+        // so the row keeps the sourced limit (0, adjustable) and carries the plane the
+        // `L-9A67B5CB` binding displaced for the members no source states: the name, the
+        // sentence, the one-second window and the `DeleteIpGroup` call count (see the
+        // header). That is not a claim that AWS publishes that rate under this code.
+        rate("L-158CE743", "DeleteIpGroup", SOURCED_L158CE743_LIMIT),
         quota("WorkSpaces Pools", 0.0)
             .code("L-18CE281C")
             .describe(
@@ -136,15 +153,29 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
         rate("L-70A02F17", "AuthorizeIpRules", 5.0),
         rate("L-843E43DA", "CreateIpGroup", 5.0),
         // The streaming-instance plane of the account's WorkSpaces Pools, metered by that
-        // plane's own resource count rather than by a call count.
-        metered_plane(
+        // plane's own resource count rather than by a call count. The sentence the service
+        // describes it with names the instances as ones that CAN BE USED FOR its pools,
+        // which is why the counted text is not the quota's own name.
+        resource_count_plane(
             "L-8C70C791",
-            "General Purpose Value streaming instances for WorkSpaces Pools".to_string(),
+            "General Purpose Value streaming instances for WorkSpaces Pools",
             50.0,
+            WORKSPACES_USAGE_SERVICE,
             "GeneralPurposeValueStreamingInstancesForWorkSpacesPool",
+            "General Purpose Value streaming instances that can be used for WorkSpaces \
+             Pools",
         ),
         rate("L-925915DC", "CreateWorkspaces", 5.0),
-        rate("L-9A67B5CB", "DeleteIpGroup", 5.0),
+        // The STANDBY WorkSpaces of the account, which the recorded listing publishes
+        // under this code, metered by that plane's own resource count.
+        resource_count_plane(
+            "L-9A67B5CB",
+            "Standby WorkSpaces",
+            5.0,
+            WORKSPACES_USAGE_SERVICE,
+            "StandbyWorkSpace",
+            "Standby WorkSpaces",
+        ),
         rate("L-9C1F7EB2", "DeleteTags", 5.0),
         rate("L-BCACAEBC", "DeleteWorkspaceImage", 5.0),
         graphics_bundle(
@@ -172,40 +203,30 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
 /// these counts, so it is held once here rather than spelled at each row.
 const WORKSPACES_USAGE_SERVICE: &str = "WorkSpaces";
 
+/// The `Value` the recorded listing publishes under `L-158CE743`.
+///
+/// SOURCE: the recorded default-quota listing of `workspaces`, which reports that code's
+/// limit as 0 while naming no quota for it. It is the one member of that row a source
+/// states, so it is kept whatever plane the row carries for the members no source states
+/// (see [`workspaces_quotas`]).
+const SOURCED_L158CE743_LIMIT: f64 = 0.0;
+
 /// One Amazon WorkSpaces GRAPHICS BUNDLE quota: how many WorkSpaces of that hardware
 /// bundle the account may run in the Region.
 ///
 /// SOURCE: the recorded default-quota listing of `workspaces`, which publishes such a row
-/// under the name `<Bundle> WorkSpaces`, at the zero a new account starts at, and metered
-/// like every other plane of the account ([`metered_plane`]). Those are the quota's
-/// published members, so one constructor fills them and two rows of the class cannot drift
-/// apart.
+/// under the name `<Bundle> WorkSpaces`, at the zero a new account starts at, described as
+/// a count of those WorkSpaces and metered like every other plane of the account
+/// ([`resource_count_plane`]). Those are the quota's published members, so one constructor
+/// fills them and two rows of the class cannot drift apart.
 fn graphics_bundle(code: &str, bundle: &str, usage_resource: &str) -> QuotaRow {
-    metered_plane(code, format!("{bundle} WorkSpaces"), 0.0, usage_resource)
-}
-
-/// One Amazon WorkSpaces plane CloudWatch publishes a RESOURCE COUNT for: how many of
-/// that plane's resources the account may run in the Region.
-///
-/// SOURCE: the recorded default-quota listing of `workspaces`, which publishes such a row
-/// as adjustable and metered by the `AWS/Usage` `ResourceCount` of the plane's own
-/// `Resource` series, over the window those counts are published over. It is the class the
-/// bundle planes and the pool streaming-instance planes share, so one constructor fills it
-/// and two rows of the class cannot drift apart.
-fn metered_plane(
-    code: &str,
-    quota_name: String,
-    value: f64,
-    usage_resource: &str,
-) -> QuotaRow {
-    quota(quota_name, value)
-        .code(code)
-        .metric(usage_metric(
-            WORKSPACES_USAGE_SERVICE,
-            &[
-                ("Class", "None"),
-                ("Resource", usage_resource),
-                ("Type", "Resource"),
-            ],
-        ))
+    let counted = format!("{bundle} WorkSpaces");
+    resource_count_plane(
+        code,
+        &counted,
+        0.0,
+        WORKSPACES_USAGE_SERVICE,
+        usage_resource,
+        &counted,
+    )
 }

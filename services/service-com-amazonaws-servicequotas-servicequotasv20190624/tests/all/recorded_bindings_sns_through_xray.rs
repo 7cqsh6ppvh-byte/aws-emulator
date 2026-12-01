@@ -584,7 +584,8 @@ const BOUND: &[Bound] = &[
         value: 50.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of General Purpose Value streaming instances that can \
+                      be used for WorkSpaces Pools in this account in the current Region.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "WorkSpaces",
@@ -599,7 +600,8 @@ const BOUND: &[Bound] = &[
         value: 0.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of Graphics.g7.2xlarge WorkSpaces in this account in \
+                      the current Region.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "WorkSpaces",
