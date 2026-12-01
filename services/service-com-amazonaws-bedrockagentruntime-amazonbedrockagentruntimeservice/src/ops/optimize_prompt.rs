@@ -23,6 +23,11 @@
 //!   emulator publishes is optimized for and an identifier naming no such model is refused
 //!   with the modelled `ValidationException` (HTTP 400) — the only client-fault error this
 //!   operation declares for a model reference it cannot resolve;
+//! * the prompt is read for what a model could be asked to optimize — text with something in
+//!   it, of at most the token length one may carry (`crate::state::target_model`) — and a
+//!   prompt past either rule is refused with that same `ValidationException` BEFORE the
+//!   stream is opened, so a client gets a synchronous, catchable error rather than having to
+//!   discover the failure mid-stream;
 //! * the caller's permission for `bedrock:OptimizePrompt` on that model is decided before
 //!   anything else is read, the way every other operation of this service decides it.
 //!
@@ -142,8 +147,9 @@ pub fn addresses(req: &Request) -> bool {
 }
 
 impl<Eng: Send + Sync + 'static> OptimizePrompt<Eng> {
-    /// The whole request once it has been read: authorize it, resolve the model it is
-    /// optimized for, and frame the two events the stream carries.
+    /// The whole request once it has been read: authorize it, refuse a prompt there is
+    /// nothing to optimize in, resolve the model it is optimized for, and frame the two
+    /// events the stream carries.
     fn respond(
         &self,
         protocol: &dyn ServerHttpProtocol,
@@ -160,6 +166,17 @@ impl<Eng: Send + Sync + 'static> OptimizePrompt<Eng> {
         {
             return Err(OptimizePromptError::AccessDeniedException(denied));
         }
+        // The request is read for what it carries BEFORE the model catalogue: a prompt this
+        // operation cannot be asked to optimize is refused whatever model it named, so the
+        // refusal is the 400 a client has to fix the request for and no stream is opened for
+        // it.
+        let prompt = match &input.input {
+            InputPrompt::textPrompt(text_prompt) => text_prompt.text.as_str(),
+        };
+        if let Some(refusal) = crate::state::target_model::prompt_refusal(prompt) {
+            return Err(validation(refusal));
+        }
+
         let model = crate::state::target_model::resolve(
             &*self.engine,
             &crate::state::request_region(ctx),
@@ -176,9 +193,6 @@ impl<Eng: Send + Sync + 'static> OptimizePrompt<Eng> {
             crate::state::target_model::ModelRefusal::Unusable(message) => validation(message),
         })?;
 
-        let prompt = match &input.input {
-            InputPrompt::textPrompt(text_prompt) => text_prompt.text.as_str(),
-        };
         let mut frames = Vec::new();
         self.frame(
             protocol,

@@ -9,6 +9,13 @@
 //! modelled 409 `ConflictException` whatever payload it carries, so exactly one caller
 //! claims a step id and a double submit is told so.
 //!
+//! The payload's own `@length` bounds are enforced here rather than by the framework's
+//! validating walk, because both sit on a UNION member and the generated runtime schema of
+//! a union carries no constraint trait: a step whose content blocks are empty, or one of
+//! whose text blocks carries nothing, is refused with the modelled 400
+//! `ValidationException` and nothing is stored for it (see
+//! [`payload_constraint_refusal`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -170,6 +177,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The bounds the payload's own shape declares, checked FIRST — before the caller is
+        // authorized and before any session state is read or written — because that is where
+        // the framework's validating walk checks every other constraint of this input, and
+        // these two are only here because a UNION member carries no constraint into the
+        // runtime schemas ([`payload_constraint_refusal`]).
+        if let Some(message) = payload_constraint_refusal(&input.payload) {
+            return Err(PutInvocationStepErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         if let Err(denied) = crate::state::authorize(
             &*self.engine,
             ctx,
@@ -273,4 +293,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invocation_step_id: step_id,
         })
     }
+}
+
+/// The member path the step's content blocks travel in, as a constraint clause spells one.
+const CONTENT_BLOCKS_MEMBER: &str = "payload.contentBlocks";
+
+/// The member path one block's TEXT travels in, inside that list.
+const CONTENT_BLOCK_TEXT_MEMBER: &str = "text";
+
+/// The smallest `BedrockSessionContentBlocks`, and the shortest text one of its blocks may
+/// carry: the `@length` minimum the model declares for both
+/// (`smithy_query(query="shape",shape="BedrockSessionContentBlocks")` and
+/// `shape="BedrockSessionContentBlock"`).
+const MIN_CONTENT_LENGTH: i64 = 1;
+
+/// The refusal `payload` earns from the bounds its own shape declares, or `None` for a
+/// payload that breaks none.
+///
+/// The model bounds the payload twice over — `contentBlocks` is a
+/// `BedrockSessionContentBlocks` of `@length` min 1, and a block's `text` is a `String` of
+/// `@length` min 1 — and BOTH bounds sit on a UNION member, which the generated runtime
+/// schema of a union carries no trait into, so the validating walk that refuses every other
+/// constraint of this input never sees them. They are checked here instead, and before the
+/// step is written: a step whose block carries no text is one AWS stores none of, so a
+/// session must not accumulate content a later read would hand back.
+///
+/// Nothing of the WORDING is spelled here: the requirement, the clause and the envelope's
+/// count word come from the framework and the tree
+/// (`smithy_server_runtime::Violation::message`,
+/// `service_common::validation_message::envelope_over`), so a refusal worded here reads
+/// exactly like one the boundary walk wrote for the same bound. The clauses state no value,
+/// because the model marks a content block `@sensitive`.
+fn payload_constraint_refusal(payload: &InvocationStepPayload) -> Option<String> {
+    let InvocationStepPayload::contentBlocks(blocks) = payload;
+    let mut clauses: Vec<String> = Vec::new();
+    if (blocks.len() as i64) < MIN_CONTENT_LENGTH {
+        // A collection that broke its own `@length` is quoted as the collection the request
+        // carried, and an EMPTY list renders as `[]` whatever it was sent as
+        // (`service_common::validation::rendered_list`), so the clause states it.
+        clauses.push(
+            smithy_server_runtime::Violation {
+                path: CONTENT_BLOCKS_MEMBER.to_string(),
+                kind: smithy_server_runtime::ViolationKind::MinLength(MIN_CONTENT_LENGTH),
+                value: Some(::service_common::validation::rendered_list(&[])),
+                sensitive: false,
+            }
+            .message(),
+        );
+    }
+    for (position, block) in blocks.iter().enumerate() {
+        // How many clauses one refusal states is bounded by the ceiling the framework's own
+        // walk collects under (`service_common::validation::MAX_VIOLATIONS`), so a request
+        // carrying any number of empty blocks cannot grow the response past it.
+        if clauses.len() >= ::service_common::validation::MAX_VIOLATIONS {
+            break;
+        }
+        let BedrockSessionContentBlock::Text(text) = block else {
+            continue;
+        };
+        if (text.chars().count() as i64) < MIN_CONTENT_LENGTH {
+            clauses.push(too_short(::aws_smithy_schema_server::constraints::path::join(
+                &[
+                    CONTENT_BLOCKS_MEMBER.to_string(),
+                    // The framework names a list element by its 1-BASED position followed by
+                    // the collection step, so this is the same path its own walk would have
+                    // reported the element at.
+                    ::aws_smithy_schema_server::constraints::path::element(position + 1),
+                    ::aws_smithy_schema_server::constraints::path::member(
+                        CONTENT_BLOCK_TEXT_MEMBER,
+                    ),
+                ],
+            )));
+        }
+    }
+    ::service_common::validation_message::envelope_over(&clauses)
+}
+
+/// The clause the framework states for a TEXT shorter than its `@length` minimum, at `path`,
+/// with no value shown: the model marks a content block `@sensitive`, so the text the caller
+/// sent is not echoed back.
+fn too_short(path: String) -> String {
+    smithy_server_runtime::Violation {
+        path,
+        kind: smithy_server_runtime::ViolationKind::MinLength(MIN_CONTENT_LENGTH),
+        value: None,
+        sensitive: true,
+    }
+    .message()
 }

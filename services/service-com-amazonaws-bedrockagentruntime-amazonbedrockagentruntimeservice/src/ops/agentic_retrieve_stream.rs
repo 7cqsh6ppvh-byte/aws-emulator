@@ -34,8 +34,17 @@
 //!
 //! ## What it refuses rather than answers
 //!
-//! A leg this emulator cannot compute is REFUSED with the modelled `ValidationException`
-//! (HTTP 400), because a plausible-looking success is worse than an error: a retrieval that
+//! The rules the SERVICE itself states about a request are read FIRST, before anything the
+//! request names is resolved, because such a request is wrong whatever the stores hold: a
+//! guardrail is only evaluated beside the model a `CUSTOM` retrieval names, a generated
+//! response takes an iteration so it cannot be asked for beside `maxAgentIteration` 0, a
+//! message's content text is bounded, and each retriever reads a knowledge base of its own
+//! ([`inconsistent_request`]). Each is the modelled `ValidationException` (HTTP 400) — the
+//! status class that tells a client to fix the request — rather than the 404 the knowledge
+//! base it named would have answered.
+//!
+//! A leg this emulator cannot compute is REFUSED with the same error, because a
+//! plausible-looking success is worse than an error: a retrieval that
 //! ignored the member would report items the caller asked to have filtered, reordered or
 //! withheld. Those legs are `policyConfiguration` (no guardrail policy is evaluated, so
 //! neither an intervention nor its absence can be reported), `memoryConfiguration` (this
@@ -240,9 +249,14 @@ impl<Eng: Send + Sync + 'static> AgenticRetrieveStream<Eng> {
         input: &AgenticRetrieveStreamInput,
         ctx: &OperationContext<'_>,
     ) -> Result<Response, AgenticRetrieveStreamError> {
-        // The request is read in full BEFORE anything is looked up: a leg this service
-        // cannot compute is refused whatever the stores hold, and that refusal depends on
-        // the request alone, so it says nothing about which knowledge bases exist.
+        // The request is read in full BEFORE anything is looked up: a request this service
+        // may not serve is refused whatever the stores hold, and that refusal depends on the
+        // request alone, so it says nothing about which knowledge bases exist.
+        //
+        // The rules the SERVICE states come first, then the legs this emulator cannot
+        // compute: a request the service itself refuses is refused for that reason wherever
+        // it is sent.
+        inconsistent_request(input)?;
         unservable_leg(input)?;
         let query = query_text(input)?;
         let reads = retriever_reads(input)?;
@@ -416,6 +430,85 @@ const CONFIGURATION_MEMBER: &str = "agenticRetrieveConfiguration";
 /// See [`CONFIGURATION_MEMBER`]: the model leg of that configuration.
 const MODEL_MEMBER: &str = "agenticRetrieveConfiguration.foundationModelConfiguration";
 
+/// The sentence a retrieval that names a GUARDRAIL to be evaluated against a model the
+/// SERVICE selects is refused with: a guardrail is evaluated by the planner, and only a
+/// retrieval that plans with the model the request itself names has one to evaluate it.
+///
+/// Fixed text: it states the rule, so it carries nothing taken from the request.
+const GUARDRAIL_NEEDS_A_NAMED_MODEL: &str =
+    "Guardrail is only supported when foundationModelType is CUSTOM.";
+
+/// The sentence a retrieval that asks for a generated answer while allowing the planner NO
+/// iteration is refused with: generating one takes an iteration, so the two members
+/// contradict each other. Fixed text, naming the two MODELLED members rather than any value
+/// of them.
+const RESPONSE_NEEDS_AN_ITERATION: &str =
+    "generateResponse must be false when maxAgentIteration is 0, because generating a \
+     response requires at least one LLM call.";
+
+/// The `maxAgentIteration` that allows the planner no iteration at all
+/// (`smithy_query(query="shape",shape="AgenticRetrieveConfiguration")`: `Integer`, `@range`
+/// min 0, default 5).
+const NO_AGENT_ITERATION: i32 = 0;
+
+/// The sentence a retrieval that names one knowledge base TWICE is refused with: a
+/// retriever is one pass over the knowledge base it names, and two passes over one knowledge
+/// base would report its chunks twice over. Fixed text, naming neither the knowledge base nor
+/// the retrievers that repeated it.
+const DUPLICATE_KNOWLEDGE_BASE: &str = "Duplicate knowledge base ID found.";
+
+/// The request-level rule a retrieval has to satisfy whatever this emulator holds: two
+/// members of it that CONTRADICT each other, as the modelled `ValidationException` states
+/// them.
+///
+/// Read before any knowledge base, retriever or model is resolved, because the fault is in
+/// the request alone: a request the service refuses on its own shape earns that refusal
+/// whether or not the resources it names exist, so the status class stays the one a client
+/// has to fix the request for (400) rather than becoming a report about a missing resource
+/// (404).
+fn inconsistent_request(
+    input: &AgenticRetrieveStreamInput,
+) -> Result<(), AgenticRetrieveStreamError> {
+    let configuration = &input.agentic_retrieve_configuration;
+    // A guardrail is only evaluated where a model the REQUEST names does the planning, so
+    // naming one beside any other `foundationModelType` asks for a policy nothing would
+    // apply.
+    if input
+        .policy_configuration
+        .as_ref()
+        .is_some_and(|policy| policy.bedrock_guardrail_configuration.is_some())
+        && configuration.foundation_model_type != CUSTOM_MODEL
+    {
+        return Err(validation(GUARDRAIL_NEEDS_A_NAMED_MODEL));
+    }
+    // Generating a response is itself one of the iterations `maxAgentIteration` bounds, so a
+    // retrieval allowed none cannot be asked for one.
+    if configuration.max_agent_iteration == NO_AGENT_ITERATION && input.generate_response {
+        return Err(validation(RESPONSE_NEEDS_AN_ITERATION));
+    }
+    // A message's content text is what the retrieval is planned and ranked over, and this
+    // service bounds how much of it one message may carry — every message of the
+    // conversation, not only the one the query is taken from.
+    if input
+        .messages
+        .iter()
+        .filter_map(|message| message.content.text.as_deref())
+        .any(|text| text.chars().count() > MAX_MESSAGE_CHARACTERS)
+    {
+        return Err(validation(MESSAGE_TEXT_TOO_LONG));
+    }
+    // Each retriever reads ONE knowledge base, so naming one twice asks for the same pass
+    // twice: every item it found would be reported once per retriever that named it.
+    let mut named: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for retriever in &input.retrievers {
+        let RetrieverConfiguration::knowledgeBase(knowledge_base) = &retriever.configuration;
+        if !named.insert(knowledge_base.knowledge_base_id.as_str()) {
+            return Err(validation(DUPLICATE_KNOWLEDGE_BASE));
+        }
+    }
+    Ok(())
+}
+
 /// The first leg of the request this service cannot compute, as the sentence the modelled
 /// `ValidationException` states. See the module docs for why each one is refused.
 fn unservable_leg(input: &AgenticRetrieveStreamInput) -> Result<(), AgenticRetrieveStreamError> {
@@ -426,7 +519,14 @@ fn unservable_leg(input: &AgenticRetrieveStreamInput) -> Result<(), AgenticRetri
              nextToken",
         ));
     }
-    if input.policy_configuration.is_some() {
+    // A guardrail the SERVICE admits (one named beside the model a `CUSTOM` retrieval
+    // plans with — [`inconsistent_request`] refuses every other) is still a policy this
+    // emulator evaluates none of.
+    if input
+        .policy_configuration
+        .as_ref()
+        .is_some_and(|policy| policy.bedrock_guardrail_configuration.is_some())
+    {
         return Err(validation(
             "policyConfiguration: it names the guardrail a retrieval is run under, and this \
              service evaluates no guardrail policy, so neither an intervention nor its \
@@ -478,6 +578,18 @@ fn unservable_leg(input: &AgenticRetrieveStreamInput) -> Result<(), AgenticRetri
     }
     Ok(())
 }
+
+/// The most text one message of the conversation may carry, in characters.
+///
+/// Source: the bound this service states in its own refusal of a message past it
+/// ([`MESSAGE_TEXT_TOO_LONG`] quotes the figure), which is how a caller learns it — the model
+/// declares no `@length` on `AgenticRetrieveMessageContent$text` at all.
+const MAX_MESSAGE_CHARACTERS: usize = 10_000;
+
+/// The sentence a message carrying more text than that is refused with, as AWS words it for
+/// this error class: fixed text quoting the bound ([`MAX_MESSAGE_CHARACTERS`]) and nothing
+/// the caller sent — neither the message's position nor its text.
+const MESSAGE_TEXT_TOO_LONG: &str = "Message content text must not exceed 10000 characters.";
 
 /// The text the retrievers are read for: the last message of the conversation the USER
 /// carries.

@@ -41,7 +41,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use service_common::event_stream::EventStreamRoute;
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, Violation};
 use std::sync::Arc;
 
 use crate::ops::agentic_retrieve_stream::{self, AgenticRetrieveStream};
@@ -114,6 +114,97 @@ fn quoted_pattern(modelled: &str) -> String {
     service_common::validation::whole_value_expression(published)
 }
 
+/// The enumerated value sets this service states in an order of its OWN: one row per
+/// enumerated type, holding the values as the MODEL declares them and the same values in the
+/// order this service's own refusals state them.
+///
+/// The model half is matched as a SET, so an enum is recognised by the values a member admits
+/// and not by the order a schema presents them in: one type is stated alike for every member
+/// targeting it, in any operation and at any depth, and a model revision that reordered its
+/// own declaration would not move the stated set. A set no row names keeps the order it
+/// reached the seam in, which is the order the model declares that type's members in.
+const STATED_ENUM_VALUE_SETS: &service_common::validation_message::StatedEnumValueSets<'static> =
+    &[(
+        // `DocumentOutputFormat`, which the model declares `RAW, EXTRACTED`
+        // (`smithy_query(query="shape",shape="DocumentOutputFormat")`) and which this
+        // service's own refusals state in ascending order — the values the model declares,
+        // reordered and nothing else. The model half is the generated slice, so a model
+        // revision that ADDED a value to this enum would no longer match this row (the match
+        // is on the whole set) and the refusal would fall back to the order the schema
+        // carries, which is the framework's own behaviour rather than a wrong order of this
+        // service's.
+        crate::ops::types::DOCUMENT_OUTPUT_FORMAT_VALUES,
+        &["EXTRACTED", "RAW"],
+    )];
+
+/// `refusal` with every enumerated type's value set stated in the order THIS service states
+/// that type's values in ([`STATED_ENUM_VALUE_SETS`]); every other violation, and every value
+/// set this service pins no order of, travels unchanged.
+///
+/// Only what goes inside the brackets moves: the envelope, the member path, the echoed value
+/// and the requirement's wording all keep coming from the one place that writes them, and the
+/// ordering itself is `service_common`'s one statement of it. Applied to the violations as
+/// they arrive, so it answers for every enum of this model and every member targeting one,
+/// whichever operation carried the value.
+fn in_stated_enum_order(refusal: &Refusal) -> Refusal {
+    let Refusal::Invalid(violations) = refusal else {
+        return refusal.clone();
+    };
+    Refusal::Invalid(
+        violations
+            .iter()
+            .map(|violation| {
+                service_common::validation_message::in_stated_enum_order(
+                    violation,
+                    STATED_ENUM_VALUE_SETS,
+                )
+            })
+            .collect::<Vec<Violation>>(),
+    )
+}
+
+/// This service's Smithy model: the one source for which of its members are `@sensitive`,
+/// and so for which values a refusal does not echo.
+const MODEL_JSON: &str =
+    include_str!("../smithy-model/com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice.json");
+
+/// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
+/// rather than listed here, so the decision cannot drift from the model as the model grows
+/// a `@sensitive` member.
+///
+/// A constraint clause echoes the value it rejected, which is the one place a refusal
+/// reports the caller's own input back; a member the model marks `@sensitive` carries a
+/// prompt, a conversation or a document the caller sent, so its clause names the member and
+/// the requirement and states no value at all.
+static WITHHELD_MEMBERS: ::std::sync::LazyLock<service_common::sensitive_members::WithheldMembers> =
+    ::std::sync::LazyLock::new(|| {
+        service_common::sensitive_members::WithheldMembers::from_model(MODEL_JSON)
+    });
+
+/// The member paths of this model whose value a refusal withholds and which the name rule
+/// above cannot decide: one member NAME this model marks `@sensitive` in one input and not
+/// in another, so the two are told apart by WHERE the clause's path starts.
+///
+/// `queries` and `sources` of `RerankRequest` are both `@sensitive` — the list and its
+/// element each carry the trait (`smithy_query(query="shape",shape="RerankSourcesList")`) —
+/// while the `sources` of `ExternalSourcesRetrieveAndGenerateConfiguration`, which is
+/// reached at a path of its own, is not. Each entry is a path PREFIX: everything under a
+/// sensitive member is part of that member's value.
+const WITHHELD_MEMBER_PATHS: &[&str] = &["queries", "sources"];
+
+/// Whether a clause reported at `member_path` states no value: either the model marks every
+/// member of that name `@sensitive` ([`WITHHELD_MEMBERS`]), or the path lies at or under one
+/// of this model's own sensitive member paths ([`WITHHELD_MEMBER_PATHS`]).
+fn withholds_value(member_path: &str) -> bool {
+    WITHHELD_MEMBERS.withholds_value(member_path)
+        || WITHHELD_MEMBER_PATHS.iter().any(|withheld| {
+            member_path == *withheld
+                || member_path
+                    .strip_prefix(withheld)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+}
+
 /// The `com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -181,8 +272,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The content of an ingested document, which is not an API call at all: it is the
         // artifact `GetDocumentContent` hands out a pre-signed URL for, on a path space no
         // Bedrock model publishes (see [`ingested_content`]). Claimed first, because such a
-        // request addresses no modelled route for the rule below to recognise.
-        if crate::state::document_content::addresses_ingested_content(parts.uri.path()) {
+        // request addresses no modelled route for the rule below to recognise — and claimed
+        // ONLY as the pre-signed fetch such an address is: the method, the path space and the
+        // SigV4 query authentication of a pre-signed request all have to be there
+        // ([`ingested_content::claims_content_fetch`]), the framework's own request
+        // authentication verifies that signature and its expiry window before any route
+        // runs, and the store that minted the address decides which document it may reach.
+        // So a request to this path space carrying no pre-signature is claimed by nothing
+        // here and no content is served for it.
+        if ingested_content::claims_content_fetch(parts) {
             return true;
         }
         // This service signs as `bedrock`, the signing name every Bedrock-family service
@@ -243,7 +341,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(&self.retrieve_and_generate_stream);
         }
         // The fetch of a document's content, which the generated table cannot serve either:
-        // the model binds no operation to its path space at all.
+        // the model binds no operation to its path space at all. Routed only for a PRE-SIGNED
+        // `GET` whose address parses — the same test `can_handle` claimed it by — after the
+        // framework has verified that signature and its expiry window; the authenticator the
+        // address carries is then checked by the store that minted it, so neither this seam
+        // nor the route decides on its own that a request may read a document.
         if self.ingested_content.claims(req).is_some() {
             return Some(&self.ingested_content as &dyn ErasedOperation);
         }
@@ -280,16 +382,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The expression it is applied to is the constraint this service PUBLISHES
         // (`PUBLISHED_PATTERNS`), which for three member shapes is not the stale spelling the
-        // on-disk model carries. Both choices are the ONLY things decided here: which
-        // refusals are restated, the modelled `ValidationException` code, the envelope, the
-        // member paths and every other requirement are the shared
-        // `service_common::validation_message::aws_validation_refusal_with`'s and the
-        // framework's, so this service cannot drift from them. Every other violation class
-        // keeps the framework's wording, and an authentication refusal keeps it too: it is
-        // not an input-constraint failure.
-        service_common::validation_message::aws_validation_refusal_with(refusal, |pattern| {
-            quoted_pattern(pattern)
-        })
+        // on-disk model carries.
+        //
+        // It also states an enumerated type's value SET in the order this service lists that
+        // type ([`in_stated_enum_order`]) rather than the order the schema presents it in,
+        // and states NO VALUE for a clause about a member the model marks `@sensitive`
+        // ([`withholds_value`]), which the runtime schemas do not carry.
+        //
+        // Those are the ONLY things decided here: which refusals are restated, the modelled
+        // `ValidationException` code, the envelope, the member paths and every other
+        // requirement are the shared
+        // `service_common::validation_message::aws_validation_refusal_withholding_with`'s
+        // and the framework's, so this service cannot drift from them. Every other violation
+        // class keeps the framework's wording, and an authentication refusal keeps it too:
+        // it is not an input-constraint failure.
+        service_common::validation_message::aws_validation_refusal_withholding_with(
+            &in_stated_enum_order(refusal),
+            quoted_pattern,
+            withholds_value,
+        )
     }
 
     fn override_routing_error(

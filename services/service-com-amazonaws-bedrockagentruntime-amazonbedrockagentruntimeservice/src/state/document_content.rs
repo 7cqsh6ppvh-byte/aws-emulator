@@ -321,6 +321,19 @@ pub fn media_not_found_message(media_id: &str) -> String {
     format!("Media with id {media_id} does not exist")
 }
 
+/// The `ValidationException` message a read that names an IMAGE beside a rendering of the
+/// document is refused with, as AWS words it for this error class: fixed text apart from the
+/// `outputFormat` the request carried.
+///
+/// `mediaId` asks for the address of one image "instead of the document", so the only
+/// rendering such a read may ask for is the one the image was ingested in — the model
+/// documents the pair that way ("you must omit `outputFormat` or set it to `RAW`",
+/// `smithy_query(query="doc",shape="GetDocumentContentRequest",member="mediaId")`).
+#[must_use]
+pub fn format_excluded_by_media_message(output_format: &str) -> String {
+    format!("OutputFormat {output_format} cannot be used when mediaId is supplied")
+}
+
 /// The first path segment every address of this service's own content plane carries, which
 /// is what makes a request one that plane serves. No modelled route of any Bedrock model
 /// publishes it, so an address here cannot collide with one.

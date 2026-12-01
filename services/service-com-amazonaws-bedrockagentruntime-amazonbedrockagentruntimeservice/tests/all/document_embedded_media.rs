@@ -218,9 +218,10 @@ async fn a_read_naming_an_embedded_image_answers_not_found_for_that_media() {
 
 /// RULE: a request naming an image asks for that image instead of the document, so it must
 /// omit `outputFormat` or set it to `RAW`; any other rendering beside a media id is the
-/// modelled `ValidationException` naming both members. The contrast rows are the same
-/// request without the media id — refused for the rendering alone — and the two legs the
-/// pair admits, which get the media's own answer.
+/// modelled `ValidationException` naming both members, in the sentence this service states
+/// for that pair (`OutputFormat <value> cannot be used when mediaId is supplied`). The
+/// contrast rows are the same request without the media id — refused for the rendering alone
+/// — and the two legs the pair admits, which get the media's own answer.
 #[tokio::test]
 async fn a_read_naming_an_embedded_image_may_ask_for_no_other_rendering_of_it() {
     let emulator = Emulator::new();
@@ -248,7 +249,7 @@ async fn a_read_naming_an_embedded_image_may_ask_for_no_other_rendering_of_it() 
                 "outputFormat": OUTPUT_FORMAT_EXTRACTED,
             })),
             refused: Some(INVALID),
-            names: &["mediaId", "outputFormat"],
+            names: &["mediaId", "OutputFormat"],
         },
         Row {
             case: "that rendering alone, with no media id",

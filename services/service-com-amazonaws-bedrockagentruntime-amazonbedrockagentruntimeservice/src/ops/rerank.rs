@@ -68,8 +68,12 @@
 //! document frequency, say) would be the wrong shape: a document's score would move when
 //! an unrelated candidate joined the list.
 //!
-//! A `JSON` source document is scored over the text its JSON carries ([`json_text`]),
-//! since that serialisation is what a reranker model is shown.
+//! A `JSON` source document is scored over the keys the ranking READS of it
+//! ([`json_document_text`]): the ones the request names in the reranker model's own
+//! `rank_fields`, or the document's own `text` key when it names none. A document the
+//! ranking can read nothing of is refused rather than scored over keys the caller never
+//! offered for it, and the sources of ONE request are all of one modelled document type,
+//! because they are ranked together as one body of documents.
 //!
 //! ## Shape of an operation
 //!
@@ -306,10 +310,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
+        // `numberOfResults` keeps the leading n of the ranking, so it names a count of the
+        // sources the request carried: asking to keep more results than there are sources to
+        // rank asks for a result that has no source, which is refused rather than quietly
+        // answered with fewer.
+        let requested_results = configuration
+            .bedrock_reranking_configuration
+            .number_of_results;
+        if requested_results.is_some_and(|requested| {
+            usize::try_from(requested).is_ok_and(|requested| requested > input.sources.len())
+        }) {
+            return Err(refuse(MORE_RESULTS_THAN_SOURCES.to_string()));
+        }
+
         // One text per source, in the order the sources were given, so a source that
         // cannot be read is refused before any of them is scored.
+        //
+        // The sources of one request are reranked TOGETHER, so they are one body of
+        // documents of one kind: a request whose sources are not all of the same modelled
+        // document type is refused before any of them is read.
+        if let Some(mixed) = mixed_document_types(&input.sources) {
+            return Err(refuse(mixed));
+        }
         let mut documents: Vec<String> = Vec::with_capacity(input.sources.len());
+        // Which keys of a JSON document the ranking reads, as the reranker model's own
+        // request fields name them ([`rank_fields`]): distinct, and bounded in number
+        // because each one is read of EVERY source the ranking is built from.
+        let rank_fields = rank_fields(
+            configuration
+                .bedrock_reranking_configuration
+                .model_configuration
+                .additional_model_request_fields
+                .as_ref(),
+        );
+        if rank_fields.len() > crate::state::MAX_RANK_FIELDS_PER_RERANKING {
+            // Resource guard, not an AWS quota: see `state::MAX_RANK_FIELDS_PER_RERANKING`.
+            return Err(RerankErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "The number of requests exceeds the service quota: one reranking reads \
+                         at most {} rank fields",
+                        crate::state::MAX_RANK_FIELDS_PER_RERANKING
+                    )),
+                },
+            )
+            .into());
+        }
         for (position, source) in input.sources.iter().enumerate() {
+            // The text of each source is built in stretches, the same way the ranking is
+            // scored below, so a request carrying the 1000 sources `RerankSourcesList`
+            // admits stays interruptible while its documents are read — a timeout or a
+            // cancellation has a point to land on.
+            if position > 0 && position.is_multiple_of(SCORING_YIELD_INTERVAL) {
+                ::tokio::task::yield_now().await;
+            }
             if source.r#type != SOURCE_TYPE_INLINE {
                 return Err(refuse(format!(
                     "sources.{position}.type: {:?} is not a source type this service offers. \
@@ -318,13 +372,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     RERANK_SOURCE_TYPE_VALUES.join(", ")
                 )));
             }
-            documents.push(
-                document_text(
-                    &source.inline_document_source,
-                    &format!("sources.{position}.inlineDocumentSource"),
-                )
-                .map_err(refuse)?,
-            );
+            documents
+                .push(document_text(&source.inline_document_source, &rank_fields).map_err(refuse)?);
         }
 
         // Authorization is decided against the reranker model this call runs against —
@@ -363,12 +412,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(left.0.cmp(&right.0))
         });
 
-        // `numberOfResults` keeps the leading n of that ranking. Absent, every source is
-        // reported: dropping candidates the caller did not ask to have dropped would
-        // lose results the caller sent, and the model states no smaller default.
-        let kept = configuration
-            .bedrock_reranking_configuration
-            .number_of_results
+        // `numberOfResults` keeps the leading n of that ranking — never more results than
+        // there are sources, which the request was already held to above. Absent, every
+        // source is reported: dropping candidates the caller did not ask to have dropped
+        // would lose results the caller sent, and the model states no smaller default.
+        let kept = requested_results
             .and_then(|requested| usize::try_from(requested).ok())
             .filter(|requested| *requested > 0)
             .unwrap_or(ranked.len())
@@ -679,28 +727,171 @@ fn function_words() -> &'static ::std::collections::BTreeSet<String> {
 /// The model makes both payload members optional while `type` is required, so the
 /// boundary validator cannot refuse a `TEXT` document that carries no `textDocument` (or
 /// a `JSON` one that carries no `jsonDocument`): that cross-member rule is this
-/// handler's to enforce, and `path` is the member path of the document being read.
-fn document_text(document: &RerankDocument, path: &str) -> Result<String, String> {
+/// handler's to enforce, and AWS states it as the FIELD that is null for the type the
+/// source was provided as ([`null_payload_message`]) — "Choose the `type` to define and
+/// include the field that corresponds to the type"
+/// (`smithy_query(query="doc",shape="RerankDocument")`).
+fn document_text(document: &RerankDocument, rank_fields: &[String]) -> Result<String, String> {
     match document.r#type.as_str() {
         DOCUMENT_TYPE_TEXT => document
             .text_document
             .as_ref()
-            .and_then(|text_document| text_document.text.clone())
-            .ok_or_else(|| {
-                format!("{path}.textDocument.text is required when type is {DOCUMENT_TYPE_TEXT}")
-            }),
+            .and_then(|text_document| text_document.text.as_deref())
+            // Cut where the text is PRODUCED, so what one source contributes to the ranking
+            // is bounded before it is held rather than where it is measured. The modelled
+            // `@length` on a text document already admits no more
+            // ([`SCORED_CHARACTERS`] is that bound), so this cuts nothing a request can send.
+            .map(|text| scored_text(text).to_string())
+            .ok_or_else(|| null_payload_message(TEXT_DOCUMENT_MEMBER, DOCUMENT_TYPE_TEXT)),
         DOCUMENT_TYPE_JSON => document
             .json_document
             .as_ref()
-            .map(json_text)
-            .ok_or_else(|| {
-                format!("{path}.jsonDocument is required when type is {DOCUMENT_TYPE_JSON}")
-            }),
-        other => Err(format!(
-            "{path}.type: {other:?} is not a document type this service offers. Supported \
-             types: {}",
-            RERANK_DOCUMENT_TYPE_VALUES.join(", ")
-        )),
+            .ok_or_else(|| null_payload_message(JSON_DOCUMENT_MEMBER, DOCUMENT_TYPE_JSON))
+            .and_then(|json_document| json_document_text(json_document, rank_fields)),
+        // A `type` outside the modelled enum never reaches here — the boundary validator
+        // refuses one against `RerankDocumentType`'s value set — so this is the arm a model
+        // revision that ADDED a document type would take, and no document of it can be read
+        // until this handler knows what field carries it.
+        _ => Err(MIXED_DOCUMENT_TYPES.to_string()),
+    }
+}
+
+/// The member a `TEXT` document's payload travels in, as the sentence above names it.
+const TEXT_DOCUMENT_MEMBER: &str = "textDocument";
+
+/// See [`TEXT_DOCUMENT_MEMBER`]: the member a `JSON` document's payload travels in.
+const JSON_DOCUMENT_MEMBER: &str = "jsonDocument";
+
+/// The sentence a source document that carries NO payload for the type it was provided as
+/// is refused with, as AWS words it for this error class: fixed text naming the modelled
+/// member that was null and the type the source declared. It names no position in the
+/// source list and echoes nothing the caller sent.
+fn null_payload_message(member: &str, document_type: &str) -> String {
+    format!("The {member} field is null for a provided {document_type} source.")
+}
+
+/// The sentence a request whose sources are not ONE body of documents of one type is
+/// refused with, as AWS words it for this error class: entirely fixed text, naming the two
+/// types the model declares (`RERANK_DOCUMENT_TYPE_VALUES`) and no source of the request.
+const MIXED_DOCUMENT_TYPES: &str = "All provided rerank sources must be of type TEXT or type \
+                                    JSON.";
+
+/// The sentence a request asking for more results than it sent sources is refused with, as
+/// AWS words it for this error class: entirely fixed text, naming neither the count asked
+/// for nor the count of sources.
+const MORE_RESULTS_THAN_SOURCES: &str =
+    "Cannot provide numberOfResults value that exceeds the number of sources.";
+
+/// The refusal a request whose sources are of MORE THAN ONE document type earns, or `None`
+/// for a request whose sources are all of one type.
+///
+/// The sources of one request are ranked against the query together, as one body of
+/// documents: they are read as one kind of document, so every source of a request declares
+/// the same `RerankDocument$type`. Decided over the whole list before any source is read,
+/// because the fault is in the request as a whole rather than at any one position — which is
+/// why the sentence names no source.
+fn mixed_document_types(sources: &[RerankSource]) -> Option<String> {
+    let mut declared = sources
+        .iter()
+        .map(|source| source.inline_document_source.r#type.as_str());
+    let first = declared.next()?;
+    declared
+        .any(|document_type| document_type != first)
+        .then(|| MIXED_DOCUMENT_TYPES.to_string())
+}
+
+/// The text a `JSON` source document is ranked by: the fields of it the ranking READS,
+/// rendered the way any value of a document is ([`json_text`]).
+///
+/// A reranker reads a JSON document at named keys rather than whole: the request names them
+/// in the reranker model's own request fields ([`rank_fields`]), and a request that names
+/// none has the document read at its `text` key — the key such a document carries its text
+/// under. A document with neither is one the ranking has nothing to read, which is the
+/// modelled `ValidationException` ([`JSON_TEXT_KEY_REQUIRED`]) rather than a ranking
+/// computed over keys the caller never offered for it.
+///
+/// Where rank fields ARE named, the text is their values in the order the request named
+/// them, and a document that carries only some of them is ranked by those: which keys a
+/// document holds is a property of that document, and the request has said which of them
+/// the ranking reads. The fields are DISTINCT ([`rank_fields`]) and their values are
+/// disjoint parts of the one document, so what this builds is at most that document's own
+/// text — and it is built into a buffer that stops at [`SCORED_CHARACTERS`], the most text
+/// of one source the relevance is measured over, so the text a source is ranked by is
+/// bounded where it is PRODUCED rather than where it is read.
+fn json_document_text(document: &JsonValue, rank_fields: &[String]) -> Result<String, String> {
+    if rank_fields.is_empty() {
+        return member_of(document, JSON_TEXT_KEY)
+            .map(|text| scored_text(&json_text(text)).to_string())
+            .ok_or_else(|| JSON_TEXT_KEY_REQUIRED.to_string());
+    }
+    let mut text = String::new();
+    for field in rank_fields {
+        if text.chars().count() >= SCORED_CHARACTERS {
+            break;
+        }
+        let Some(value) = member_of(document, field) else {
+            continue;
+        };
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(scored_text(&json_text(value)));
+    }
+    Ok(scored_text(&text).to_string())
+}
+
+/// The key a `JSON` source document carries the text it is ranked by under, when the request
+/// names no rank field ([`JSON_TEXT_KEY_REQUIRED`] states the rule).
+const JSON_TEXT_KEY: &str = "text";
+
+/// The sentence a `JSON` source document the ranking can read nothing of is refused with, as
+/// AWS words it for this error class: entirely fixed text, naming the key such a document
+/// carries its text under and nothing the caller sent.
+const JSON_TEXT_KEY_REQUIRED: &str =
+    "JSON documents must contain the key text if no rank fields are provided.";
+
+/// The request field a reranker model takes the keys of a JSON document to rank by in, as
+/// the model publishes that field's name: `additionalModelRequestFields` is "a JSON object
+/// whose keys are request fields for the model"
+/// (`smithy_query(query="shape",shape="BedrockRerankingModelConfiguration")`), and this is
+/// the field a Bedrock reranker reads them from.
+const RANK_FIELDS_REQUEST_FIELD: &str = "rank_fields";
+
+/// The keys of a JSON document the ranking reads, as `additional` names them: the DISTINCT
+/// strings of the model's own [`RANK_FIELDS_REQUEST_FIELD`] field, in the order the request
+/// wrote them.
+///
+/// Distinct, because a key names ONE part of a document however many times the request wrote
+/// it: reading it once per mention would rank a document by a repeated copy of its own text
+/// and would multiply what one request allocates by a count the request chose. So the keys a
+/// document is read at are at most its own keys, and the text they build is at most the
+/// document's own ([`json_document_text`] bounds it again at [`SCORED_CHARACTERS`]).
+///
+/// Empty for a request that names the field with no key, or does not name it at all, which is
+/// what has a document read at its own text key.
+fn rank_fields(
+    additional: Option<&::std::collections::HashMap<String, JsonValue>>,
+) -> Vec<String> {
+    let Some(JsonValue::Array(named)) =
+        additional.and_then(|fields| fields.get(RANK_FIELDS_REQUEST_FIELD))
+    else {
+        return Vec::new();
+    };
+    let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    named
+        .iter()
+        .filter_map(|field| match field {
+            JsonValue::String(key) if seen.insert(key.as_str()) => Some(key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The value `document` carries at `key`, for a document that IS an object carrying it.
+fn member_of<'document>(document: &'document JsonValue, key: &str) -> Option<&'document JsonValue> {
+    match document {
+        JsonValue::Object(members) => members.get(key),
+        _ => None,
     }
 }
 

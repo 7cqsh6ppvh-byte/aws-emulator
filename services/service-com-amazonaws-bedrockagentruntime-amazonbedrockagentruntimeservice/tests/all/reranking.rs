@@ -58,6 +58,9 @@ pub(crate) fn text_source(text: &str) -> Value {
 }
 
 /// One `JSON` source carrying `document`.
+///
+/// A `JSON` source is ranked by the `text` key of its document when the request names no
+/// rank fields, so every document here carries one.
 fn json_source(document: Value) -> Value {
     json!({
         "type": "INLINE",
@@ -203,12 +206,14 @@ async fn every_source_is_ranked_exactly_once_and_the_scores_descend() {
             ],
         ),
         (
-            "text and json sources mixed",
+            // The sources of one request are all of one document type, so this row is the
+            // JSON counterpart of the rows above rather than a mixture of the two.
+            "three json sources",
             "quarterly revenue growth",
             vec![
-                text_source("The kitchen renovation finished early."),
-                json_source(json!({ "metric": "quarterly revenue growth", "value": 12 })),
-                json_source(json!({ "metric": "headcount", "value": 480 })),
+                json_source(json!({ "text": "The kitchen renovation finished early." })),
+                json_source(json!({ "text": "quarterly revenue growth", "value": 12 })),
+                json_source(json!({ "text": "headcount", "value": 480 })),
             ],
         ),
         (
@@ -233,10 +238,10 @@ async fn every_source_is_ranked_exactly_once_and_the_scores_descend() {
             "grafana dashboard refresh",
             vec![
                 json_source(json!({
-                    "panel": { "title": "grafana dashboard", "refresh": ["30s", "1m"] },
+                    "text": { "title": "grafana dashboard", "refresh": ["30s", "1m"] },
                     "enabled": true,
                 })),
-                json_source(json!({ "panel": { "title": "payroll export" } })),
+                json_source(json!({ "text": { "title": "payroll export" } })),
             ],
         ),
         (
@@ -308,8 +313,8 @@ async fn the_most_relevant_source_is_ranked_first() {
             "a json document carries the relevant text",
             "quarterly revenue growth",
             vec![
-                text_source("The kitchen renovation finished early."),
-                json_source(json!({ "metric": "quarterly revenue growth", "value": 12 })),
+                json_source(json!({ "text": "The kitchen renovation finished early." })),
+                json_source(json!({ "text": "quarterly revenue growth", "value": 12 })),
             ],
             1,
         ),
@@ -536,7 +541,7 @@ async fn the_same_request_is_answered_the_same_way_every_time() {
     let router = router();
     let sources = vec![
         text_source("Contrails form when exhaust condenses."),
-        json_source(json!({ "topic": "contrail formation", "altitude_m": 10_500 })),
+        text_source("Contrail formation needs cold air at 10500 m."),
         text_source("Cirrus clouds are made of ice crystals."),
     ];
     let body = rerank_body("how do contrails form", &sources, None);
@@ -556,8 +561,9 @@ async fn the_same_request_is_answered_the_same_way_every_time() {
 /// RULE: `numberOfResults` keeps the leading `n` of the ranking, and a request that
 /// names none is answered with the whole of it.
 ///
-/// The rows differ along the value: absent, one, a middle value, exactly the source
-/// count, and more than the sources sent.
+/// The rows differ along the value: absent, one, a middle value and exactly the source
+/// count. A value ABOVE the source count names a result no source could fill and is refused
+/// instead, which `a_request_this_service_cannot_interpret_is_refused` asserts.
 #[tokio::test]
 async fn number_of_results_keeps_the_leading_n_of_the_ranking() {
     let router = router();
@@ -572,11 +578,10 @@ async fn number_of_results_keeps_the_leading_n_of_the_ranking() {
     assert_well_formed("no numberOfResults", &whole, sources.len(), sources.len());
 
     // (case, numberOfResults, how many results the rule requires)
-    let cases: [(&str, i64, usize); 4] = [
+    let cases: [(&str, i64, usize); 3] = [
         ("one result", 1, 1),
         ("two of four", 2, 2),
         ("exactly the source count", 4, 4),
-        ("more than the sources sent", 10, 4),
     ];
     for (case, requested, expected) in cases {
         let ranking = ranking(&router, case, QUERY, &sources, Some(requested)).await;

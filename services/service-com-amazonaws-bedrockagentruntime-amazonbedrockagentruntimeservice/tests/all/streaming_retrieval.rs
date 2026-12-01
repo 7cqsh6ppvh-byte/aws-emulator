@@ -720,8 +720,14 @@ async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
             "nextToken",
         ),
         (
-            "a guardrail policy",
+            // The guardrail is named beside the model a `CUSTOM` retrieval plans with, which
+            // is the only `foundationModelType` the service admits one with (the other is
+            // refused in this service's words for that rule, asserted by
+            // `a_guardrail_is_only_admitted_beside_a_named_planner_model`); what this service
+            // then cannot do is EVALUATE it.
+            "a guardrail policy beside a named planner model",
             json!({
+                "agenticRetrieveConfiguration": { "foundationModelType": "CUSTOM" },
                 "policyConfiguration": {
                     "bedrockGuardrailConfiguration": {
                         "guardrailId": "abc123", "guardrailVersion": "DRAFT",
@@ -800,45 +806,65 @@ async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
 /// ceiling, so past this emulator's own guard the retrieval answers its modelled
 /// `ServiceQuotaExceededException` instead of multiplying the work by a count the request
 /// chose.
+///
+/// Each retriever of a request names a DIFFERENT knowledge base (one named twice is refused
+/// for that instead, see `tests/all/request_rules_precede_resolution.rs`), so the rows past
+/// the first name knowledge bases this plane does not hold: a count the guard ADMITS reaches
+/// resolution and is answered for the knowledge base it could not find, while one past the
+/// guard is refused before anything is resolved at all.
 #[tokio::test]
 async fn the_number_of_retrievers_one_retrieval_reads_is_bounded() {
     let knowledge = Knowledge::new("retriever-bound").await;
     let held = knowledge.knowledge_base_id.clone();
     let most = service_com_amazonaws_bedrockagentruntime_amazonbedrockagentruntimeservice::state::MAX_RETRIEVERS_PER_RETRIEVAL;
 
-    // (case, how many retrievers the request names, whether it is served)
-    let rows: [(&str, usize, bool); 3] = [
-        ("one retriever", 1, true),
-        ("the most retrievers the guard admits", most, true),
-        ("one retriever past the guard", most + 1, false),
+    /// `count` retrievers over distinct knowledge bases: the held one first, then
+    /// identifiers of the modelled form this plane holds no knowledge base for.
+    fn distinct(held: &str, count: usize) -> Vec<Value> {
+        (0..count)
+            .map(|position| match position {
+                0 => retriever(held, None),
+                other => retriever(&format!("KB{other:08}"), None),
+            })
+            .collect()
+    }
+
+    // (case, how many retrievers the request names, the status the guard answers with)
+    let rows: [(&str, usize, u16); 3] = [
+        ("one retriever", 1, 200),
+        ("the most retrievers the guard admits", most, 404),
+        ("one retriever past the guard", most + 1, 400),
     ];
 
-    for (case, count, served) in rows {
-        let retrievers: Vec<Value> = (0..count).map(|_| retriever(&held, None)).collect();
+    for (case, count, status) in rows {
         let reply = knowledge
             .agentic(agentic_request(
                 "hydraulic pump",
-                json!(retrievers),
+                json!(distinct(&held, count)),
                 json!({ "generateResponse": false }),
             ))
             .await;
-        if served {
-            assert_eq!(
-                reply.status,
-                200,
-                "case {case:?}: expected the retrieval to be served, got {} {:?}",
-                reply.status,
-                String::from_utf8_lossy(&reply.body)
-            );
-            continue;
-        }
         assert_eq!(
             reply.status,
-            400,
-            "case {case:?}: expected 400, got {} {:?}",
+            status,
+            "case {case:?}: expected {status}, got {} {:?}",
             reply.status,
             String::from_utf8_lossy(&reply.body)
         );
+        if status == 200 {
+            continue;
+        }
+        if status == 404 {
+            // The guard admitted the count, so the request got as far as resolving the
+            // knowledge bases it names.
+            assert_eq!(
+                reply.error_code(case),
+                "ResourceNotFoundException",
+                "case {case:?}: expected the retrieval to have reached resolution, got {:?}",
+                reply.json(case)
+            );
+            continue;
+        }
         assert_eq!(
             reply.error_code(case),
             "ServiceQuotaExceededException",

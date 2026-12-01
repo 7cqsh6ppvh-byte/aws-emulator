@@ -38,20 +38,23 @@ pub enum ModelRefusal {
 /// published ARN in the region the request was signed for
 /// (`arn:<partition>:bedrock:<region>::foundation-model/<id>` — a foundation model is
 /// published by the service, so its ARN carries no account). Anything else names no model a
-/// prompt can be optimized for and is [`ModelRefusal::Unusable`]:
+/// prompt can be optimized for and is [`ModelRefusal::Unusable`], in one of two classes:
 ///
-/// * an ARN of an account-scoped resource (a custom model, a provisioned throughput, a
-///   prompt), which this emulator holds none of;
-/// * an ARN in another partition, region or account, which names a resource this request
-///   cannot reach — an ARN identifies one resource in one place;
-/// * a cross-region inference-profile id, which names a routing profile rather than the
-///   base model this call optimizes for;
-/// * a model past its end of life, which serves no inference at all, reported in the words
-///   the data plane reports it in.
+/// * a reference that is not a model IDENTIFIER at all — an ARN of an account-scoped
+///   resource (a custom model, a provisioned throughput, a prompt), which this emulator
+///   holds none of, or an ARN whose account, service or resource type names no published
+///   model — is refused as the invalid model id it is, and one in another partition or
+///   region in AWS's own words for that class
+///   ([`INCORRECT_ARN_REGION_OR_PARTITION`]);
+/// * a reference this service DOES read as a model identifier, naming a model this plane
+///   cannot optimize a prompt for — one the catalogue holds none of, one it holds past its
+///   end of life, or a cross-region inference-profile id, which names a routing profile
+///   rather than a base model — is reported as the model NOT FOUND, naming the identifier
+///   the request carried ([`model_not_found`]).
 ///
-/// Both of `resolve_model_for_inference`'s rejections are `Unusable` here, because
-/// `OptimizePrompt` declares no `ResourceNotFoundException` — its only client-fault error
-/// for a model reference it cannot use is `ValidationException`.
+/// Every rejection is `Unusable` here, because `OptimizePrompt` declares no
+/// `ResourceNotFoundException` — its only client-fault error for a model reference it cannot
+/// use is `ValidationException`.
 ///
 /// READ-ONLY: the catalogue is published, not stored per account, so nothing is written.
 pub fn resolve<Eng: Send + Sync + 'static>(
@@ -82,13 +85,18 @@ pub fn resolve<Eng: Send + Sync + 'static>(
         // The catalogue spells the model the way the reference named it, so the reference
         // names that base model.
         Ok(entry) if entry.model_id == named => Ok(entry.model_id.clone()),
-        // A reference that resolves to a model it does not SPELL is an inference-profile
-        // id: it names a routing profile, not the base model.
-        Ok(_) => Err(unreadable()),
-        Err(runtime_state::ModelRejection::Invalid(message)
-        | runtime_state::ModelRejection::NotFound(message)) => {
-            Err(ModelRefusal::Unusable(invalid_model_id(&message)))
-        }
+        // Every other answer is a reference this service DID read as a model identifier
+        // naming a model it cannot optimize a prompt for: one that resolves to a model it
+        // does not SPELL (an inference-profile id, which names a routing profile rather than
+        // a base model), one the catalogue holds no entry of, or one it holds that serves no
+        // inference. Either way the model the request asked for is not one this plane has,
+        // which is what it reports — the identifier the request carried, and no detail of
+        // why the catalogue turned it down, because a caller fixes it by naming a model that
+        // IS served.
+        Ok(_)
+        | Err(
+            runtime_state::ModelRejection::Invalid(_) | runtime_state::ModelRejection::NotFound(_),
+        ) => Err(ModelRefusal::Unusable(model_not_found(target_model_id))),
     }
 }
 
@@ -162,6 +170,59 @@ fn invalid_identifier_message() -> String {
 /// for this operation's `ValidationException`.
 fn invalid_model_id(detail: &str) -> String {
     format!("{VALIDATION_FAILED} Invalid model ID: {detail}")
+}
+
+/// The sentence a reference naming no model this service can optimize a prompt for is
+/// refused with, as AWS words it for this error class: the sentence the model documents for
+/// this operation's `ValidationException` ([`VALIDATION_FAILED`]), then the model that was
+/// not found, named as the request named it.
+fn model_not_found(target_model_id: &str) -> String {
+    format!("{VALIDATION_FAILED} Model not found: {target_model_id}")
+}
+
+/// The clause a prompt that carries no text to optimize is refused with, as AWS words it for
+/// this error class. ENTIRELY fixed text — the submitted prompt is not echoed.
+const MALFORMED_INPUT_PROMPT: &str = "Input Prompt is malformed/empty";
+
+/// How long a prompt submitted for optimization may be, in TOKENS.
+///
+/// Source: the bound this service states in its own refusal of a prompt past it
+/// ([`prompt_refusal`] quotes the figure), which is how a caller learns it — the model
+/// bounds `TextPrompt$text` by CHARACTERS (1..200000) and says nothing about tokens.
+const MAX_PROMPT_TOKENS: u32 = 10_000;
+
+/// The refusal the prompt `prompt` earns before any optimization is attempted, or `None` for
+/// a prompt this operation may be asked to optimize.
+///
+/// Two rules the modelled `@length` on `TextPrompt$text` cannot express, both about the
+/// prompt a model would be handed:
+///
+/// * a prompt with no character a reader would see carries no prompt at all, so there is
+///   nothing to rewrite;
+/// * a prompt is read by a model one TOKEN at a time and its context is bounded in tokens
+///   rather than in characters, so a prompt of more than [`MAX_PROMPT_TOKENS`] tokens is past
+///   what one can be asked to optimize. How many tokens a text is comes from the ONE
+///   tokenizer this emulator counts with — the Bedrock Runtime data plane's byte-pair
+///   tokenizer over its published vocabulary (`runtime_state::count_text_tokens`), which
+///   every token count of this emulator is measured by — so this plane and that one cannot
+///   disagree about the length of one text.
+///
+/// Each sentence states the documented `ValidationException` text ([`VALIDATION_FAILED`])
+/// and then what was wrong, which is how AWS words a refusal of this class; the token
+/// sentence carries the length of the prompt the request actually sent.
+#[must_use]
+pub fn prompt_refusal(prompt: &str) -> Option<String> {
+    if prompt.trim().is_empty() {
+        return Some(format!("{VALIDATION_FAILED} {MALFORMED_INPUT_PROMPT}"));
+    }
+    let tokens = runtime_state::count_text_tokens(prompt);
+    if tokens > MAX_PROMPT_TOKENS {
+        return Some(format!(
+            "{VALIDATION_FAILED} The input you've provided is {tokens} tokens, which exceeds \
+             the maximum prompt length of {MAX_PROMPT_TOKENS} tokens."
+        ));
+    }
+    None
 }
 
 /// The sentence the model documents for this operation's `ValidationException`

@@ -154,6 +154,17 @@ pub const MAX_SESSION_SUMMARIES_PER_MEMORY: usize = 1_000;
 /// answers its modelled `ServiceQuotaExceededException` instead of running them.
 pub const MAX_RETRIEVERS_PER_RETRIEVAL: usize = 25;
 
+/// Resource guard: the most rank fields ONE reranking reads of a JSON source document. See
+/// [`MAX_SESSIONS`].
+///
+/// The fields are named in the reranker model's own request fields
+/// (`additionalModelRequestFields`, an unbounded `Document` map), and each one is a part of
+/// EVERY source document the ranking text is built from — so without this the request itself
+/// would choose how many parts of how many documents one ranking holds. Past it the ranking
+/// answers its modelled `ServiceQuotaExceededException` instead of building them. An
+/// emulator limit, not an AWS published quota.
+pub const MAX_RANK_FIELDS_PER_RERANKING: usize = 25;
+
 /// Resource guard: the most tags one session holds, taken from the model's own bound on
 /// a single tagging request (`smithy_query(query="operation",operation="TagResource")` ->
 /// `tags` is `TagsMap`, `length {min: 1, max: 200}`). `TagResource` merges into a stored

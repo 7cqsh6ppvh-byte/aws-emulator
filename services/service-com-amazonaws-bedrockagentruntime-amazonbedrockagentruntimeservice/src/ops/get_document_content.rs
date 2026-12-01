@@ -40,13 +40,17 @@
 //! emulator does not hold is the modelled `ResourceNotFoundException` whatever rendering
 //! the request asked for.
 //!
+//! What the request has to satisfy on its own SHAPE is read the other way round, BEFORE any
+//! resource of the path is resolved: such a fault is in the request whatever the stores
+//! hold, so a client has to fix the request and the refusal stays the 400 that says so.
+//!
 //! `mediaId` names one IMAGE embedded in the document, and asks for that image's address
-//! "instead of the document" — so it is a resource of its own, read after the document it
-//! belongs to has resolved:
+//! "instead of the document":
 //!
 //! * a request naming an image may ask for no other rendering of it than the one it was
 //!   ingested in, so `mediaId` beside any `outputFormat` but `RAW` is the modelled
-//!   `ValidationException` naming both members, as the model documents the pair;
+//!   `ValidationException` the service states for that pair, as the model documents it —
+//!   the one rule of this operation that is about the request alone;
 //! * an image embedded in a document exists only because a parse of that document pulled it
 //!   out, and no document holds one here ([`crate::state::document_content`]), so a read
 //!   naming one is the modelled `ResourceNotFoundException` for that media — never the
@@ -220,6 +224,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::document_content as content;
 
+        // The members that select WHAT of the document is addressed are read for their own
+        // CONSISTENCY first: `mediaId` names one image embedded in the document and asks for
+        // that image "instead of the document", so the only rendering it may ask of it is
+        // the one the image was ingested in, as the model documents the pair. The fault is
+        // in the request alone, so it is refused before any resource of the path is
+        // resolved — a client has to fix the request whether or not the knowledge base, the
+        // data source and the document exist, and the status class stays 400 rather than
+        // becoming a report about a missing resource.
+        if let (Some(_), Some(format)) =
+            (input.media_id.as_deref(), input.output_format.as_deref())
+        {
+            if format != content::OUTPUT_FORMAT_RAW {
+                return Err(refuse(content::format_excluded_by_media_message(format)));
+            }
+        }
+
         // Authorization is decided against the knowledge base the call reads — the resource
         // an identity-based policy for `bedrock:GetDocumentContent` names — and before any
         // store is read, so an unauthorized call is answered the same way whether or not
@@ -276,27 +296,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // Only NOW are the members that select WHAT of the document is addressed read: they
-        // name no resource of the path, so a leg of them this service cannot compute says
-        // nothing about which documents exist, and the resources the path names have already
-        // answered for themselves.
+        // Only NOW is the RENDERING this service can hand a document in read: what this
+        // emulator holds of a document that exists is not a property of the request, so it
+        // can neither make a document exist nor hide that it does not, and a read of a
+        // resource this emulator does not hold is the modelled `ResourceNotFoundException`
+        // whatever rendering the request asked for.
         //
-        // The two of them are PAIRED by the model: a request naming an image embedded in the
-        // document asks for that image "instead of the document", so the only rendering it
-        // may ask of it is the one the image was ingested in.
-        if let (Some(media_id), Some(format)) =
-            (input.media_id.as_deref(), input.output_format.as_deref())
-        {
-            if format != content::OUTPUT_FORMAT_RAW {
-                return Err(refuse(format!(
-                    "mediaId: a request naming the image {media_id} embedded in a document \
-                     must omit outputFormat or set it to {raw}, and this one asks for \
-                     {format}",
-                    raw = content::OUTPUT_FORMAT_RAW
-                )));
-            }
-        }
-
         // A value the model does not define never reaches here — the boundary validator
         // refuses one against `DocumentOutputFormat`'s value set before a handler runs — so
         // both refusals below are about a modelled format.

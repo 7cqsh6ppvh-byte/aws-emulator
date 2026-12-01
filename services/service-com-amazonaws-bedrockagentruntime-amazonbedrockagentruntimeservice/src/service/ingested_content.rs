@@ -156,6 +156,24 @@ fn content_status(code: u16) -> StatusCode {
     StatusCode::try_from(code).expect("a document content fetch answers constant statuses")
 }
 
+/// Whether `parts` is a FETCH of an ingested document's content that this route serves:
+/// the path space the addresses of this content plane live in, on the download method, and
+/// carrying the SigV4 query authentication of a PRE-SIGNED request ([`is_presigned`]).
+///
+/// All three are required before this service claims the request at all, so a request to
+/// that path space that carries no pre-signature is claimed by nothing here and is never
+/// served any content: a document's content has no address but a URL this service signed for
+/// it. What the pre-signature then has to BE is the framework's own request authentication's
+/// to decide — it verifies the signature over this method, this path and this query, and the
+/// `X-Amz-Expires` window the signer wrote, before any route runs — and WHICH document the
+/// address may reach is decided by the store that minted it, against the authenticator the
+/// address carries ([`IngestedContentRoute::claims`]).
+pub(crate) fn claims_content_fetch(parts: &http::request::Parts) -> bool {
+    parts.method == DOWNLOAD_METHOD
+        && content::addresses_ingested_content(parts.uri.path())
+        && presigned_query(parts.uri.query().unwrap_or_default())
+}
+
 /// Whether `uri` carries the SigV4 query authentication of a pre-signed request: the
 /// credential scope and the signature [`smithy_server_runtime::UrlSigner`] puts on a URL it
 /// signs.
@@ -167,8 +185,13 @@ fn content_status(code: u16) -> StatusCode {
 /// pre-signed request is served from these paths at all, so a document's content has no
 /// address but a URL this service signed for it.
 fn is_presigned(uri: &str) -> bool {
+    presigned_query(uri.split_once('?').map(|(_, query)| query).unwrap_or(""))
+}
+
+/// See [`is_presigned`]: the same test over the QUERY alone, for a caller that holds the
+/// request's parts rather than its URI as written.
+fn presigned_query(query: &str) -> bool {
     const PRESIGNED_FIELDS: [&str; 2] = ["X-Amz-Credential", "X-Amz-Signature"];
-    let query = uri.split_once('?').map(|(_, query)| query).unwrap_or("");
     PRESIGNED_FIELDS.iter().all(|field| {
         query.split('&').any(|pair| {
             pair.split_once('=')
