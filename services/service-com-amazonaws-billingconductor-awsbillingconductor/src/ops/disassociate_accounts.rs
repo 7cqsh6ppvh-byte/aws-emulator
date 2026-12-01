@@ -185,7 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let primary_account_id = group.primary_account_id.clone();
-        let members = group.linked_account_ids.clone();
 
         // One request may not name the same account twice — the `DUPLICATE_ACCOUNT`
         // reason `ValidationExceptionReason` enumerates, refused through the shared
@@ -222,8 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fault in the input rather than an inconsistent state of the group
         // addressed, which is the `ACCOUNTS_NOT_ASSOCIATED` reason the model
         // enumerates (no `ConflictExceptionReason` value describes it).
+        //
+        // Whether the group holds the account is asked of the state, beside the write
+        // that records a membership and through the one accessor for the group side of
+        // it
+        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::billing_group_holds_account`),
+        // rather than from a copy of the group's record taken here — so the question has
+        // one implementation, and the release below ends the same membership this gate
+        // decided on.
         for account_id in &input.account_ids {
-            if !members.contains(account_id) {
+            if !state.billing_group_holds_account(&group_arn, account_id) {
                 return Err(validation(
                     "ACCOUNTS_NOT_ASSOCIATED",
                     "AccountIds",
@@ -244,11 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // group's current generation is in force FROM: a read scoped to a period the
         // previous generation held must still report the group as it stood then
         // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::put_billing_group`).
+        // The membership itself is not written here: the group's roster is the group
+        // side of a membership, and the release below ends BOTH sides of it in one write
+        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::release_account`).
         if !input.account_ids.is_empty() {
             if let Some(mut updated) = state.billing_groups.get(&group_arn).cloned() {
-                updated
-                    .linked_account_ids
-                    .retain(|account_id| !input.account_ids.contains(account_id));
                 updated.last_modified_time_millis = crate::state::now_millis();
                 state.put_billing_group(updated);
             }
@@ -258,7 +265,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports as `UNMONITORED` — the same release `DeleteBillingGroup` performs
         // for every member of the group it removes. The membership it had of THIS
         // group ends at the current billing period rather than being forgotten, so a
-        // read scoped to a period it was a member in still reports it.
+        // read scoped to a period it was a member in still reports it, and the group's
+        // own roster of the accounts it holds loses it in that same write.
         for account_id in &input.account_ids {
             state.release_account(account_id, &group_arn);
         }

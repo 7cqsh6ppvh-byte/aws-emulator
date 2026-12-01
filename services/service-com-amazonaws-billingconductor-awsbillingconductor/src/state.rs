@@ -22,6 +22,7 @@ mod period_history;
 mod pricing_plan_periods;
 mod tagging;
 mod charges;
+mod account_memberships;
 pub use association_periods::*;
 pub use auto_association::*;
 pub use deleted_records::*;
@@ -1677,6 +1678,15 @@ pub struct BillingGroupRecord {
     pub description: Option<String>,
     pub primary_account_id: Option<String>,
     pub pricing_plan_arn: String,
+    /// The accounts this billing group holds — the group side of the memberships the
+    /// per-account index `account_associations` keeps per billing period.
+    ///
+    /// Written ONLY by
+    /// [`ComAmazonawsBillingconductorAwsbillingconductorState::associate_account`] and
+    /// [`ComAmazonawsBillingconductorAwsbillingconductorState::release_account`], the
+    /// same two writes that record the account side, so a membership is recorded whole
+    /// by one write and the two sides of it cannot drift. A handler that changes a
+    /// membership calls those; it never edits this list.
     pub linked_account_ids: Vec<String>,
     pub auto_associate: Option<bool>,
     pub responsibility_transfer_arn: Option<String>,
@@ -3335,176 +3345,6 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
         }
         self.billing_transfers.insert(record.arn.clone(), record);
         true
-    }
-
-    /// Record a linked account this service has SEEN belong to no billing group, so a
-    /// later `ListAccountAssociations` reports it as `UNMONITORED` even where no family
-    /// roster is known. Capped at [`MAX_UNASSOCIATED_ACCOUNTS`], oldest evicted first.
-    ///
-    /// An evicted account is forgotten whole: the memberships it once had go with it,
-    /// unless it is in a billing group NOW, in which case the membership that stands
-    /// is what keeps it reportable. So this memory of past writes is bounded, and it is
-    /// only a memory: the family's accounts are reported from the family's own roster
-    /// ([`Self::billing_family`]), which no cap of this store evicts, so an account of
-    /// the family stays `UNMONITORED` in the listing however many releases followed it.
-    pub fn note_unassociated_account(&mut self, account_id: &str) {
-        if self
-            .unassociated_accounts
-            .iter()
-            .any(|known| known == account_id)
-        {
-            return;
-        }
-        self.unassociated_accounts.push_back(account_id.to_string());
-        while self.unassociated_accounts.len() > MAX_UNASSOCIATED_ACCOUNTS {
-            let Some(evicted) = self.unassociated_accounts.pop_front() else {
-                break;
-            };
-            if self.account_billing_group(&evicted).is_none() {
-                self.account_associations.remove(&evicted);
-            }
-        }
-    }
-
-    /// Associate `account_id` with `group_arn` from the CURRENT billing period on —
-    /// the period the associating call is made in, the same sense a pricing rule
-    /// association ([`PricingRuleAssociationRecord`]) records.
-    ///
-    /// At most one membership stands at a time, so the one to end is the newest live
-    /// one: a membership of ANOTHER group is ended in this same period, and restating
-    /// the membership the account already has changes nothing — the period it began in
-    /// is the one it is still in force from.
-    ///
-    /// What is left is then pruned the way every billing-period history here is
-    /// ([`prune_period_history`]): a membership ended in the very period it began in
-    /// was a membership of no period at all, so it is not kept, and the kept history is
-    /// at most [`MAX_ENDED_ACCOUNT_ASSOCIATIONS_PER_ACCOUNT`] ENDED memberships with
-    /// the oldest ended one dropped first — never the membership in force, and never
-    /// one an earlier period still reports while a membership covering nothing is held.
-    pub fn associate_account(&mut self, account_id: &str, group_arn: &str) {
-        let billing_period = current_billing_period();
-        let memberships = self
-            .account_associations
-            .entry(account_id.to_string())
-            .or_default();
-        if let Some(live) = memberships.iter_mut().rev().find(|held| held.is_live()) {
-            if live.billing_group_arn == group_arn {
-                return;
-            }
-            live.exclusive_end_billing_period = Some(billing_period.clone());
-        }
-        memberships.push(AccountAssociationRecord {
-            billing_group_arn: group_arn.to_string(),
-            inclusive_start_billing_period: billing_period,
-            exclusive_end_billing_period: None,
-        });
-        prune_period_history(memberships, MAX_ENDED_ACCOUNT_ASSOCIATIONS_PER_ACCOUNT);
-    }
-
-    /// Release `account_id` from `group_arn`: the membership of that group it still
-    /// has ends at the CURRENT billing period, and the account is recorded as
-    /// belonging to no billing group — which is what `UNMONITORED` reports. A no-op
-    /// on the memberships of an account that group does not hold now, so a release
-    /// never rewrites what some other group's membership says.
-    ///
-    /// A membership released in the very period it began in was a membership of no
-    /// period at all, so its record is DROPPED rather than kept as a span covering
-    /// nothing, and the kept history stays bounded — both through the pruning every
-    /// billing-period history here shares ([`prune_period_history`]).
-    pub fn release_account(&mut self, account_id: &str, group_arn: &str) {
-        let billing_period = current_billing_period();
-        if let Some(memberships) = self.account_associations.get_mut(account_id) {
-            if let Some(live) = memberships
-                .iter_mut()
-                .rev()
-                .find(|held| held.is_live() && held.billing_group_arn == group_arn)
-            {
-                live.exclusive_end_billing_period = Some(billing_period);
-            }
-            prune_period_history(memberships, MAX_ENDED_ACCOUNT_ASSOCIATIONS_PER_ACCOUNT);
-        }
-        self.note_unassociated_account(account_id);
-    }
-
-    /// The billing group `account_id` belongs to NOW, or `None` when it is in none —
-    /// the decision "not associated with another billing group" is made from.
-    pub fn account_billing_group(&self, account_id: &str) -> Option<&str> {
-        self.account_associations
-            .get(account_id)?
-            .iter()
-            .rev()
-            .find(|membership| membership.is_live())
-            .map(|membership| membership.billing_group_arn.as_str())
-    }
-
-    /// Every linked account this service can report, in account-id order, each with
-    /// the billing group it was associated with IN `billing_period` (`None` when it
-    /// was in none then).
-    ///
-    /// The roster is the consolidated billing family's own roster ([`Self::billing_family`]),
-    /// together with every account this service has seen, whatever period is asked about: a
-    /// linked account stays in the consolidated billing family whether or not it was in a
-    /// billing group then, so one that joined a group later is reported for an earlier
-    /// period with no group at all, and a family account no group has ever held is reported
-    /// with none too — including one the group electing `AccountGrouping.AutoAssociate` has
-    /// not taken in because it was already in the family then
-    /// ([`Self::associate_accounts_that_joined_the_family`], which writes the membership of
-    /// one it HAS taken in, so this read answers for it from the same index as for any
-    /// other member).
-    ///
-    /// `organization` is the family as the organization itself records it, read from the
-    /// Organizations store before this store's guard was taken
-    /// ([`organization_linked_accounts`]).
-    pub fn linked_accounts(
-        &self,
-        billing_period: &str,
-        organization: Option<&BTreeMap<String, LinkedAccountIdentity>>,
-    ) -> BTreeMap<String, Option<String>> {
-        let mut accounts: BTreeMap<String, Option<String>> = self
-            .billing_family(organization)
-            .into_iter()
-            .flatten()
-            .map(|(account_id, _)| (account_id, None))
-            .chain(
-                self.unassociated_accounts
-                    .iter()
-                    .map(|account_id| (account_id.clone(), None)),
-            )
-            .collect();
-        for (account_id, memberships) in &self.account_associations {
-            let group_arn = membership_in(memberships, billing_period).map(str::to_string);
-            accounts.insert(account_id.clone(), group_arn);
-        }
-        accounts
-    }
-
-    /// `Size` — "The number of accounts in the particular billing group" — as of
-    /// `billing_period`, for each of the groups in `group_arns` (a group nothing was
-    /// a member of then counts zero).
-    ///
-    /// ONE rule answers every period, the membership index through [`membership_in`],
-    /// so the count cannot disagree with the listing that reports the same
-    /// memberships. And ONE pass over that index answers every group asked about, so a
-    /// listing reporting `Size` for a page of groups never rescans the accounts per
-    /// group: the work is a single bounded pass, whatever period is asked about.
-    pub fn billing_group_sizes_in(
-        &self,
-        group_arns: &[String],
-        billing_period: &str,
-    ) -> BTreeMap<String, i64> {
-        let mut sizes: BTreeMap<String, i64> = group_arns
-            .iter()
-            .map(|group_arn| (group_arn.clone(), 0))
-            .collect();
-        for memberships in self.account_associations.values() {
-            let Some(group_arn) = membership_in(memberships, billing_period) else {
-                continue;
-            };
-            if let Some(size) = sizes.get_mut(group_arn) {
-                *size = size.saturating_add(1);
-            }
-        }
-        sizes
     }
 
     /// Every billing group a read scoped to `billing_period` reports, keyed by full ARN

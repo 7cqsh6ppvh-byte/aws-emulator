@@ -231,24 +231,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The accounts this call actually adds: one already in THIS group is left as
         // it is (the association it asks for already holds), so `Size` does not
-        // double-count.
-        let members = state
-            .billing_groups
-            .get(&group_arn)
-            .map(|group| group.linked_account_ids.len())
-            .unwrap_or_default();
-        let to_add: Vec<String> = state
-            .billing_groups
-            .get(&group_arn)
-            .map(|group| {
-                input
-                    .account_ids
-                    .iter()
-                    .filter(|account_id| !group.linked_account_ids.contains(account_id))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        // double-count. Whether the group holds an account is asked of the state,
+        // through the one accessor for the group side of a membership
+        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::billing_group_holds_account`,
+        // the same question `DisassociateAccounts` asks), and how many it holds of the
+        // roster that accessor answers from.
+        let members = state.billing_group_roster(&group_arn).len();
+        let to_add: Vec<String> = input
+            .account_ids
+            .iter()
+            .filter(|account_id| !state.billing_group_holds_account(&group_arn, account_id))
+            .cloned()
+            .collect();
 
         // A group's membership is bounded by an explicit maximum: the model caps one
         // call at 30 account ids, which bounds a request but not the membership it
@@ -274,9 +268,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // group's current generation is in force FROM: a read scoped to a period the
         // previous generation held must still report the group as it stood then
         // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::put_billing_group`).
+        // The membership itself is not written here: the group's roster is the group
+        // side of a membership, recorded by the one write that records the account side
+        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associate_account`)
+        // below.
         if !to_add.is_empty() {
             if let Some(mut updated) = state.billing_groups.get(&group_arn).cloned() {
-                updated.linked_account_ids.extend(to_add.iter().cloned());
                 updated.last_modified_time_millis = crate::state::now_millis();
                 state.put_billing_group(updated);
             }

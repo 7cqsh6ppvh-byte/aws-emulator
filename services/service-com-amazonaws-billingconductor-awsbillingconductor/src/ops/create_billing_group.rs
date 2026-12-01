@@ -445,7 +445,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             primary_account_id: input.primary_account_id.clone(),
             pricing_plan_arn: plan_arn,
-            linked_account_ids: linked_account_ids.clone(),
+            // The group's roster is written by the membership write below, the one
+            // writer of both sides of a membership
+            // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associate_account`),
+            // so a group is created holding nobody and the accounts the request linked
+            // are taken in one membership at a time.
+            linked_account_ids: Vec::new(),
             auto_associate: input.account_grouping.auto_associate,
             responsibility_transfer_arn: input.account_grouping.responsibility_transfer_arn.clone(),
             // `CreateBillingGroup` takes no `Status`: a created group holds the status
@@ -460,6 +465,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         state.billing_groups.insert(arn.clone(), record);
         state.billing_group_names.insert(input.name, arn.clone());
+        // "The account IDs that make up the billing group": each linked account becomes
+        // a member of the group just stored, in the order the request listed them.
         for account_id in linked_account_ids {
             state.associate_account(&account_id, &arn);
         }

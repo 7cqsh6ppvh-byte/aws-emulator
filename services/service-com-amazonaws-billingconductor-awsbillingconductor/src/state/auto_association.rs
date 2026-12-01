@@ -82,11 +82,7 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
             if self.account_billing_group(&account_id).is_some() {
                 continue;
             }
-            let held = self
-                .billing_groups
-                .get(&group_arn)
-                .map(|group| group.linked_account_ids.len())
-                .unwrap_or_default();
+            let held = self.billing_group_roster(&group_arn).len();
             if held >= MAX_ACCOUNTS_PER_BILLING_GROUP {
                 // A group holds at most this many accounts however the membership
                 // accumulated, so the account stays in no billing group — which is what
@@ -101,11 +97,9 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
                 );
                 break;
             }
-            if let Some(group) = self.billing_groups.get_mut(&group_arn) {
-                if !group.linked_account_ids.contains(&account_id) {
-                    group.linked_account_ids.push(account_id.clone());
-                }
-            }
+            // The membership is recorded whole by one write — the account's side and the
+            // electing group's own roster of the accounts it holds — so an automatic
+            // member is written exactly the way a requested one is ([`Self::associate_account`]).
             self.associate_account(&account_id, &group_arn);
             associated.push(account_id);
         }
