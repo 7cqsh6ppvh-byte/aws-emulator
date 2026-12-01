@@ -286,6 +286,24 @@ fn missing_parameter_refusal(
 /// sentence and what AWS carries in `Context` — rather than the class-wide per-member
 /// template, and the members are judged in the order the model declares them.
 fn rejected_parameters(input: &StartCopyJobInput) -> Option<StartCopyJobError> {
+    // A member stated with NO CHARACTERS states no value, so it is judged as the member the
+    // request did not state at all: its own absence condition, ahead of every question about
+    // the form of a value ([`crate::state::unstated_copy_recovery_point_arn`]). The role the
+    // copy would be performed under needs no row of its own here, because its absence
+    // condition IS the form one (`crate::state::rejected_copy_role_arn`), and the source
+    // vault's NAME needs none either: the model declares that member's grammar, so the
+    // boundary judges it and a value outside it — the empty one included — is the condition
+    // AWS words for a name no vault can be called.
+    if let Some(refusal) =
+        crate::state::unstated_copy_recovery_point_arn(&input.recovery_point_arn)
+    {
+        return Some(StartCopyJobErrorModeled::MissingParameterValueException(refusal).into());
+    }
+    if let Some(refusal) =
+        crate::state::unstated_copy_vault_arn(&input.destination_backup_vault_arn)
+    {
+        return Some(StartCopyJobErrorModeled::MissingParameterValueException(refusal).into());
+    }
     // The model types `RecoveryPointArn` and `IamRoleArn` as `ARN` with no pattern, so the
     // framework cannot refuse a malformed one; AWS does, naming the resource class the
     // member addresses rather than the member itself.

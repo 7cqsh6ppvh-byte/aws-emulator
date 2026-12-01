@@ -38,6 +38,10 @@
 //! decision passes on is served by the one generated operation in the routing table, which
 //! runs the whole walk over the same bytes and owns every modelled error, so the gate can
 //! only REFUSE and never serve.
+//!
+//! One thing about the request is settled before either of them reads it: a member the body
+//! states with `null` states no value, so the request read here is the one that leaves that
+//! member unstated ([`stated_nulls`]).
 
 use std::marker::PhantomData;
 use std::time::Instant;
@@ -50,6 +54,8 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
 };
+
+mod stated_nulls;
 
 /// The wire error code (`__type` / `x-amzn-errortype`) an authorization refusal of this
 /// service carries: the `AccessDeniedException` shape AWS Backup answers a call it does not
@@ -197,6 +203,11 @@ impl<O: Operation> ErasedOperation for PreHandlerGate<O> {
         Box::pin(async move {
             let started = Instant::now();
             let protocol = svc.definition().protocol();
+            // A member the body states with NULL states no value, so the request is read as
+            // the one that leaves it unstated ([`stated_nulls`]) — by the decision below and
+            // by the operation that serves it, which is the same request either way.
+            let unstated = stated_nulls::with_nulls_unstated(req);
+            let req = unstated.as_ref().unwrap_or(req);
             if let Some(answer) = self.answer_for(protocol, req).await {
                 return self.refuse(protocol, ctx, answer, started);
             }

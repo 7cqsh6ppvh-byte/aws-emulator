@@ -33,6 +33,15 @@
 //! framework's deserialize-and-validate boundary, because the sentence and the class belong
 //! to the member rather than to the boundary's constraint report
 //! (`crate::ops::start_copy_job::refused_at_the_boundary`).
+//!
+//! A member stated with NOTHING — left out, stated as `null`, or stated with no characters —
+//! is that member's ABSENCE wherever it is settled: AWS Backup asks whether the request named
+//! the member at all before it judges the form of what it named, which is why the sentences
+//! above say so in as many words ("… is null"). The three forms therefore earn one condition
+//! ([`unstated_copy_recovery_point_arn`] for the two members the model types as an `ARN` with
+//! no pattern, `crate::service::pre_handler` for a member stated `null`), and a member whose
+//! grammar the MODEL declares is judged by that grammar instead, which admits no empty value
+//! ([`MESSAGE_COPY_VAULT_NAME_INVALID`]).
 
 use super::{InvalidParameterValueException, MissingParameterValueException, ResourceNotFoundException};
 
@@ -48,18 +57,23 @@ pub const MESSAGE_COPY_VAULT_ARN_IS_NULL: &str = "Backup Vault ARN is null";
 /// The sentence AWS states for "the backup vault a copy would read from is named by no name
 /// at all" — the SOURCE end, which the request names by NAME rather than by ARN, so it is a
 /// condition of its own. FIXED text, naming the member and nothing from the request.
-///
-/// No `Code`: the token AWS numbers THIS condition with is not one the model, the
-/// documentation or this service's other refusals state, and a token no AWS answer carries
-/// is worse for a client keying on it than none at all — so the class and the sentence are
-/// stated and the member is left unset rather than filled with an invented value.
 pub const MESSAGE_COPY_VAULT_NAME_IS_NULL: &str = "Backup vault name is null";
+
+/// `Code` for that condition — the token the recorded refusal of a copy start naming its
+/// source vault with nothing carries, in the missing-value class as the sibling null-value
+/// conditions of this call are numbered ([`ERROR_CODE_COPY_VAULT_ARN_IS_NULL`],
+/// [`ERROR_CODE_COPY_RECOVERY_POINT_ARN_IS_NULL`]).
+pub const ERROR_CODE_COPY_VAULT_NAME_IS_NULL: &str = "ERROR_4002";
 
 /// The sentence AWS states for "the name the copy reads its source vault by is not one a
 /// backup vault can be called" — FIXED text: it states neither the grammar a vault name has
 /// nor the name that was submitted, where the framework's own constraint report states both.
 ///
-/// No `Code`, for the reason given on [`MESSAGE_COPY_VAULT_NAME_IS_NULL`].
+/// No `Code`: the token AWS numbers THIS condition with is not one the model, the
+/// documentation or a recorded answer of this service states, and a token no AWS answer
+/// carries is worse for a client keying on it than none at all — so the class and the
+/// sentence are stated and the member is left unset rather than filled with an invented
+/// value.
 pub const MESSAGE_COPY_VAULT_NAME_INVALID: &str = "Backup vault name is not valid";
 
 /// The modelled refusal for a copy start whose source vault name is outside the grammar the
@@ -85,10 +99,12 @@ pub fn copy_vault_arn_is_null() -> MissingParameterValueException {
 }
 
 /// The modelled refusal for a copy start that names the vault it would read from with
-/// nothing — see [`MESSAGE_COPY_VAULT_NAME_IS_NULL`].
+/// nothing — see [`MESSAGE_COPY_VAULT_NAME_IS_NULL`], with that condition's own token.
+/// `Context` is unset: the request carries no vault ARN to attribute it to.
 #[must_use]
 pub fn copy_vault_name_is_null() -> MissingParameterValueException {
     MissingParameterValueException {
+        code: Some(ERROR_CODE_COPY_VAULT_NAME_IS_NULL.to_string()),
         message: Some(MESSAGE_COPY_VAULT_NAME_IS_NULL.to_string()),
         ..Default::default()
     }
@@ -127,6 +143,40 @@ pub fn copy_recovery_point_arn_is_null() -> MissingParameterValueException {
         message: Some(MESSAGE_COPY_RECOVERY_POINT_ARN_IS_NULL.to_string()),
         ..Default::default()
     }
+}
+
+/// That same refusal for a `RecoveryPointArn` the request STATED WITH NO CHARACTERS, or
+/// `None` for one that carries a value.
+///
+/// A member stated with no characters states no value: AWS Backup settles whether the
+/// request named the member AT ALL before it judges the form of what it named, and the
+/// sentence it answers with says so in as many words ("… is null"). So the empty value earns
+/// the member's ABSENCE condition — the missing-value class, with that condition's own token
+/// — and not the form condition ([`rejected_copy_recovery_point_arn`]), which is about a
+/// value that WAS stated.
+///
+/// This holds of the members the model types as an `ARN` with NO pattern, which is why the
+/// service judges them at all: a member whose grammar the model declares is judged by that
+/// grammar, which admits no empty value and whose refusal is the one AWS words for a value
+/// outside it ([`MESSAGE_COPY_VAULT_NAME_INVALID`]).
+#[must_use]
+pub fn unstated_copy_recovery_point_arn(
+    recovery_point_arn: &str,
+) -> Option<MissingParameterValueException> {
+    recovery_point_arn
+        .is_empty()
+        .then(copy_recovery_point_arn_is_null)
+}
+
+/// [`copy_vault_arn_is_null`] for a `DestinationBackupVaultArn` the request STATED WITH NO
+/// CHARACTERS, or `None` for one that carries a value — the same rule, on the other member
+/// of this call the model types as an `ARN` with no pattern
+/// ([`unstated_copy_recovery_point_arn`]).
+#[must_use]
+pub fn unstated_copy_vault_arn(
+    destination_vault_arn: &str,
+) -> Option<MissingParameterValueException> {
+    destination_vault_arn.is_empty().then(copy_vault_arn_is_null)
 }
 
 /// The sentence AWS states for "the `IamRoleArn` a copy start would perform the copy under

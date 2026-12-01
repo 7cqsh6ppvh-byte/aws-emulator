@@ -48,7 +48,7 @@ const DESTINATION_VAULT: &str = "copy-refusal-destination";
 const TABLE_CREATING_ACTION: &str = "dynamodb:CreateBackup";
 
 /// The `(Code, Message, Context)` a refusal states: what every case here compares.
-type Stated = (String, String, String);
+pub(crate) type Stated = (String, String, String);
 
 /// The role name and path `StartBackupJob` is driven under by the shared recovery-point
 /// setup, so creating it in IAM is what makes that setup's backups performable here.
@@ -56,24 +56,24 @@ const SERVICE_ROLE_PATH: &str = "/service-role/";
 const SERVICE_ROLE_NAME: &str = "AWSBackupDefaultServiceRole";
 
 /// The tokens and the fixed sentences AWS Backup states each of this call's conditions with.
-const RECOVERY_POINT_NULL: (&str, &str) = ("ERROR_4603", "Recovery Point ARN is null");
+pub(crate) const RECOVERY_POINT_NULL: (&str, &str) = ("ERROR_4603", "Recovery Point ARN is null");
 const RECOVERY_POINT_ARN_INVALID: (&str, &str) = ("ERROR_3603", "Invalid recovery point ARN");
 const RECOVERY_POINT_NOT_FOUND: (&str, &str) = ("ERROR_2603", "Cannot find recovery point");
-const VAULT_ARN_NULL: (&str, &str) = ("ERROR_41005", "Backup Vault ARN is null");
+pub(crate) const VAULT_ARN_NULL: (&str, &str) = ("ERROR_41005", "Backup Vault ARN is null");
 const ROLE_NOT_ASSUMABLE: (&str, &str) = ("ERROR_3017", "IAM Role cannot be assumed by AWS Backup");
+pub(crate) const VAULT_NAME_NULL: (&str, &str) = ("ERROR_4002", "Backup vault name is null");
 /// The conditions this emulator states with a sentence and NO token: the token AWS numbers
-/// each of them with on this call is not one the model, the operation's documentation or this
-/// service's other refusals state, so the emulator states the class and the sentence and
-/// carries no `Code` rather than a value no AWS answer does. These three rows therefore pin
+/// each of them with on this call is not one the model, the operation's documentation or a
+/// recorded answer of this service states, so the emulator states the class and the sentence
+/// and carries no `Code` rather than a value no AWS answer does. These two rows therefore pin
 /// what the emulator states TODAY — the day a recorded answer names those tokens, the
-/// builders in `crate::state`'s copy-start refusals carry them and these three constants gain
+/// builders in `crate::state`'s copy-start refusals carry them and these two constants gain
 /// them with it.
-const VAULT_NAME_NULL: (&str, &str) = (UNSET, "Backup vault name is null");
-const VAULT_NAME_INVALID: (&str, &str) = (UNSET, "Backup vault name is not valid");
-const ROLE_ARN_INVALID: (&str, &str) = (UNSET, "Provided IamRoleArn is invalid.");
+pub(crate) const VAULT_NAME_INVALID: (&str, &str) = (UNSET, "Backup vault name is not valid");
+pub(crate) const ROLE_ARN_INVALID: (&str, &str) = (UNSET, "Provided IamRoleArn is invalid.");
 
 /// What a case reports for a body member the refusal does not carry.
-const UNSET: &str = "<unset>";
+pub(crate) const UNSET: &str = "<unset>";
 
 /// A trust document admitting a service that is NOT this one's (`backup.amazonaws.com`, the
 /// principal a role AWS Backup acts under has to admit), so a role created with it is one AWS
@@ -95,7 +95,10 @@ fn other_service_trust() -> String {
 /// `PUT /copy-jobs`, as the model binds `StartCopyJob`, answered with the status, the error
 /// shape the response NAMES to a client (`x-amzn-errortype`) and the `Code`, `Message` and
 /// `Context` members of the body — the four things a client reads a refusal from.
-async fn refused_copy(router: &MultiServiceRouter, body: &Value) -> (u16, String, Stated) {
+pub(crate) async fn refused_copy(
+    router: &MultiServiceRouter,
+    body: &Value,
+) -> (u16, String, Stated) {
     let (status, errortype, answered) =
         call_reported(router, "PUT", "/copy-jobs", Some(&body.to_string())).await;
     (status, errortype, stated_members(&answered))
@@ -115,7 +118,7 @@ fn stated_members(body: &Value) -> Stated {
 }
 
 /// The triple a condition states: its `(Code, Message)` pair, with `context`.
-fn stated_by(condition: (&str, &str), context: &str) -> Stated {
+pub(crate) fn stated_by(condition: (&str, &str), context: &str) -> Stated {
     (
         condition.0.to_string(),
         condition.1.to_string(),
@@ -312,14 +315,15 @@ async fn each_condition_states_its_own_code_message_and_context() {
         ),
     ];
 
-    // Every FORM a `RecoveryPointArn` can take that is not an ARN at all: the model types the
-    // member as `ARN` with no pattern (smithy_query(query="operation",
-    // operation="StartCopyJob")), so the service is what refuses it.
+    // Every FORM a `RecoveryPointArn` the request STATES can take that is not an ARN at all:
+    // the model types the member as `ARN` with no pattern (smithy_query(query="operation",
+    // operation="StartCopyJob")), so the service is what refuses it. A value with no
+    // characters states nothing and is the member's absence condition instead, which
+    // `copy_job_start_null_members.rs` pins beside the other two forms of that.
     let mut rows = rows;
     for value in [
         "not-an-arn",
         "arn:aws:backup",
-        "",
         "arn::backup::123456789012:recovery-point:1EB3B5E7",
         "recovery-point:1EB3B5E7",
     ] {

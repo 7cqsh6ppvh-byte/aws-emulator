@@ -64,3 +64,28 @@ Model evidence (smithy_query, services/service-com-amazonaws-backup-cryocontroll
 3. Cause 1: replay fixture backup-copy-job-missing-parameters step task#5 — a StartCopyJob (PUT /copy-jobs) request missing a required parameter. Observe HTTP 400 whose JSON body has no `Code` member; AWS's recorded body carries Code="ERROR_4002". Same omission at backup-start-copy-job-parameter-validation#task#5.
 4. Cause 2: replay fixture backup-start-copy-job-parameter-validation step task#6 — a StartCopyJob request whose RecoveryPointArn is null. Observe HTTP 400 with Code="ERROR_3603", Message="Invalid recovery point ARN" and x-amzn-errortype=InvalidParameterValueException; AWS returns Code="ERROR_4603" with Message="Recovery Point ARN is null" (missing-parameter class).
 5. Both steps must pass replay after the fix.
+
+## Resolution
+
+Both numbered causes are fixed and replay confirms them: backup-copy-job-missing-parameters
+passes end to end, and the keys `$.Message` and `$headers.x-amzn-errortype` report `fixed`.
+
+* Cause 1: the missing-value refusal for the source vault's name carries its token
+  (`ERROR_4002`), and the condition's sentence is unchanged.
+* Cause 2: a required member stated with nothing — left out, stated as JSON `null`, or stated
+  with no characters — is refused with that member's own absence condition, so a copy start
+  naming no recovery point is the missing-value class with `ERROR_4603` and "Recovery Point ARN
+  is null" rather than the ARN-form condition.
+
+One member of one step remains open and is NOT one of the causes above: in
+backup-start-copy-job-parameter-validation#task#5 — a copy start whose source vault NAME is
+outside the grammar the model declares for it — the sentence AWS states ("Backup vault name is
+not valid") already matches and only `$.Code` differs. The token AWS numbers THAT condition
+with is stated by nothing available here: the replay withholds it, and neither the model, the
+operation's documentation nor any recorded answer this repository carries names it. A token no
+AWS answer carries would mislead every client that keys its handling on `Code`, so that
+refusal states its class and its sentence and carries no `Code`
+(`crate::state::MESSAGE_COPY_VAULT_NAME_INVALID` says so, and
+`tests/all/copy_job_start_refusals.rs` pins it as today's statement). It is unchanged by this
+fix — that step diverged on `$.Code` before it too — and is worth re-filing from a report that
+quotes the recorded token.
