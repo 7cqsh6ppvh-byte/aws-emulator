@@ -171,6 +171,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports the same thing about every resource as any other call at this instant.
         state.settle(::std::time::SystemTime::now());
 
+        // The `ActionType` this grant is stored under is an enum in the model, so the
+        // boundary validator has already refused a value outside it; this re-states the
+        // refusal against the model's own catalogue (`PERMISSION_ACTION_TYPE_VALUES`) so
+        // the handler never stores — nor renders into the policy document it answers — an
+        // action type the API does not define. Worded in the ONE place this service refuses
+        // a value outside a catalogue, and asked before anything is written.
+        crate::state::value_within_catalogue(
+            "ActionType",
+            PERMISSION_ACTION_TYPE_VALUES,
+            &input.action_type,
+        )
+        .map_err(PutResourcePermissionErrorModeled::ValidationException)?;
+
         // `ActionType`, `ResourceArn` and `SourceResourceArn` are all modelled
         // `@required` with their own constraints, so reaching here means each is
         // present and well formed. What the model cannot state is WHICH resource the

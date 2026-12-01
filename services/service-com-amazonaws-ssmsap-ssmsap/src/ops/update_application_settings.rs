@@ -185,6 +185,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(UpdateApplicationSettingsErrorModeled::ValidationException)?;
         }
 
+        // The `CredentialType` of every credential this call names is the OTHER enum value
+        // it stores: the type is half of a credential's identity
+        // (`crate::state::same_credential`), so it decides which credential an entry adds,
+        // replaces or drops, it is written into the application's record with the
+        // credentials themselves, and the record this call files names it. It is therefore
+        // re-stated against the model's own catalogue (`CREDENTIAL_TYPE_VALUES`) exactly as
+        // the mode above is, through the ONE place this service refuses a value outside a
+        // catalogue, and before anything is written — both lists, because the credentials
+        // this call stores are what the two of them leave behind
+        // (`crate::state::credential_types_within_catalogue`).
+        for declared in [credentials_to_add_or_update, credentials_to_remove] {
+            crate::state::credential_types_within_catalogue(declared)
+                .map_err(UpdateApplicationSettingsErrorModeled::ValidationException)?;
+        }
+
         let Some(mut application) = state
             .region(&region)
             .applications

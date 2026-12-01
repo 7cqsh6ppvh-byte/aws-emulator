@@ -170,8 +170,8 @@ use crate::ops::types::{
     ConfigurationCheckOperation, ConflictException, Database, DatabaseSummary, Filter,
     InternalServerException, Operation, OperationEvent, Resource, ResourceNotFoundException,
     RuleResult, RuleStatusCounts, SubCheckResult, ValidationException,
-    APPLICATION_TYPE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES, FILTER_OPERATOR_VALUES,
-    RULE_RESULT_STATUS_VALUES,
+    APPLICATION_TYPE_VALUES, COMPONENT_TYPE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES,
+    CREDENTIAL_TYPE_VALUES, FILTER_OPERATOR_VALUES, RULE_RESULT_STATUS_VALUES,
 };
 
 /// The region an ARN carries when the request is unsigned, so no SigV4 credential
@@ -3448,6 +3448,65 @@ pub fn value_within_catalogue(
             "{member} must be one of {}, but was {value}",
             catalogue.join(", ")
         )));
+    }
+    Ok(())
+}
+
+/// Refuse a member whose every ENTRY carries a value out of one catalogue: the list form
+/// of [`value_within_catalogue`], which decides and words the refusal, so a member that
+/// carries many values is refused by the same sentence as one that carries a single value,
+/// naming the first entry outside the catalogue.
+pub fn values_within_catalogue(
+    member: &str,
+    catalogue: &[&str],
+    values: &[String],
+) -> Result<(), ValidationException> {
+    for value in values {
+        value_within_catalogue(member, catalogue, value)?;
+    }
+    Ok(())
+}
+
+/// Refuse a credential declaration carrying a `CredentialType` outside the model's own
+/// catalogue for it ([`crate::ops::types::CREDENTIAL_TYPE_VALUES`]).
+///
+/// A credential's type is part of what a call carrying credentials STORES: it is half of a
+/// credential's identity here ([`same_credential`]), the operation record the call files
+/// names it ([`named_credentials`]) and every read of the application's SAP HANA databases
+/// reports it back (`Database$Credentials`). So every call that carries credentials
+/// re-states the catalogue for it before writing anything, the way it does for every other
+/// enum value it persists — `RegisterApplication$Credentials` and
+/// `UpdateApplicationSettings$CredentialsToAddOrUpdate`/`$CredentialsToRemove`, whose types
+/// select the credentials a removal drops and reach that same record.
+pub fn credential_types_within_catalogue(
+    credentials: &[ApplicationCredential],
+) -> Result<(), ValidationException> {
+    for credential in credentials {
+        value_within_catalogue(
+            "CredentialType",
+            CREDENTIAL_TYPE_VALUES,
+            &credential.credential_type,
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuse a component declaration carrying a `ComponentType` outside the model's own
+/// catalogue for it ([`crate::ops::types::COMPONENT_TYPE_VALUES`]).
+///
+/// The type a registration declares a component with is STORED with the component
+/// ([`registered_components`]) and reported back by every read of it
+/// (`Component$ComponentType`, `ComponentSummary$ComponentType`), so the registration
+/// re-states the catalogue for it before writing anything.
+pub fn component_types_within_catalogue(
+    components_info: &[ComponentInfo],
+) -> Result<(), ValidationException> {
+    for component in components_info {
+        value_within_catalogue(
+            "ComponentType",
+            COMPONENT_TYPE_VALUES,
+            &component.component_type,
+        )?;
     }
     Ok(())
 }

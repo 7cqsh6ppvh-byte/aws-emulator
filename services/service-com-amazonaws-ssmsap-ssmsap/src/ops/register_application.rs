@@ -216,6 +216,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(RegisterApplicationErrorModeled::ValidationException)?;
 
+        // The other enum values this registration STORES, re-stated against the model's
+        // own catalogues through that same one place and, like the type above, before any
+        // state is written: the `CredentialType` of every credential it declares, which is
+        // written into the application with the credentials themselves
+        // (`crate::state::credential_types_within_catalogue`), and the `ComponentType` of
+        // every component it describes, which is stored with that component and reported
+        // by every later read of it (`crate::state::component_types_within_catalogue`).
+        crate::state::credential_types_within_catalogue(
+            input.credentials.as_deref().unwrap_or_default(),
+        )
+        .map_err(RegisterApplicationErrorModeled::ValidationException)?;
+        crate::state::component_types_within_catalogue(
+            input.components_info.as_deref().unwrap_or_default(),
+        )
+        .map_err(RegisterApplicationErrorModeled::ValidationException)?;
+
         // Some members the model leaves optional are required by the service for some
         // application types, and some describe an application another type is
         // (`crate::state::CONDITIONALLY_REQUIRED_MEMBERS`): a HANA application cannot be
