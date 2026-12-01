@@ -950,9 +950,19 @@ impl ComAmazonawsS3Amazons3State {
         &mut self,
         bucket: &str,
         key: &str,
-        object: Object,
+        mut object: Object,
         reserved_version: Option<&str>,
     ) -> Option<ObjectWrite> {
+        // The media type the stored object carries, for a write that named NONE: the
+        // default S3 documents for such an upload ([`DEFAULT_CONTENT_TYPE`]). Here, because
+        // this is the one path EVERY writer of an object reaches — a client's `PutObject`,
+        // a copy, a completed multipart upload, a replica, and a write another emulated
+        // service makes on a caller's behalf — so no object of this store is held with no
+        // type at all, and a reader reports the same `Content-Type` whoever wrote it.
+        // Before the budgets below, so the bytes it retains are inside them.
+        if object.content_type.is_none() {
+            object.content_type = Some(DEFAULT_CONTENT_TYPE.to_string());
+        }
         let held_bucket = self.buckets.get(bucket)?;
         let versioned = held_bucket.versioning_enabled();
         // Whether this write keeps the version it supersedes, which is what decides

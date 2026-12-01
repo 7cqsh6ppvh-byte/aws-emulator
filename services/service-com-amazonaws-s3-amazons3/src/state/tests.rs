@@ -26,7 +26,10 @@ fn object(size: usize) -> Object {
         body,
         last_modified: SystemTime::now(),
         storage_class: DEFAULT_STORAGE_CLASS.to_string(),
-        content_type: None,
+        // The media type a write that names none is stored with, which is the one the
+        // store records for such a write — so the bytes this object retains are the bytes
+        // it retains once stored.
+        content_type: Some(DEFAULT_CONTENT_TYPE.to_string()),
         cache_control: None,
         content_disposition: None,
         content_encoding: None,

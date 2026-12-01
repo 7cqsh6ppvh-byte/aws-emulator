@@ -22,9 +22,10 @@
 //!
 //! The result is written as the result configuration in effect asks for
 //! ([`super::effective_result_configuration`]): one object per query under
-//! `<keyPrefix>/<query id>/`, in the `resultFormat` that configuration names, through the
-//! object store's own write — so the location the query reports is an object a later
-//! `GetObject` or `ListObjectsV2` really serves.
+//! `<keyPrefix>/<query id>/`, in the `resultFormat` that configuration names and named as a
+//! part of the write that produced it ([`RESULT_PART_NAME_PREFIX`]), through the object
+//! store's own write — so the location the query reports is an object a later `GetObject`
+//! or `ListObjectsV2` really serves.
 //!
 //! # Bounds
 //!
@@ -743,9 +744,10 @@ fn write_result<Eng: Send + Sync + 'static>(
 ///
 /// The object is written through the object store's own write, so what the query reports
 /// as its result location is an address a later read of that store really serves. The
-/// object's own key is the query's id under that folder, carrying the extension of the
-/// format the result configuration asked for, and the LOCATION the query reports is the
-/// folder — the address every object of this one query is under.
+/// LOCATION the query reports is the FOLDER — the address every object of this one query
+/// is under — and the object's own name inside it is the part-file name of the write that
+/// produced it ([`RESULT_PART_NAME_PREFIX`]), carrying the extension of the format the
+/// result configuration asked for.
 fn write_object<Eng: Send + Sync + 'static>(
     engine: &Eng,
     query: &ProtectedQuery,
@@ -771,7 +773,11 @@ fn write_object<Eng: Send + Sync + 'static>(
     })?;
     let folder = result_folder(target.key_prefix.as_deref(), &query.id);
     let extension = if parquet { "parquet" } else { "csv" };
-    let key = format!("{folder}{id}.{extension}", id = query.id);
+    let key = format!(
+        "{folder}{RESULT_PART_NAME_PREFIX}{task:05}-{write}{RESULT_PART_NAME_SUFFIX}.{extension}",
+        task = FIRST_RESULT_PART,
+        write = super::new_uuid(),
+    );
     let Some(store) = objects::service_state(engine) else {
         return Err(protected_query_error(
             PROTECTED_QUERY_ERROR_CODE_INTERNAL_ERROR,
@@ -800,6 +806,10 @@ fn write_object<Eng: Send + Sync + 'static>(
         version_id: None,
         last_modified: SystemTime::now(),
         storage_class: objects::DEFAULT_STORAGE_CLASS.to_string(),
+        // No media type: a job wrote these rows, not a client naming one per object, so
+        // the write names none and the object store records the default it stores every
+        // such write with (`objects::DEFAULT_CONTENT_TYPE`) — which is what a later read of
+        // the result object reports.
         content_type: None,
         cache_control: None,
         content_disposition: None,
@@ -854,6 +864,27 @@ fn result_folder(key_prefix: Option<&str>, query_id: &str) -> String {
         _ => format!("{query_id}/"),
     }
 }
+
+/// What every result object of a protected query is NAMED: the name of a PART of the write
+/// that produced it — `part-<task>-<write id>-c000.<format extension>` — because the rows
+/// are written by a distributed job, whose tasks each leave one part behind, and not by the
+/// control-plane call that reports them.
+///
+/// The name is what a reader of the results addresses them by: the location the query
+/// reports is the folder, and a client that reads the results back enumerates that folder
+/// for the objects whose names begin with [`RESULT_PART_NAME_PREFIX`] — which the recorded
+/// read-back of a query's results does. The id in the middle belongs to the WRITE, so two
+/// runs of one query's folder never collide; everything else is fixed.
+pub const RESULT_PART_NAME_PREFIX: &str = "part-";
+
+/// See [`RESULT_PART_NAME_PREFIX`]: what follows the write's id, before the extension of
+/// the format the results were written in.
+pub const RESULT_PART_NAME_SUFFIX: &str = "-c000";
+
+/// The task number of the FIRST part of a write, which is the only part this emulator
+/// writes: one object holds every row the statement answered, so the results are one part,
+/// numbered from zero and written with the five digits a part name carries.
+const FIRST_RESULT_PART: usize = 0;
 
 /// The rows as comma-separated values: one header record naming the columns the statement
 /// answered with, then one record per row.
