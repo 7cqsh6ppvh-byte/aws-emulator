@@ -112,9 +112,9 @@
 //! [`NO_HEALTHY_TARGET_STATUS`] when the group has no target to send the request to, and
 //! [`TARGET_UNREACHABLE_STATUS`] when it has one and the connection to it cannot be made
 //! (a target this emulator holds no instance for, or one running nothing on that port). A group
-//! whose targets the checks all found unhealthy HAS a target to send the request to: the load
-//! balancer fails open and sends it to one of them ([`sent_the_request`]), so the 503 above is
-//! the answer of a group that holds none at all.
+//! whose targets the checks have all found unhealthy, or have not judged yet, HAS a target to
+//! send the request to: the load balancer fails open and sends it to one of them
+//! ([`sent_the_request`]), so the 503 above is the answer of a group that holds none at all.
 //!
 //! An `authenticate-oidc` or `authenticate-cognito` action IS performed, ahead of the
 //! action it guards: no request reaching this emulator carries a session an Application
@@ -230,7 +230,8 @@ const PROVISIONING_STATUS: u16 = 503;
 /// own rather than anything a target produced.
 ///
 /// A group that HOLDS targets is a different condition: one whose targets the checks all found
-/// unhealthy is still sent the request ([`fails_open_to`]).
+/// unhealthy, or have reached no verdict about yet, is still sent the request
+/// ([`fails_open_to`]).
 pub const NO_HEALTHY_TARGET_STATUS: u16 = 503;
 
 /// The status a `forward` whose target cannot be CONNECTED to earns: a load balancer that
@@ -270,6 +271,16 @@ const HEALTHY_TARGET_STATE: &str = "healthy";
 /// read that REPORTS a target unhealthy and this plane's reading of what to do with one cannot
 /// drift.
 const UNHEALTHY_TARGET_STATE: &str = crate::state::target_health::UNHEALTHY_STATE;
+
+/// The `TargetHealthStateEnum` value of a registration whose health the checks have reached NO
+/// verdict about yet — the registration being made, and the run of checks that decides its
+/// health still being sent. Such a target is one the load balancer fails open to as much as a
+/// failing one is ([`fails_open_to`]): it is a target the group HOLDS, so a `forward` to that
+/// group is sent to it rather than answered with the load balancer's own
+/// [`NO_HEALTHY_TARGET_STATUS`], which names a group with no registered target at all.
+///
+/// Named through the same one place, for the same reason.
+const UNDETERMINED_TARGET_STATE: &str = crate::state::target_health::INITIAL_STATE;
 
 /// The `TargetHealthStateEnum` value a registration of a target group whose health checks
 /// are OFF reports: `unavailable`, "health checks are not enabled for this target group"
@@ -2368,9 +2379,11 @@ fn forward(
 ///
 /// A target the health checks found [`HEALTHY_TARGET_STATE`] receives requests, and so does
 /// one of a target group whose health checks are OFF ([`HEALTH_CHECKS_DISABLED_STATE`]):
-/// nothing is checking it, so nothing marks it unhealthy either. Every other reported state
-/// — a registration still coming up, one draining, one of a group no load balancer forwards
-/// to — is one the load balancer does not send requests to.
+/// nothing is checking it, so nothing marks it unhealthy either. Every other reported state is
+/// one the load balancer prefers a target in one of these two to — a registration whose health
+/// no check has decided and one the checks found failing are sent the group's requests only
+/// where it holds no target in either of these states ([`fails_open_to`]), and one draining or
+/// of a group no load balancer forwards to is sent none at all.
 fn receives_requests(
     group: &TargetGroupRecord,
     target: &RegisteredTarget,
@@ -2391,18 +2404,18 @@ fn receives_requests(
 /// the group's own `load_balancing.algorithm.type` and stickiness to say
 /// ([`super::target_selection`]).
 ///
-/// Failing that, the group's UNHEALTHY targets are sent its requests anyway: a load balancer
-/// whose target group holds only unhealthy targets routes requests across them rather than
-/// answering nothing, so a group whose checks all fail at once keeps serving instead of
-/// blackholing its traffic — the behaviour the target-group health-check documentation
-/// states, and the reason a client can tell "registered but failing" from "nothing
-/// registered" — which is the load balancer's own [`NO_HEALTHY_TARGET_STATUS`]
-/// ([`fails_open_to`]).
+/// Failing that, the group's targets the checks have found FAILING or have judged NOT YET are
+/// sent its requests anyway: a load balancer whose target group holds no target it may send a
+/// request to routes requests across the ones it holds rather than answering nothing, so a
+/// group whose checks all fail at once, and one whose registrations are still waiting for the
+/// run of checks that decides their health, keep serving instead of blackholing their traffic —
+/// the fail-open the target-group health-check documentation states, and the reason a client
+/// can tell "registered" from "nothing registered", which is the condition the load balancer's
+/// own [`NO_HEALTHY_TARGET_STATUS`] names ([`fails_open_to`]).
 ///
 /// Every other state is one no request is sent to, healthy targets or not: a registration
-/// still coming up has no verdict yet, one draining is leaving the group, and one of a group
-/// nothing forwards to is not being checked at all. A group holding only those has no target
-/// for this request.
+/// draining is leaving the group, and one of a group nothing forwards to is not being checked
+/// at all. A group holding only those has no target for this request.
 fn sent_the_request(group: &TargetGroupRecord, now: SystemTime) -> Vec<crate::state::TargetKey> {
     let eligible: Vec<crate::state::TargetKey> = group
         .targets
@@ -2422,10 +2435,19 @@ fn sent_the_request(group: &TargetGroupRecord, now: SystemTime) -> Vec<crate::st
 }
 
 /// Whether this registration is one the load balancer FAILS OPEN to: the checks reached the
-/// `unhealthy` verdict for it, and such a target is still sent requests where its group holds
-/// no target the load balancer may send them to.
+/// `unhealthy` verdict for it, or have reached no verdict about it at all
+/// ([`UNDETERMINED_TARGET_STATE`]) — and such a target is still sent requests where its group
+/// holds no target the load balancer may send them to.
+///
+/// Both are targets the group HOLDS, which is what the load balancer's own
+/// [`NO_HEALTHY_TARGET_STATUS`] is NOT the answer for: it names a group with no registered
+/// target, so a registration whose health is merely not decided yet is sent the request and the
+/// client is answered by the target rather than by a status the load balancer generated.
 fn fails_open_to(group: &TargetGroupRecord, target: &RegisteredTarget, now: SystemTime) -> bool {
-    group.health_of(target, now).state.as_deref() == Some(UNHEALTHY_TARGET_STATE)
+    matches!(
+        group.health_of(target, now).state.as_deref(),
+        Some(UNHEALTHY_TARGET_STATE) | Some(UNDETERMINED_TARGET_STATE)
+    )
 }
 
 /// One rendered answer: the status, its headers and its body, as the wire carries them.
