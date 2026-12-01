@@ -3,22 +3,23 @@
 //! The account gate of the account this emulator serves, end to end over HTTP on a FRESHLY
 //! started emulator.
 //!
-//! THE RULE UNDER TEST: this service is opt-in per account — until `InitializeService` has
-//! completed for the account a request acts on, every operation whose model declares
-//! `UninitializedAccountException` answers that refusal (HTTP 400), ahead of every
-//! per-resource check; once it has, the same requests are served. The account this emulator
-//! serves is no exception: a store that has just come up holds no initialized account at all,
-//! so the first gated call of a fresh emulator is the refusal and the same call after
-//! `InitializeService` is the answer. `InitializeService` initializes only the account the
-//! request was signed for, so an account it does not serve stays refused.
+//! THE RULE UNDER TEST: this service refuses, with `UninitializedAccountException` (HTTP 400)
+//! and ahead of every per-resource check, exactly the operations acting on an account this
+//! service is not initialized in. The account this emulator SERVES is not such an account: it
+//! is the single account this emulator presents and it presents it as already initialized, so
+//! the first gated call of a fresh emulator is the operation's own answer — whether the
+//! request names that account explicitly or names none at all. Withdraw that initialization
+//! and the same requests are refused; `InitializeService` serves them again, and it
+//! initializes only the account the request was signed for, so an account this emulator does
+//! not serve stays refused.
 //!
 //! The rows differ along what the rule generalises over: which operation the gate is read by
 //! (a create, a list, an update, a delete, a read, across waves, applications, connectors,
 //! replication configuration templates and source servers), whether the request names the
-//! served account explicitly or names none at all, and whether `InitializeService` has been
-//! called. The second test walks the whole wave/application control plane a client builds a
-//! migration plan with, so what is asserted is that the plan is reachable once the account is
-//! initialized rather than that one call answered.
+//! served account explicitly, names none at all or names an account this emulator does not
+//! serve, and whether the served account's initialization has been withdrawn. The second test
+//! walks the whole wave/application control plane a client builds a migration plan with, so
+//! what is asserted is that the plan is reachable rather than that one call answered.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and reads the service's state back
@@ -183,32 +184,54 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
     ]
 }
 
-/// A freshly started emulator refuses every gated operation of the account it serves with the
-/// modelled `UninitializedAccountException` — and serves each of them once
-/// `InitializeService` has run, whether the request names that account explicitly or names
-/// none at all.
+/// A freshly started emulator SERVES every gated operation of the account it serves — that
+/// account is presented as one this service is initialized in — whether the request names it
+/// explicitly or names none at all; withdrawing that initialization is what makes the modelled
+/// `UninitializedAccountException` the answer again, and `InitializeService` serves it anew.
 #[tokio::test]
-async fn a_fresh_emulator_refuses_its_own_account_until_it_is_initialized() {
+async fn a_fresh_emulator_serves_its_own_account_and_refuses_an_account_it_does_not_serve() {
     // The account the request names explicitly, and the account it leaves to the signature:
     // both are the account this emulator serves, so both are gated on the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
             // A fresh emulator per row: the rule is about the FIRST gated call of a store
-            // nothing has initialized, which only an untouched store can be asked.
+            // nothing has called, which only an untouched store can be asked.
             let mgn = Mgn::new();
             let (status, answer) = mgn.call(call.operation, &call.body).await;
             assert_eq!(
-                (status, error_code(&answer)),
-                (UNINITIALIZED_STATUS, UNINITIALIZED),
-                "case {:?} (accountID {account:?}): a gated call before InitializeService must \
-                 be refused, got {status} with {answer:?}",
+                status,
+                call.initialized_status,
+                "case {:?} (accountID {account:?}): the first gated call of a fresh emulator \
+                 must be answered {}, got {status} with {answer:?}",
+                call.case,
+                call.initialized_status
+            );
+            assert_ne!(
+                error_code(&answer),
+                UNINITIALIZED,
+                "case {:?} (accountID {account:?}): the served account must never be told it is \
+                 uninitialized, got {answer:?}",
                 call.case
             );
 
-            // The same request, after the account is initialized: the gate is open and the
-            // answer is the operation's own.
-            mgn.initialize().await;
-            let (status, answer) = mgn.call(call.operation, &call.body).await;
+            // The same request on an account whose initialization has been withdrawn: the gate
+            // is closed and the answer is the modelled refusal, ahead of every per-resource
+            // check.
+            let withdrawn = Mgn::new();
+            withdrawn.withdraw_initialization();
+            let (status, answer) = withdrawn.call(call.operation, &call.body).await;
+            assert_eq!(
+                (status, error_code(&answer)),
+                (UNINITIALIZED_STATUS, UNINITIALIZED),
+                "case {:?} (accountID {account:?}): a gated call on an account nothing has \
+                 initialized must be refused, got {status} with {answer:?}",
+                call.case
+            );
+
+            // And once `InitializeService` has run for it, the answer is the operation's own
+            // again.
+            withdrawn.initialize().await;
+            let (status, answer) = withdrawn.call(call.operation, &call.body).await;
             assert_eq!(
                 status,
                 call.initialized_status,
@@ -227,9 +250,9 @@ async fn a_fresh_emulator_refuses_its_own_account_until_it_is_initialized() {
         }
     }
 
-    // `InitializeService` initializes the account the request was signed for and no other, so
-    // an account this emulator does not serve is still the modelled refusal afterwards — for
-    // every operation whose model lets a request name one.
+    // An account this emulator does NOT serve — the linked-account path an `accountID` member
+    // addresses — is in no such position: nothing has initialized it and `InitializeService`
+    // initializes only the account the request was signed for, so it stays refused.
     let mgn = Mgn::new();
     mgn.initialize().await;
     for call in gated_calls(Some(OTHER_ACCOUNT)) {

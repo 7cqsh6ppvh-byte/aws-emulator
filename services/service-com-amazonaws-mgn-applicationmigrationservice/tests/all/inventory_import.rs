@@ -32,7 +32,7 @@ use service_com_amazonaws_mgn_applicationmigrationservice::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::application_lifecycle::{error_code, withdraw_initialization};
+use crate::application_lifecycle::{error_code, withdraw_initialization, EMULATOR_ACCOUNT, OTHER_ACCOUNT};
 
 /// The region every request signs for; it is the region every ARN must carry.
 const REGION: &str = "us-west-2";
@@ -64,6 +64,19 @@ struct Imports {
 impl Imports {
     /// An emulator whose account is initialized and whose object store holds [`BUCKET`].
     async fn new() -> Self {
+        let emulator = Self::fresh().await;
+        let (status, body) = emulator.call("InitializeService", &json!({})).await;
+        assert_eq!(
+            status, 204,
+            "InitializeService: expected 204, got {status} with {body:?}"
+        );
+        emulator
+    }
+
+    /// A FRESHLY started emulator whose object store holds [`BUCKET`] and on which nothing
+    /// has been called: no `InitializeService`, so what it answers is what a client's first
+    /// call to it is answered with.
+    async fn fresh() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -72,11 +85,6 @@ impl Imports {
             Arc::clone(&engine),
         ));
         let emulator = Self { router, engine };
-        let (status, body) = emulator.call("InitializeService", &json!({})).await;
-        assert_eq!(
-            status, 204,
-            "InitializeService: expected 204, got {status} with {body:?}"
-        );
         let configuration = format!(
             "<CreateBucketConfiguration><LocationConstraint>{REGION}</LocationConstraint>\
              </CreateBucketConfiguration>"
@@ -881,18 +889,12 @@ async fn an_import_reports_what_it_could_not_place() {
 /// account that is not initialized is told so rather than being told about an object, a token
 /// or an id.
 ///
-/// A freshly started emulator has initialized no account, which the harness asserts before
-/// that refusal is read.
+/// The account this emulator serves is one it presents as initialized, so the precondition is
+/// established through the one seam this target withdraws an initialization with
+/// (`Imports::withdraw_initialization`), which asserts it before the refusal is read.
 #[tokio::test]
 async fn the_import_operations_refuse_an_uninitialized_account() {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    let uninitialized = Imports { router, engine };
+    let uninitialized = Imports::fresh().await;
     uninitialized.withdraw_initialization();
 
     let rows: &[(&str, &str, Value)] = &[
@@ -922,4 +924,217 @@ async fn the_import_operations_refuse_an_uninitialized_account() {
             body["message"]
         );
     }
+}
+
+/// RULE: the account gate refuses only an account this service is not initialized in, and the
+/// account this emulator SERVES is not such an account — it is presented as initialized — so
+/// a client's FIRST call to a freshly started emulator is answered by the operation's own
+/// contract, while an account this emulator does not serve stays refused.
+///
+/// The rows differ along what the rule generalises over: which gated entry point of the
+/// import flow is called (the import itself, the two reads of it, and the wave and
+/// application creates an import's rows place), the form of the request (members present or
+/// absent, an id nothing holds), and whether the request names the served account explicitly,
+/// names none at all, or names an account this emulator does not serve.
+#[tokio::test]
+async fn a_fresh_emulator_serves_the_import_flow_of_the_account_it_serves() {
+    let emulator = Imports::fresh().await;
+    emulator.stage(SHEET_KEY, "mgn:wave:name\nfirst-wave\n").await;
+
+    // (case, operation, the request, the status the served account must be answered with,
+    //  whether the operation's model carries an `accountID` member at all)
+    let rows: Vec<(&str, &str, Value, u16, bool)> = vec![
+        (
+            "StartImport, the staged sheet",
+            "StartImport",
+            json!({"s3BucketSource": {"s3Bucket": BUCKET, "s3Key": SHEET_KEY}}),
+            202,
+            false,
+        ),
+        ("ListImports, no filters", "ListImports", json!({}), 200, false),
+        (
+            // The id names no import, so the served account gets this operation's own
+            // refusal about the id — not the account gate's.
+            "ListImportErrors, an id nothing holds",
+            "ListImportErrors",
+            json!({"importID": "import-00000000000000000"}),
+            400,
+            false,
+        ),
+        (
+            "CreateWave, a fresh name",
+            "CreateWave",
+            json!({"name": "import-entry-wave"}),
+            201,
+            true,
+        ),
+        (
+            "CreateApplication, a fresh name",
+            "CreateApplication",
+            json!({"name": "import-entry-app", "description": "placed by hand"}),
+            201,
+            true,
+        ),
+    ];
+
+    for (case, operation, request, served_status, addresses_an_account) in &rows {
+        // The account left to the signature, and the same account named explicitly: both are
+        // the account this emulator serves, so both are served.
+        let mut named = request.clone();
+        named["accountID"] = json!(EMULATOR_ACCOUNT);
+        let asked: Vec<(&str, Value)> = if *addresses_an_account {
+            vec![("no accountID", request.clone()), ("the served account", named)]
+        } else {
+            vec![("no accountID", request.clone())]
+        };
+        for (names, body) in asked {
+            let (status, answer) = emulator.call(operation, &body).await;
+            assert_eq!(
+                status, *served_status,
+                "case {case:?} ({names}): the served account must be answered {served_status}, \
+                 got {status} with {answer:?}"
+            );
+            assert_ne!(
+                error_code(&answer),
+                "UninitializedAccountException",
+                "case {case:?} ({names}): the served account must never be told it is \
+                 uninitialized, got {answer:?}"
+            );
+        }
+
+        // An account this emulator does not serve is in no such position: nothing has
+        // initialized it, and this emulator cannot, so it is refused.
+        if !*addresses_an_account {
+            continue;
+        }
+        let mut foreign = request.clone();
+        foreign["accountID"] = json!(OTHER_ACCOUNT);
+        let (status, answer) = emulator.call(operation, &foreign).await;
+        assert_eq!(
+            (status, error_code(&answer)),
+            (400, "UninitializedAccountException"),
+            "case {case:?}: an account this emulator does not serve must be refused, got \
+             {status} with {answer:?}"
+        );
+    }
+}
+
+/// RULE: the whole import contract — the task the call answers, the state it places and the
+/// refusal an idempotency token's reuse gets — runs on a client's first call to a freshly
+/// started emulator, the account it serves needing no initialization of its own.
+#[tokio::test]
+async fn the_import_contract_runs_on_a_fresh_emulator() {
+    const FIRST_KEY: &str = "plan/first.csv";
+    const OTHER_KEY: &str = "plan/second.csv";
+    const TOKEN: &str = "an-idempotency-token";
+
+    let emulator = Imports::fresh().await;
+    emulator
+        .stage(
+            FIRST_KEY,
+            "mgn:wave:name,mgn:app:name,mgn:app:description\n\
+             cutover-wave,billing,the billing application\n",
+        )
+        .await;
+    emulator
+        .stage(
+            OTHER_KEY,
+            "mgn:wave:name,mgn:app:name\nsecond-wave,search\n",
+        )
+        .await;
+
+    let case = "the first import of a fresh emulator";
+    let task = emulator.started(case, FIRST_KEY, json!({"clientToken": TOKEN})).await;
+    let import_id = task["importID"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: StartImport answered no importID: {task:?}"))
+        .to_string();
+    assert!(
+        is_import_id(&import_id),
+        "case {case:?}: the minted importID must be in the modelled shape, got {import_id:?}"
+    );
+    assert_eq!(
+        (
+            task["s3BucketSource"]["s3Bucket"].as_str(),
+            task["s3BucketSource"]["s3Key"].as_str(),
+        ),
+        (Some(BUCKET), Some(FIRST_KEY)),
+        "case {case:?}: the task echoes the object it was pointed at, got {task:?}"
+    );
+
+    let settled = emulator.settled(case, &import_id).await;
+    assert_eq!(
+        settled["status"].as_str(),
+        Some("SUCCEEDED"),
+        "case {case:?}: an import whose sheet was served settles SUCCEEDED, got {settled:?}"
+    );
+    assert_eq!(
+        (
+            counts(&settled["summary"], "waves"),
+            counts(&settled["summary"], "applications"),
+            counts(&settled["summary"], "servers"),
+        ),
+        ((1, 0), (1, 0), (0, 0)),
+        "case {case:?}: the one row's wave and application are created, got {settled:?}"
+    );
+    let errors = emulator.list_import_errors(&import_id).await;
+    assert_eq!(
+        errors["items"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: an import that placed every row reports no errors, got {errors:?}"
+    );
+
+    // The records it placed are the ones this service's own listings report.
+    let waves = emulator.waves().await;
+    let wave_id = by_name(&waves, "cutover-wave")
+        .and_then(|wave| wave["waveID"].as_str())
+        .unwrap_or_else(|| panic!("case {case:?}: the import's wave is not listed: {waves:?}"))
+        .to_string();
+    let applications = emulator.applications().await;
+    let placed = by_name(&applications, "billing")
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the import's application is not listed: {applications:?}")
+        });
+    assert_eq!(
+        (placed["description"].as_str(), placed["waveID"].as_str()),
+        (Some("the billing application"), Some(wave_id.as_str())),
+        "case {case:?}: the application carries its row's description and sits in its row's \
+         wave, got {placed:?}"
+    );
+
+    // The token's reuse with ANOTHER source is refused and starts nothing.
+    let (status, refused) = emulator.start(OTHER_KEY, json!({"clientToken": TOKEN})).await;
+    assert_eq!(
+        (status, error_code(&refused)),
+        (409, "ConflictException"),
+        "case \"the token reused for another object\": expected the modelled conflict, got \
+         {status} with {refused:?}"
+    );
+    assert_eq!(
+        refused["message"].as_str(),
+        Some(
+            "Arguments on this idempotent request are inconsistent with arguments used in \
+             previous request(s)."
+        ),
+        "case \"the token reused for another object\": expected AWS's fixed sentence, got {:?}",
+        refused["message"]
+    );
+    let listed = emulator.list_imports(&json!({})).await;
+    assert_eq!(
+        listed["items"].as_array().map(Vec::len),
+        Some(1),
+        "case \"the token reused for another object\": no second import was started, got \
+         {listed:?}"
+    );
+
+    // The token replayed UNCHANGED answers the first import.
+    let replayed = emulator
+        .started("the token replayed unchanged", FIRST_KEY, json!({"clientToken": TOKEN}))
+        .await;
+    assert_eq!(
+        replayed["importID"].as_str(),
+        Some(import_id.as_str()),
+        "case \"the token replayed unchanged\": expected the first import's id, got {replayed:?}"
+    );
 }

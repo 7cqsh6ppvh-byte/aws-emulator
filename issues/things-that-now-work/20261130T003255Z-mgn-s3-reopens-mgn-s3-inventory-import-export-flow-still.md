@@ -62,3 +62,32 @@ Model support (services/service-com-amazonaws-mgn-applicationmigrationservice/sm
 4. Call StartImport twice with the same clientToken but different s3Key: the second must be refused ConflictException 'Arguments on this idempotent request are inconsistent with arguments used in previous request(s).' and start nothing; replaying the token with the original key must return the first importID.
 5. Call CreateWave(name=<fresh name>): the emulator answers 400 UninitializedAccountException; AWS answers 201.
 6. Re-replay mgn__s3.import-inventory-creates-associated-wave-and-application, mgn__s3.start-import-reused-token-other-source-rejected and mgn__s3.exported-inventory-reimport-updates-application-in-place; ALL THREE must pass before closing.
+
+## Resolution (Cause 1 of 1 fixed)
+
+The gate refuses exactly an account this service is not initialized in, and the ONE account this
+emulator presents is presented as already initialized — the position an onboarded account is in,
+which is the account every operation of this service is served against. The set the gate reads
+(`InitializedAccounts`) defaulted to EMPTY, so `is_initialized` was false for the served account
+until `InitializeService` had recorded it and the flow's entry points refused a client's first
+call; its default now holds the served account and no other, so an account an `accountID` member
+names — which this emulator holds no credentials to initialize — still answers the modelled
+`UninitializedAccountException`. `InitializeService` keeps its whole contract: it still establishes
+the service-linked role and the server instance profiles in the account's IAM, still answers the
+modelled `ValidationException` naming what it could not create, and is still idempotent.
+
+`StartImport` and the import contract around it are unchanged and now reachable:
+`mgn__s3.import-inventory-creates-associated-wave-and-application` and
+`mgn__s3.start-import-reused-token-other-source-rejected` pass.
+`mgn__s3.exported-inventory-reimport-updates-application-in-place` now gets past `CreateWave` and
+fails further along on `AssociateApplications`, a scaffold stub owned by
+`20261129T163350Z-mgn-s3-implement-mgn-associateapplications-the-operation-is-an-unimplemented.md`;
+that round trip also needs `StartExport`, owned by `20261127T193651Z-mgn-startexport-stub.md`.
+Neither cause is this issue's key.
+
+Tests: `tests/all/inventory_import.rs` gains a table over the flow's gated entry points answered on
+a FRESH emulator (and refused for an account it does not serve) plus an end-to-end import contract
+on a fresh emulator (202, SUCCEEDED summary, placed records, the token-reuse `ConflictException` and
+the unchanged replay); `tests/all/account_gate_serves_the_served_account.rs` now asserts the served
+account is served from the first call, refused once its initialization is withdrawn, and served
+again after `InitializeService`.

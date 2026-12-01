@@ -262,9 +262,9 @@ pub(crate) fn error_code(body: &Value) -> &str {
 /// if something recorded it, so the account gate's refusal is reachable for the account this
 /// emulator serves.
 ///
-/// A store that has just come up holds no initialized account at all (see the service's
-/// `InitializedAccounts`), so this is a no-op on a fresh emulator and the suites below need
-/// no seeding to reach the refusal. The ONE place that seam lives, so the three harnesses of
+/// A store that has just come up holds the account this emulator serves as an initialized one
+/// (see the service's `InitializedAccounts`), so this is how the suites below establish the
+/// precondition the refusal needs. The ONE place that seam lives, so the three harnesses of
 /// this test target (`Mgn` here, `account_initialization::Emulator`,
 /// `request_authorization::Emulator`) establish that precondition alike.
 pub(crate) fn withdraw_initialization(store: &engine::ServiceState<MgnState>) {
