@@ -39,7 +39,10 @@
 //!   `nluIntentConfidenceThreshold`;
 //! * a bot's `BotLocales`, and each locale's `SlotTypes` and `Intents` (with each intent's
 //!   `Slots`), are no members of `CreateBot` at all: they are the resources a client creates
-//!   INSIDE the bot, one call each, which is what [`create_bot_locales`] makes;
+//!   INSIDE the bot, one call each, which is what [`create_bot_locales`] makes — except for a
+//!   declared intent the locale ALREADY holds, which that service provisioned into the locale
+//!   as it created it and which is therefore reconciled with the declaration rather than
+//!   created a second time ([`intents_held_by_locale`]);
 //! * `BotVersionLocaleSpecification` and `BotAliasLocaleSettings` are LISTS keyed by a
 //!   `LocaleId` entry in a template and MAPS keyed by the locale id on the wire, so each is
 //!   turned into the map its operation takes ([`keyed_by_locale`]);
@@ -159,6 +162,7 @@ const CREATE_BOT_LOCALE: &str = "CreateBotLocale";
 const CREATE_SLOT_TYPE: &str = "CreateSlotType";
 const CREATE_INTENT: &str = "CreateIntent";
 const UPDATE_INTENT: &str = "UpdateIntent";
+const LIST_INTENTS: &str = "ListIntents";
 const CREATE_SLOT: &str = "CreateSlot";
 const BUILD_BOT_LOCALE: &str = "BuildBotLocale";
 const CREATE_BOT_VERSION: &str = "CreateBotVersion";
@@ -176,6 +180,20 @@ const BOT_ALIAS_STATUS_MEMBER: &str = "botAliasStatus";
 const SLOT_TYPE_ID_MEMBER: &str = "slotTypeId";
 const INTENT_ID_MEMBER: &str = "intentId";
 const SLOT_ID_MEMBER: &str = "slotId";
+
+/// The members `ListIntents` answers the intents of a locale, and the remainder of a listing,
+/// in: `intentSummaries` and `nextToken`.
+const INTENT_SUMMARIES_MEMBER: &str = "intentSummaries";
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// How many pages of one locale's intents are read while taking stock of what the locale
+/// already holds ([`intents_held_by_locale`]).
+///
+/// A locale that was just created holds only the intents Amazon Lex provisions into a new one,
+/// far inside a single page of that listing, so this only bounds the walk: a service that kept
+/// answering a token cannot keep this create going forever, and a listing still paginating at
+/// the bound fails the create rather than reconciling against a partial reading.
+const MAX_INTENT_PAGES: usize = 16;
 
 /// The members each create takes the name CloudFormation decides in.
 const BOT_NAME_MEMBER: &str = "botName";
@@ -771,6 +789,15 @@ async fn create_bot_locales(
         )
         .await?;
 
+        // The URI every call on an intent of this locale is addressed by: `ListIntents` reads
+        // the locale's own intents off it and `CreateIntent` adds one to it.
+        let intents_uri = format!("{locale_scope}/intents");
+
+        // What the locale already holds before anything declared is added to it: Amazon Lex
+        // provisions the locale's own intents as it creates the locale, so a declaration
+        // naming one of those names an intent that is ALREADY there.
+        let held_intents = intents_held_by_locale(ctx, region, &intents_uri).await?;
+
         // The slot types first: an intent's slot names one of them, and `CreateSlot` takes the
         // id that service minted for it.
         let slot_types = created_ids(
@@ -787,14 +814,8 @@ async fn create_bot_locales(
         .await?;
 
         for intent in declared_list(declared, INTENTS_PROPERTY) {
-            create_intent(
-                ctx,
-                region,
-                &format!("{locale_scope}/intents"),
-                &intent,
-                &slot_types,
-            )
-            .await?;
+            create_intent(ctx, region, &intents_uri, &intent, &slot_types, &held_intents)
+                .await?;
         }
 
         if auto_build {
@@ -840,14 +861,21 @@ const INTENT_NOT_SENT: &[&str] = &[NAME_PROPERTY, SLOTS_PROPERTY, SLOT_PRIORITIE
 /// names by NAME where the create takes the id.
 const SLOT_NOT_SENT: &[&str] = &[NAME_PROPERTY, SLOT_TYPE_NAME_PROPERTY];
 
-/// Create one declared intent in the locale that was just created, with the slots defined
+/// Provision one declared intent in the locale that was just created, with the slots defined
 /// inside it and the order they are elicited in.
+///
+/// An intent the locale ALREADY holds — one Amazon Lex provisioned into the locale as it
+/// created it, which `held` names by id — is reconciled with the declaration through that
+/// service's own `UpdateIntent` rather than created a second time: its name is in use by that
+/// very intent, so a create under it would be refused as a taken name and the resource the
+/// declaration asks for would never come up. Every other declared intent is created.
 async fn create_intent(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     intents_uri: &str,
     intent: &Value,
     slot_types: &BTreeMap<String, String>,
+    held: &BTreeMap<String, String>,
 ) -> Result<(), Refusal> {
     let Some(declared) = intent.as_object() else {
         return Ok(());
@@ -863,21 +891,28 @@ async fn create_intent(
         INTENT_NAME_MEMBER.to_string(),
         Value::String(intent_name.to_string()),
     );
+    let (operation, uri) = match held.get(intent_name) {
+        Some(intent_id) => (
+            UPDATE_INTENT,
+            format!("{intents_uri}/{}", percent_encoded(intent_id)),
+        ),
+        None => (CREATE_INTENT, intents_uri.to_string()),
+    };
     let answered = call_rest_json_named(
         ctx,
         LEX_SIGNING_NAME,
         region,
-        CREATE_INTENT,
+        operation,
         "PUT",
-        intents_uri,
+        &uri,
         Some(&Value::Object(request.clone())),
     )
     .await?;
     let Some(intent_id) = reported_text(&answered, INTENT_ID_MEMBER) else {
         return Err(Refusal {
             code: "InternalFailure".to_string(),
-            message: "the Amazon Lex V2 model-building plane answered a created intent without \
-                      an id"
+            message: "the Amazon Lex V2 model-building plane answered a provisioned intent \
+                      without an id"
                 .to_string(),
         });
     };
@@ -947,6 +982,64 @@ async fn create_intent(
         .await?;
     }
     Ok(())
+}
+
+/// The intents the locale already holds, keyed by the name each holds, read off the locale
+/// itself through that service's own `ListIntents`.
+///
+/// Amazon Lex provisions a locale's own intents into it as it creates the locale, so a
+/// declaration that names one of these names an intent that exists: [`create_intent`]
+/// reconciles it instead of creating it. Which names those are is what the locale reports
+/// rather than anything assumed here.
+async fn intents_held_by_locale(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    intents_uri: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut held = BTreeMap::new();
+    let mut next_token: Option<String> = None;
+    for _ in 0..MAX_INTENT_PAGES {
+        let mut request = Map::new();
+        if let Some(token) = next_token {
+            request.insert(NEXT_TOKEN_MEMBER.to_string(), Value::String(token));
+        }
+        let answered = call_rest_json_named(
+            ctx,
+            LEX_SIGNING_NAME,
+            region,
+            LIST_INTENTS,
+            "POST",
+            intents_uri,
+            Some(&Value::Object(request)),
+        )
+        .await?;
+        for summary in answered
+            .get(INTENT_SUMMARIES_MEMBER)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            if let (Some(name), Some(intent_id)) = (
+                reported_text(summary, INTENT_NAME_MEMBER),
+                reported_text(summary, INTENT_ID_MEMBER),
+            ) {
+                held.insert(name, intent_id);
+            }
+        }
+        next_token = reported_text(&answered, NEXT_TOKEN_MEMBER);
+        if next_token.is_none() {
+            return Ok(held);
+        }
+    }
+    // The listing was still paginating at the bound: a HALF-read locale would make an intent
+    // it already holds look like one to create, which that service refuses as a taken name, so
+    // this is a failed create rather than a create over a partial reading.
+    Err(Refusal {
+        code: "InternalFailure".to_string(),
+        message: "the Amazon Lex V2 model-building plane reported more intents of one bot \
+                  locale than this create reads"
+            .to_string(),
+    })
 }
 
 /// The `slotPriorities` an intent's declaration asks for, each entry naming one of the slots

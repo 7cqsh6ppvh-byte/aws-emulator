@@ -11,9 +11,9 @@
 //! date-and-time PATTERN lays an instant out as — which compute from their arguments
 //! and read no clock at all.
 //!
-//! One instant is written one way wherever this crate writes one: the ISO 8601 text is the
-//! `DateTime` rendering of the service's own timestamp type, so `nowISO8601` and
-//! `epochMilliSecondsToISO8601` cannot drift apart, and parsing is that rendering read back;
+//! One instant is written one way wherever this family writes one: the ISO 8601 text is UTC
+//! to the millisecond ([`ISO8601_LAYOUT`]), so `nowISO8601` and `epochMilliSecondsToISO8601`
+//! cannot drift apart, and parsing is that rendering read back;
 //! the patterned text is laid out by the maintained calendar implementation this crate already
 //! writes its other calendar values with. A conversion it cannot make — text that is no
 //! instant, a number that is no epoch reading, a pattern that lays out a field this does not
@@ -84,12 +84,18 @@ fn seconds_of(millis: i64) -> i64 {
     millis.div_euclid(1_000)
 }
 
-/// The instant `millis` stands at as the ISO 8601 text this crate writes an instant as: the
-/// `DateTime` rendering of the service's own timestamp type, which is UTC with the fractional
-/// second written only where the instant carries one.
+/// How this family lays an instant out as ISO 8601 text: UTC to the MILLISECOND, with the
+/// fractional second always three digits — `%.3f` writes `.000` as readily as `.749`, so the
+/// text of an instant is the same length whatever millisecond it stands at, which is what
+/// `nowISO8601` answers ("a String representation of UTC in ISO8601 format") and what
+/// `parseISO8601ToEpochMilliSeconds` reads back.
+const ISO8601_LAYOUT: &str = "%Y-%m-%dT%H:%M:%S%.3fZ";
+
+/// The instant `millis` stands at as that text ([`ISO8601_LAYOUT`]), laid out by the
+/// maintained calendar implementation this crate writes its other calendar values with.
 fn iso8601(millis: i64) -> String {
-    ::aws_smithy_types::DateTime::from_millis(millis)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+    ::chrono::DateTime::from_timestamp_millis(millis)
+        .map(|at| at.format(ISO8601_LAYOUT).to_string())
         .unwrap_or_default()
 }
 
