@@ -14,7 +14,9 @@ cargo test  -p service-com-amazonaws-customerprofiles-customerprofiles-20200815
 service-com-amazonaws-customerprofiles-customerprofiles-20200815/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-customerprofiles-customerprofiles-20200815.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-customerprofiles-customerprofiles-20200815.json      # the Smithy model — drives routing + wire shapes
+│   ├── local-additions.json  # overlay model for the counter AWS answers with that the snapshot lacks
+│   └── LOCAL-ADDITIONS.md    # what the overlay declares, and why
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
 │   └── state_roundtrip.rs  # compiled example of the state API

@@ -33,12 +33,7 @@ pub struct GetDomainOutput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#DomainStats")]
-#[derive(Debug, Clone, Default)]
-pub struct DomainStats {
-    pub profile_count: i64,
-    pub metering_profile_count: i64,
-    pub object_count: i64,
-    pub total_size: i64,
-}
+// `DomainStats` is declared in `domain_stats_types` beside this module, against the
+// overlay model `smithy-model/local-additions.json`: AWS answers with one counter this
+// snapshot does not declare. See `smithy-model/LOCAL-ADDITIONS.md`.
 

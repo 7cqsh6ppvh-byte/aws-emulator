@@ -1,0 +1,34 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.customerprofiles#DomainStats": {
+      "type": "structure",
+      "members": {
+        "ProfileCount": {
+          "target": "com.amazonaws.customerprofiles#long",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "MeteringProfileCount": {
+          "target": "com.amazonaws.customerprofiles#long",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "ObjectCount": {
+          "target": "com.amazonaws.customerprofiles#long",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "TotalSize": {
+          "target": "com.amazonaws.customerprofiles#long",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "PendingIngestionObjectCount": {
+          "target": "com.amazonaws.customerprofiles#long",
+          "traits": { "smithy.api#default": 0 }
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#long": {
+      "type": "long",
+      "traits": { "smithy.api#default": 0 }
+    }
+  }
+}

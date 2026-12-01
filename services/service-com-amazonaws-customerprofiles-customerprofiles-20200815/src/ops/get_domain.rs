@@ -190,7 +190,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Every statistic is counted off this domain's own stored data
             // (`crate::state::Domain::stats`): the profiles it holds, the objects it
             // holds — each profile is one, beside every object ingested under one of its
-            // object types — and the bytes those objects are stored as.
+            // object types — the bytes those objects are stored as, and the objects it has
+            // been handed to ingest and has not ingested yet.
             stats: Some(domain.stats(now)),
             matching: domain.matching_response(),
             rule_based_matching: domain.rule_based_matching_response(now),

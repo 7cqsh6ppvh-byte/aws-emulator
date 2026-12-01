@@ -1450,6 +1450,12 @@ impl Domain {
     /// objects are stored as. `MeteringProfileCount` is the metered view of the profile
     /// count: a profile counts once more for each whole
     /// [`OBJECTS_PER_METERED_PROFILE`] objects associated with it beyond the first.
+    /// `PendingIngestionObjectCount` is what the domain has still to ingest — see
+    /// [`Domain::pending_ingestion_objects`].
+    ///
+    /// EVERY member of the shape is reported, each at 0 when there is nothing to count: the
+    /// model gives each one a default of `0`, so a caller reading a counter to decide what
+    /// to do next reads a number rather than an absence.
     pub fn stats(&self, now: SystemTime) -> DomainStats {
         let live: Vec<&StoredProfileObject> = self
             .profile_objects
@@ -1489,7 +1495,29 @@ impl Domain {
             metering_profile_count: as_count(metered),
             object_count: as_count(self.profiles.len() + live.len()),
             total_size: as_count(total_size),
+            pending_ingestion_object_count: self.pending_ingestion_objects(),
         }
+    }
+
+    /// The objects this domain has been handed to ingest and has not ingested yet, which is
+    /// what `DomainStats$PendingIngestionObjectCount` counts.
+    ///
+    /// Profile data reaches a domain to be ingested by being written to the upload target of
+    /// one of its upload jobs, and it is the START of that job that performs the ingest
+    /// ([`upload_job_run`]). So what is still owed an ingest is the records of the files
+    /// written to jobs no call has started: once a job is started its records are in the
+    /// domain, counted by `ObjectCount` like every other object it holds. A domain with
+    /// nothing waiting counts none, which is this counter's default — the zero every member
+    /// of the shape reports when there is nothing to count.
+    pub fn pending_ingestion_objects(&self) -> i64 {
+        as_count(
+            self.upload_jobs
+                .values()
+                .filter(|job| job.run.is_none())
+                .filter_map(|job| job.uploaded_file.as_deref())
+                .map(upload_job_run::record_count)
+                .sum(),
+        )
     }
 
     /// How long an object ingested under `object_type_name` is kept, in days: the object
@@ -2592,11 +2620,24 @@ pub fn progress_percentage(started_at: SystemTime, due_at: SystemTime, now: Syst
 }
 
 /// A stored instant as the modelled `timestamp` the wire carries.
+///
+/// This service's `timestamp` shape declares no `@timestampFormat`, so under restJson1
+/// every member targeting it is serialized as EPOCH SECONDS, and AWS carries those at
+/// whole-second granularity: the instant is reported as the second it falls in, with no
+/// sub-second fraction. One definition for the whole service, so no operation reports a
+/// differently shaped number for the same kind of member.
 pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = instant
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    ::aws_smithy_types::DateTime::from_secs(as_epoch_seconds(since_epoch.as_secs()))
+}
+
+/// Whole seconds since the epoch as the wire carries them: a `timestamp` is a signed
+/// value, so an instant past what one can hold is reported at its maximum rather than
+/// wrapping into the past.
+fn as_epoch_seconds(seconds: u64) -> i64 {
+    i64::try_from(seconds).unwrap_or(i64::MAX)
 }
 
 /// The longest a tag key may be: the `@length` maximum of `TagMap`'s key shape `TagKey`.

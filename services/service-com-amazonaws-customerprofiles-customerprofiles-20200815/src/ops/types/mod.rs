@@ -54,6 +54,9 @@ pub mod delete_segment_subscription_types;
 pub mod delete_workflow_types;
 pub mod detect_profile_object_type_types;
 pub mod disassociate_stream_for_segments_types;
+// Declared against the overlay model `smithy-model/local-additions.json` rather than the
+// snapshot — see `smithy-model/LOCAL-ADDITIONS.md`.
+pub mod domain_stats_types;
 pub mod get_auto_merging_preview_types;
 pub mod get_calculated_attribute_definition_types;
 pub mod get_calculated_attribute_for_profile_types;
@@ -216,6 +219,8 @@ pub use delete_workflow_types::*;
 pub use detect_profile_object_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_stream_for_segments_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use domain_stats_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_auto_merging_preview_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

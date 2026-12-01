@@ -17,7 +17,7 @@
 
 use serde_json::{json, Value};
 
-use crate::domain_profile_lifecycle::{error_code, Emulator};
+use crate::domain_profile_lifecycle::{error_code, Emulator, REGION};
 
 /// The configuration every row starts from, so what an update leaves alone is visible.
 /// `DefaultEncryptionKey` and `DeadLetterQueueUrl` are set here because an update's
@@ -211,6 +211,11 @@ async fn update_domain_writes_only_the_members_the_request_carries() {
 /// the domain was most recently edited" — and leaves `CreatedAt` where the create put it.
 /// Asserted over a sequence of updates, so the invariant is that the edit timestamp only
 /// ever advances.
+///
+/// The wire carries a `timestamp` as whole epoch seconds, so the advance is made
+/// observable by putting the stored instants BACK before each update — the clock does not
+/// have to be waited out for the invariant to be visible, and nothing in the test depends
+/// on how fast the host runs.
 #[tokio::test]
 async fn update_domain_advances_last_updated_at_and_never_created_at() {
     let emulator = Emulator::new();
@@ -219,19 +224,15 @@ async fn update_domain_advances_last_updated_at_and_never_created_at() {
         .await;
     assert_eq!(status, 200, "CreateDomain: expected 200, got {status} {created:?}");
 
-    let created_at = created
-        .get("CreatedAt")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| panic!("CreateDomain: no CreatedAt in {created:?}"));
     let mut previous = created
         .get("LastUpdatedAt")
         .and_then(Value::as_f64)
         .unwrap_or_else(|| panic!("CreateDomain: no LastUpdatedAt in {created:?}"));
 
     for days in [1_i64, 30, 1098] {
-        // The timestamp comes from the clock, so the calls are separated enough for the
-        // advance to be observable at the sub-second precision the wire carries.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        // The timestamps the next update is measured against: aged by a span far longer
+        // than one whole second, the granularity the wire reports.
+        let (created_at, aged) = age_stored_stamps(&emulator, "stamps");
 
         let case = format!("DefaultExpirationDays={days}");
         let (status, updated) = emulator
@@ -256,11 +257,44 @@ async fn update_domain_advances_last_updated_at_and_never_created_at() {
             .and_then(Value::as_f64)
             .unwrap_or_else(|| panic!("case {case:?}: no LastUpdatedAt in {updated:?}"));
         assert!(
-            last_updated_at > previous,
-            "case {case:?}: expected LastUpdatedAt to advance past {previous}, got {last_updated_at}"
+            last_updated_at > aged && last_updated_at >= previous,
+            "case {case:?}: expected LastUpdatedAt to advance past {aged} and never fall \
+             back from {previous}, got {last_updated_at}"
         );
         previous = last_updated_at;
     }
+}
+
+/// Put the stored `CreatedAt` and `LastUpdatedAt` of one domain back by [`AGED_BY`],
+/// answering the two instants as the wire now reports them (whole epoch seconds).
+///
+/// The store is seeded directly because what the rule is about is that an UPDATE moves the
+/// edit timestamp: ageing the record makes that move observable at the granularity the
+/// wire carries without any test waiting for the clock.
+fn age_stored_stamps(emulator: &Emulator, domain: &str) -> (f64, f64) {
+    use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::{
+        service_state, Domain,
+    };
+
+    let state = service_state(&*emulator.engine).expect("this service's store");
+    let mut store = state.lock();
+    let stored: &mut Domain = store.domain_mut(REGION, domain).expect("the stored domain");
+    stored.created_at -= AGED_BY;
+    stored.last_updated_at -= AGED_BY;
+    (epoch_seconds(stored.created_at), epoch_seconds(stored.last_updated_at))
+}
+
+/// How far back [`age_stored_stamps`] puts a stored instant: generously more than the one
+/// second the wire's granularity is, so the advance an update makes is unmistakable.
+const AGED_BY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// One instant as the wire reports it: whole epoch seconds, the shape a `timestamp`
+/// member of this service serializes as.
+fn epoch_seconds(instant: std::time::SystemTime) -> f64 {
+    instant
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .expect("an instant after the epoch")
+        .as_secs() as f64
 }
 
 /// Turning on rule-based matching or the data store with an update is asynchronous work,

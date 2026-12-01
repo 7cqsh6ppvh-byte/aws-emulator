@@ -8,8 +8,12 @@
 //! object of the standard profile model, so `ObjectCount` ("The total number of objects in
 //! domain") counts every profile once beside every object ingested under one of the
 //! domain's object types; `TotalSize` ("The total size, in bytes, of all objects in the
-//! domain") grows with the bytes those objects carry; and `MeteringProfileCount` is the
-//! metered view of the profile count.
+//! domain") grows with the bytes those objects carry; `MeteringProfileCount` is the
+//! metered view of the profile count; and `PendingIngestionObjectCount` is what the domain
+//! has been handed to ingest and has not ingested yet, which
+//! `tests/all/pending_ingestion_objects.rs` drives through the writes that queue it.
+//!
+//! The reader below is this crate's one `Stats` reader, shared with that suite.
 //!
 //! The assertions are a SWEEP over a sequence of writes rather than one recorded shape, and
 //! `TotalSize` is asserted as a size — zero when the domain is empty, strictly larger when
@@ -24,17 +28,18 @@ use serde_json::{json, Value};
 use crate::domain_profile_lifecycle::{Emulator, REGION};
 use crate::profile_objects::{contact, ingest, put_contact_type};
 
-/// The four members `DomainStats` declares, as a response reports them.
+/// The members `DomainStats` declares, as a response reports them.
 #[derive(Debug, PartialEq, Eq)]
-struct Stats {
-    profile_count: i64,
-    metering_profile_count: i64,
-    object_count: i64,
-    total_size: i64,
+pub(crate) struct Stats {
+    pub(crate) profile_count: i64,
+    pub(crate) metering_profile_count: i64,
+    pub(crate) object_count: i64,
+    pub(crate) total_size: i64,
+    pub(crate) pending_ingestion_object_count: i64,
 }
 
 /// `GetDomain`'s `Stats`, asserting the read succeeded and that every member is reported.
-async fn stats(emulator: &Emulator, case: &str, domain: &str) -> Stats {
+pub(crate) async fn stats(emulator: &Emulator, case: &str, domain: &str) -> Stats {
     let (status, body) = emulator.send("GET", &format!("/domains/{domain}"), None).await;
     assert_eq!(
         status, 200,
@@ -50,6 +55,7 @@ async fn stats(emulator: &Emulator, case: &str, domain: &str) -> Stats {
         metering_profile_count: member("MeteringProfileCount"),
         object_count: member("ObjectCount"),
         total_size: member("TotalSize"),
+        pending_ingestion_object_count: member("PendingIngestionObjectCount"),
     }
 }
 
@@ -70,6 +76,7 @@ async fn the_domain_stats_are_counted_off_the_data_the_domain_holds() {
             metering_profile_count: 0,
             object_count: 0,
             total_size: 0,
+            pending_ingestion_object_count: 0,
         },
         "case \"a fresh domain\": expected every statistic at zero"
     );

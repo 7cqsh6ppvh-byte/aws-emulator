@@ -182,6 +182,27 @@ pub struct ReportedUploadJob {
     pub results_summary: ResultsSummary,
 }
 
+/// How many profile records one upload file holds: the data records of the CSV, past the
+/// header row its columns are named by, and never more than the [`MAX_UPLOAD_JOB_RECORDS`]
+/// one run reads.
+///
+/// This is what a run of that file accounts for — every record a run reads reaches one of
+/// the counters [`UploadJobCounters`] holds, whether it is ingested or failed — so it is
+/// also the number of objects a file waiting for a start is waiting to have ingested. A
+/// record past the cap is one no run reads, so it is not waiting for anything; and the count
+/// a read performs is bounded by that same cap rather than by the size of the file. Bytes
+/// whose columns this process cannot read hold no record: there is nothing for a run to map.
+pub fn record_count(file: &[u8]) -> usize {
+    let mut reader = ::csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(file);
+    if reader.headers().is_err() {
+        return 0;
+    }
+    reader.records().take(MAX_UPLOAD_JOB_RECORDS).count()
+}
+
 impl StoredUploadJob {
     /// This job as the wire reports it at `now`.
     ///
