@@ -153,8 +153,7 @@ pub const MAX_VERSIONS_PER_CONNECTOR: usize = 100;
 /// workflow needs.
 pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 
-/// The instant the outcome of the asynchronous work a call `started` falls due: the instant
-/// that call answers.
+/// The instant the outcome of the asynchronous work a call `started` falls due.
 ///
 /// That work is provisioning a new connector (`PENDING` -> `ACTIVE`, on the connector and
 /// on the version the create minted), a configuration update (`LastUpdateStatus`
@@ -165,33 +164,40 @@ pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 /// to poll the connector state until it reaches `ACTIVE`"; an update's status "transitions
 /// through `InProgress` to `Successful`".
 ///
-/// Everything such an outcome depends on is resolved and persisted by the call that starts
-/// it — the subnets, the security groups and the operator role a connector names, the
-/// configuration an update carries, the version a runtime create mints — so once that call
-/// answers there is nothing left for the clock to wait for and the outcome is owed from
-/// that instant. This is what the documented poll loop needs: a client that "polls the
-/// connector state until it reaches `ACTIVE`" is told to loop until the work converges, not
-/// to pay a span of wall clock for every lifecycle step it takes, so its FIRST look reports
-/// the state the work reached.
+/// The window therefore has a LENGTH ([`ASYNCHRONOUS_WORK_TAKES`]). The model states
+/// behaviours over it that only a record a LATER CALL still finds transient can serve:
+/// `GetNetworkConnector` is the read a client is told to poll "until it reaches `ACTIVE`",
+/// so `PENDING` is a state that read reports and not only a value in the create's own `202`;
+/// and `UpdateNetworkConnector`'s "the connector must be in `ACTIVE` state to accept
+/// updates" and `DeleteNetworkConnector`'s "you can delete connectors in `ACTIVE` or
+/// `FAILED` states" are refusals a caller meets by acting on a connector it has just
+/// created. A window of no length at all leaves every one of those unreachable, however
+/// faithfully each is written.
 ///
-/// The transient is still reported where the model exposes it: the `202` answer of the call
-/// that starts the work is the record as that call wrote it (`State` `PENDING` on the
-/// create, `LastUpdateStatus` `InProgress` on the update), so a client does observe the
-/// state the resource starts in, and the state behaviours the model states over a record
-/// the clock still owes something — `UpdateNetworkConnector`'s "the connector must be in
-/// `ACTIVE` state to accept updates" and `DeleteNetworkConnector`'s "you can delete
-/// connectors in `ACTIVE` or `FAILED` states" — hold for every such record, whatever put it
-/// there and however its due instant was reached. The one window with a LENGTH is the one
-/// the model states a behaviour over that no instantaneous outcome could serve: a deletion
-/// in flight ([`DELETION_COMPLETES_AFTER`]).
+/// Its length is the emulator's own, and it is short: one span, far inside the interval the
+/// documented poll loop looks at, so a client that "polls the connector state until it
+/// reaches `ACTIVE`" converges in its first look or two rather than paying a long wait for
+/// every lifecycle step it takes. The one window with a length of its own is a deletion in
+/// flight ([`DELETION_COMPLETES_AFTER`]), which the repeat-delete arm of that operation is
+/// stated over.
 ///
 /// Nothing sleeps, and no read advances anything: the instant is stored on the record and
 /// materialised by whichever later call reports it ([`NetworkConnector::settle`]), so the
 /// outcome is owed whether or not anybody calls, and a record carrying a due instant that
 /// has not been reached still reports its transient through every operation.
 pub fn settles_at(started: SystemTime) -> SystemTime {
-    started
+    started + ASYNCHRONOUS_WORK_TAKES
 }
+
+/// How long the asynchronous work a call starts takes before its outcome is owed.
+///
+/// THIS SPAN IS THE EMULATOR'S: AWS provisions ENIs in a VPC in however long that takes, and
+/// no document states a duration for it. It is one span of this service's clock — long enough
+/// that the call a client makes straight after the one that started the work still finds the
+/// record transient, which is what the state the model exposes and the refusals it states over
+/// that window need, and short enough that the documented poll loop converges inside a single
+/// look of a client's own interval.
+pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_secs(3);
 
 /// How long a connector a delete has been accepted for stays in the store before the clock
 /// forgets the record — the `DELETING` -> the-record-is-gone transition.

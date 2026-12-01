@@ -709,9 +709,15 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         // gone terminal). That stop is what keeps the container from reaching the rest of its
         // program: a container the service stopped at the deadline delivers only the lines it
         // had written by then, and nothing its program would have written after it — the same
-        // reading as a container a caller's `TerminateJob` stopped. Waiting for the task to
-        // finish first would let it run its program to the end and deliver that output for a job
-        // reported FAILED for never having finished.
+        // reading as a container a caller's `TerminateJob` stopped.
+        //
+        // The end is written where the attempt's RUN ends and not before: until then the
+        // attempt is one that has not finished, so the job stays RUNNING with its `startedAt`
+        // on the record and a client polling it reads that attempt running
+        // ([`Self::terminated_attempt_ends_at`], which the clock then ends it at). What the
+        // task comes to in the meantime is not this job's end either — its work does not
+        // finish inside the allowance — so a task this read already found over leaves the job
+        // nothing to wait for but that instant.
         if let Some(deadline) = self.attempt_outlasted_its_timeout(job_id) {
             if report.stopped() {
                 // This read already found the task over, so there is nothing left for the job's
@@ -719,6 +725,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 if let Some(job) = self.jobs.get_mut(job_id) {
                     job.task_dispatch = JobTaskDispatch::Waiting;
                 }
+            }
+            let ends_at = self.terminated_attempt_ends_at(job_id).unwrap_or(deadline);
+            if ends_at > now {
+                self.set_job_due(job_id, Some(ends_at));
+                return;
             }
             self.time_out_attempt(job_id, deadline);
             return;

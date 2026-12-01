@@ -38,12 +38,16 @@
 //! so a job whose next step is further off than its own timeout is still ended when that
 //! timeout runs out and not when its step was due.
 //!
-//! The attempt a job is RUNNING is ended as soon as the service knows its work will not finish
-//! inside that allowance, which is the instant the work's own account of its duration is read
-//! ([`super::attempt_work`]) — and not when that work happens to stop. That is what keeps the
-//! CONTAINER from producing what it would only have produced after the deadline: the end of the
-//! job stops the task it was running as ([`super::ecs_task`]), and the program this service
-//! performs itself is stopped where the deadline falls inside it
+//! The attempt a job is RUNNING is ended where its RUN ends, and not before: until that
+//! instant the attempt is one that has not finished, so the job is reported `RUNNING` with its
+//! `startedAt` on the record and a client polling it reads that attempt running
+//! ([`ComAmazonawsBatchAwsbatchv20160810State::terminated_attempt_ends_at`]). What its work
+//! would have come to does not end it earlier — the service already knows that work does not
+//! finish inside the allowance ([`super::attempt_work`]) — and the instant the job REPORTS as
+//! its `stoppedAt` is the deadline `attemptDurationSeconds` names, so a terminated attempt
+//! reports exactly the duration the request allowed it. The end of the job stops the task it
+//! was running as ([`super::ecs_task`]), and the program this service performs itself is
+//! stopped where the deadline falls inside it
 //! ([`super::container_run::ContainerRun::StoppedForItsDeadline`]), so the lines either one
 //! delivered are exactly the ones its container wrote before the attempt ran out of time.
 //!
@@ -62,6 +66,25 @@ use super::*;
 /// exceeding the timeout the request asked for — and nothing of the job, the way AWS Batch
 /// words the end of an attempt it terminated for its timeout.
 pub const ATTEMPT_TIMEOUT_REASON: &str = "Job attempt duration exceeded timeout";
+
+/// How long an attempt this service is going to TERMINATE for its timeout is run for, at most,
+/// before the end is written — in milliseconds.
+///
+/// THIS SPAN IS THE EMULATOR'S, and it is the one place a job's attempt waits on a real clock.
+/// The work of an attempt is performed in COMPRESSED time here (the seconds a program's `sleep`
+/// names are its own account of how long it took, [`super::attempt_work`]), so the deadline on
+/// that work is reached in compressed time too: an emulator that waited out the whole
+/// allowance would spend more clock on a job it is about to terminate than on one it runs to
+/// completion.
+///
+/// What it is sized by is OBSERVABILITY: `JobStatus$RUNNING` is a status a client polls for
+/// before it attaches to a job's run, so an attempt the service is going to terminate has to be
+/// readable in `RUNNING` by a client polling at AWS's own cadence (a handful of seconds) rather
+/// than between two of its reads. The INSTANTS the job reports are not shortened by it: a
+/// terminated attempt's `stoppedAt` is the deadline its own `attemptDurationSeconds` names
+/// ([`Self::attempt_deadline`]), so `stoppedAt - startedAt` is exactly the duration the request
+/// asked for.
+pub const TERMINATED_ATTEMPT_RUNS_FOR_MILLIS: i64 = 20_000;
 
 impl ComAmazonawsBatchAwsbatchv20160810State {
     /// The instant `id`'s current attempt runs out of the time its `timeout` allows it, or
@@ -94,6 +117,28 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .and_then(|attempt| attempt.started_at)
             .or(job.started_at)?;
         Some(started_at.saturating_add(i64::from(seconds).saturating_mul(1_000)))
+    }
+
+    /// The instant the clock ENDS `id`'s attempt for its timeout, for an attempt whose work
+    /// does not finish inside the allowance ([`super::attempt_work`]) — and `None` for a job
+    /// with no such attempt.
+    ///
+    /// The attempt's own start plus the lesser of its allowance and
+    /// [`TERMINATED_ATTEMPT_RUNS_FOR_MILLIS`]: the end is owed by the clock, so the attempt is
+    /// readable in `RUNNING` until it falls, and the span it waits is the compressed one this
+    /// emulator performs the attempt's work in. The instant the job then REPORTS is the
+    /// deadline `attemptDurationSeconds` names ([`Self::attempt_deadline`]) and not this one,
+    /// so what a reader sees of a terminated attempt is the duration the request asked for.
+    pub(super) fn terminated_attempt_ends_at(&self, id: &str) -> Option<i64> {
+        let job = self.jobs.get(id)?;
+        let allowance = Self::attempt_allowance_millis(job)?;
+        let started_at = job
+            .attempts
+            .last()
+            .filter(|attempt| attempt.ended_at.is_none())
+            .and_then(|attempt| attempt.started_at)
+            .or(job.started_at)?;
+        Some(started_at.saturating_add(allowance.min(TERMINATED_ATTEMPT_RUNS_FOR_MILLIS)))
     }
 
     /// Point `id`'s clock-owed transition at `due`, or at its attempt's deadline when that

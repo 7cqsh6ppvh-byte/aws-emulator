@@ -361,7 +361,6 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
         // through both reads.
         let first = &listed[0];
         let map_run_arn = string(first, "mapRunArn");
-        let executed = machine.clone();
         let children = emulator
             .ok("ListExecutions", &json!({ "mapRunArn": &map_run_arn }))
             .await;
@@ -377,8 +376,8 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
         );
         for child in &children {
             assert_eq!(
-                string(child, "stateMachineArn"),
-                executed,
+                &string(child, "stateMachineArn"),
+                machine,
                 "case {case:?}: a listed child names the state machine it ran under, \
                  got {child:?}"
             );
@@ -389,8 +388,8 @@ async fn a_map_run_reports_the_label_of_the_child_state_machine_it_executed() {
                 )
                 .await;
             assert_eq!(
-                string(&described, "stateMachineArn"),
-                executed,
+                &string(&described, "stateMachineArn"),
+                machine,
                 "case {case:?}: the describe of a child names the state machine it ran \
                  under, got {described:?}"
             );

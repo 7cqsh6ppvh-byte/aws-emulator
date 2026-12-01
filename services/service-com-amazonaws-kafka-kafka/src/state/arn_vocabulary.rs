@@ -124,6 +124,66 @@ pub fn is_cluster_arn(value: &str) -> bool {
     is_kafka_arn_for(value, "cluster")
 }
 
+/// Whether `value` is shaped like a cluster ARN Amazon MSK itself MINTS — a
+/// cluster ARN ([`is_cluster_arn`]) whose identifier segment carries the cluster's
+/// own uuid, as `cluster/<name>/<uuid>` optionally followed by `-<type segment>`
+/// (the ordinal of a provisioned cluster, the serverless marker for a serverless
+/// one, which is how this service's own ARNs are built).
+///
+/// The stricter reading of a cluster REFERENCE, for the surfaces that distinguish a
+/// reference the service cannot read from a resource it cannot find: a cluster's
+/// identifier is not a name the caller chooses, so a value carrying anything else
+/// in that segment identifies no cluster of ANY endpoint and is a parameter the
+/// service cannot act on, where a reference of this shape may simply name a cluster
+/// this endpoint holds no record of. [`is_cluster_arn`] stays the looser reading
+/// the surfaces that report every unresolved reference the same way use.
+pub fn is_minted_cluster_arn(value: &str) -> bool {
+    cluster_arn_identifier(value).is_some_and(identifier_carries_a_cluster_uuid)
+}
+
+/// The identifier segment of the cluster ARN `value`, or `None` for a value that is
+/// not a cluster ARN at all — read through the same split [`is_cluster_arn`] uses,
+/// so the two cannot disagree about where that segment is.
+fn cluster_arn_identifier(value: &str) -> Option<&str> {
+    let resource = kafka_arn_resource(value)?;
+    let mut segments = resource.split('/');
+    match (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) {
+        (Some(CLUSTER_RESOURCE_TYPE), Some(name), Some(id), None)
+            if !name.is_empty() && !id.is_empty() =>
+        {
+            Some(id)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a cluster ARN's identifier segment opens with a cluster uuid: the
+/// 8-4-4-4-12 hexadecimal form, with anything that follows it separated by `-`
+/// (the type segment this service appends).
+fn identifier_carries_a_cluster_uuid(identifier: &str) -> bool {
+    /// The hexadecimal group lengths of a uuid, in order.
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    let mut groups = identifier.split('-');
+    for length in GROUPS {
+        let Some(group) = groups.next() else {
+            return false;
+        };
+        if group.len() != length || !group.chars().all(|digit| digit.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    // What follows the uuid is the cluster's type segment, which this service
+    // appends and AWS fills with an ordinal or the serverless marker; a reference
+    // that stops at the uuid carries none, and either way nothing beyond the uuid
+    // identifies the cluster.
+    true
+}
+
 /// The input member the cluster-scoped operations carry their cluster's ARN in,
 /// named as the API documents it on the wire — the camelCase spelling the
 /// request itself uses, not the Smithy structure member's identifier. What those

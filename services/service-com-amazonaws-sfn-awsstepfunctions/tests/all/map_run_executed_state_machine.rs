@@ -293,7 +293,8 @@ async fn a_map_run_names_the_processor_it_executed_and_its_children_the_state_ma
 /// after it: `DescribeStateMachine` on it describes the processor the run executed and
 /// reports that label, while the same ARN with the label removed describes the state
 /// machine itself, whose own listing holds the execution that started the Map Run and
-/// none of the children it dispatched.
+/// none of the children it dispatched. An API that takes a state machine's own ARN refuses
+/// the labeled one with the modelled reason, which is what makes the two ARNs distinct.
 #[tokio::test]
 async fn the_arn_a_map_run_names_addresses_the_processor_it_executed() {
     let emulator = Emulator::new();
@@ -368,8 +369,33 @@ async fn the_arn_a_map_run_names_addresses_the_processor_it_executed() {
              {described:?}"
         );
 
-        // "A child is indexed under its Map Run and not under its state machine": the
-        // state machine's own listing holds the execution that started the Map Run.
+        // An API that takes a state machine's own ARN refuses a labeled one with the
+        // modelled reason — which is what makes this value a qualified ARN rather than
+        // another spelling of the parent's.
+        for operation in ["StartExecution"] {
+            let (status, body) = emulator
+                .call(
+                    operation,
+                    &json!({ "stateMachineArn": &named, "name": "fed-back" }),
+                )
+                .await;
+            assert_eq!(
+                (
+                    status,
+                    body.get("__type").and_then(Value::as_str),
+                    body.get("reason").and_then(Value::as_str),
+                ),
+                (
+                    400,
+                    Some("ValidationException"),
+                    Some("API_DOES_NOT_SUPPORT_LABELED_ARNS"),
+                ),
+                "case {case:?}: {operation} must refuse a labeled ARN, got {status} {body:?}"
+            );
+        }
+
+        // The state machine's OWN listing still holds the execution that started the Map
+        // Run and none of the children it dispatched.
         let executions = emulator
             .ok("ListExecutions", &json!({ "stateMachineArn": &machine }))
             .await;

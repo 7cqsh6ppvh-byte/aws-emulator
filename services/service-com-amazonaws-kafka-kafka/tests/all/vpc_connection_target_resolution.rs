@@ -4,23 +4,25 @@
 //! no cluster for, driven end to end over the same `MultiServiceRouter` the
 //! emulator serves from (the shared `kafka_harness`).
 //!
-//! RULE under test: a cluster REFERENCE this endpoint holds no cluster under is an
-//! ABSENCE, and every operation of this service answers it as one — HTTP 404
-//! `NotFoundException` naming the cluster member at fault in `invalidParameter`,
-//! carrying the service's one fixed not-found sentence — whatever the operation's
-//! published error union lists, which is also what the other operation naming its
-//! cluster in the BODY answers (`GetCompatibleKafkaVersions`). The authorization
-//! decision this create takes is taken on the REQUEST, before the target is
-//! resolved, so it still answers a value that stands for no cluster resource at
-//! all; and a value naming a resource of another KIND is no cluster reference, so
-//! the operation refuses it as the parameter it cannot read.
+//! RULE under test: a cluster REFERENCE of the shape Amazon MSK mints that this
+//! endpoint holds no cluster under is an ABSENCE, and every operation of this
+//! service answers it as one — HTTP 404 `NotFoundException` naming the cluster
+//! member at fault in `invalidParameter`, carrying the service's one fixed
+//! not-found sentence — whatever the operation's published error union lists, which
+//! is also what the other operation naming its cluster in the BODY answers
+//! (`GetCompatibleKafkaVersions`). The authorization decision this create takes is
+//! taken on the REQUEST, before the target is resolved, so it still answers a value
+//! that stands for no cluster resource at all; a value naming a resource of another
+//! KIND, and one whose identifier segment carries no cluster uuid, are no cluster
+//! reference the service can act on, so the operation refuses them as the parameter
+//! it cannot read (`crate::cluster_reference_shape_precedence` pins that side).
 //!
-//! The rows span what the rule generalises over — every way a well-formed
-//! reference resolves to no cluster of this endpoint:
+//! The rows span what the rule generalises over — every way a reference of the
+//! minted shape resolves to no cluster of this endpoint:
 //!
 //! * a cluster ARN of this account and region naming a cluster that was never
 //!   created;
-//! * one whose identifier segment is not of the form this service mints;
+//! * one that stops at the cluster's uuid, carrying no type segment after it;
 //! * a cluster that WAS created here and then deleted;
 //! * a live cluster of ANOTHER region's endpoint;
 //!
@@ -134,8 +136,8 @@ async fn a_target_this_endpoint_holds_no_cluster_for_is_answered_as_an_absence()
     let unresolvable: Vec<(&str, String)> = vec![
         ("a cluster never created", never_created("no-target-ghost")),
         (
-            "an identifier segment this service never minted",
-            format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/no-target-odd-id/not-a-valid-uuid"),
+            "a reference that stops at the cluster uuid",
+            format!("arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/no-target-bare-uuid/11111111-2222-4333-8444-555555555555"),
         ),
         ("a cluster this endpoint deleted", doomed.clone()),
         ("a live cluster of another region", elsewhere.clone()),

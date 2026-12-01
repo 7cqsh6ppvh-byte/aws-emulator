@@ -806,10 +806,10 @@ async fn the_calls_a_provisioning_connector_refuses_are_served_once_it_falls_due
 }
 
 /// CONVERGENCE as the documented client experiences it, with NOTHING arranged: the create's
-/// own answer carries the transient, the FIRST call a client takes after it already reports
-/// the state the provisioning reached, and the connector stays there — so the loop
-/// `CreateNetworkConnector` prescribes converges on its first look however long its poll
-/// interval is.
+/// own answer carries the transient, the call a client takes straight after it STILL finds the
+/// connector provisioning — which is what makes `PENDING` a state `GetNetworkConnector`
+/// reports and the refusals stated over that window reachable — and the documented poll
+/// converges on `ACTIVE` inside a client's own look, after which the connector stays there.
 ///
 /// The rows span the configuration and `Name` the connector was created from
 /// ([`converging_rows`]), each paired with a different operation to report it through.
@@ -817,7 +817,7 @@ async fn the_calls_a_provisioning_connector_refuses_are_served_once_it_falls_due
 /// form by [`the_first_call_after_provisioning_falls_due_reports_active`] and
 /// [`no_number_of_reads_brings_provisioning_forward`].
 #[tokio::test]
-async fn the_first_call_a_client_takes_after_the_create_reports_active() {
+async fn a_client_that_polls_after_the_create_converges_on_active() {
     for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
         let report = EVERY_REPORT[index % EVERY_REPORT.len()];
         let case = format!("{row}, reported through {report:?}");
@@ -826,9 +826,9 @@ async fn the_first_call_a_client_takes_after_the_create_reports_active() {
 
         let first = reported_state(&router, report, &connector).await;
         assert_eq!(
-            first, "ACTIVE",
-            "case {case:?}: the FIRST call a client takes after the create reports the state \
-             the provisioning reached, got {first:?}"
+            first, "PENDING",
+            "case {case:?}: the call taken straight after the create must still report the \
+             provisioning the clock owes, got {first:?}"
         );
 
         poll_report_until_active(&router, report, &connector, &case).await;
@@ -920,40 +920,48 @@ async fn a_client_that_polls_after_an_update_converges_on_the_settled_status() {
     }
 }
 
-/// RULE, with NOTHING arranged and exactly ONE look per transition: the outcome of the
-/// asynchronous work a call of this control plane starts is owed from that call, so the
-/// FIRST report of the record after it already carries the state the work reached. This is
-/// what the documented convergence rests on — `CreateNetworkConnector` tells a client to
-/// "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`", and a
-/// loop whose first look reports `ACTIVE` converges whatever its poll interval is, instead
-/// of charging the client that interval for every lifecycle step it takes.
+/// RULE, with NOTHING arranged and exactly ONE look per transition: the asynchronous work a
+/// call of this control plane starts is still in flight to the call that FOLLOWS it, so the
+/// first report of the record after it carries the work in flight rather than its outcome.
+/// This is what the states the model exposes rest on — `CreateNetworkConnector` tells a client
+/// to "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`", which
+/// is a loop over a state that read can report, and the refusals the model states over a
+/// connector that is not `ACTIVE` are met by a client acting on one it has just created. Once
+/// the work falls due, one look reports the state it reached.
 ///
 /// The rows span what the rule generalises over: WHICH transition (provisioning a new
 /// connector, and the update whose `LastUpdateStatus` "transitions through `InProgress` to
 /// `Successful`" with the version it appends provisioning in turn), WHICH operation reports
 /// it, and the configuration and `Name` the connector was created from
-/// ([`converging_rows`]). Nothing here polls: a row whose transition needed a second look
-/// fails.
+/// ([`converging_rows`]). Nothing here waits out a span: the due instant the record carries is
+/// moved ([`reschedule`]), so each half is exactly one look.
 #[tokio::test]
-async fn one_look_after_the_call_that_starts_the_work_reports_the_reached_state() {
+async fn the_call_after_the_one_that_starts_the_work_still_reports_it_in_flight() {
     for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
         let report = EVERY_REPORT[index % EVERY_REPORT.len()];
         let case = format!("{row}, reported through {report:?}");
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let connector = start_provisioning(&router, &case, name, configuration).await;
 
-        // Provisioning: the create's own answer carried PENDING, and this one look reports
-        // the state the provisioning reached.
+        // Provisioning: the create's own answer carried PENDING, and this one look still
+        // reports the provisioning the clock owes.
         let first = reported_state(&router, report, &connector).await;
         assert_eq!(
-            first, "ACTIVE",
-            "case {case:?}: one look after the create must report the state the provisioning \
-             reached, got {first:?}"
+            first, "PENDING",
+            "case {case:?}: one look after the create must still report the provisioning the \
+             clock owes, got {first:?}"
+        );
+        reschedule(&engine, &connector.name, &case, SystemTime::now() - ALREADY_DUE);
+        let settled = reported_state(&router, report, &connector).await;
+        assert_eq!(
+            settled, "ACTIVE",
+            "case {case:?}: one look once the provisioning falls due must report the state it \
+             reached, got {settled:?}"
         );
 
         // An update: its own answer carries the transient status, and the first report after
-        // it carries both the status the update reached and the reached state of the version
-        // it appended.
+        // it still carries that status, with the status the update reached and the reached
+        // state of the version it appended one look after it falls due.
         let updated = update(
             &router,
             &connector.id,
@@ -973,19 +981,28 @@ async fn one_look_after_the_call_that_starts_the_work_reports_the_reached_state(
             at(&updated.body, "/LastUpdateStatus")
         );
 
+        let during = get(&router, &connector.name).await;
+        assert_eq!(
+            text(&during.body, "/LastUpdateStatus"),
+            "InProgress",
+            "case {case:?}: one look after the update must still report it in flight, got {:?}",
+            at(&during.body, "/LastUpdateStatus")
+        );
+
+        reschedule(&engine, &connector.name, &case, SystemTime::now() - ALREADY_DUE);
         let after_update = get(&router, &connector.name).await;
         assert_eq!(
             text(&after_update.body, "/LastUpdateStatus"),
             "Successful",
-            "case {case:?}: one look after the update must report the status it reached, got \
-             {:?}",
+            "case {case:?}: one look once the update falls due must report the status it \
+             reached, got {:?}",
             at(&after_update.body, "/LastUpdateStatus")
         );
         let versions = list_versions(&router, &connector.name, "").await;
         assert_eq!(
             at(&versions.body, "/NetworkConnectorVersions/1/State"),
             json!("ACTIVE"),
-            "case {case:?}: one look after the update must report the appended version in the \
+            "case {case:?}: one look once it falls due must report the appended version in the \
              state its provisioning reached, got {:?}",
             versions.body
         );

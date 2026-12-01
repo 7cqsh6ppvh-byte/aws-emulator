@@ -465,8 +465,9 @@ async fn a_freed_name_rebinds_while_the_old_id_names_nothing() {
 
     // Deleting by NAME now addresses the live connector, which is the one that goes — and
     // it answers under its OWN ARN, whose resource segment is its own Id. A delete needs it
-    // ACTIVE, which is what the clock owed the re-created connector from the create that
-    // started its provisioning, so the calls above already report it there.
+    // ACTIVE, which is what the clock owes the re-created connector: the case polls for the
+    // CONDITION the documented loop polls for rather than for a span.
+    provisioned(&router, name).await;
     let live = delete(&router, name).await;
     assert_accepted(
         "the live connector by name",

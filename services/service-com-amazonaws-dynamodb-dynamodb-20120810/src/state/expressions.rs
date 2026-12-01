@@ -1782,6 +1782,15 @@ impl DocumentPath {
         }
     }
 
+    /// The indexes this path steps through, in order: the list elements it addresses by
+    /// POSITION rather than by a name the document stores.
+    pub(crate) fn indexes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().filter_map(|step| match step {
+            PathStep::Index(index) => Some(*index),
+            PathStep::Attribute(_) => None,
+        })
+    }
+
     /// How the path reads, for a refusal message and for the prefix index two actions
     /// are checked for overlap through.
     fn render(&self) -> String {

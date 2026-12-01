@@ -14,12 +14,14 @@
 //!    addressed key stays under that floor, and it DOES move by the operand attributes' own
 //!    name bytes — which an `ExpressionAttributeNames` alias does not shrink, because what is
 //!    charged is the attribute the alias resolves to;
-//! 2. every element nested in a document costs one byte beside what addresses it: a map
-//!    entry is addressed by its NAME, charged the bytes that name it, while a list element is
-//!    addressed by an index the document itself carries, which costs nothing of its own. So
-//!    an assignment whose target reaches into a document tops out below a plain assignment's
-//!    ceiling by exactly what the document it builds costs, and a one-entry map keyed by one
-//!    character costs one byte more than a one-element list — the name it carries.
+//! 2. every element nested in a document costs one byte beside what ADDRESSES it, and that
+//!    address is charged exactly once: a map entry is addressed by its NAME, which the
+//!    document stores and the item is charged for, while a list element is addressed by an
+//!    INDEX the document stores nothing of, so the index the request names is charged as part
+//!    of what that request asked for. So an assignment whose target reaches into a document
+//!    tops out below a plain assignment's ceiling by what the document it builds costs plus
+//!    that address, and an assignment into a one-element list and one into a one-entry map
+//!    keyed by one character move the ceiling by the same amount.
 //!
 //! Both are read off the ceiling the documented 400 KB item quota puts on one update
 //! ("Service, Account, and Table Quotas": "The maximum item size in DynamoDB is 400 KB"),
@@ -327,9 +329,11 @@ async fn an_arithmetic_clause_is_charged_the_operands_it_reads_and_not_a_short_k
 }
 
 /// One row of the document table: the target the assignment reaches, the document the item
-/// already holds there, and what the attribute the write leaves behind costs beside the
-/// operand — 3 bytes for the document itself, plus each element's own bytes, plus one byte
-/// per element and, for a map entry, the bytes of the name that addresses it.
+/// already holds there, and what the write costs beside the operand — 3 bytes for the
+/// document itself, plus each element's own bytes, plus one byte per element, plus the bytes
+/// that ADDRESS the element the write reaches: a map entry's name, which the document stores,
+/// and a list index, which it does not and which the REQUEST is charged for instead
+/// (`crate::update_target_path_charge` is the suite for that half of the rule).
 struct Document {
     case: &'static str,
     attribute: &'static str,
@@ -354,16 +358,17 @@ fn document_rows() -> Vec<Document> {
             attribute: "d",
             target: "d[0]",
             held: json!({"L": [{"S": "z"}]}),
-            // name 1 + document 3 + one element's byte 1.
-            overhead: 1 + 3 + 1,
+            // name 1 + document 3 + one element's byte 1 + the index that addresses it 1.
+            overhead: 1 + 3 + 1 + 1,
         },
         Document {
             case: "a two-element list, writing the first",
             attribute: "d",
             target: "d[0]",
             held: json!({"L": [{"S": "z"}, {"S": "z"}]}),
-            // name 1 + document 3 + two elements' bytes 2 + the element left in place 1.
-            overhead: 1 + 3 + 2 + 1,
+            // name 1 + document 3 + two elements' bytes 2 + the element left in place 1 +
+            // the index that addresses the one written 1.
+            overhead: 1 + 3 + 2 + 1 + 1,
         },
         Document {
             case: "a map entry named by one character",

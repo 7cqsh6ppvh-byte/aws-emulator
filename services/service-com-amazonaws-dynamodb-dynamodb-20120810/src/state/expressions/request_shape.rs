@@ -93,6 +93,26 @@ pub(super) const DELETE_CLAUSE_CHARGE: i64 = 0;
 /// this — whether or not the item holds anything there.
 pub(super) const REMOVE_CLAUSE_CHARGE: i64 = 1;
 
+/// What a `SET` is charged for the INDEXES its target path names, beside the frame of its
+/// operand.
+///
+/// A document element's ADDRESS is charged exactly once. A map entry is addressed by a NAME
+/// the document itself stores, so the item the write leaves already carries those bytes
+/// ([`attribute_value_size`] charges them); a list element is addressed by a POSITION the
+/// document stores nothing of, so the only place its index can be charged is the request
+/// that named it. Which is what makes the boundary of an assignment reaching into a
+/// one-element list and one reaching into a one-entry map agree: the container costs its
+/// three bytes and its element's byte in the item either way, and the one byte that
+/// addresses the element is charged in the item for the map and here for the list.
+///
+/// Charged for every index the path steps through, each as many bytes as its number is
+/// spelled in — a path reaching the eleventh element of a list names a two-digit index.
+pub(super) fn target_index_charge(path: &DocumentPath) -> i64 {
+    sum_of(path.indexes().map(|index| {
+        i64::try_from(index.to_string().len()).unwrap_or(i64::MAX)
+    }))
+}
+
 /// The frame ONE `SET` assignment stated beside another costs, by the shape of its
 /// operand: a single path or value, an arithmetic pair, or a call to one of the member's
 /// two functions.

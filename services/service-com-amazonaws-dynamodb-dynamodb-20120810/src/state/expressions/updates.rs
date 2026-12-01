@@ -211,7 +211,9 @@ impl ParsedUpdate {
     ///
     /// A `REMOVE` is the one action whose frame depends on the request, because what it
     /// asks for is the path itself: nothing is written, so the ask IS the path it names,
-    /// charged whether or not the item holds anything there.
+    /// charged whether or not the item holds anything there. A `SET` is charged one part
+    /// of its path for the same reason: the INDEXES its target names address list
+    /// elements the document stores no address for ([`target_index_charge`]).
     ///
     /// The frames are DIFFERENCES, each read off the boundary of a write that already carries
     /// one assignment ([`super::request_shape`]), so the clause that write carries is the
@@ -224,7 +226,12 @@ impl ParsedUpdate {
         let mut charge: i64 = 0;
         for action in &self.actions {
             charge = charge.saturating_add(match action {
-                UpdateAction::Set(_, value) => set_clause_charge(value),
+                // The frame of the operand, plus the indexes the TARGET names: a list
+                // element's position is addressed by the request and stored by nothing
+                // ([`target_index_charge`]).
+                UpdateAction::Set(path, value) => {
+                    set_clause_charge(value).saturating_add(target_index_charge(path))
+                }
                 UpdateAction::Remove(path) => REMOVE_CLAUSE_CHARGE
                     .saturating_add(i64::try_from(path.render().len()).unwrap_or(i64::MAX)),
                 UpdateAction::Add(..) => ADD_CLAUSE_CHARGE,

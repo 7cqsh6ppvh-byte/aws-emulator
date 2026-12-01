@@ -767,18 +767,19 @@ async fn a_scheduled_deletion_is_restorable_until_it_executes() {
 }
 
 /// RULE over the runtime tree, with NOTHING arranged and exactly ONE look per transition:
-/// the asynchronous half of a create or an update is owed from the call that started it, so
-/// that call's own answer carries the transient state the model documents (`CREATING`,
+/// the asynchronous half of a create or an update is still in flight to the call that FOLLOWS
+/// it, so that call's own answer carries the transient state the model documents (`CREATING`,
 /// "being created"; `UPDATING` for an alias "being updated to point to a new runtime
-/// version") and the FIRST read of the record reports `ACTIVE` — the same rule the sibling
-/// connector suite ([`crate::lifecycle_convergence`]) pins for a connector's provisioning.
+/// version"), the read taken straight after it reports that same transient, and the read taken
+/// once it falls due reports `ACTIVE` — the same rule the sibling connector suite
+/// ([`crate::lifecycle_convergence`]) pins for a connector's provisioning.
 ///
 /// The rows span which resource the transition belongs to (a version, an alias) and which
-/// call started it (a create, the update that moves an alias). Nothing here polls: a row
-/// whose transition needed a second look fails.
+/// call started it (a create, the update that moves an alias). Nothing here waits out a span:
+/// the due instant the records carry is moved ([`owed_changes_fall_due_at`]).
 #[tokio::test]
-async fn the_first_read_after_a_create_or_an_update_reports_the_reached_state() {
-    let router = emulator();
+async fn the_read_after_a_create_or_an_update_reports_it_in_flight_then_the_reached_state() {
+    let (router, engine) = emulator_with_engine();
     runtime(&router, "settling").await;
 
     for (case, version, image) in [
@@ -802,10 +803,25 @@ async fn the_first_read_after_a_create_or_an_update_reports_the_reached_state() 
         .await;
         assert_eq!(
             text(&read.body, "/State"),
-            "ACTIVE",
-            "case {case:?}: one read after the create must report the state the creation \
-             reached, got {:?}",
+            "CREATING",
+            "case {case:?}: one read after the create must still report the creation the clock \
+             owes, got {:?}",
             read.body
+        );
+        owed_changes_fall_due_at(&engine, "settling", case, SystemTime::now() - NOT_YET_DUE);
+        let settled = call(
+            &router,
+            "GET",
+            &format!("{PREFIX}/settling/versions/{version}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            text(&settled.body, "/State"),
+            "ACTIVE",
+            "case {case:?}: one read once the creation falls due must report the state it \
+             reached, got {:?}",
+            settled.body
         );
     }
 
@@ -819,8 +835,21 @@ async fn the_first_read_after_a_create_or_an_update_reports_the_reached_state() 
     let read = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
     assert_eq!(
         text(&read.body, "/State"),
+        "CREATING",
+        "one read after the create must still report the creation the clock owes, got {:?}",
+        read.body
+    );
+    owed_changes_fall_due_at(
+        &engine,
+        "settling",
+        "an alias being created",
+        SystemTime::now() - NOT_YET_DUE,
+    );
+    let read = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
+    assert_eq!(
+        text(&read.body, "/State"),
         "ACTIVE",
-        "one read after the create must report the state the alias reached, got {:?}",
+        "one read once the creation falls due must report the state the alias reached, got {:?}",
         read.body
     );
 
@@ -840,8 +869,21 @@ async fn the_first_read_after_a_create_or_an_update_reports_the_reached_state() 
     let after_move = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
     assert_eq!(
         text(&after_move.body, "/State"),
+        "UPDATING",
+        "one read after the move must still report the update the clock owes, got {:?}",
+        after_move.body
+    );
+    owed_changes_fall_due_at(
+        &engine,
+        "settling",
+        "an alias being moved",
+        SystemTime::now() - NOT_YET_DUE,
+    );
+    let after_move = call(&router, "GET", &format!("{PREFIX}/settling/aliases/live"), None).await;
+    assert_eq!(
+        text(&after_move.body, "/State"),
         "ACTIVE",
-        "one read after the move must report the state the update reached, got {:?}",
+        "one read once the move falls due must report the state the update reached, got {:?}",
         after_move.body
     );
     assert_eq!(

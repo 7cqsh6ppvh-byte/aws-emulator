@@ -3469,11 +3469,24 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                     // it started, and the status it exited with is the status the job ends
                     // on ([`container_run`]).
                     JOB_RUNNING => {
-                        // The attempt's own deadline comes first: the work its program states
-                        // outlasts the time the `timeout` allows one attempt, so the service
-                        // terminated the attempt rather than letting that work finish
-                        // ([`attempt_work`]).
+                        // The attempt's own end is what ends this job: the work its program
+                        // states outlasts the time the `timeout` allows one attempt, so the
+                        // service terminates the attempt rather than letting that work finish
+                        // ([`attempt_work`]) — and it terminates it where the attempt's RUN
+                        // ends ([`Self::terminated_attempt_ends_at`]). "After this time passes,
+                        // Batch terminates your jobs if they aren't finished": until then the
+                        // attempt is simply one that has not finished, so the job is RUNNING
+                        // and owes nothing but that instant. Nothing its work would have come
+                        // to can end it earlier, because that work does not finish inside the
+                        // allowance. The instant the job REPORTS as its `stoppedAt` is the
+                        // deadline the allowance names.
                         if let Some(deadline) = self.attempt_outlasted_its_timeout(id) {
+                            let ends_at =
+                                self.terminated_attempt_ends_at(id).unwrap_or(deadline);
+                            if ends_at > now {
+                                self.set_job_due(id, Some(ends_at));
+                                return None;
+                            }
                             self.time_out_attempt(id, deadline);
                             return Some(Advanced::Terminal);
                         }

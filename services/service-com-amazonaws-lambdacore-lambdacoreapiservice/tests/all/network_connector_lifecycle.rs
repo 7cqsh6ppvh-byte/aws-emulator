@@ -569,11 +569,11 @@ async fn a_created_connector_is_reported_from_what_was_stored() {
 }
 
 /// The create's own answer carries the transient `PENDING` the model documents for it, the
-/// read taken straight after it already reports the state the provisioning reached, and
-/// every operation that reports the connector reports the same `ACTIVE` — the read, the
-/// listing and the version listing alike.
+/// read taken straight after it still reports that provisioning, the documented poll
+/// converges on `ACTIVE`, and every operation that reports the connector then reports the
+/// same `ACTIVE` — the read, the listing and the version listing alike.
 #[tokio::test]
-async fn a_new_connector_answers_pending_and_is_active_to_the_first_read() {
+async fn a_new_connector_answers_pending_and_converges_on_active() {
     let router = emulator();
     let created = create(&router, minimal_create("provisioning")).await;
     assert_eq!(
@@ -586,9 +586,9 @@ async fn a_new_connector_answers_pending_and_is_active_to_the_first_read() {
     let immediately = get(&router, "provisioning").await;
     assert_eq!(
         at(&immediately.body, "/State"),
-        json!("ACTIVE"),
-        "the read taken straight after the create reports the state the provisioning \
-         reached, got {:?}",
+        json!("PENDING"),
+        "the read taken straight after the create still reports the provisioning the clock \
+         owes, got {:?}",
         at(&immediately.body, "/State")
     );
 

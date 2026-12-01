@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The PROVISIONING WINDOW of a new network connector, as a client that acts on the connector
+//! it has just created meets it — nothing arranged, over the same router the emulator serves
+//! from (the shared `network_connector_lifecycle` harness).
+//!
+//! RULE under test: `CreateNetworkConnector` is asynchronous — the connector "starts in
+//! `PENDING` state while ENIs are provisioned in your VPC" and a client is told to "use
+//! `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`" — so that
+//! window is open to the CALL THAT FOLLOWS the create, and not only to the create's own `202`.
+//! Two things follow, and both have to hold at once:
+//!
+//! 1. `GetNetworkConnector` reports `PENDING` to the call taken straight after the create, and
+//!    the two refusals the model states over a connector that is not `ACTIVE` are reachable
+//!    there: `UpdateNetworkConnector` ("the connector must be in `ACTIVE` state to accept
+//!    updates") and `DeleteNetworkConnector` ("you can delete connectors in `ACTIVE` or
+//!    `FAILED` states") each answer the modelled `ResourceConflictException` (HTTP 409), and
+//!    neither refusal changes the stored record.
+//! 2. The window is short: the documented poll converges on `ACTIVE` inside a client's own
+//!    look, after which the very same update and the very same delete are served.
+//!
+//! The rows differ along which identifier form the mutation addresses the connector in — the
+//! `Name`, the service-assigned `Id` and the `Arn` are all `Identifier` forms — since the
+//! refusal is the resource's and not the reference's, and along the `Name` the connector was
+//! created under. The refused update's own payload is a configuration the connector does not
+//! hold, so a refusal that silently applied it would be caught by the read that follows.
+//!
+//! Nothing here waits for a span: every wait is the harness's poll for the CONDITION.
+
+use serde_json::json;
+
+use crate::network_connector_lifecycle::{
+    at, create, delete, get, minimal_configuration, provisioned, text, update, update_settled,
+    vpc_egress, Answer, OPERATOR_ROLE,
+};
+
+/// The configuration a row's refused update asks for: one the connector does not hold, so the
+/// read that follows the refusal proves the refusal stored nothing.
+fn asked_configuration() -> serde_json::Value {
+    vpc_egress(
+        &["subnet-0fedcba9876543210"],
+        &["sg-0123456789abcdef0"],
+        None,
+        None,
+    )
+}
+
+/// The `SubnetIds` every row's create stores, which a refused update must leave in place.
+const CREATED_SUBNET: &str = "subnet-0123456789abcdef0";
+
+/// Assert `answer` is the modelled conflict carrying `message` as its whole message.
+fn assert_conflict(case: &str, answer: &Answer, message: &str) {
+    assert_eq!(
+        answer.status, 409,
+        "case {case:?}: a connector that is still provisioning refuses this call with HTTP 409, \
+         got {} with {:?}",
+        answer.status, answer.body
+    );
+    let code = text(&answer.body, "/__type");
+    assert!(
+        code.ends_with("ResourceConflictException"),
+        "case {case:?}: expected the modelled ResourceConflictException, got {code:?} with {:?}",
+        answer.body
+    );
+    assert_eq!(
+        text(&answer.body, "/message"),
+        message,
+        "case {case:?}: expected the refusal {message:?}, got {:?}",
+        at(&answer.body, "/message")
+    );
+}
+
+/// Assert the connector `identifier` names is still `PENDING` and still holds what the create
+/// stored, so neither refusal above moved it or changed it.
+async fn assert_untouched(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    identifier: &str,
+) {
+    let read = get(router, identifier).await;
+    assert_eq!(
+        text(&read.body, "/State"),
+        "PENDING",
+        "case {case:?}: a refused call leaves the connector provisioning, got {:?}",
+        at(&read.body, "/State")
+    );
+    assert_eq!(
+        at(
+            &read.body,
+            "/Configuration/VpcEgressConfiguration/SubnetIds"
+        ),
+        json!([CREATED_SUBNET]),
+        "case {case:?}: a refused update stores nothing, got {:?}",
+        at(
+            &read.body,
+            "/Configuration/VpcEgressConfiguration/SubnetIds"
+        )
+    );
+}
+
+/// RULE: the call a client takes straight after the create still finds the connector
+/// `PENDING`, so both state refusals are reachable and neither changes the record — and the
+/// documented poll then converges, after which the same two calls are served.
+#[tokio::test]
+async fn the_call_after_a_create_meets_the_provisioning_window() {
+    // (the row, the Name the create uses, how the mutations address the connector)
+    let rows: [(&str, &str, &str); 3] = [
+        ("addressed by name", "window_by_name", "name"),
+        ("addressed by id", "window_by_id", "id"),
+        ("addressed by arn", "window_by_arn", "arn"),
+    ];
+
+    for (row, name, form) in rows {
+        let router = crate::network_connector_lifecycle::emulator();
+        let created = create(
+            &router,
+            json!({
+                "Name": name,
+                "Configuration": minimal_configuration(),
+                "OperatorRole": OPERATOR_ROLE,
+            }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 202,
+            "case {row:?}: creating {name:?} must succeed, got {} with {:?}",
+            created.status, created.body
+        );
+        assert_eq!(
+            text(&created.body, "/State"),
+            "PENDING",
+            "case {row:?}: the create carries the transient state itself, got {:?}",
+            at(&created.body, "/State")
+        );
+        let id = text(&created.body, "/Id");
+        let arn = text(&created.body, "/Arn");
+        let identifier = match form {
+            "name" => name.to_string(),
+            "id" => id.clone(),
+            _ => arn.clone(),
+        };
+
+        // The read a client takes straight after the create: the window is open to it.
+        let immediately = get(&router, &identifier).await;
+        assert_eq!(
+            text(&immediately.body, "/State"),
+            "PENDING",
+            "case {row:?}: the read taken straight after the create reports the provisioning \
+             the clock owes, got {:?}",
+            at(&immediately.body, "/State")
+        );
+
+        // The update refusal names the connector by the Id the SERVICE assigned it, whichever
+        // form the request addressed, and the state spelled as a word.
+        let refused_update = update(
+            &router,
+            &identifier,
+            json!({ "Configuration": asked_configuration() }),
+        )
+        .await;
+        assert_conflict(
+            row,
+            &refused_update,
+            &format!(
+                "Network connector {id} is in state Pending and cannot be updated. Only ACTIVE \
+                 connectors can be updated."
+            ),
+        );
+        assert_untouched(&router, row, &identifier).await;
+
+        // The delete refusal names the state in its wire spelling and nothing else.
+        let refused_delete = delete(&router, &identifier).await;
+        assert_conflict(
+            row,
+            &refused_delete,
+            "Network connector is in PENDING state and cannot be deleted",
+        );
+        assert_untouched(&router, row, &identifier).await;
+
+        // The other half of the rule: the window is short, so the documented poll converges
+        // and the very same calls are then served.
+        provisioned(&router, &identifier).await;
+        let accepted_update = update(
+            &router,
+            &identifier,
+            json!({ "Configuration": asked_configuration() }),
+        )
+        .await;
+        assert_eq!(
+            accepted_update.status, 202,
+            "case {row:?}: the settled connector accepts the update it refused, got {} with {:?}",
+            accepted_update.status, accepted_update.body
+        );
+        let settled = update_settled(&router, &identifier).await;
+        assert_eq!(
+            at(
+                &settled.body,
+                "/Configuration/VpcEgressConfiguration/SubnetIds"
+            ),
+            json!(["subnet-0fedcba9876543210"]),
+            "case {row:?}: the accepted update is what the settled connector reports, got {:?}",
+            at(
+                &settled.body,
+                "/Configuration/VpcEgressConfiguration/SubnetIds"
+            )
+        );
+        let accepted_delete = delete(&router, &identifier).await;
+        assert_eq!(
+            accepted_delete.status, 202,
+            "case {row:?}: the settled connector accepts the delete it refused, got {} with {:?}",
+            accepted_delete.status, accepted_delete.body
+        );
+        assert_eq!(
+            text(&accepted_delete.body, "/State"),
+            "DELETING",
+            "case {row:?}: the accepted delete carries the transient state itself, got {:?}",
+            at(&accepted_delete.body, "/State")
+        );
+    }
+}

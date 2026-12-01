@@ -105,14 +105,20 @@
 //! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
 //!   the absence this service answers a resource reference it holds no record of.
 //!
-//! A `TargetClusterArn` this endpoint resolves no cluster for is that absence, and
-//! it is answered as one: the service reports a reference it holds nothing for with
-//! its 404 ([`crate::state::resource_not_found`], naming the cluster member at
-//! fault) whatever an operation's published error union lists, which is what the
-//! cluster-scoped operations of this crate whose target is named in the BODY answer
-//! for it too (`GetCompatibleKafkaVersions`). The authorization decision this call
-//! takes is taken on the REQUEST, before the target is resolved, so a caller whose
-//! own policies deny the action is still refused ahead of it.
+//! A cluster reference is read in TWO steps, because the two client errors answer
+//! two different faults. A `TargetClusterArn` whose cluster-ARN SHAPE is not one
+//! Amazon MSK mints — a value that is no cluster ARN at all, and one whose
+//! identifier segment does not carry a cluster's uuid
+//! ([`crate::state::is_minted_cluster_arn`]) — identifies no cluster whatever this
+//! endpoint holds, so it is the request-parameter refusal: the modelled
+//! `BadRequestException` naming the cluster member at fault and carrying the
+//! service's fixed parameter sentence. Only a reference of the minted shape can be
+//! an ABSENCE, and that is what it is answered as: the service reports a reference
+//! it holds nothing for with its 404 ([`crate::state::resource_not_found`], naming
+//! the cluster member at fault) whatever an operation's published error union
+//! lists. The authorization decision this call takes is taken on the REQUEST,
+//! before the target is resolved, so a caller whose own policies deny the action is
+//! still refused ahead of both.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -130,8 +136,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-kafka-kafka.json");
 // to construct until the model says otherwise.
 // `NotFoundException` is widened in through `extra_errors`: this SERVICE models the
 // shape (HTTP 404) and answers it for a resource reference it holds no record of,
-// which a `TargetClusterArn` naming no cluster of this endpoint is, but this
-// operation's published union does not list it.
+// which a well-formed `TargetClusterArn` naming no cluster of this endpoint is, but
+// this operation's published union does not list it.
 #[smithy_macros::operation_error(
     "com.amazonaws.kafka#CreateVpcConnection",
     extra_errors = ["NotFoundException"]
@@ -228,10 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // all, so it is a request this service cannot read rather than a resource
         // that is not there: the line every cluster-scoped operation of this
         // service draws between its 400 and its 404, drawn here too and before
-        // anything is resolved.
-        if !crate::state::is_cluster_arn(&input.target_cluster_arn) {
+        // anything is resolved. A cluster's IDENTIFIER segment is part of that
+        // shape: Amazon MSK mints it from the cluster's own uuid, so a reference
+        // carrying anything else in it identifies no cluster of any endpoint and
+        // cannot be an absence this one could report
+        // ([`crate::state::is_minted_cluster_arn`]).
+        if !crate::state::is_minted_cluster_arn(&input.target_cluster_arn) {
             return Err(bad_request(
-                crate::state::TARGET_CLUSTER_ARN_MEMBER,
+                crate::state::CLUSTER_ARN_MEMBER,
                 crate::state::UNRESOLVED_REFERENCE_MESSAGE.to_string(),
             ));
         }
@@ -256,10 +266,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whether or not anybody called.
             let Some(cluster) = state.settled_cluster_in(&region, &input.target_cluster_arn, now)
             else {
-                // A reference this endpoint holds no cluster under is an
-                // ABSENCE, and that is what it is answered as: the service's
-                // 404 for a resource it holds no record of, naming the cluster
-                // member at fault and carrying its one fixed sentence, so
+                // A reference of the minted shape this endpoint holds no cluster
+                // under is an ABSENCE, and that is what it is answered as: the
+                // service's 404 for a resource it holds no record of, naming the
+                // cluster member at fault and carrying its one fixed sentence, so
                 // nothing of the submitted value reaches the message.
                 return Err(target_cluster_not_found());
             };
@@ -443,14 +453,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The absence a `TargetClusterArn` this endpoint resolves no cluster for earns:
-/// the service's 404 for a reference it holds no record of
+/// The absence a `TargetClusterArn` of the minted shape that this endpoint resolves
+/// no cluster for earns: the service's 404 for a reference it holds no record of
 /// ([`crate::state::resource_not_found`]), naming the cluster member at fault as
 /// every cluster-scoped refusal of this service names it.
 ///
 /// Built in one place, so the resolution taken before the body is validated and the
 /// one taken under the lock that registers the connection answer one condition one
-/// way.
+/// way. A reference that is NOT of that shape never reaches here: it is refused as
+/// the parameter this operation cannot read.
 fn target_cluster_not_found() -> CreateVpcConnectionError {
     CreateVpcConnectionErrorModeled::NotFoundException(crate::state::resource_not_found(
         crate::state::CLUSTER_ARN_MEMBER,

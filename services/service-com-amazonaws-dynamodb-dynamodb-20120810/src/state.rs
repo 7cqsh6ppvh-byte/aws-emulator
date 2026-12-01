@@ -3851,9 +3851,11 @@ pub fn attribute_value_type(value: &AttributeValue) -> &'static str {
 /// ([`BYTES_PER_DOCUMENT_ELEMENT`]).
 ///
 /// What ADDRESSES an element is charged beside that byte: a map entry's name is the bytes
-/// that name it, while a list element's index is carried by the document itself and costs
-/// nothing of its own. So a one-entry map keyed by a one-character name is charged one byte
-/// more than a one-element list, which is the name it carries.
+/// that name it, while a list element's index is carried by the position and is stored
+/// nowhere, so it costs nothing HERE — it is charged to the request that names it instead
+/// ([`target_index_charge`]), so the address of an element is charged exactly once. A
+/// one-entry map keyed by a one-character name is therefore charged one byte more of STORED
+/// size than a one-element list, which is the name it carries.
 /// The walk is ITERATIVE, over an explicit stack: nesting in a request is chosen by
 /// the caller, so recursing on it would make stack use a function of the request.
 /// Sizes accumulate saturatingly, so the arithmetic here cannot overflow either.
