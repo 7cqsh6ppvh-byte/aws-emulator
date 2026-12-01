@@ -214,7 +214,7 @@ fn chained_role<Eng: Send + Sync + 'static>(
         ("aws:PrincipalType".to_string(), "AssumedRole".to_string()),
         (
             "aws:userid".to_string(),
-            format!("{}:{}", association_role.id, plan.session_name),
+            assumed_role_user_id(association_role, &plan.session_name),
         ),
         (
             "sts:RoleSessionName".to_string(),
@@ -264,7 +264,7 @@ fn mint<Eng: Send + Sync + 'static>(
     tags: Vec<(String, String)>,
 ) -> Result<VendedSession, SessionRefusal> {
     let assumed_role_user_arn = assumed_role_user_arn(role, &plan.session_name);
-    let assume_role_id = format!("{}:{}", role.id, plan.session_name);
+    let assume_role_id = assumed_role_user_id(role, &plan.session_name);
     let identity = sts_store::Identity {
         user_id: assume_role_id.clone(),
         account: role.account.clone(),
@@ -317,6 +317,13 @@ fn assumed_role_user_arn(role: &ResolvedRole, session_name: &str) -> String {
         "arn:{}:sts::{}:assumed-role/{}/{session_name}",
         role.partition, role.account, role.name
     )
+}
+
+/// The user id of the session `session_name` of `role`: "a unique identifier that contains
+/// the role ID, a colon (:), and the role session name", which is what AWS reports for an
+/// assumed-role identity and what `aws:userid` holds for a request it signs.
+fn assumed_role_user_id(role: &ResolvedRole, session_name: &str) -> String {
+    format!("{}:{session_name}", role.id)
 }
 
 /// What a session of one role is named from.

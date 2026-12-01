@@ -48,6 +48,9 @@ tracing = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the crate's one integration-test
+# target needs no hand-written list of suites.
+automod = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
 
