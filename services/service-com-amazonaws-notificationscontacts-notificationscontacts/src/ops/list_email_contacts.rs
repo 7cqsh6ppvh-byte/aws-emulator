@@ -5,9 +5,9 @@
 //! stored records — so a contact a create added is listed, with whatever status the
 //! last activation wrote, and a deleted one is gone. `maxResults` bounds the page and
 //! an opaque `nextToken` names where it stopped, so the next call resumes beyond it;
-//! the last page carries no token. The token carries an integrity tag over the position
-//! it names, so a value this operation did not issue is the modelled 400 rather than an
-//! arbitrary offset into the listing.
+//! the last page carries no token. The token carries an authenticator over the position
+//! it names, under the secret the issuing store holds, so a value this operation did not
+//! issue is the modelled 400 rather than an arbitrary offset into the listing.
 //!
 //! ## Shape of an operation
 //!
@@ -85,47 +85,27 @@ use super::types::*;
 /// a size is already within it.
 const DEFAULT_PAGE_SIZE: usize = 100;
 
-/// Bytes of the integrity tag a page token carries ahead of the position it names.
-///
-/// Eight bytes, as the token is a position marker rather than a credential: enough
-/// that a value this operation never cut is refused rather than read as some
-/// arbitrary offset into the listing.
-const PAGE_TOKEN_TAG_LEN: usize = 8;
-
-/// Domain separator mixed into every page-token tag, so a tag only ever verifies for
-/// the sequence it was computed over — this operation's walk of the contact ARNs — and
-/// the construction can be revised without an older token verifying under the new one.
-const PAGE_TOKEN_DOMAIN: &[u8] = b"notifications-contacts/ListEmailContacts/page-token/v1\0";
-
-/// The integrity tag of the position `arn`: the leading [`PAGE_TOKEN_TAG_LEN`] bytes of
-/// SHA-256 over [`PAGE_TOKEN_DOMAIN`] and the ARN itself.
-fn page_token_tag(arn: &str) -> Vec<u8> {
-    use ::sha2::Digest;
-    let mut hasher = ::sha2::Sha256::new();
-    hasher.update(PAGE_TOKEN_DOMAIN);
-    hasher.update(arn.as_bytes());
-    hasher.finalize()[..PAGE_TOKEN_TAG_LEN].to_vec()
-}
-
-/// The opaque `nextToken` for a page that stopped after `arn`: the position's integrity
-/// tag followed by the position, hex-encoded.
+/// The opaque `nextToken` for a page that stopped after `arn`: the bytes the issuing
+/// store authenticates that position as ([`crate::state::PageTokenKey::mint`]),
+/// hex-encoded.
 ///
 /// Hex rather than base64 so the token is a single `[0-9a-f]+` word that needs no
 /// URL-escaping as a query parameter. It is opaque to the caller, not secret: it
-/// carries nothing beyond an ARN the caller already holds. The tag is what makes the
-/// token SELF-VERIFYING, so [`decode_page_token`] can tell a token this operation cut
-/// from a value a caller assembled — the ARN alone cannot, since every well-formed ARN
-/// looks like a position whether this listing ever stopped at one or not.
-fn encode_page_token(arn: &str) -> String {
-    let mut bytes = page_token_tag(arn);
-    bytes.extend_from_slice(arn.as_bytes());
-    hex::encode(bytes)
+/// carries nothing beyond an ARN the caller already holds. The AUTHENTICATOR the store's
+/// key puts over the position is what lets [`decode_page_token`] tell a token this
+/// listing cut from a value a caller assembled — the ARN alone cannot, since every
+/// well-formed ARN looks like a position whether this listing ever stopped at one or not.
+fn encode_page_token(key: &crate::state::PageTokenKey, arn: &str) -> String {
+    hex::encode(key.mint(arn))
 }
 
 /// The ARN a page token names, or the modelled 400 when the token is not one this
 /// operation issued.
-fn decode_page_token(token: &str) -> Result<String, ListEmailContactsError> {
-    issued_position(token).ok_or_else(|| {
+fn decode_page_token(
+    key: &crate::state::PageTokenKey,
+    token: &str,
+) -> Result<String, ListEmailContactsError> {
+    issued_position(key, token).ok_or_else(|| {
         ListEmailContactsErrorModeled::ValidationException(crate::state::field_validation_failure(
             "nextToken",
             "is not a pagination token issued by ListEmailContacts",
@@ -135,18 +115,15 @@ fn decode_page_token(token: &str) -> Result<String, ListEmailContactsError> {
 }
 
 /// The position a token [`encode_page_token`] produced names, or `None` for every value
-/// this operation did not produce: not hex, too short to carry a tag and a position, not
-/// UTF-8, naming something outside the key space this listing walks, or carrying a tag
-/// that is not the one this operation computes for the position it claims.
-fn issued_position(token: &str) -> Option<String> {
+/// this operation did not produce: not hex, carrying no authenticator this store's key
+/// made for the position it travels with ([`crate::state::PageTokenKey::cursor_of`], so
+/// a value too short, one not UTF-8 and one minted by any other store are all refused),
+/// or naming something outside the key space this listing walks.
+fn issued_position(key: &crate::state::PageTokenKey, token: &str) -> Option<String> {
     let bytes = hex::decode(token).ok()?;
-    if bytes.len() <= PAGE_TOKEN_TAG_LEN {
-        return None;
-    }
-    let (tag, position) = bytes.split_at(PAGE_TOKEN_TAG_LEN);
-    let arn = String::from_utf8(position.to_vec()).ok()?;
+    let arn = key.cursor_of(&bytes)?;
     crate::state::contact_id_from_arn(&arn)?;
-    (page_token_tag(&arn) == tag).then_some(arn)
+    Some(arn)
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -236,13 +213,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = input.max_results.map_or(DEFAULT_PAGE_SIZE, |requested| {
             requested.clamp(1, DEFAULT_PAGE_SIZE as i32) as usize
         });
+        let store = state.lock();
+        // `PageTokenKey` is `Copy`, so the key comes off the store before the records
+        // this page reports are borrowed, and both this page's token and the one the
+        // caller handed back are read under the one secret this store holds.
+        let key = store.page_token_key();
         let after = input
             .next_token
             .as_deref()
-            .map(decode_page_token)
+            .map(|token| decode_page_token(&key, token))
             .transpose()?;
-
-        let store = state.lock();
         // "the response includes only results beyond the token": the token names the
         // last ARN the previous page reported, so this page starts strictly after it.
         let mut remaining = match &after {
@@ -263,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let next_token = remaining
             .next()
             .and(email_contacts.last())
-            .map(|last| encode_page_token(&last.arn));
+            .map(|last| encode_page_token(&key, &last.arn));
 
         Ok(ListEmailContactsOutput {
             next_token,

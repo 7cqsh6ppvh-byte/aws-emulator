@@ -19637,7 +19637,6 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-notifications-notifications",
  "service-common",
- "sha2 0.10.9",
  "tokio",
  "tracing",
 ]

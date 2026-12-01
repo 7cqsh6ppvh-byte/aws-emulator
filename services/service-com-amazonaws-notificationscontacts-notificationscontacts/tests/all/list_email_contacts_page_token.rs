@@ -12,7 +12,10 @@
 //! 400 `ValidationException` blaming `nextToken`.
 
 use serde_json::Value;
-use service_com_amazonaws_notificationscontacts_notificationscontacts::state::CONTACT_ID_LEN;
+use service_common::page_tokens::AUTHENTICATOR_BYTES;
+use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
+    self, PageTokenKey, CONTACT_ID_LEN,
+};
 
 use crate::email_contacts::{
     create_ok, delete, emulator, error_code, list, unknown_arn, Emulator, ACCOUNT,
@@ -86,6 +89,17 @@ async fn assert_refused(em: &Emulator, case: &str, token: &str) {
         vec!["nextToken"],
         "case {case:?}: the 400 must blame the member the value arrived through, got {body:?}"
     );
+}
+
+/// The secret the emulator's own store authenticates its continuation tokens under.
+///
+/// The store is the only place it exists — a key is drawn from the system's randomness
+/// and never reported — so a suite that asserts WHAT an issued token is reads it here.
+fn store_key(em: &Emulator) -> PageTokenKey {
+    state::service_state(&*em.engine)
+        .expect("the emulator's own engine must expose this service's store")
+        .lock()
+        .page_token_key()
 }
 
 /// A well-formed id of this service's email-contact ARNs, built from `index` so a row
@@ -283,6 +297,107 @@ async fn every_issued_token_of_a_whole_walk_is_accepted_at_every_page_size() {
             "case {case:?}: following the issued tokens must report every contact exactly \
              once, in walk order, got {walked:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_issued_token_is_the_issuing_stores_own_authenticated_cursor() {
+    // The rule: a continuation token this listing hands out carries the position it
+    // names behind the authenticator the ISSUING STORE computes under a secret only it
+    // holds, so the walk resumes from a value that store minted and from nothing else —
+    // not from the same position authenticated by any other store, and not from a
+    // position this store authenticated that names nothing this listing walks.
+    let em = emulator();
+    let arns = stock(&em, 6).await;
+    let key = store_key(&em);
+    // A key no store of this emulator holds: another store, another process, a restarted
+    // one.
+    let another_store = PageTokenKey::new();
+
+    // Rows differ along how large a page the caller asked for, so each one stops the
+    // walk at a different position and the token under test names a different ARN.
+    for page_size in [1_usize, 2, 3, 5] {
+        let case = format!("page size {page_size}");
+        let (reported, issued) = page(&em, &case, &format!("maxResults={page_size}")).await;
+        let issued = issued.unwrap_or_else(|| {
+            panic!("case {case:?}: six contacts leave a page behind, so a token is cut")
+        });
+        let stopped_at = reported
+            .last()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the page reported contacts"));
+
+        // What the listing handed out IS the issuing store's authenticated cursor for
+        // the position the page stopped at, rendered hex.
+        let bytes = hex::decode(&issued).unwrap_or_else(|error| {
+            panic!("case {case:?}: an issued token is hex, got {issued:?} ({error})")
+        });
+        assert_eq!(
+            bytes,
+            key.mint(&stopped_at),
+            "case {case:?}: expected the issuing store's authenticated cursor for \
+             {stopped_at:?}, got {issued:?}"
+        );
+        assert_eq!(
+            bytes.len(),
+            AUTHENTICATOR_BYTES + stopped_at.len(),
+            "case {case:?}: expected an authenticator ahead of the position it names, got \
+             {} bytes for a {}-byte position",
+            bytes.len(),
+            stopped_at.len()
+        );
+        assert_eq!(
+            key.cursor_of(&bytes).as_deref(),
+            Some(stopped_at.as_str()),
+            "case {case:?}: the issuing store's key must read its own cursor back out of \
+             {issued:?}, got {:?}",
+            key.cursor_of(&bytes)
+        );
+
+        // And a value minted with that same authenticator is a token the listing
+        // accepts: it resumes strictly beyond the position minted for.
+        let minted = hex::encode(key.mint(&stopped_at));
+        let (resumed, _) = page(
+            &em,
+            &case,
+            &format!("maxResults={page_size}&nextToken={minted}"),
+        )
+        .await;
+        let expected = arns[page_size..(page_size + page_size).min(arns.len())].to_vec();
+        assert_eq!(
+            resumed, expected,
+            "case {case:?}: a cursor minted under the issuing store's key must resume \
+             beyond {stopped_at:?}, got {resumed:?}"
+        );
+
+        // Rows the authenticator and the cursor check each own: the same position under
+        // another store's secret, and positions this store did authenticate that are
+        // outside the key space this listing walks.
+        let refused = [
+            (
+                "the same position minted under another store's key",
+                hex::encode(another_store.mint(&stopped_at)),
+            ),
+            (
+                "a position this store authenticated that is not an arn at all",
+                hex::encode(key.mint("just-some-text")),
+            ),
+            (
+                "a position this store authenticated whose id is too short",
+                hex::encode(key.mint(&format!(
+                    "arn:aws:notifications-contacts::{ACCOUNT}:emailcontact/abc"
+                ))),
+            ),
+            (
+                "a position this store authenticated naming another service's resource",
+                hex::encode(key.mint(&format!(
+                    "arn:aws:aiops::{ACCOUNT}:investigation-group/abcdefghij123456"
+                ))),
+            ),
+        ];
+        for (row, token) in &refused {
+            assert_refused(&em, &format!("{case}, {row}"), token).await;
+        }
     }
 }
 

@@ -25,6 +25,13 @@ use crate::ops::types::{
 /// contact of this service — what a delete of the contact has to drop with it.
 pub mod notification_channels;
 
+/// The secret a paginated read authenticates its continuation tokens under, as the
+/// workspace declares it once for every service.
+///
+/// Re-exported so this service's listing — and a suite that drives it — names the one
+/// authenticator rather than a construction of its own.
+pub use ::service_common::page_tokens::PageTokenKey;
+
 /// Characters an email-contact id is built from.
 ///
 /// Taken from the modelled `EmailContactArn` pattern, whose last segment is
@@ -535,6 +542,14 @@ pub struct ComAmazonawsNotificationscontactsNotificationscontactsState {
     /// `creationTime`/`updateTime` on the wire would otherwise collapse two changes
     /// made inside one millisecond into the same value.
     last_instant_millis: i64,
+    /// The secret this store's `nextToken` values are authenticated under, never
+    /// reported ([`PageTokenKey`], whose own `Debug` renders nothing of it, so this
+    /// struct's derived one reveals nothing either).
+    ///
+    /// Drawn from the system's randomness, not zeroed: this struct's derived `Default`
+    /// is what builds the store, and [`PageTokenKey`]'s own `Default` is its
+    /// `new()` — a fresh key per store.
+    page_token_key: PageTokenKey,
 }
 
 impl ComAmazonawsNotificationscontactsNotificationscontactsState {
@@ -577,6 +592,15 @@ impl ComAmazonawsNotificationscontactsNotificationscontactsState {
             .map(|n| format!("{n:027}"))
             .find(|id| !self.contacts.contains_key(&contact_arn(id)))
             .unwrap_or_else(|| format!("{:027}", self.contacts.len()))
+    }
+
+    /// The secret this store's continuation tokens are authenticated under.
+    ///
+    /// Handed out by value — [`PageTokenKey`] is `Copy` — so a listing takes the key off
+    /// the store and goes on to borrow the records it is about to report in the same
+    /// call.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
     }
 
     /// A fresh `^[a-z0-9]{7}$` activation code.

@@ -21,14 +21,13 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Encodes/decodes the opaque `nextToken` ListEmailContacts hands out.
+# Renders the authenticated bytes of the opaque `nextToken` ListEmailContacts hands out,
+# and reads that rendering back.
 hex = { workspace = true }
-# Computes the integrity tag that `nextToken` carries, so a token this service never
-# issued is refused rather than resumed from.
-sha2 = { workspace = true }
-# The cross-service validation-message renderings this service's refusals delegate to:
-# the per-member envelope with every clause's value half withheld, the unanchored
-# `@pattern` expression, and the schema layer's property-count finding.
+# The cross-service renderings this service delegates to: the validation-message forms
+# (the per-member envelope with every clause's value half withheld, the unanchored
+# `@pattern` expression, and the schema layer's property-count finding) and the
+# page-token authenticator a listing tells its own continuation tokens apart by.
 service-common = { path = "../common" }
 # User Notifications holds the channel associations an email contact can be the
 # channel of, so deleting a contact drops them from the store that owns them.
