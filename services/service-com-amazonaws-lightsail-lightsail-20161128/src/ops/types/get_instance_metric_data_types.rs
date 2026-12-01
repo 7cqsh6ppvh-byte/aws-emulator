@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#GetInstanceMetricDataRequest")]
+// `skip_validation = ["period"]`: the modelled `MetricPeriod` range is NOT what this
+// service holds a metric read's granularity to. Its own rule — stated in the finding it
+// answers, "Period must be greater than 0 and a multiple of 60" — is wider at the top
+// and narrower inside, and it is reported together with every other request-level
+// finding (`crate::state::metric_request_refusal`), so the granularity has to reach the
+// handler. The attribute drops only this member's constraint traits; `period` stays
+// `@required`, and every other member keeps its own (the metric name, the unit and each
+// statistic are still held to their modelled enums).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#GetInstanceMetricDataRequest",
+    skip_validation = ["period"]
+)]
 #[derive(Debug, Clone)]
 pub struct GetInstanceMetricDataInput {
     pub instance_name: String,

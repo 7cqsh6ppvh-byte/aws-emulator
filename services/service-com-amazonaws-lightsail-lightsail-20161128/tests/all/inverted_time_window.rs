@@ -9,12 +9,20 @@
 //! file stands up no second emulator of its own.
 //!
 //! The rule under test: a request whose window `endTime` does not follow its
-//! `startTime` is refused with the modelled 400 `InvalidInputException`, and the
-//! refusal names each bound as the INSTANT that member carried — its sub-second
-//! part and its sign included — so a window inverted inside one second, or one
-//! lying before the epoch, reads as the reason for the refusal rather than as two
-//! equal whole seconds. Every operation that takes such a pair answers the same
-//! sentence.
+//! `startTime` is refused with the modelled 400 `InvalidInputException`, by every
+//! operation that takes such a pair, BEFORE the record the request names is
+//! looked up. How the refusal is WORDED follows the operation that answers it,
+//! and Lightsail words it two ways:
+//!
+//! * the readers that report their findings one at a time name each bound as the
+//!   INSTANT that member carried — its sub-second part and its sign included — so
+//!   a window inverted inside one second, or one lying before the epoch, reads as
+//!   the reason for the refusal rather than as two equal whole seconds;
+//! * the readers that AGGREGATE their findings (`GetInstanceMetricData`,
+//!   `GetRelationalDatabaseMetricData`, `GetLoadBalancerMetricData`) answer the
+//!   count of findings and then one fixed sentence per finding, naming no request
+//!   value at all — the envelope `metric_request_aggregated_findings.rs` pins
+//!   across the rules those readers check.
 //!
 //! Each window bound a case sends is a modelled `timestamp`, which this protocol
 //! carries as (possibly fractional) seconds since the epoch — so the rows differ
@@ -74,9 +82,31 @@ const ZONE: &str = "us-east-1a";
 /// takes such a pair.
 type WindowRequest = fn(f64, f64) -> Value;
 
+/// How an operation WORDS its refusal of an inverted window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wording {
+    /// The sentence naming both bounds as the instants the request carried.
+    Instants,
+    /// The aggregated envelope: how many findings there were, then one fixed
+    /// sentence each, naming no request value.
+    Aggregated,
+}
+
+/// The fixed sentence the aggregating readers state an inverted window with, and
+/// the envelope around it.
+///
+/// SOURCE: the recorded refusals of a `GetRelationalDatabaseMetricData` and a
+/// `GetLoadBalancerMetricData` whose `startTime` was not earlier than their
+/// `endTime`. Nothing in it comes from the request: the count is how many
+/// findings there were, and these rows each break one rule.
+pub(crate) const AGGREGATED_WINDOW_MESSAGE: &str = "There were 1 issues found with your request. \
+                                                   Start time (in seconds) must be less than end \
+                                                   time (in seconds).";
+
 /// Every operation of this service that takes a `startTime`/`endTime` pair, the
 /// Region its request has to be made in when its API is served from one Region
-/// alone, and a body that is well formed apart from the window.
+/// alone, a body that is well formed apart from the window, and how it words the
+/// refusal.
 ///
 /// SOURCE: the modelled inputs carrying both members, from
 /// `smithy_query(query="operation",operation="GetInstanceMetricData,\
@@ -85,36 +115,61 @@ type WindowRequest = fn(f64, f64) -> Value;
 /// GetRelationalDatabaseLogEvents,GetCostEstimate")` — the two log readers model
 /// the pair as optional, the six metric readers and the cost estimator as
 /// `@required`.
-const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest)] = &[
-    ("GetInstanceMetricData", None, instance_metric_request),
+const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
+    (
+        "GetInstanceMetricData",
+        None,
+        instance_metric_request,
+        Wording::Aggregated,
+    ),
     (
         "GetContainerServiceMetricData",
         None,
         container_service_metric_request,
+        Wording::Instants,
     ),
-    ("GetBucketMetricData", None, bucket_metric_request),
+    (
+        "GetBucketMetricData",
+        None,
+        bucket_metric_request,
+        Wording::Instants,
+    ),
     (
         "GetDistributionMetricData",
         Some(DISTRIBUTION_REGION),
         distribution_metric_request,
+        Wording::Instants,
     ),
     (
         "GetLoadBalancerMetricData",
         None,
         load_balancer_metric_request,
+        Wording::Aggregated,
     ),
     (
         "GetRelationalDatabaseMetricData",
         None,
         relational_database_metric_request,
+        Wording::Aggregated,
     ),
-    ("GetContainerLog", None, container_log_request),
+    (
+        "GetContainerLog",
+        None,
+        container_log_request,
+        Wording::Instants,
+    ),
     (
         "GetRelationalDatabaseLogEvents",
         None,
         relational_database_log_request,
+        Wording::Instants,
     ),
-    ("GetCostEstimate", None, cost_estimate_request),
+    (
+        "GetCostEstimate",
+        None,
+        cost_estimate_request,
+        Wording::Instants,
+    ),
 ];
 
 fn instance_metric_request(start: f64, end: f64) -> Value {
@@ -300,14 +355,14 @@ fn reported_bounds(case: &str, message: &str) -> (f64, f64) {
 // ---------------------------------------------------------------------------
 
 /// RULE: a window whose end does not follow its start is refused with the
-/// modelled 400 `InvalidInputException`, whose message names each bound as the
-/// instant that member carried — sub-second part and sign included — for every
-/// operation that takes such a pair.
+/// modelled 400 `InvalidInputException` by every operation that takes such a
+/// pair, worded the way that operation words it — naming each bound as the instant
+/// that member carried, or stating the finding count and the fixed sentence.
 #[tokio::test]
-async fn an_inverted_window_is_refused_naming_the_instants_it_named() {
+async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
     let emulator = Emulator::new();
 
-    for (operation, region, build) in WINDOW_TAKERS {
+    for (operation, region, build, wording) in WINDOW_TAKERS {
         for window in INVERTED_WINDOWS {
             let case = format!("{operation} over a window {}", window.case);
             let (status, refused) = emulator
@@ -325,6 +380,15 @@ async fn an_inverted_window_is_refused_naming_the_instants_it_named() {
             let message = refused["message"].as_str().unwrap_or_else(|| {
                 panic!("case {case}: expected a message saying what was wrong, got {refused:?}")
             });
+
+            if *wording == Wording::Aggregated {
+                assert_eq!(
+                    message, AGGREGATED_WINDOW_MESSAGE,
+                    "case {case}: expected the aggregated sentence, got {message:?}"
+                );
+                continue;
+            }
+
             let (reported_start, reported_end) = reported_bounds(&case, message);
 
             assert!(

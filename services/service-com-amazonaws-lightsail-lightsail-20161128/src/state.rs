@@ -4582,6 +4582,11 @@ pub use monitoring::*;
 mod metric_series;
 pub use metric_series::*;
 
+/// What a metric read's own parameters have to satisfy, before the resource the
+/// request names is resolved.
+mod metric_request;
+pub use metric_request::*;
+
 /// Load balancers, their registrations and their attached certificates.
 mod load_balancers;
 pub use load_balancers::*;

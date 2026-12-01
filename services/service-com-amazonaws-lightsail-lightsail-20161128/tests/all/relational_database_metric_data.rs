@@ -475,23 +475,17 @@ async fn a_name_no_database_answers_to_earns_the_does_not_exist_envelope() {
 // ---------------------------------------------------------------------------
 
 /// RULE: a value outside a modelled constraint is refused by the boundary walk
-/// with its own 400 `ValidationException`, before the handler runs — the
-/// `MetricPeriod` range one past each published bound, and a name outside each
-/// enum this input reaches — while each published bound itself is served.
+/// with its own 400 `ValidationException`, before the handler runs — a name
+/// outside each enum this input reaches. `period` is NOT one of them: this service
+/// judges the granularity itself (see `metric_request_aggregated_findings.rs`), so
+/// a value the modelled range rejects earns the service's own finding instead,
+/// while each published bound itself is served.
 #[tokio::test]
 async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk() {
     let emulator = with_available_database(&ROWS[0], DATABASE).await;
     let name = DATABASE;
 
     let rows: &[(&str, Value)] = &[
-        (
-            "a period one second below the range",
-            request(name, "CPUUtilization", "Percent", MIN_PERIOD - 1, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
-        ),
-        (
-            "a period one second above the range",
-            request(name, "CPUUtilization", "Percent", MAX_PERIOD + 1, WINDOW_START, WINDOW_START + 90_000, &["Average"]),
-        ),
         (
             "a metric name outside the modelled enum",
             request(name, "TeapotTemperature", "Percent", 300, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
@@ -522,6 +516,28 @@ async fn a_value_outside_a_modelled_constraint_is_refused_by_the_boundary_walk()
             error_code(&answered),
             "ValidationException",
             "case {case}: expected the boundary walk's ValidationException, got {answered:?}"
+        );
+    }
+
+    // A granularity the modelled range rejects reaches the handler, which answers
+    // the service's own granularity finding — the modelled exception, not the
+    // boundary walk's.
+    for period in [MIN_PERIOD - 1, MAX_PERIOD + 1] {
+        let case = format!("the granularity {period}");
+        let (status, answered) = emulator
+            .call(
+                "GetRelationalDatabaseMetricData",
+                request(name, "CPUUtilization", "Percent", period, WINDOW_START, WINDOW_START + 3_600, &["Average"]),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} {answered:?}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "InvalidInputException",
+            "case {case}: expected the modelled InvalidInputException, got {answered:?}"
         );
     }
 

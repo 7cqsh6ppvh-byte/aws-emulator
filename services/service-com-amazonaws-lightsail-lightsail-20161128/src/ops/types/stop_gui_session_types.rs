@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#StopGUISessionRequest")]
+// `skip_validation = ["resourceName"]`: the same member, for the same reason, as
+// `StartGUISessionInput` — a name outside the modelled `ResourceName` pattern names no
+// virtual computer, and this operation answers that with its own not-found refusal
+// rather than with a constraint rejection.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#StopGUISessionRequest",
+    skip_validation = ["resourceName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StopGUISessionInput {
     pub resource_name: String,

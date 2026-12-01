@@ -4,10 +4,10 @@
 //! Answers the instance metric series the store holds for the instance the
 //! request names, over the window and at the granularity the request asks for.
 //!
-//! A reporting read: it looks up the instance, refuses a request whose values
-//! cannot hold together, and reports the datapoints the store has for that
-//! metric — it writes nothing, so a later caller sees exactly what it would have
-//! seen had this call never happened.
+//! A reporting read: it refuses a request whose own values cannot describe a
+//! series BEFORE it looks the instance up, and otherwise reports the datapoints
+//! the store has for that metric — it writes nothing, so a later caller sees
+//! exactly what it would have seen had this call never happened.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -207,23 +207,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // `instanceName`, `metricName`, `period`, `startTime`, `endTime`, `unit`
-        // and `statistics` are modelled `@required` members; the name's pattern,
-        // the `MetricPeriod` range (60..=86400) and every enum this input reaches
-        // (`InstanceMetricName`, `MetricUnit` and the `MetricStatistic` entries
-        // of `statistics`) are modelled constraints, so the centralized walk
-        // refused anything outside them before this body ran. What is left is
-        // what the model cannot express: the window has to be a window, the unit
-        // has to be the one the metric is published in, and the request has to
-        // ask for at least one statistic.
+        // and `statistics` are modelled `@required` members; the name's pattern and
+        // every enum this input reaches (`InstanceMetricName`, `MetricUnit` and the
+        // `MetricStatistic` entries of `statistics`) are modelled constraints, so
+        // the centralized walk refused anything outside them before this body ran.
+        // `period` is NOT among them — it carries `skip_validation` (see
+        // `super::types::get_instance_metric_data_types`), because the granularity
+        // rule this service enforces is not the modelled `MetricPeriod` range and is
+        // reported with the rest of the request's findings. What is left is what the
+        // model cannot express: the window has to be a window, the granularity has
+        // to be a whole number of minutes, the window cut at it has to stay inside
+        // the service's datapoint limit, the request has to ask for at least one
+        // statistic, and the unit has to be the one the metric is published in.
 
-        // "The start time of the time period" / "The end time of the time
-        // period": a period whose end does not follow its start is no period at
-        // all, so no window of it could be reported. The refusal is
-        // [`crate::state::inverted_window_refusal`], which names both bounds as
-        // the instants they are — this service answers that pair the same way
-        // wherever it takes one.
+        // What is wrong with the REQUEST is answered before the instance the
+        // request names is resolved: a request that cannot describe a series
+        // describes none whether or not that instance exists, so the caller is
+        // told what it has to fix rather than about a resource that was never
+        // looked at. Every rule it breaks is reported together, by the owner of
+        // these rules (`crate::state::metric_request_refusal`), so every
+        // aggregating metric reader of this service answers one request the same
+        // way.
         if let Some(message) =
-            crate::state::inverted_window_refusal(input.start_time, input.end_time)
+            crate::state::metric_request_refusal(crate::state::MetricRequest {
+                start: input.start_time,
+                end: input.end_time,
+                period_seconds: i64::from(input.period),
+                statistics: &input.statistics,
+            })
         {
             return Err(invalid(message));
         }
@@ -254,19 +265,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // `statistics` is "The statistic for the metric": a request that names
-        // none asks for no statistic of the metric, so there is nothing it could
-        // be answered with. Each entry names one member of the modelled
+        // Each entry of `statistics` names one member of the modelled
         // `MetricStatistic` enum, of which there are five
         // (`crate::state::MAX_METRIC_STATISTICS`), and the list carries no
         // length bound of its own — so a longer one repeats a member, selects no
         // more of the datapoint than five entries would, and is refused rather
         // than walked.
-        if input.statistics.is_empty() {
-            return Err(invalid(
-                "statistics must name at least one statistic of the metric to return".to_string(),
-            ));
-        }
         if input.statistics.len() > crate::state::MAX_METRIC_STATISTICS {
             return Err(invalid(format!(
                 "statistics names {} entries, more than the {} statistics a metric has: name \

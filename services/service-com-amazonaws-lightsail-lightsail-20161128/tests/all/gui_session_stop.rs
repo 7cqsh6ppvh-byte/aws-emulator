@@ -51,11 +51,14 @@ const OPERATION: &str = "StopGUISession";
 /// `OperationType` enum's own `StopGUISession` member.
 const OPERATION_TYPE: &str = "StopGUISession";
 
-/// The body member `code` Lightsail sets on a rejection whose cause is that what
-/// the request names does not exist, and the wire error code that carries it.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
-/// See [`DOES_NOT_EXIST`].
-const NOT_FOUND: &str = "NotFoundException";
+/// The wire error of this operation's refusal of a request naming a resource it
+/// cannot resolve, and the body `code` that refusal carries: the modelled
+/// exception's own name in both.
+///
+/// SOURCE: the recorded refusals of a GUI-session call naming a resource the
+/// account does not hold. The whole message is stated once in the sibling suite
+/// (`gui_session_start::REQUESTED_RESOURCE_NOT_FOUND`).
+const INVALID_INPUT: &str = "InvalidInputException";
 
 /// Names nothing is created under, differing along the length, the case, the
 /// digits and the separators. Every one satisfies the modelled `ResourceName`
@@ -456,12 +459,13 @@ async fn a_start_after_a_terminate_resumes_the_session_under_a_new_token() {
     }
 }
 
-/// RULE: a name no virtual computer is stored under is refused with Lightsail's
-/// `DoesNotExist` envelope — HTTP 400, the wire error `NotFoundException`, the
-/// body code `DoesNotExist` and a message naming the resource type and the
-/// identifier the request carried.
+/// RULE: a name no virtual computer is stored under is refused as the invalid
+/// input it is — HTTP 400, the wire error `InvalidInputException`, that same name
+/// in the body `code`, and the service's fixed `Requested resource not found.`,
+/// which discloses neither the resource type nor the identifier the request
+/// carried.
 #[tokio::test]
-async fn an_unresolvable_name_answers_the_does_not_exist_envelope() {
+async fn an_unresolvable_name_answers_the_invalid_input_refusal() {
     let emulator = Emulator::new();
 
     for name in MISSING_NAMES {
@@ -475,18 +479,24 @@ async fn an_unresolvable_name_answers_the_does_not_exist_envelope() {
         );
         assert_eq!(
             error_code(&body),
-            NOT_FOUND,
-            "case {case}: expected the wire error {NOT_FOUND}, got {body:?}"
+            INVALID_INPUT,
+            "case {case}: expected the wire error {INVALID_INPUT}, got {body:?}"
         );
         assert_eq!(
             body["code"].as_str(),
-            Some(DOES_NOT_EXIST),
-            "case {case}: expected the body code {DOES_NOT_EXIST}, got {body:?}"
+            Some(INVALID_INPUT),
+            "case {case}: expected the body code {INVALID_INPUT}, got {body:?}"
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(crate::instance_lifecycle::does_not_exist_message("Instance", name).as_str()),
-            "case {case}: expected a message naming the resource type and the name, got {body:?}"
+            Some(crate::gui_session_start::REQUESTED_RESOURCE_NOT_FOUND),
+            "case {case}: expected the fixed not-found message, got {body:?}"
+        );
+        assert!(
+            !body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(name)),
+            "case {case}: the message must not disclose the identifier, got {body:?}"
         );
     }
 }

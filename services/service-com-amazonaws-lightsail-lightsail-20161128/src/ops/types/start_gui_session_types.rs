@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#StartGUISessionRequest")]
+// `skip_validation = ["resourceName"]`: the modelled `ResourceName` pattern is NOT a
+// gate this operation holds a request to — a name outside it names no virtual computer,
+// which is the refusal this operation answers for any name it cannot resolve (see
+// `super::super::start_gui_session`), rather than a constraint rejection. The attribute
+// drops only this member's constraint traits; the member stays `@required`, and every
+// other member of the shape keeps its own.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#StartGUISessionRequest",
+    skip_validation = ["resourceName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartGUISessionInput {
     pub resource_name: String,

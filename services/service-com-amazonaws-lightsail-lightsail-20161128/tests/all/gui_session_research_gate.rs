@@ -234,10 +234,11 @@ async fn the_gate_holds_in_every_lifecycle_state_of_the_computer() {
 }
 
 /// RULE: the gate is about the computer the name RESOLVED to, so a name no
-/// computer is stored under is still answered with the service's `DoesNotExist`
-/// envelope rather than with the Research refusal.
+/// computer is stored under is still answered with this operation's invalid-input
+/// refusal and its fixed not-found message rather than with the Research
+/// refusal.
 #[tokio::test]
-async fn a_name_no_computer_answers_to_is_still_the_does_not_exist_envelope() {
+async fn a_name_no_computer_answers_to_is_still_the_invalid_input_refusal() {
     let emulator = Emulator::new();
 
     for name in ["ab", "never-created", "Probe_7", "gate-0123456789"] {
@@ -252,18 +253,18 @@ async fn a_name_no_computer_answers_to_is_still_the_does_not_exist_envelope() {
             );
             assert_eq!(
                 error_code(&body),
-                "NotFoundException",
-                "case {case}: expected the wire error NotFoundException, got {body:?}"
+                "InvalidInputException",
+                "case {case}: expected the wire error InvalidInputException, got {body:?}"
             );
             assert_eq!(
                 body["code"].as_str(),
-                Some("DoesNotExist"),
-                "case {case}: expected the body code DoesNotExist, got {body:?}"
+                Some("InvalidInputException"),
+                "case {case}: expected the body code InvalidInputException, got {body:?}"
             );
             assert_eq!(
                 body["message"].as_str(),
-                Some(crate::instance_lifecycle::does_not_exist_message("Instance", name).as_str()),
-                "case {case}: expected the resource-type/name message, got {body:?}"
+                Some(crate::gui_session_start::REQUESTED_RESOURCE_NOT_FOUND),
+                "case {case}: expected the fixed not-found message, got {body:?}"
             );
         }
     }

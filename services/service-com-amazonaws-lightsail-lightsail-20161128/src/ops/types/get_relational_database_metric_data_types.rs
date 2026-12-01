@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lightsail-lightsail-20161128.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#GetRelationalDatabaseMetricDataRequest")]
+// `skip_validation = ["period"]`: the same member, for the same reason, as
+// `GetInstanceMetricDataInput` — this service's own granularity rule is reported with
+// every other request-level finding, so `period` has to reach the handler.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#GetRelationalDatabaseMetricDataRequest",
+    skip_validation = ["period"]
+)]
 #[derive(Debug, Clone)]
 pub struct GetRelationalDatabaseMetricDataInput {
     pub relational_database_name: String,

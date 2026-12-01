@@ -186,9 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreateGUISessionAccessDetails`' business, not this call's.
         let _ = ctx;
 
-        // `resourceName` is a modelled `@required` member carrying the modelled
-        // `ResourceName` pattern, so the centralized walk refused anything
-        // outside it before this body ran.
+        // `resourceName` is a modelled `@required` member, so the centralized walk
+        // refused a request carrying none before this body ran. It is NOT held to
+        // the modelled `ResourceName` pattern here — the member carries
+        // `skip_validation` (see `super::types::start_gui_session_types`), because
+        // a name outside that pattern names no virtual computer, which is the
+        // not-found refusal below rather than a constraint rejection.
         let name = input.resource_name;
 
         let started = crate::state::with_state(&*self.engine, |store| {
@@ -200,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // account holds no computer under is refused rather than a session
             // being started against nothing.
             let Some(instance) = store.instance(&name) else {
-                return Err(not_found(&name));
+                return Err(not_found());
             };
             // A GUI (Amazon DCV) session belongs to a Lightsail for Research
             // virtual computer, so a computer that is not one has no session to
@@ -252,7 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // answer if it ever did.
                 None => match store.create_gui_session(&name, now) {
                     Some(session) => session,
-                    None => return Err(not_found(&name)),
+                    None => return Err(not_found()),
                 },
             };
 
@@ -303,14 +306,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// No virtual computer of that name is stored: Lightsail's `DoesNotExist`
-/// rejection — HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist` and a message naming the resource type and the requested name.
-fn not_found(name: &str) -> StartGUISessionError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_INSTANCE,
-        name,
-    )
+/// No virtual computer of that name is stored.
+///
+/// This operation does NOT answer that with the `DoesNotExist` envelope the
+/// resource readers use: a GUI-session call naming a resource it cannot resolve
+/// is refused as the invalid input it is — the modelled `InvalidInputException`,
+/// HTTP 400, the exception's own name in the body `code`
+/// (`crate::scaffolded::invalid_input_rule`) and the service's fixed
+/// `crate::scaffolded::REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`. The message takes
+/// no part of the request: it names no resource, no resource type and no
+/// identifier, so this builder needs none.
+fn not_found() -> StartGUISessionError {
+    StartGUISessionErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        crate::scaffolded::REQUESTED_RESOURCE_NOT_FOUND_MESSAGE,
+    ))
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

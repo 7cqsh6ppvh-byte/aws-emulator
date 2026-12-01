@@ -62,6 +62,12 @@
 //! [`Scaffolded::alarm_resource_not_found`] /
 //! [`Scaffolded::alarm_resource_not_found_within`] for the alarm operations.
 //!
+//! Which ENVELOPE a missing resource earns is that operation's own recorded fact too,
+//! and for some operations it is not this one at all: the GUI-session calls and the
+//! container-service operations answer a resource they cannot find with the modelled
+//! `InvalidInputException` (see [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`]), so a handler
+//! raises whichever of the two the service is recorded answering for THAT operation.
+//!
 //! The WORDING is a per-operation choice too, and there are two of them:
 //!
 //! * an operation handed both the identifier and the kind of resource it addresses —
@@ -319,6 +325,18 @@ pub fn resource_not_found_within_types_message(resource_types: &[&str], name: &s
         resource_types.join(", ")
     )
 }
+
+/// The message the GUI-session operations (`StartGUISession`, `StopGUISession`,
+/// `CreateGUISessionAccessDetails`) refuse a request naming a resource they cannot find
+/// with.
+///
+/// The WHOLE sentence is fixed text: it names no identifier, no resource type and no
+/// id, so nothing in it comes from the request or from state. Those operations answer
+/// such a request with the modelled `InvalidInputException` — the input named a resource
+/// that cannot be resolved — rather than with the [`Scaffolded::NotFound`] envelope the
+/// resource readers use, so the refusal is built through [`invalid_input_rule`], whose
+/// `code` is the one those recorded refusals carry.
+pub const REQUESTED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Requested resource not found.";
 
 /// The HTTP status Lightsail answers its `NotFoundException` with ON THE WIRE.
 ///

@@ -282,8 +282,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::with_state(&*self.engine, |store| {
             // Metrics are reported for a container service this account HOLDS in
             // the region the request is made in: a name no container service
-            // record of that region answers to earns the service's `DoesNotExist`
-            // envelope, not an authoritative-looking empty series.
+            // record of that region answers to earns this operation's
+            // invalid-input refusal, not an authoritative-looking empty series.
             let Some(service) = store.container_service(&region, &service_name) else {
                 return Err(not_found(&service_name));
             };
@@ -346,16 +346,20 @@ fn invalid(message: String) -> GetContainerServiceMetricDataError {
     .into()
 }
 
-/// No container service of that name is stored in that region: Lightsail's
-/// `DoesNotExist` rejection — HTTP 400, wire error `NotFoundException`, body
-/// `code` `DoesNotExist` and a message naming the resource type and the requested
-/// name. The region scopes the LOOKUP, but it is not part of the message: the
-/// identifier the message names is the one the request carried.
+/// No container service of that name is stored in that region.
+///
+/// This operation does NOT answer that with the `DoesNotExist` envelope the
+/// resource readers use: a container-service metric read naming a service it
+/// cannot resolve is refused with the modelled `InvalidInputException` — the same
+/// refusal class `DeleteContainerImage` answers a missing parent service with
+/// (`super::delete_container_image`) — and the message is built from the request:
+/// fixed text around the identifier it carried, quoted. The region scopes the
+/// LOOKUP, but it is not part of the message.
 fn not_found(name: &str) -> GetContainerServiceMetricDataError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(
-        crate::state::RESOURCE_TYPE_CONTAINER_SERVICE,
-        name,
+    GetContainerServiceMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input(format!(r#"Resource with name "{name}" does not exist."#)),
     )
+    .into()
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

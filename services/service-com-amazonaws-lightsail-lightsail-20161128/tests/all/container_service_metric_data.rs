@@ -18,7 +18,8 @@
 //! see, a
 //! window whose end does not follow its start or a request naming no statistic is
 //! refused with the modelled 400 `InvalidInputException`, and a name no container
-//! service of that region answers to earns the service's `DoesNotExist` envelope.
+//! service of that region answers to is refused with that same exception, whose
+//! message names the identifier the request carried.
 
 use std::sync::Arc;
 
@@ -68,9 +69,16 @@ const STATISTIC_SETS: &[&[&str]] = &[
 /// arbitrary fixed point, so a case's window is the same on every run.
 const WINDOW_START: i64 = 1_760_000_000;
 
-/// The body member `code` Lightsail sets on a rejection whose cause is that what
-/// the request names does not exist.
-const DOES_NOT_EXIST: &str = "DoesNotExist";
+/// The message this operation refuses a request naming a container service it
+/// cannot resolve with: fixed text around the identifier the request carried,
+/// quoted with double quotes.
+///
+/// SOURCE: the recorded refusal of a container-service metric read naming a
+/// service the account does not hold. The quoted identifier is the request's own;
+/// the rest is the service's fixed text.
+fn missing_service_message(name: &str) -> String {
+    format!(r#"Resource with name "{name}" does not exist."#)
+}
 
 /// One emulator with one Lightsail service mounted on one shared engine.
 struct Emulator {
@@ -763,12 +771,12 @@ async fn a_forward_window_inside_one_second_is_served() {
 }
 
 /// RULE: a name no container service of the request's region answers to — never
-/// created, created in a different region, or created and since deleted — earns
-/// the service's `DoesNotExist` envelope: HTTP 400, the wire error
-/// `NotFoundException`, the body `code` `DoesNotExist`, and a message naming the
-/// resource type and the requested name.
+/// created, created in a different region, or created and since deleted — is
+/// refused with the modelled `InvalidInputException`: HTTP 400, the wire error
+/// `InvalidInputException`, and the fixed sentence around the identifier the
+/// request carried, quoted.
 #[tokio::test]
-async fn a_name_no_container_service_answers_to_earns_the_does_not_exist_envelope() {
+async fn a_name_no_container_service_answers_to_is_refused_as_invalid_input() {
     let emulator = Emulator::new();
     let region = "us-east-1";
 
@@ -810,18 +818,13 @@ async fn a_name_no_container_service_answers_to_earns_the_does_not_exist_envelop
         );
         assert_eq!(
             error_code(&body),
-            "NotFoundException",
-            "case {case}: expected the wire error NotFoundException, got {body:?}"
-        );
-        assert_eq!(
-            body["code"].as_str(),
-            Some(DOES_NOT_EXIST),
-            "case {case}: expected the body code {DOES_NOT_EXIST}, got {body:?}"
+            "InvalidInputException",
+            "case {case}: expected the wire error InvalidInputException, got {body:?}"
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(crate::instance_lifecycle::does_not_exist_message("ContainerService", name).as_str()),
-            "case {case}: expected the resource-type/name message, got {body:?}"
+            Some(missing_service_message(name).as_str()),
+            "case {case}: expected the quoted-name sentence, got {body:?}"
         );
     }
 }
