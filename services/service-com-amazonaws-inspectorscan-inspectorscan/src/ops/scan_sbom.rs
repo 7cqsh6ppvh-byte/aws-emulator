@@ -805,21 +805,26 @@ fn collect_component_refs(
                 return Err(invalid(SbomDefect::InvalidValue("bom-ref")));
             }
         }
-        if let Some(children) = nested_components(object)? {
+        if let Some(children) = submitted_components(object)? {
             collect_component_refs(children, depth + 1, submitted_refs, counted)?;
         }
     }
     Ok(())
 }
 
-/// The nested `components` array of an assembly entry, `None` when it carries
-/// none, or a refusal when the member is present and is not an array.
+/// The `components` array a submitted object carries — the document's or an
+/// assembly entry's — `None` when it carries none, or a refusal when the member
+/// is present and is not an array.
 ///
-/// The same rule the top level applies: a `components` member that is not an
-/// array is not a CycloneDX component list, and left to fall through it would
-/// drop the whole subtree silently — neither counted against the documented
-/// limit, nor matched, nor reported.
-fn nested_components(
+/// ONE rule for every level of the walk, stated here alone: a `components`
+/// member that is not an array is not a CycloneDX component list, and left to
+/// fall through it would drop the whole subtree silently — neither counted
+/// against the documented limit, nor matched, nor reported. The document level
+/// ([`parse_sbom`]) and every assembly level ([`collect_component_refs`],
+/// [`resolve_component_tree`]) read the member through this accessor, so they
+/// cannot disagree about what it may hold or about the member name the refusal
+/// states.
+fn submitted_components(
     object: &Map<String, Value>,
 ) -> Result<Option<&Vec<Value>>, ScanSbomError> {
     match object.get("components") {
@@ -853,7 +858,7 @@ fn submitted_properties(
 /// The submitted `metadata`, `None` when the document carries none, or a
 /// refusal when the member is present and is not an object.
 ///
-/// The same rule [`nested_components`] applies, at the member CycloneDX
+/// The same rule [`submitted_components`] applies, at the member CycloneDX
 /// declares an object: the report is the submitted document with the scan's own
 /// data added to it, so a `metadata` of another type left to fall through would
 /// be REPLACED by the object the scan builds.
@@ -917,7 +922,7 @@ fn submitted_services(tools: &Map<String, Value>) -> Result<Option<&Vec<Value>>,
 /// `name`, `version`, `purl` and `bom-ref` on a component — so a value of
 /// another JSON type is not a value that member can hold, and the document is
 /// refused for the member it is, exactly as a mistyped `components` already is
-/// ([`nested_components`]). Read as ABSENT instead, such a member would decide
+/// ([`submitted_components`]). Read as ABSENT instead, such a member would decide
 /// the scan on a coordinate the caller never submitted: an unreadable `purl`
 /// would resolve the component under no ecosystem and an unreadable `version`
 /// under no release, so a package the advisory data does hold a rule for would
@@ -1137,7 +1142,7 @@ fn resolve_component_tree(
         // report.
         let mut stamped = object.clone();
         stamped.insert("bom-ref".to_string(), Value::String(bom_ref.clone()));
-        if let Some(children) = nested_components(object)? {
+        if let Some(children) = submitted_components(object)? {
             let resolved = resolve_component_tree(children, depth + 1, next_ref, out)?;
             stamped.insert("components".to_string(), Value::Array(resolved));
         }
@@ -1186,10 +1191,11 @@ fn parse_sbom(sbom: &Value) -> Result<ParsedSbom, ScanSbomError> {
     // rather than rewritten when the report is rendered.
     validate_report_members(object)?;
 
-    let components = match object.get("components") {
-        None | Some(Value::Null) => return Ok(ParsedSbom::default()),
-        Some(Value::Array(items)) => items,
-        Some(_) => return Err(invalid(SbomDefect::InvalidValue("components"))),
+    // The same accessor every assembly level reads this member through, so the
+    // document level cannot drift from them about what `components` may hold:
+    // `None` is the absent-or-`null` document that carries no component list.
+    let Some(components) = submitted_components(object)? else {
+        return Ok(ParsedSbom::default());
     };
 
     // Count the WHOLE tree against the documented limit, not just the top
