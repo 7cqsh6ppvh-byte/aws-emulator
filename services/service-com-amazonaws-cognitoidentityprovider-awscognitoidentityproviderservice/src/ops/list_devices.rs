@@ -14,8 +14,10 @@
 //!   `NotAuthorizedException`, and a token whose pool or user is gone with
 //!   `ResourceNotFoundException` / `UserNotFoundException`.
 //! * Each entry is rendered from the STORED device, so it carries that device's
-//!   key, attributes and timestamps ([`crate::state::Device::to_device_type`]),
-//!   and only the devices of THAT user are reported.
+//!   key, its attributes — its own, beside the device-tracking metadata the
+//!   service maintains for it — and its timestamps
+//!   ([`crate::state::device_record`]), and only the devices of THAT user are
+//!   reported.
 //! * The devices are ordered by device key, which is the stable ascending order
 //!   a `PaginationToken` indexes into; `Limit` caps one page and the
 //!   `PaginationToken` of a non-final page resumes the listing strictly after
@@ -212,7 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .keys
             .iter()
             .filter_map(|key| user.devices.get(key))
-            .map(crate::state::Device::to_device_type)
+            .map(|device| {
+                crate::state::device_record(
+                    pool,
+                    user,
+                    device,
+                    crate::state::DeviceReader::SelfService,
+                )
+            })
             .collect();
 
         // A listing's result member is PRESENT and empty when the user has no

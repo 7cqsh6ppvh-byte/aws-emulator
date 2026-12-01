@@ -184,7 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(device_not_found)?;
 
         Ok(AdminGetDeviceOutput {
-            device: device.to_device_type(),
+            device: crate::state::device_record(
+                pool,
+                user,
+                device,
+                crate::state::DeviceReader::Administrative,
+            ),
         })
     }
 }

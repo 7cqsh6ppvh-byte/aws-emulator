@@ -88,6 +88,9 @@ mod mfa_challenge;
 /// user's second factor: the device SRP exchange and the credentials it runs
 /// over.
 mod device_auth;
+/// The record a device read answers with: the device's own registered attributes
+/// beside the device-tracking metadata the service maintains for it.
+mod device_records;
 /// The secure-remote-password sign-in of a user: the exchange that proves the
 /// caller holds the stored password, and what the sign-in owes once it is
 /// proved.
@@ -117,6 +120,7 @@ pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
 pub use device_auth::*;
+pub use device_records::*;
 pub use domain_name::*;
 pub use feature_plan::*;
 pub use attributes::*;
@@ -2676,11 +2680,16 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ///
     /// The stored device is NOT confirmed yet: `ConfirmDevice` is what confirms
     /// it and decides whether it is remembered.
+    ///
+    /// `origin` is where this sign-in came from: the device it was made from
+    /// records that address as the one it was last accessed from, whether this
+    /// sign-in minted the device or presented a key the user already holds.
     pub fn track_sign_in_device(
         &mut self,
         user_pool_id: &str,
         username: &str,
         presented_device_key: Option<&str>,
+        origin: &DeviceOrigin,
         now: SystemTime,
     ) -> Option<NewDeviceMetadataType> {
         let pool = self.user_pools.get_mut(user_pool_id)?;
@@ -2692,10 +2701,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let user = pool.user_mut(username)?;
         if let Some(device) = presented_device_key.and_then(|key| user.devices.get_mut(key)) {
             device.last_authenticated_date = Some(now);
+            device.last_ip_used = origin.address.clone();
             return None;
         }
         let device_key = new_device_key(&region);
-        user.store_device(Device::signed_in(device_key.clone(), now));
+        user.store_device(Device::signed_in(device_key.clone(), origin, now));
         Some(NewDeviceMetadataType {
             device_key: Some(device_key),
             device_group_key: Some(device_group_key),

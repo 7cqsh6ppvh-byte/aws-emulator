@@ -239,6 +239,12 @@ struct PlantedDevice {
     /// from `smithy_query(query="operation",operation="ConfirmDevice")`).
     key: &'static str,
     attributes: &'static [(&'static str, &'static str)],
+    /// The address the request that registered the device came from, which the
+    /// device reports as its `last_ip_used`.
+    last_ip_used: &'static str,
+    /// The SDK that request was made with, which the device reports as its
+    /// `dev:device_sdk`.
+    sdk: &'static str,
     /// When the device was created, in seconds since the epoch.
     created_at: u64,
     /// When the device last authenticated, if it ever has.
@@ -260,6 +266,8 @@ impl PlantedDevice {
             // the user chose to remember, which is what a listing reports.
             confirmed: true,
             remembered: true,
+            last_ip_used: self.last_ip_used.to_string(),
+            sdk: self.sdk.to_string(),
             create_date: UNIX_EPOCH + Duration::from_secs(self.created_at),
             last_modified_date: UNIX_EPOCH + Duration::from_secs(self.created_at + 60),
             last_authenticated_date: self
@@ -376,11 +384,20 @@ fn assert_entry(label: &str, entry: &Value, planted: PlantedDevice) {
         "case {label:?}: the entry carries the stored last-authenticated date, and none at \
          all for a device that never authenticated, got {entry}"
     );
-    let expected_attributes: Vec<Value> = planted
+    // The device's own registered attributes first, then the device-tracking
+    // metadata this SELF-SERVICE listing reports for it: the status of a device
+    // the pool holds and the address it was last accessed from. The
+    // `dev:`-namespaced entries are the pool developer's view of the device, so
+    // the administrative readers answer them and this one does not.
+    let mut expected_attributes: Vec<Value> = planted
         .attributes
         .iter()
         .map(|(name, value)| json!({ "Name": name, "Value": value }))
         .collect();
+    expected_attributes.extend([
+        json!({ "Name": "device_status", "Value": "valid" }),
+        json!({ "Name": "last_ip_used", "Value": planted.last_ip_used }),
+    ]);
     let actual_attributes: Vec<Value> = entry
         .get("DeviceAttributes")
         .and_then(Value::as_array)
@@ -388,7 +405,8 @@ fn assert_entry(label: &str, entry: &Value, planted: PlantedDevice) {
         .unwrap_or_default();
     assert_eq!(
         actual_attributes, expected_attributes,
-        "case {label:?}: the entry carries the stored attributes in name order, got {entry}"
+        "case {label:?}: the entry carries the device's own attributes in name order and \
+         then its device-tracking metadata, got {entry}"
     );
 }
 
@@ -452,42 +470,56 @@ const SEVEN_DEVICES: [PlantedDevice; 7] = [
     PlantedDevice {
         key: "us-east-1_3f55",
         attributes: &[("device_name", "tablet")],
+        last_ip_used: "203.0.113.7",
+        sdk: "aws-sdk-android-2.73.0",
         created_at: 1_700_000_300,
         last_authenticated_at: None,
     },
     PlantedDevice {
         key: "us-east-1_000a",
-        attributes: &[("device_name", "laptop"), ("device_status", "valid")],
+        attributes: &[("device_name", "laptop")],
+        last_ip_used: "198.51.100.4",
+        sdk: "aws-sdk-unknown-unknown",
         created_at: 1_700_000_000,
         last_authenticated_at: Some(1_700_000_900),
     },
     PlantedDevice {
         key: "us-east-1_4066",
         attributes: &[],
+        last_ip_used: "192.0.2.19",
+        sdk: "aws-sdk-ios-2.41.0",
         created_at: 1_700_000_400,
         last_authenticated_at: Some(1_700_000_500),
     },
     PlantedDevice {
         key: "us-east-1_00b1",
         attributes: &[("device_name", "phone")],
+        last_ip_used: "2001:db8::1",
+        sdk: "aws-sdk-unknown-unknown",
         created_at: 1_700_000_100,
         last_authenticated_at: None,
     },
     PlantedDevice {
         key: "us-east-1_2e44",
         attributes: &[("device_name", "desktop")],
+        last_ip_used: "203.0.113.25",
+        sdk: "aws-sdk-java-2.25.0",
         created_at: 1_700_000_200,
         last_authenticated_at: Some(1_700_000_700),
     },
     PlantedDevice {
         key: "us-east-1_1d33",
-        attributes: &[("last_ip_used", "203.0.113.7")],
+        attributes: &[],
+        last_ip_used: "198.51.100.77",
+        sdk: "aws-sdk-js-3.600.0",
         created_at: 1_700_000_600,
         last_authenticated_at: None,
     },
     PlantedDevice {
         key: "us-east-1_0c22",
-        attributes: &[("device_name", "watch"), ("last_ip_used", "203.0.113.9")],
+        attributes: &[("device_name", "watch")],
+        last_ip_used: "203.0.113.9",
+        sdk: "aws-sdk-unknown-unknown",
         created_at: 1_700_000_800,
         last_authenticated_at: Some(1_700_000_950),
     },

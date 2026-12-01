@@ -199,11 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
 
+        // Where the REGISTERING request came from: the address it was made from
+        // and the SDK it was made with, which is what the device's
+        // `last_ip_used` and `dev:device_sdk` report from then on.
+        let origin = crate::state::DeviceOrigin::of(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
 
@@ -268,6 +271,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .insert(crate::state::DEVICE_NAME_ATTRIBUTE.to_string(), device_name);
         }
         device.secret_verifier = input.device_secret_verifier_config.clone();
+        // The facts of the request that registered the device, which its
+        // device-tracking attributes report.
+        device.last_ip_used = origin.address;
+        device.sdk = origin.sdk;
         device.last_modified_date = now;
 
         Ok(ConfirmDeviceOutput {

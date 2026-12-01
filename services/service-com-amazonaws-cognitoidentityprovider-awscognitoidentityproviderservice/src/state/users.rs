@@ -1068,8 +1068,17 @@ pub struct Device {
     /// Whether this device is remembered, i.e. eligible for device
     /// authentication: `ConfirmDevice` sets it unless the pool asks for the
     /// user's own prompt first, and `UpdateDeviceStatus` is what the user's
-    /// answer reaches.
+    /// answer reaches. Reported as the device's
+    /// [`DEVICE_REMEMBERED_STATUS_ATTRIBUTE`].
     pub remembered: bool,
+    /// The address the request that last signed in from this device, or that
+    /// registered it, came from — the "last-access source IP"
+    /// (`DeviceType.DeviceAttributes` in this service's model) the device reports
+    /// as its [`LAST_IP_USED_ATTRIBUTE`].
+    pub last_ip_used: String,
+    /// The SDK this device was registered with, as its
+    /// [`DEVICE_SDK_ATTRIBUTE`] reports it ([`crate::state::DeviceOrigin`]).
+    pub sdk: String,
     pub create_date: SystemTime,
     pub last_modified_date: SystemTime,
     /// When this device last authenticated a sign-in, absent until one has:
@@ -1081,21 +1090,27 @@ pub struct Device {
 
 impl Device {
     /// The device a sign-in just stored: known to this user pool, not confirmed
-    /// and so not remembered, and last authenticated at that sign-in.
-    pub fn signed_in(device_key: String, now: SystemTime) -> Self {
+    /// and so not remembered, last authenticated at that sign-in, and carrying
+    /// where that sign-in came from.
+    pub fn signed_in(device_key: String, origin: &DeviceOrigin, now: SystemTime) -> Self {
         Self {
             device_key,
             attributes: BTreeMap::new(),
             secret_verifier: None,
             confirmed: false,
             remembered: false,
+            last_ip_used: origin.address.clone(),
+            sdk: origin.sdk.clone(),
             create_date: now,
             last_modified_date: now,
             last_authenticated_date: Some(now),
         }
     }
 
-    /// The stored attributes as the modelled list, in name order.
+    /// The attributes REGISTERED for this device as the modelled list, in name
+    /// order — the device's own, without the device-tracking metadata the
+    /// service maintains beside them ([`crate::state::device_record`], which is
+    /// what a device read answers with).
     pub fn attribute_list(&self) -> Vec<AttributeType> {
         self.attributes
             .iter()
@@ -1104,17 +1119,6 @@ impl Device {
                 value: Some(value.clone()),
             })
             .collect()
-    }
-
-    /// The modelled view of this device, rendered from what is stored.
-    pub fn to_device_type(&self) -> DeviceType {
-        DeviceType {
-            device_key: Some(self.device_key.clone()),
-            device_attributes: non_empty(&self.attribute_list()),
-            device_create_date: Some(to_date_time(self.create_date)),
-            device_last_modified_date: Some(to_date_time(self.last_modified_date)),
-            device_last_authenticated_date: self.last_authenticated_date.map(to_date_time),
-        }
     }
 }
 

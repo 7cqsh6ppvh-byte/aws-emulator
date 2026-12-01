@@ -1044,6 +1044,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             &user_pool_id,
             &username,
             responses.get(DEVICE_KEY).map(String::as_str),
+            &crate::state::DeviceOrigin::of(ctx.parts()),
             now,
         );
         Ok(RespondToAuthChallengeOutput {

@@ -960,6 +960,7 @@ async fn password_sign_in(
                 &user_pool_id,
                 &username,
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                &crate::state::DeviceOrigin::of(ctx.parts()),
                 now,
             );
             Ok(authenticated(authentication_result))

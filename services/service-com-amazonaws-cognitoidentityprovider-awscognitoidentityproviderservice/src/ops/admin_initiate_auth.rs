@@ -760,6 +760,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     &input.user_pool_id,
                     &username,
                     auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                    &crate::state::DeviceOrigin::of(ctx.parts()),
                     now,
                 );
                 Ok(AdminInitiateAuthOutput {

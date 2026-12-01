@@ -214,7 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .keys
             .iter()
             .filter_map(|key| user.confirmed_device(key))
-            .map(crate::state::Device::to_device_type)
+            .map(|device| {
+                crate::state::device_record(
+                    pool,
+                    user,
+                    device,
+                    crate::state::DeviceReader::Administrative,
+                )
+            })
             .collect();
 
         // A listing's result member is PRESENT and empty when the user has no
