@@ -47,3 +47,50 @@ The per-run values here are not part of the requirement: the bucket/function/rol
 4. PutObject three keys with identical CSV bytes: raw/<t>-case1.CSV, raw/nested/<t>-deep1.csv, raw/<t>-fresh1.csv.
 5. Poll ListObjectsV2(Bucket=<bucket>, Prefix="converted/"). AWS: once armed, converted/<t>-fresh1.xlsx and converted/<t>-deep1.xlsx appear with no further API call (the nested key matches because prefix is a literal string), each a readable OPC package whose xl/worksheets/sheet1.xml rows equal the CSV rows; converted/<t>-case1.xlsx never appears, because suffix=".csv" is literal and case-sensitive. Emulator: the prefix stays empty — no object is ever written, so nothing can be graded.
 6. Re-replay to confirm: lambda__s3.armed-notification-converts-csv-and-suppresses-uppercase-suffix.
+
+## Fix status
+
+Cause 1 (an armed `s3:ObjectCreated:*` notification with a prefix/suffix filter never invoking
+its Lambda target) — DECLINED: not a defect of the emulator's own answers, and not a refusal.
+Every call of the reported sequence is served and the whole event-driven chain RUNS, including
+the binary CSV→workbook conversion the report says never happens.
+
+Driven end to end on the assembled router — `CreateBucket`, a CloudFormation-provisioned
+execution role plus `python3.12` converting function, `GetFunctionConfiguration` polled to
+`Active`, lambda `AddPermission` for `s3.amazonaws.com` with `arn:aws:s3:::<bucket>` as
+`SourceArn`, `PutBucketNotificationConfiguration` with one Lambda configuration on
+`s3:ObjectCreated:*` filtered to prefix `raw/` and suffix `.csv`, then the writes — the bucket
+arms (200) and every admitted write invokes the function with no further API call. Each
+invocation reads the notified object, builds a real OPC package from its rows and stores it; the
+package Amazon S3 serves back carries `[Content_Types].xml` and `xl/worksheets/sheet1.xml`,
+holds the source CSV's rows in its worksheet, and is byte for byte the package the handler
+wrote (same length, same SHA-256, read off the served bytes). A key several prefixes deep
+(`raw/nested/deep.csv`) converts, because the `prefix` rule is a literal leading substring and
+not a directory boundary; a key differing from a rule only in case (`raw/upper.CSV`) converts to
+nothing, and the handler itself judges no key, so that absence can only be a delivery that
+never happened. A fresh key written only after the first conversions were read converts too, so
+the chain keeps delivering rather than delivering once. The whole sequence, from assembling the
+router to reading the last absence, completes in 8.75 s.
+
+What the harness reports is its own wall-clock ceiling, and this replay's own key names the
+frame it died in: `…|_watch_absent#26|Timeout|return found` — the ABSENCE leg, which the check
+opens only after its positive control has arrived. So the positive control does arrive; the
+check then watches for an absence over a window longer than the 60 s the harness allows the
+whole check, and no speed on this side can shorten that window. The same check was adjudicated
+the same way, with the same key, in
+`issues/things-that-now-work/20261117T134237Z-lambda-s3-the-armed-s3-objectcreated-notification-csv-conversion-scenario.md`.
+
+The gap this left was COVERAGE, not behaviour, and a narrow one:
+`core/router/tests/all/s3_notification_pipeline_lifecycle.rs` already drives this chain with a
+converting handler and already reads the stored package's zip magic, its OPC parts and its
+worksheet cells, so what no suite compared was the package's BYTES — a package re-encoded,
+truncated or round-tripped through a text decoding between the handler's write and the client's
+read still opens and still carries its parts.
+`core/router/tests/all/s3_notification_converts_csv_into_a_workbook.rs` closes that: the handler
+digests the package it is about to write, reads its own output back out of Amazon S3 and digests
+that too, and the client takes its own digest of the same object — three readings of the same
+bytes, which have to agree, so an alteration at the store and one at the read are each caught.
+Beside that it pins the media type the write stamped the package with, as served, and a
+fresh admitted write made only after the first conversions were read back. The dispatch and the
+matcher it stands on are `crate::state::notifications::{key_matches, pending, publish, deliver}`
+in `services/service-com-amazonaws-s3-amazons3/src/state/notifications.rs`.
