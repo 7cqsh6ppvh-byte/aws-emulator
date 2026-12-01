@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a queue-role credential IS: a session of the IAM role the queue carries.
+//! WHAT a role credential this service vends IS: a session of the IAM role the resource the
+//! call names carries.
 //!
 //! A queue is created with "the IAM role ARN that workers will use while running jobs for
 //! this queue" (`smithy_query(query="shape", shape="CreateQueueRequest")`, member
-//! `roleArn`), so a credential this service vends for that queue is a session of THAT role:
-//! what the holder may then do is what the role's own policies allow — "the temporary
-//! security credentials … have the permissions of the role" (`sts:AssumeRole`).
+//! `roleArn`), and a fleet with "the IAM role ARN for the role that the fleet's workers will
+//! use" (`smithy_query(query="shape", shape="CreateFleetRequest")`, member `roleArn`), so a
+//! credential this service vends for one of them is a session of THAT role: what the holder
+//! may then do is what the role's own policies allow — "the temporary security
+//! credentials … have the permissions of the role" (`sts:AssumeRole`).
 //!
 //! The session is recorded through the token service's own role-session mint
 //! ([`sts_store::mint_role_session`]), because the service that MINTS a session is not the
@@ -29,7 +32,7 @@ use std::time::SystemTime;
 use ::emulator_server::CredentialStore;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
-/// How long a queue-role session this service vends lasts.
+/// How long a role session this service vends lasts.
 ///
 /// AWS documents no duration for the credentials these operations return, so this is the
 /// emulator's chosen span: the default session duration STS documents for a role session

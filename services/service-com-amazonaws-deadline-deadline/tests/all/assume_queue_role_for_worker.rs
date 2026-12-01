@@ -4,6 +4,10 @@
 //!
 //! The rules under test:
 //!
+//! * a worker is vended a queue's role only while the fleet's scheduler holds it as one of
+//!   its WORKING workers: a worker that never reported itself started, and one that has
+//!   reported itself stopped, are refused the modelled 409 whose message states the status
+//!   the worker is in and the statuses the call is valid in;
 //! * a worker is vended a queue's role only WHILE the scheduler holds it on work of that
 //!   queue — before it has been given a session of the queue, on a queue it holds no session
 //!   of, and once the session it held has ended, the call is the modelled 409
@@ -30,9 +34,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_state;
 
+use crate::delete_worker::worker_in_status;
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
-use crate::worker::create_worker;
 
 /// How long a test waits for a condition the clock owes before it gives up.
 ///
@@ -76,17 +80,23 @@ struct Worker {
 }
 
 impl Worker {
-    /// Build the farm, fleet and worker every row needs.
+    /// Build the farm, fleet and worker every row needs, with the worker reported STARTED —
+    /// one of the statuses in which the scheduler holds it as a working worker, which is what
+    /// every row about the QUEUE it works on needs it to be.
     async fn new(name: &str) -> Self {
+        Self::in_status(name, "STARTED").await
+    }
+
+    /// Build the farm, fleet and one worker of it, left in `status`.
+    ///
+    /// The status is arranged through the one helper this test target arranges a worker's
+    /// status with, which reports what `UpdateWorker` can report and reads the result back
+    /// through `GetWorker` before anything else runs.
+    async fn in_status(name: &str, status: &str) -> Self {
         let emulator = Emulator::new();
         let farm_id = emulator.farm(name).await;
         let fleet_id = create_fleet(&emulator, &farm_id, name).await;
-        let (status, created) = create_worker(&emulator, &farm_id, &fleet_id, json!({}), None).await;
-        assert_eq!(
-            status, 200,
-            "CreateWorker {name}: expected 200, got {status} with {created}"
-        );
-        let worker_id = string_at(&created, "workerId");
+        let worker_id = worker_in_status(&emulator, &farm_id, &fleet_id, status).await;
         Self {
             emulator,
             farm_id,
@@ -300,6 +310,66 @@ fn session_identity(case: &str, emulator: &Emulator, access_key_id: &str) -> (St
         .session(access_key_id)
         .unwrap_or_else(|| panic!("case {case:?}: no session is held for {access_key_id}"));
     (session.identity.arn.clone(), session.role_arn.clone())
+}
+
+/// The sentence this service refuses a call a worker's own status does not permit with, with
+/// the status the worker is in and the statuses the call IS valid in filled in.
+///
+/// The statuses are the crate's own list, so the row below and the handler cannot drift into
+/// two spellings of one rule.
+fn status_conflict_message(worker_id: &str, status: &str) -> String {
+    format!(
+        "Request could not be completed. Status {status} of resource {worker_id} does not \
+         permit the operation. The valid statuses are [{}]",
+        service_com_amazonaws_deadline_deadline::state::WORKER_WORKING_STATUSES.join(", ")
+    )
+}
+
+#[tokio::test]
+async fn a_worker_the_scheduler_holds_no_work_on_is_refused_the_queue_role() {
+    // The rule: the queue role is credentials for work the fleet is holding on the worker, so
+    // the call is valid only while the worker is one of the scheduler's working workers. The
+    // rows span the statuses OUTSIDE that list: a worker that never started, one that has
+    // reported itself stopped, and one the scheduler has lost contact with.
+    let cases = ["CREATED", "STOPPED", "NOT_RESPONDING"];
+
+    for case in cases {
+        let worker = Worker::in_status(case, case).await;
+        let queue_id = worker
+            .queue(case, Some("arn:aws:iam::111122223333:role/DeadlineQueue"))
+            .await;
+
+        let (status, body) = worker.assume(&queue_id).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (409, "ConflictException"),
+            "case {case:?}: expected a 409 ConflictException, got {status} with {body}"
+        );
+        let expected = status_conflict_message(&worker.worker_id, case);
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: expected the refusal to read {expected:?}, got {body}"
+        );
+        assert_eq!(
+            body.get("reason").and_then(Value::as_str),
+            Some("STATUS_CONFLICT"),
+            "case {case:?}: expected the status-conflict reason, got {body}"
+        );
+        assert_eq!(
+            (
+                body.get("resourceId").and_then(Value::as_str),
+                body.get("resourceType").and_then(Value::as_str)
+            ),
+            (Some(worker.worker_id.as_str()), Some("worker")),
+            "case {case:?}: expected the worker to be the resource in conflict, got {body}"
+        );
+        assert_eq!(
+            body.get("credentials"),
+            None,
+            "case {case:?}: expected no credentials in a refusal, got {body}"
+        );
+    }
 }
 
 #[tokio::test]

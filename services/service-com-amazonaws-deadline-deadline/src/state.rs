@@ -130,6 +130,52 @@ pub const WORKER_STATUS_NOT_RESPONDING: &str = "NOT_RESPONDING";
 /// for a worker's deletion names it: deleting a worker already in it changes nothing.
 pub const WORKER_STATUS_DELETED: &str = "DELETED";
 
+/// `WorkerStatus` a worker carries once its own agent has reported it started.
+///
+/// From `smithy_query(query="shape", shape="WorkerStatus")`, and one of the three values
+/// `UpdatedWorkerStatus` lets an agent report. This is where a worker's working life
+/// begins: see [`WORKER_WORKING_STATUSES`].
+pub const WORKER_STATUS_STARTED: &str = "STARTED";
+
+/// `WorkerStatus` a worker the scheduler found unable to run the fleet's work carries.
+///
+/// One of the modelled values (`smithy_query(query="shape", shape="WorkerStatus")`) and the
+/// scheduler's own: `UpdatedWorkerStatus` does not carry it.
+pub const WORKER_STATUS_NOT_COMPATIBLE: &str = "NOT_COMPATIBLE";
+
+/// `WorkerStatus` a worker that is running work carries.
+///
+/// One of the modelled values (`smithy_query(query="shape", shape="WorkerStatus")`) and the
+/// scheduler's own: `UpdatedWorkerStatus` does not carry it.
+pub const WORKER_STATUS_RUNNING: &str = "RUNNING";
+
+/// `WorkerStatus` a started worker that is running nothing carries.
+///
+/// One of the modelled values (`smithy_query(query="shape", shape="WorkerStatus")`) and the
+/// scheduler's own: `UpdatedWorkerStatus` does not carry it.
+pub const WORKER_STATUS_IDLE: &str = "IDLE";
+
+/// The statuses in which the fleet's scheduler holds a worker as one of its working
+/// workers, in the order the service's refusal lists them.
+///
+/// A worker's own data-plane calls — the ones it makes about the work it is running — are
+/// valid only while it is in one of these: it has reported itself started
+/// ([`WORKER_STATUS_STARTED`]), is winding down ([`WORKER_STATUS_STOPPING`]), was found
+/// unable to run the work ([`WORKER_STATUS_NOT_COMPATIBLE`]), or is running work
+/// ([`WORKER_STATUS_RUNNING`]) or waiting for some ([`WORKER_STATUS_IDLE`]). The statuses
+/// OUTSIDE this list are the ones in which the scheduler holds no work on the worker at all:
+/// it has not started yet ([`WORKER_STATUS_CREATED`]), has reported itself stopped
+/// ([`WORKER_STATUS_STOPPED`]), or has dropped out of contact
+/// ([`WORKER_STATUS_NOT_RESPONDING`]). One source of truth: the list this crate decides such
+/// a call on is the list its refusal states (see [`worker_status_does_not_permit`]).
+pub const WORKER_WORKING_STATUSES: &[&str] = &[
+    WORKER_STATUS_STARTED,
+    WORKER_STATUS_STOPPING,
+    WORKER_STATUS_NOT_COMPATIBLE,
+    WORKER_STATUS_RUNNING,
+    WORKER_STATUS_IDLE,
+];
+
 /// The statuses a worker's deletion is valid in, in the order the service's refusal lists
 /// them.
 ///
@@ -781,6 +827,15 @@ impl Worker {
     /// with it, so the service does not take it out from under that work.
     pub fn deletable(&self) -> bool {
         WORKER_DELETABLE_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Whether the fleet's scheduler holds this worker as one of its working workers, which
+    /// is what lets the worker's own data-plane calls through.
+    ///
+    /// Decided on [`WORKER_WORKING_STATUSES`] — the same list the refusal states, so the
+    /// service never names a status it would not then serve the call in.
+    pub fn working(&self) -> bool {
+        WORKER_WORKING_STATUSES.contains(&self.status.as_str())
     }
 
     /// The worker's host properties as a response reports them.
@@ -2005,6 +2060,28 @@ pub fn queue_limit_association_not_deletable(
         &queue_limit_association_id(farm_id, queue_id, limit_id),
         status,
         &[QUEUE_LIMIT_ASSOCIATION_STATUS_STOPPED],
+    )
+}
+
+/// The 409 this service answers a worker whose own status does not permit the call it made
+/// about the work it is running.
+///
+/// A worker's data-plane call speaks for work the fleet's scheduler is holding on it, so it
+/// is valid only while the worker is one of the scheduler's working workers — the statuses
+/// [`WORKER_WORKING_STATUSES`] names, which is both what the call is decided on and what the
+/// refusal states. The worker is the resource in conflict, and the status it is in is read
+/// from the store and never from the request. Worded the way this crate words the same
+/// refusal for every other resource whose own status refuses the call: see
+/// [`status_does_not_permit`].
+pub fn worker_status_does_not_permit(
+    worker_id: &str,
+    status: &str,
+) -> crate::ops::types::ConflictException {
+    status_does_not_permit(
+        RESOURCE_TYPE_WORKER,
+        worker_id,
+        status,
+        WORKER_WORKING_STATUSES,
     )
 }
 

@@ -50,6 +50,10 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// How this service words a refusal of a resource id that does not match its modelled
+/// pattern, which is the one refusal class it does not state in the framework's words.
+mod validation;
+
 /// The `com-amazonaws-deadline-deadline` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -107,15 +111,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it. This service words ONE class of them itself — a
+        // resource id that does not match the pattern its shape declares — and
+        // leaves every other refusal in the framework's words; see
+        // [`validation::refused`] for the wording and what it covers.
+        validation::refused(refusal)
     }
 
     fn override_routing_error(

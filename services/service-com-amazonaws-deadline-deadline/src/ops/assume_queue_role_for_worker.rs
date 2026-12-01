@@ -3,8 +3,14 @@
 //! @op AssumeQueueRoleForWorker
 //!
 //! "Allows a worker to assume a queue role" — the credentials a worker signs as while it
-//! runs that queue's jobs. Two facts decide the answer, both read from stored state:
+//! runs that queue's jobs. Three facts decide the answer, all read from stored state:
 //!
+//! * the worker has to be one of the scheduler's WORKING workers. The call speaks for work
+//!   the fleet is holding on the worker, so a worker whose own `WorkerStatus` is outside
+//!   [`crate::state::WORKER_WORKING_STATUSES`] — one that never started, one that has
+//!   reported itself stopped, one out of contact — is refused the 409 this error class
+//!   carries for a status that does not permit a call
+//!   ([`crate::state::worker_status_does_not_permit`]).
 //! * the worker has to be WORKING ON THAT QUEUE. The queue role is for the work the worker
 //!   is running for the queue, so a worker the scheduler holds no open session of that
 //!   queue for is refused the 409 this error class carries
@@ -167,15 +173,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            if store
-                .worker(&input.farm_id, &input.fleet_id, &input.worker_id)
-                .is_none()
-            {
+            let Some(worker) = store.worker(&input.farm_id, &input.fleet_id, &input.worker_id)
+            else {
                 return Err(AssumeQueueRoleForWorkerErrorModeled::ResourceNotFoundException(
                     crate::state::not_found(crate::state::RESOURCE_TYPE_WORKER, &input.worker_id),
                 )
                 .into());
-            }
+            };
+            // The worker's own status is read here and decided on below, once the queue the
+            // call names has been resolved too.
+            let (working, worker_status) = (worker.working(), worker.status.clone());
             let Some(queue) = store.queue(&input.farm_id, &input.queue_id) else {
                 return Err(AssumeQueueRoleForWorkerErrorModeled::ResourceNotFoundException(
                     crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
@@ -183,6 +190,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
             let role_arn = queue.role_arn.clone();
+            // Whether the worker may make this call at all is decided by its own status: a
+            // worker the scheduler does not hold as one of its working workers — one that
+            // never started, that has reported itself stopped, or that has dropped out of
+            // contact — is asking for credentials for work it cannot be running.
+            if !working {
+                return Err(AssumeQueueRoleForWorkerErrorModeled::ConflictException(
+                    crate::state::worker_status_does_not_permit(&input.worker_id, &worker_status),
+                )
+                .into());
+            }
             if !store.worker_works_on_queue(&input.farm_id, &input.queue_id, &input.worker_id) {
                 return Err(AssumeQueueRoleForWorkerErrorModeled::ConflictException(
                     crate::state::worker_not_working_on_queue(&input.worker_id, &input.queue_id),
