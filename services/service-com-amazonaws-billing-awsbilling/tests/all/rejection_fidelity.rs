@@ -18,10 +18,11 @@
 //! 4. A filter that names resources by identifier resolves every entry: one
 //!    that names no view of this account refuses the whole request (400)
 //!    instead of silently dropping out of the result set.
-//! 5. Only a `CUSTOM` view may be edited or deleted: a stored view that is not
-//!    `CUSTOM` is a `ValidationException` (400), while an ARN no view is stored
-//!    under is the `ResourceNotFoundException` (404) of every operation that
-//!    declares one.
+//! 5. Only a `CUSTOM` view may be edited or deleted, and both writers of a
+//!    view's own lifecycle decide that ELIGIBILITY before existence: a stored
+//!    view that is not `CUSTOM` and an ARN no view is stored under are the one
+//!    `ValidationException` (400). The operations that REPORT the view answer
+//!    `ResourceNotFoundException` (404) for the second input instead.
 //!
 //! The harness (`call`, `emulator`, …) is the one `billing_views.rs` owns.
 

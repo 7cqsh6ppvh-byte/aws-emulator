@@ -1436,12 +1436,13 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// `None` is the answer for both an ARN no view is stored under and one
     /// naming a stored view that is not `CUSTOM` (the account's `PRIMARY`
-    /// view), so this says only whether the view is eligible. An operation
-    /// whose model declares `ResourceNotFoundException` separates the two,
-    /// checking `billing_views` for the ARN first and answering
-    /// [`unresolved_billing_view_arn`] when it holds nothing there; one that
-    /// declares no such error (`DeleteBillingView`) has only the eligibility
-    /// refusal to make.
+    /// view), so this says only whether the view is eligible — and that is the
+    /// whole question the edit and the delete ask, because both decide
+    /// ELIGIBILITY before existence and answer [`not_a_custom_view`] for either
+    /// input. Neither of them resolves the ARN first, so no own-account ARN
+    /// reaches [`unresolved_billing_view_arn`] through them, whatever errors
+    /// their models declare. The operations that REPORT the view the ARN names
+    /// resolve it the other way round and answer that not-found instead.
     pub fn custom_view(&self, arn: &str) -> Option<&BillingView> {
         self.billing_views
             .get(arn)
