@@ -1,0 +1,41 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudformation__cloudwatch__ecr__ecs__elbv2__logs.cfn-nested-stack-microservice-platform-alarm-echoes-declared-period cloudformation__cloudwatch__ecr__ecs__elbv2__logs.cfn-nested-stack-microservice-platform-workflow
+Issue-Key: cloudformation__cloudwatch__ecr__ecs__elbv2__logs.cfn-nested-stack-microservice-platform-alarm-echoes-declared-period|_assert_child_failure_rolls_parent_back#36|AssertionError|assert failed, (
+Issue-Key: cloudformation__cloudwatch__ecr__ecs__elbv2__logs.cfn-nested-stack-microservice-platform-workflow|_assert_child_failure_rolls_parent_back#36|AssertionError|assert failed, (
+Issue-Commit: 0b9014e7f91c622cf5bee07c1a90876ef460627d
+
+# cloudformation__cloudwatch__ecr__ecs__elbv2__logs: a nested child stack whose resource CloudWatch Logs refuses still reaches CREATE_COMPLETE, so the parent records no CREATE_FAILED for the AWS::CloudFormation::Stack resource
+
+> _Note: this issue was identified against the code base at commit `0b9014e7f91c622cf5bee07c1a90876ef460627d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateStack
+
+## Description
+Cause 1 of 1: a parent stack with a deliberately invalid nested child (an AWS::Logs::LogGroup declared with RetentionInDays=4, a value outside the accepted set) is rolled back, but the child's refusal never becomes a resource failure: the nested AWS::CloudFormation::Stack logical resource (`FailingStack`) is recorded CREATE_COMPLETE and then deleted, and the parent's event stream contains no CREATE_FAILED event for it at all.
+
+AWS: recorded behavior only for the CloudFormation resource-handler/event semantics (CloudFormation's resource providers are not in the Smithy model). On AWS, CreateStack of that parent produces, on the parent, a DescribeStackEvents entry with LogicalResourceId = the nested-stack logical id, ResourceStatus = CREATE_FAILED, PhysicalResourceId = the child stack's id, and ResourceStatusReason exactly `Embedded stack <child stack id> was not successfully created: The following resource(s) failed to create: [<child logical ids>]. ` — fixed text `Embedded stack `, ` was not successfully created: The following resource(s) failed to create: [`, `]. `, with the child stack id and the failed child logical ids taken from the request/state (here the logical id `Rejected`). On the child stack, the failing resource records CREATE_FAILED with ResourceStatusReason `Resource handler returned message: "<handler message>" (Service: <service>, Status Code: <n>, Request ID: <uuid>) (SDK Attempt Count: <n>)" (RequestToken: <uuid>, HandlerErrorCode: <code>)`, where for this resource the handler message is CloudWatch Logs' retention refusal `Invalid retention value. Valid values are: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]` and the service/status are `CloudWatchLogs, Status Code: 400` (Smithy: logs PutRetentionPolicy takes retentionInDays and models InvalidParameterException, httpError 400, for a value outside that set; the uuids and attempt count are per-run values, the message, service name and status are not). Only the parent's terminal ROLLBACK_COMPLETE is also expected.
+
+Emulator: the parent does settle ROLLBACK_COMPLETE, but its events are only ['FailingStack:CREATE_COMPLETE', 'FailingStack:CREATE_IN_PROGRESS', 'FailingStack:DELETE_COMPLETE', 'FailingStack:DELETE_IN_PROGRESS', 'ObservabilityStack:CREATE_*/DELETE_*', '<parent>:CREATE_IN_PROGRESS', '<parent>:ROLLBACK_IN_PROGRESS', '<parent>:ROLLBACK_COMPLETE'] — the nested stack is reported as created successfully, there is no CREATE_FAILED event, hence no PhysicalResourceId for the failed child and no ResourceStatusReason naming the refused child resource. The downstream assertions on the child's own CREATE_FAILED reason (the Logs retention refusal text, `CloudWatchLogs, Status Code: 400`) are therefore never reachable either; the emulator evidently accepts RetentionInDays=4 in the child instead of refusing it.
+
+Why: a client cannot diagnose a failed nested deployment. The standard CloudFormation debugging path — DescribeStackEvents on the parent, read the CREATE_FAILED on the AWS::CloudFormation::Stack resource, follow its PhysicalResourceId into the child's events and read the handler's message — yields nothing: the emulator says the child was created while the parent rolled back, so tooling (CDK, cfn deploy wrappers, CI gates) reports a rollback with no attributable cause.
+
+Fix: the CloudFormation nested-stack create path and its event recorder — a child stack that fails must settle its own failure, be recorded on the parent as CREATE_FAILED with the embedded-stack reason, and surface the child's resource-level handler message; plus the AWS::Logs::LogGroup resource handler's validation of RetentionInDays, which must refuse a value outside the documented set with CloudWatch Logs' 400 InvalidParameterException message rather than creating the group.
+
+Traces: cloudformation__cloudwatch__ecr__ecs__elbv2__logs.cfn-nested-stack-microservice-platform-alarm-echoes-declared-period, cloudformation__cloudwatch__ecr__ecs__elbv2__logs.cfn-nested-stack-microservice-platform-workflow (both fail in their shared `_assert_child_failure_rolls_parent_back` leg). Related but not covering: open issue 20261115T073242Z-cloudformation-cloudwatch-ecr-ecs-elbv2-logs-the-nested--r2.md concerns the whole platform stack rolling back on create (both checks now get past that point and fail later, in the rollback leg), and 20261124T013119Z-cloudformation-cloudwatch-ecr-ecs-elbv2-logs-a-parameter.md concerns a parameter-only UpdateStack.
+
+## Evidence
+Suite report, ### cloudformation__cloudwatch__ecr__ecs__elbv2__logs, both checks:
+`AssertionError: the parent records no CREATE_FAILED for the nested stack: ['FailingStack:CREATE_COMPLETE', 'FailingStack:CREATE_IN_PROGRESS', 'FailingStack:DELETE_COMPLETE', 'FailingStack:DELETE_IN_PROGRESS', 'ObservabilityStack:CREATE_COMPLETE', 'ObservabilityStack:CREATE_IN_PROGRESS', 'ObservabilityStack:DELETE_COMPLETE', 'ObservabilityStack:DELETE_IN_PROGRESS', '<parent>:CREATE_IN_PROGRESS', '<parent>:ROLLBACK_COMPLETE', '<parent>:ROLLBACK_IN_PROGRESS']` (the parent stack name is a per-run value).
+
+Expected: one event on the parent with LogicalResourceId='FailingStack', ResourceStatus='CREATE_FAILED', a non-empty PhysicalResourceId (the child stack id) and ResourceStatusReason == 'Embedded stack <child id> was not successfully created: The following resource(s) failed to create: [Rejected]. '; and on that child stack an event LogicalResourceId='Rejected', ResourceStatus='CREATE_FAILED' whose ResourceStatusReason begins 'Resource handler returned message: "Invalid retention value. Valid values are: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]' and continues ' (Service: CloudWatchLogs, Status Code: 400, Request ID: <uuid>) ...'.
+Actual: FailingStack is recorded CREATE_COMPLETE (then DELETE_COMPLETE); no CREATE_FAILED event exists on the parent, so no physical child id and no failure reason are available.
+
+## Steps to Reproduce
+1. Replay the behavioral suite and re-run both checks in trace_ids.
+2. CreateStack a parent template with two AWS::CloudFormation::Stack children: one valid (observability: a log group + a CloudWatch alarm) and one invalid, whose only resource is an AWS::Logs::LogGroup with RetentionInDays=4 (not in the accepted set 1,3,5,7,14,30,60,90,120,150,180,365,400,545,731,1096,1827,2192,2557,2922,3288,3653) under logical id `Rejected`.
+3. Poll DescribeStacks on the parent to a terminal status — it reaches ROLLBACK_COMPLETE (correct).
+4. DescribeStackEvents on the parent: on AWS the nested-stack logical resource has a CREATE_FAILED event with the embedded-stack reason naming [Rejected]; on the emulator it has only CREATE_IN_PROGRESS/CREATE_COMPLETE/DELETE_*.
+5. Take the PhysicalResourceId from that CREATE_FAILED event and DescribeStackEvents on the child: on AWS the `Rejected` resource carries CREATE_FAILED with the CloudWatch Logs retention refusal, Service: CloudWatchLogs, Status Code: 400.
