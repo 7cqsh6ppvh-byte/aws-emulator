@@ -163,14 +163,78 @@ pub fn check_vector_index_capacity_mode(
 /// The rule for one INDEX of a provisioned table: "an index's capacity mode is the
 /// table's", so every secondary index of a `PROVISIONED` table carries its own capacity.
 ///
-/// AWS's recorded wording for it names the two capacity members and the index they are
-/// missing from. The create and the update hold an index to the same rule and stated this
-/// sentence in identical words, so it has one home; the words themselves are unchanged.
+/// AWS's recorded wording for an index declared against a table that ALREADY EXISTS names
+/// the two capacity members and the index they are missing from — the index a request adds
+/// to a live table, and the indexes a switch of that table's capacity mode carries with it.
+/// An index declared WITH the table it belongs to is worded over the member the declaration
+/// left out instead ([`index_capacity_not_specified_message`]); which of the two a
+/// declaration earns is [`IndexCapacityDeclaration`].
 pub fn index_capacity_required_message(index_name: &str) -> String {
     format!(
         "One or more parameter values were invalid: Both ReadCapacityUnits and \
          WriteCapacityUnits must be specified for index: {index_name}"
     )
+}
+
+/// AWS's recorded wording for the same rule broken by an index declared WITH the table:
+/// the sentence names the MEMBER the declaration had to carry and did not, beside the index
+/// that needs it.
+///
+/// It is the template AWS states every member one secondary-index declaration leaves out in
+/// — `AttributeDefinitions` is reported in the very same words
+/// (`crate::ops::update_table`'s definitions-required sentence) — so the member named is the
+/// capacity block the declaration omitted rather than the figures inside it, which a
+/// declaration carrying the block cannot omit anyway (`ReadCapacityUnits` and
+/// `WriteCapacityUnits` are both required members of it:
+/// `smithy_query(query="shape", shape="com.amazonaws.dynamodb#ProvisionedThroughput")`).
+pub fn index_capacity_not_specified_message(index_name: &str) -> String {
+    format!(
+        "One or more parameter values were invalid: ProvisionedThroughput is not specified for \
+         index: {index_name}"
+    )
+}
+
+/// AWS's fixed text for a secondary index that states a `ProvisionedThroughput` while the
+/// table's capacity mode is the ON-DEMAND one: an index's capacity mode is the table's, so
+/// such an index has no provisioned pair to set at all. The sentence names the MEMBER the
+/// declaration may not carry, the index that carried it and the mode that rules it out; it
+/// is the index-level half of the table's own sentence for the same contradiction.
+pub fn index_capacity_outside_provisioned_message(index_name: &str) -> String {
+    format!(
+        "One or more parameter values were invalid: ProvisionedThroughput should not be \
+         specified for index: {index_name} when BillingMode is PAY_PER_REQUEST"
+    )
+}
+
+/// WHICH declaration one index's capacity was read out of, which is what decides the
+/// sentence a declaration that states none earns.
+///
+/// The rule is one — a secondary index of a `PROVISIONED` table carries its own capacity —
+/// and AWS words the two declarations of it differently, so the choice is recorded here
+/// rather than at each call site: a declaration that CREATES the table names the member it
+/// left out ([`index_capacity_not_specified_message`]), and an index declared against a
+/// table that already exists names the two capacity members
+/// ([`index_capacity_required_message`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexCapacityDeclaration {
+    /// An index declared WITH the table it belongs to: `CreateTable`'s own
+    /// `GlobalSecondaryIndexes`, and the same declaration an import or a restore creates a
+    /// table from.
+    WithTheTable,
+    /// An index declared against a table that ALREADY EXISTS: an `UpdateTable` entry that
+    /// adds one or moves one's capacity, and the indexes a switch of the table's capacity
+    /// mode carries with it.
+    OnAnExistingTable,
+}
+
+impl IndexCapacityDeclaration {
+    /// The sentence this declaration of `index_name` earns for stating no capacity.
+    pub fn missing_capacity_message(self, index_name: &str) -> String {
+        match self {
+            Self::WithTheTable => index_capacity_not_specified_message(index_name),
+            Self::OnAnExistingTable => index_capacity_required_message(index_name),
+        }
+    }
 }
 
 /// The refusal of a capacity move that MOVES NOTHING: a request that asks for the

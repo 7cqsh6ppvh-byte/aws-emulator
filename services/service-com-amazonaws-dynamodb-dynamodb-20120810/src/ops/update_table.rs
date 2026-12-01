@@ -1911,8 +1911,10 @@ fn retained_definitions(
 /// no definition at all states nothing for the two lists to be compared over, so AWS
 /// names the MEMBER that is missing and the index that needed it
 /// ([`definitions_required_message`]) — the wording every member an index of this service
-/// requires is stated with ([`crate::state::index_capacity_required_message`] for its
-/// capacity pair). A request that declares some, but not the index's key attributes, earns
+/// requires is stated with
+/// ([`crate::state::index_capacity_not_specified_message`] for the capacity pair of an
+/// index declared with its table). A request that declares some, but not the index's key
+/// attributes, earns
 /// the sentence a key attribute with no definition earns wherever a schema declares one,
 /// chosen by the same count ([`super::create_table::undefined_key_refusal`]): both lists
 /// where the request declared at least as many definitions as the index's key has
@@ -2065,6 +2067,9 @@ fn resolve_indexes(
                 &create.index_name,
                 billing_mode,
                 create.provisioned_throughput.clone(),
+                // Declared against a table that already exists, which is the wording AWS
+                // states this rule in for an index added to a live table.
+                crate::state::IndexCapacityDeclaration::OnAnExistingTable,
             )?;
             // The on-demand half of an index's capacity members, which an index of an
             // on-demand table carries where a provisioned table's index carries the pair
@@ -2164,6 +2169,8 @@ fn resolve_indexes(
                     .provisioned_throughput
                     .clone()
                     .or_else(|| index.provisioned_throughput.clone()),
+                // An index of a table that already exists, as above.
+                crate::state::IndexCapacityDeclaration::OnAnExistingTable,
             )?;
             // The same rule the table's own capacity is held to: a pair the index is
             // already provisioned for is no move, so the entry that re-states it is

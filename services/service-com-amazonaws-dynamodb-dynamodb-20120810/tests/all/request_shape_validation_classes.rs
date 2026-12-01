@@ -562,14 +562,15 @@ async fn a_capacity_mode_outside_the_declared_set_is_refused_as_the_member_it_is
     );
 
     // The same rule one level down: an index of a provisioned table carries its own
-    // capacity, and the sentence names the index it is missing from.
+    // capacity, and the sentence names the index it is missing from — in the words of the
+    // declaration the index arrived in, which `index_capacity_declaration_wording` spans.
     describe_when_active(
         &router,
         "a provisioned create whose index states no capacity",
         "provisioned-table",
     )
     .await;
-    for (case, operation, request) in [
+    for (case, operation, request, expected) in [
         (
             "a provisioned create whose index states no capacity",
             "CreateTable",
@@ -583,6 +584,8 @@ async fn a_capacity_mode_outside_the_declared_set_is_refused_as_the_member_it_is
                            "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
                            "Projection": {"ProjectionType": "KEYS_ONLY"}}]}),
             ),
+            "One or more parameter values were invalid: ProvisionedThroughput is not specified \
+             for index: by-pk",
         ),
         (
             "a provisioned update whose new index states no capacity",
@@ -593,17 +596,15 @@ async fn a_capacity_mode_outside_the_declared_set_is_refused_as_the_member_it_is
                        "IndexName": "by-pk",
                        "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
                        "Projection": {"ProjectionType": "KEYS_ONLY"}}}]}),
+            "One or more parameter values were invalid: Both ReadCapacityUnits and \
+             WriteCapacityUnits must be specified for index: by-pk",
         ),
     ] {
         let (status, body) = call(&router, operation, request).await;
         let said = message(&body);
         assert_eq!(
             (status, said.as_str()),
-            (
-                400,
-                "One or more parameter values were invalid: Both ReadCapacityUnits and \
-                 WriteCapacityUnits must be specified for index: by-pk"
-            ),
+            (400, expected),
             "case {case:?} ({operation}): got {status} with {body}"
         );
     }

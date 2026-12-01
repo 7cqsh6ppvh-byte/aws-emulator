@@ -4,11 +4,12 @@
 //!
 //! The rules pinned here:
 //!
-//! 1. an `AttributeDefinitions` entry is USED — and so never refused with "Some
-//!    AttributeDefinitions are not used in any KeySchema" — when ANY schema of the table
-//!    consumes it: the table's own `KeySchema`, the `KeySchema` of a global or local
-//!    secondary index, or the `VectorAttribute`/`SearchSchema` of a vector index. Only a
-//!    definition no schema consumes is refused, by name;
+//! 1. an `AttributeDefinitions` entry is USED — and so never refused as a definition no
+//!    schema of the table keys on — when ANY schema of the table consumes it: the table's
+//!    own `KeySchema`, the `KeySchema` of a global or local secondary index, or the
+//!    `VectorAttribute`/`SearchSchema` of a vector index. A declaration carrying a
+//!    definition no schema consumes is refused over the two lists the rule is about: the
+//!    attributes it declared, and the attributes its schemas key on;
 //! 2. a vector index the create declared is stored and reported back in the table's
 //!    `TableDescription` — by `CreateTable` and by the `DescribeTable` that reads the
 //!    table afterwards — with the configuration the request gave it, its own `IndexArn`,
@@ -24,7 +25,9 @@
 
 use serde_json::{json, Value};
 
-use crate::emulator::{call, emulator, error_code, message, ok};
+use crate::emulator::{
+    call, emulator, error_code, message, ok, reported_lists, sorted_names,
+};
 
 /// Wait out one transient span, so the table's `CREATING` -> `ACTIVE` transition and its
 /// indexes' are due.
@@ -284,21 +287,46 @@ async fn a_request_past_a_vector_index_bound_is_refused_before_it_is_walked() {
     }
 }
 
+/// The opening of AWS's refusal of a declaration carrying a definition no schema of the
+/// table keys on, which the two lists the rule is about follow.
+const UNUSED_DEFINITIONS: &str = "One or more parameter values were invalid: Some \
+                                 AttributeDefinitions are not used. AttributeDefinitions: [";
+
+/// The whole refusal a declaration that states NO index earns for the same defect: with
+/// one schema to pair its definitions against, the fact stated is that the counts of the
+/// two lists do not match, and the sentence interpolates nothing.
+const COUNT_MISMATCH: &str = "One or more parameter values were invalid: Number of attributes \
+                             in KeySchema does not exactly match number of attributes defined \
+                             in AttributeDefinitions";
+
+/// What one row's refusal must say: the counts of the two lists, for a declaration stating
+/// no index at all, or the two lists themselves (declared, keyed on).
+#[derive(Clone, Copy, Debug)]
+enum Orphan {
+    Counts,
+    Lists(&'static [&'static str], &'static [&'static str]),
+}
+
+/// One row of the orphan-definition table: the case, the `AttributeDefinitions` the
+/// request declares, the `VectorIndexes` it declares, and what the refusal must say.
+type OrphanRow = (&'static str, Value, Value, Orphan);
+
 #[tokio::test]
-async fn a_definition_no_schema_consumes_is_still_refused_by_name() {
+async fn a_definition_no_schema_consumes_is_still_refused_over_the_two_lists() {
     let router = emulator();
 
-    // The orphan-definition refusal still fires, and names the definition no schema
-    // consumes. Rows differ in what the table DOES carry beside the orphan — nothing, a
-    // vector index, a global secondary index — and in the orphan's own name and type, so
-    // the message's trailing value is read from the request rather than fixed.
-    let cases: [(&str, Value, Value, &str); 3] = [
+    // The orphan-definition refusal still fires, over the attributes the request declared
+    // and the attributes its schemas key on — or over their COUNTS where the declaration
+    // states no index for them to be spread over. Rows differ in what the table DOES carry
+    // beside the orphan — nothing, a vector index with a search schema, one without — and
+    // in the orphan's own name and type, so both lists are read from the request.
+    let cases: [OrphanRow; 3] = [
         (
             "no index at all",
             json!([{"AttributeName": "pk", "AttributeType": "S"},
                    {"AttributeName": "spare", "AttributeType": "S"}]),
             json!([]),
-            "spare",
+            Orphan::Counts,
         ),
         (
             "a vector index that consumes another attribute",
@@ -312,7 +340,7 @@ async fn a_definition_no_schema_consumes_is_still_refused_by_name() {
                 json!({"ProjectionType": "KEYS_ONLY"}),
                 json!([{"AttributeName": "tenant", "SearchSchemaElementType": "HASH"}]),
             )]),
-            "unused",
+            Orphan::Lists(&["pk", "tenant", "unused"], &["pk", "emb", "tenant"]),
         ),
         (
             "a vector index whose search schema is empty",
@@ -325,11 +353,13 @@ async fn a_definition_no_schema_consumes_is_still_refused_by_name() {
                 json!({"ProjectionType": "ALL"}),
                 Value::Null,
             )]),
-            "orphan",
+            Orphan::Lists(&["pk", "orphan"], &["pk", "emb"]),
         ),
     ];
 
-    for (position, (case, definitions, vector_indexes, orphan)) in cases.into_iter().enumerate() {
+    for (position, (case, definitions, vector_indexes, expected)) in
+        cases.into_iter().enumerate()
+    {
         let table = format!("VectorOrphan{position}");
         let (status, body) = call(
             &router,
@@ -337,15 +367,30 @@ async fn a_definition_no_schema_consumes_is_still_refused_by_name() {
             create_request(&table, definitions, vector_indexes),
         )
         .await;
+        let stated = message(&body);
         assert_eq!(
-            (status, error_code(&body), message(&body)),
-            (
-                400,
-                "ValidationException".to_string(),
-                format!("Some AttributeDefinitions are not used in any KeySchema: {orphan}")
-            ),
-            "case {case}: the orphan definition is refused by name, got {status} with {body}"
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case}: the orphan definition is refused, got {status} with {body}"
         );
+        match expected {
+            Orphan::Counts => assert_eq!(
+                stated, COUNT_MISMATCH,
+                "case {case}: expected the counts stated, got {stated:?}"
+            ),
+            Orphan::Lists(declared, keyed_on) => {
+                assert!(
+                    stated.starts_with(UNUSED_DEFINITIONS),
+                    "case {case}: expected the two-list refusal, got {stated:?}"
+                );
+                assert_eq!(
+                    reported_lists(&stated),
+                    (sorted_names(declared), sorted_names(keyed_on)),
+                    "case {case}: expected the declared attributes and the attributes the \
+                     schemas key on, got {stated:?}"
+                );
+            }
+        }
     }
 }
 

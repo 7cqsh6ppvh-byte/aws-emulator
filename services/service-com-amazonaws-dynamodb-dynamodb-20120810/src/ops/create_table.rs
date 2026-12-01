@@ -1146,7 +1146,12 @@ pub fn validated_key_schema(
     // every vector index the request declares: a vector index consumes the attribute its
     // `VectorAttribute` names and each attribute its `SearchSchema` names, whose types
     // this array is what declares.
-    let index_key_attributes: ::std::collections::HashSet<&str> = declared
+    //
+    // Kept in the order the DECLARATION states them, with a set beside it for the
+    // membership test: the refusal of a definition no schema uses reports the attributes
+    // the schemas key on as a LIST ([`unused_definitions_refusal`]), and a list read out of
+    // a set would be rendered in an order nothing about the request decides.
+    let index_key_attributes: Vec<&str> = declared
         .global_secondary_indexes
         .iter()
         .flat_map(|index| index.key_schema.iter())
@@ -1164,6 +1169,8 @@ pub fn validated_key_schema(
                 .flat_map(vector_index_attributes),
         )
         .collect();
+    let index_keyed: ::std::collections::HashSet<&str> =
+        index_key_attributes.iter().copied().collect();
     for element in &key_schema {
         let name = element.attribute_name.as_str();
         let Some(definition) = definitions
@@ -1228,23 +1235,87 @@ pub fn validated_key_schema(
     // its key schema and its declaration wrong is told about the SCHEMA, which is what the
     // table could not be built from.
     check_distinct_definitions(&definitions)?;
-    for definition in &definitions {
-        // "Some AttributeDefinitions are not used in any KeySchema": every defined
-        // attribute must be consumed by a schema of the table — its own key, the key of
-        // one of its secondary indexes, or the vector attribute or search schema of one
-        // of its vector indexes.
+    // Every defined attribute must be consumed by a schema of the table — its own key, the
+    // key of one of its secondary indexes, or the vector attribute or search schema of one
+    // of its vector indexes — and WHICH sentence a declaration carrying one that is not
+    // earns follows from how many schemas it declared.
+    //
+    // A declaration that states no secondary index has ONE schema for its definitions to
+    // pair up with, the table's own key, so the fact AWS states is that the two lists do not
+    // pair up, by their counts ([`KEY_SCHEMA_COUNT_MISMATCH_MESSAGE`]) — a definition left
+    // over is exactly what makes the declared list the longer of the two. A declaration that
+    // states indexes spreads its definitions over several schemas, where no count says which
+    // list to change, so it is told the two LISTS instead ([`unused_definitions_refusal`]).
+    // Either way one unused entry and several earn the same sentence.
+    let unused = definitions.iter().any(|definition| {
         let used_by_table = key_schema
             .iter()
             .any(|element| element.attribute_name == definition.attribute_name);
-        let used_by_index = index_key_attributes.contains(definition.attribute_name.as_str());
-        if !used_by_table && !used_by_index {
-            return Err(crate::state::RequestError::Validation(format!(
-                "Some AttributeDefinitions are not used in any KeySchema: {}",
-                definition.attribute_name
-            )));
+        !used_by_table && !index_keyed.contains(definition.attribute_name.as_str())
+    });
+    if unused {
+        if !declares_a_secondary_index(declared) {
+            return Err(crate::state::RequestError::Validation(
+                KEY_SCHEMA_COUNT_MISMATCH_MESSAGE.to_string(),
+            ));
         }
+        let declared_names: Vec<&str> = definitions
+            .iter()
+            .map(|definition| definition.attribute_name.as_str())
+            .collect();
+        let keyed_on: Vec<&str> = key_schema
+            .iter()
+            .map(|element| element.attribute_name.as_str())
+            .chain(index_key_attributes.iter().copied())
+            .collect();
+        return Err(unused_definitions_refusal(&declared_names, &keyed_on));
     }
     Ok(key_schema)
+}
+
+/// Whether the declaration states any index BESIDE the table's own primary key, which is
+/// what decides which sentence an unused definition earns: a global or local secondary
+/// index, or a vector index — each of them a schema of its own that key attributes are
+/// declared for.
+fn declares_a_secondary_index(declared: &DeclaredTable<'_>) -> bool {
+    !declared.global_secondary_indexes.is_empty()
+        || !declared.local_secondary_indexes.is_empty()
+        || !declared.vector_indexes.is_empty()
+}
+
+/// AWS's fixed text for a declaration whose only schema is the table's own primary key and
+/// whose `AttributeDefinitions` carries an entry that key does not name: with one schema to
+/// pair the declared list against, every definition is a key attribute of it, so the fact
+/// stated is that the two lists do not pair up — by their COUNTS, which is the one figure
+/// either list can be changed by. The sentence interpolates nothing.
+const KEY_SCHEMA_COUNT_MISMATCH_MESSAGE: &str =
+    "One or more parameter values were invalid: Number of attributes in KeySchema does not \
+     exactly match number of attributes defined in AttributeDefinitions";
+
+/// AWS's refusal of a declaration that defines an attribute no key schema of the table keys
+/// on, where the table has SEVERAL schemas to spread its definitions over: the sentence
+/// states the fact about the declared list and then the two LISTS the caller has to
+/// reconcile — every attribute the request DECLARED, and every attribute its key schemas
+/// KEY ON — rather than naming the entries that are unused.
+///
+/// It is the other half of the reconciliation [`undefined_schema_keys`] reports (a key
+/// attribute with no definition), worded the same way and over the same two lists read the
+/// other way round, so neither list is in the order the request stated it
+/// ([`hash_table_order`]) and an attribute two schemas key on is rendered once.
+///
+/// Both lists are bounded before this is reached, by the counts [`DeclaredTable::clamped`]
+/// holds a declaration to — at most [`crate::state::MAX_ATTRIBUTE_DEFINITIONS`] definitions,
+/// and at most the per-table index quotas with at most
+/// [`crate::state::MAX_INDEX_KEY_ELEMENTS`] key elements each — which every caller of
+/// [`validated_key_schema`] applies before anything walks the declaration, so this sentence is
+/// sized by those constants and never by the request.
+fn unused_definitions_refusal(declared: &[&str], keyed_on: &[&str]) -> crate::state::RequestError {
+    crate::state::RequestError::Validation(format!(
+        "{}: Some AttributeDefinitions are not used. AttributeDefinitions: [{}], keys used: [{}]",
+        crate::state::INVALID_PARAMETER_CLAUSE,
+        hash_table_order(declared).join(", "),
+        hash_table_order(keyed_on).join(", ")
+    ))
 }
 
 /// Every attribute of the table ONE requested vector index consumes: the one its
@@ -1300,6 +1371,10 @@ pub(crate) fn validated_indexes(
             &index.index_name,
             billing_mode,
             index.provisioned_throughput.clone(),
+            // Declared WITH the table, whichever operation creates it from this
+            // declaration, so a declaration that states no capacity is worded over the
+            // member it left out.
+            crate::state::IndexCapacityDeclaration::WithTheTable,
         )?;
         // "The maximum number of read and write units for the specified global secondary
         // index. If you use this parameter, you must specify MaxReadRequestUnits,
@@ -1868,8 +1943,8 @@ pub(crate) const THROUGHPUT_WITH_PAY_PER_REQUEST_MESSAGE: &str =
 /// AWS's fixed text for a table CREATED on-demand that also states a
 /// `ProvisionedThroughput`: the sentence names the two CAPACITY members the block carries
 /// rather than the block itself, since those are what a `PAY_PER_REQUEST` table has no
-/// setting for, and nothing of the table. The index-level refusal states the same two
-/// members ([`validated_index_throughput`]).
+/// setting for, and nothing of the table. An INDEX of such a table is told the member and
+/// the index instead ([`crate::state::index_capacity_outside_provisioned_message`]).
 pub(crate) const CAPACITY_WITH_PAY_PER_REQUEST_MESSAGE: &str =
     "One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits \
      can be specified when BillingMode is PAY_PER_REQUEST";
@@ -1982,10 +2057,17 @@ pub(crate) fn undefined_schema_keys(
 /// suite), and the permutation is computed from the names a request carries, never from a
 /// recorded list.
 fn hash_table_order<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    // The dedup is a SET membership rather than a scan of what has been kept, so the work is
+    // linear in the names handed in: both lists this renders are caller-declared, and a
+    // per-element scan would be the square of a count the request chooses. The counts
+    // themselves are bounded before any of this runs ([`DeclaredTable::clamped`], which every
+    // caller of [`validated_key_schema`] applies first).
+    let mut seen: ::std::collections::HashSet<&str> =
+        ::std::collections::HashSet::with_capacity(names.len());
     let mut ordered: Vec<&str> = Vec::with_capacity(names.len());
     for name in names {
-        if !ordered.contains(name) {
-            ordered.push(name);
+        if seen.insert(*name) {
+            ordered.push(*name);
         }
     }
     let mut slots: usize = 2;
@@ -2011,18 +2093,21 @@ fn name_slot(name: &str, slots: usize) -> usize {
 /// One index's provisioned throughput, held to the table's billing mode: a
 /// `PROVISIONED` table's index must carry one (with both dimensions at least 1), and a
 /// `PAY_PER_REQUEST` table's index must not.
+///
+/// `declared` is the declaration the index arrived in, which is what words the refusal of
+/// one that carries none ([`crate::state::IndexCapacityDeclaration`]): the rule is the same
+/// wherever an index is declared, and AWS states it in the words of that declaration.
 pub(crate) fn validated_index_throughput(
     index_name: &str,
     billing_mode: &str,
     throughput: Option<ProvisionedThroughput>,
+    declared: crate::state::IndexCapacityDeclaration,
 ) -> Result<Option<ProvisionedThroughput>, crate::state::RequestError> {
     match (billing_mode, throughput) {
         ("PAY_PER_REQUEST", None) => Ok(None),
-        ("PAY_PER_REQUEST", Some(_)) => Err(crate::state::RequestError::Validation(format!(
-            "One or more parameter values were invalid: Neither ReadCapacityUnits nor \
-             WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST for \
-             index: {index_name}"
-        ))),
+        ("PAY_PER_REQUEST", Some(_)) => Err(crate::state::RequestError::Validation(
+            crate::state::index_capacity_outside_provisioned_message(index_name),
+        )),
         (_, Some(throughput)) => {
             if throughput.read_capacity_units < 1 || throughput.write_capacity_units < 1 {
                 return Err(crate::state::RequestError::Validation(format!(
@@ -2034,7 +2119,7 @@ pub(crate) fn validated_index_throughput(
             Ok(Some(throughput))
         }
         (_, None) => Err(crate::state::RequestError::Validation(
-            crate::state::index_capacity_required_message(index_name),
+            declared.missing_capacity_message(index_name),
         )),
     }
 }

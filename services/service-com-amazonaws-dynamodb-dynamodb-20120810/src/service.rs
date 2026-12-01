@@ -1820,14 +1820,44 @@ fn violation_clause(
 /// own.
 fn as_stated(violation: &Violation) -> Violation {
     match &violation.kind {
-        ViolationKind::Pattern(pattern) => Violation {
+        ViolationKind::Pattern(pattern) => restoring_the_elided_value(Violation {
             kind: ViolationKind::Pattern(
                 ::service_common::validation::unanchored(pattern).to_string(),
             ),
             ..violation.clone()
-        },
-        _ => quoting_the_submitted_collection(violation),
+        }),
+        _ => restoring_the_elided_value(quoting_the_submitted_collection(violation)),
     }
+}
+
+/// `violation` with the value half the validating walk ELIDED restored to the whole value
+/// the request carried.
+///
+/// A clause states the value that broke the constraint as the request carried it, however
+/// long that value was, while the walk renders it through an echo ceiling of its own — a
+/// byte-bounded prefix plus the marker naming the whole value's byte count — which is wire
+/// text no caller ever sent: a caller comparing the echo against what it sent cannot find
+/// its own value in it. So the value is read back off the body of the request this task is
+/// serving ([`submitted_collections`]), at the member path the walk reports the violation
+/// under, exactly as the collection half of the same clause is
+/// ([`quoting_the_submitted_collection`]), and only the clause whose stored text IS that
+/// walk's elision of the submitted value is touched
+/// (`service_common::validation_message::quoting_the_whole_submitted_value`).
+///
+/// A value the walk WITHHELD keeps its clause as it stands: what such a clause states is the
+/// constraint and no value, and restoring an elision is no reason to state a value the walk
+/// decided not to.
+fn restoring_the_elided_value(violation: Violation) -> Violation {
+    if violation.sensitive {
+        return violation;
+    }
+    let Some(submitted) = served_submitted_string(&violation.path) else {
+        return violation;
+    };
+    ::service_common::validation_message::quoting_the_whole_submitted_value(
+        violation,
+        &::service_common::validation::SubmittedEcho::Rendered(submitted),
+    )
 }
 
 /// `violation` with the walk's SUMMARY of a collection replaced by the collection the

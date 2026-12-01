@@ -383,10 +383,16 @@ async fn one_over_long_attribute_name_is_reported_under_the_key_schema_first() {
     // `AttributeName` is bounded at 255 characters in both lists
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#KeySchemaElement")` and
     // `shape="com.amazonaws.dynamodb#AttributeDefinition"`), so one name past it breaks a
-    // bound in each. The rows are the first length past the bound and one far past it; the
-    // whole value is echoed in each clause, which is why the longer row stays inside what a
-    // clause quotes.
-    for (case, length) in [("one character past the bound", 256), ("far past it", 300)] {
+    // bound in each. The rows span the first length past the bound, a length past the echo
+    // ceiling the framework's own walk elides a clause's value at (256 bytes), and one far
+    // past both: a clause states the value the request carried WHOLE however long it was, so
+    // the whole message is pinned at every length rather than only at the shortest.
+    for (case, length) in [
+        ("one character past the bound", 256),
+        ("one character past the echo ceiling", 257),
+        ("far past both", 300),
+        ("an order of magnitude past both", 2000),
+    ] {
         let name = "k".repeat(length);
         let (status, refused) = call(
             &router,
@@ -402,45 +408,24 @@ async fn one_over_long_attribute_name_is_reported_under_the_key_schema_first() {
             (400, "ValidationException"),
             "case {case:?}: expected a 400 ValidationException, got {status} with {refused}"
         );
+        let expected = format!(
+            "2 validation errors detected: Value '{name}' at 'keySchema.1.member.attributeName' \
+             failed to satisfy constraint: Member must have length less than or equal to 255; \
+             Value '{name}' at 'attributeDefinitions.1.member.attributeName' failed to satisfy \
+             constraint: Member must have length less than or equal to 255"
+        );
         let stated = message(&refused);
-        let key_schema = stated
-            .find("at 'keySchema.1.member.attributeName'")
-            .unwrap_or(usize::MAX);
-        let definitions = stated
-            .find("at 'attributeDefinitions.1.member.attributeName'")
-            .unwrap_or(usize::MAX);
-        assert!(
-            stated.starts_with("2 validation errors detected: "),
-            "case {case:?}: one name breaking a bound in both lists is two clauses in one \
-             envelope, got {stated:?}"
+        assert_eq!(
+            stated.len(),
+            expected.len(),
+            "case {case:?}: expected the value quoted whole in both clauses, got {:?}…",
+            stated.chars().take(160).collect::<String>()
         );
         assert!(
-            key_schema < definitions && definitions != usize::MAX,
-            "case {case:?}: the key schema's clause is stated first, got {stated:?}"
+            stated == expected,
+            "case {case:?}: expected the key schema's clause first with the whole value in \
+             each, got {:?}… (a message of the right length but different text)",
+            stated.chars().take(160).collect::<String>()
         );
     }
-
-    // And the whole message for the first length past the bound, which is the one a clause
-    // quotes the value of in full.
-    let name = "k".repeat(256);
-    let (_, refused) = call(
-        &router,
-        "CreateTable",
-        json!({"TableName": "named-exactly",
-               "BillingMode": "PAY_PER_REQUEST",
-               "KeySchema": [{"AttributeName": name, "KeyType": "HASH"}],
-               "AttributeDefinitions": [{"AttributeName": name, "AttributeType": "S"}]}),
-    )
-    .await;
-    let expected = format!(
-        "2 validation errors detected: Value '{name}' at 'keySchema.1.member.attributeName' \
-         failed to satisfy constraint: Member must have length less than or equal to 255; \
-         Value '{name}' at 'attributeDefinitions.1.member.attributeName' failed to satisfy \
-         constraint: Member must have length less than or equal to 255"
-    );
-    let stated = message(&refused);
-    assert_eq!(
-        stated, expected,
-        "expected the message {expected:?}, got {stated:?}"
-    );
 }

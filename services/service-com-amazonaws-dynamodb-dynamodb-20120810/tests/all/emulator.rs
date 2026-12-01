@@ -987,6 +987,42 @@ pub fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The names inside the two bracketed lists of a refusal that states two of them — the
+/// attributes a declaration named and the attributes its schemas key on, the keys of an
+/// index and the definitions a request declared — each list sorted.
+///
+/// Sorted because the ORDER such a list is rendered in is its own rule (the service renders
+/// it out of a name-keyed table rather than out of the request), pinned where that rule is
+/// the subject; every other suite compares the names as SETS, and shares this reading so two
+/// suites cannot disagree about how the message is read.
+pub fn reported_lists(stated: &str) -> (Vec<String>, Vec<String>) {
+    let mut lists = stated.split('[').skip(1).map(|rest| {
+        let mut names: Vec<String> = rest
+            .split(']')
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        names.sort();
+        names
+    });
+    (
+        lists.next().unwrap_or_default(),
+        lists.next().unwrap_or_default(),
+    )
+}
+
+/// The names in `names`, deduplicated and sorted — one list to compare a reported one to
+/// ([`reported_lists`]).
+pub fn sorted_names(names: &[&str]) -> Vec<String> {
+    let mut sorted: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+    sorted.sort();
+    sorted.dedup();
+    sorted
+}
+
 /// The clause one member with NO VALUE earns, as the framework words it: the path the
 /// validating walk reports the member under, and the requirement that it not be null.
 ///

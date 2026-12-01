@@ -787,8 +787,14 @@ fn restored_indexes(
                 .or_else(|| recorded.provisioned_throughput.clone())
                 .or_else(|| table_throughput.cloned())
         };
-        let throughput =
-            super::create_table::validated_index_throughput(&name, billing_mode, requested)?;
+        let throughput = super::create_table::validated_index_throughput(
+            &name,
+            billing_mode,
+            requested,
+            // The restore CREATES the table these indexes belong to, so an index left with
+            // no capacity is worded as a declaration that states none.
+            crate::state::IndexCapacityDeclaration::WithTheTable,
+        )?;
         indexes.push(crate::state::GlobalSecondaryIndex {
             arn: crate::state::index_arn(region, table, &name),
             name,
