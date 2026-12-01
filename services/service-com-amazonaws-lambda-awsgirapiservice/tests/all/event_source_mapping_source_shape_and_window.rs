@@ -26,9 +26,13 @@
 //!    Kinesis and Amazon DynamoDB Stream event sources", and `StartingPositionTimestamp`,
 //!    "With StartingPosition set to AT_TIMESTAMP, the time from which to start reading" — is
 //!    refused, when absent, as the request validation error it is: AWS's envelope over that
-//!    member's lowerCamel path. The rows differ along which member is absent, which source
-//!    the mapping names (each source that needs it and sources that do not) and which
-//!    starting position it asks for.
+//!    member's lowerCamel path. The member a SOURCE's own configuration structure requires —
+//!    `DocumentDBEventSourceConfig$DatabaseName`, "the name of the database to consume within
+//!    the DocumentDB cluster" — is refused as the parameters that are wrong instead, naming
+//!    the structure and the member inside it, on both calls that state that structure. The
+//!    rows differ along which member is absent, which source the mapping names (each source
+//!    that needs it and sources that do not), which starting position it asks for and which
+//!    call states the structure.
 //!
 //! 3. `TumblingWindowInSeconds` is "(Kinesis and DynamoDB Streams only) The duration in
 //!    seconds of a processing window for DynamoDB and Kinesis Streams event sources. A value
@@ -49,9 +53,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    create_function, create_mapping, create_request, get_mapping, given_broker, list_mappings,
-    router_on, unsupported_source_refusal, DYNAMODB_SOURCE, KINESIS_SOURCE, MQ_BROKER_NAME,
-    MSK_SOURCE, QUEUE_SOURCE,
+    await_mapping_state, call, create_function, create_mapping, create_request, get_mapping,
+    given_broker, list_mappings, router_on, unsupported_source_refusal, DYNAMODB_SOURCE,
+    KINESIS_SOURCE, MAPPINGS_URI, MQ_BROKER_NAME, MSK_SOURCE, QUEUE_SOURCE, STATE_ENABLED,
 };
 
 /// The modelled error a request no mapping can satisfy is refused with
@@ -314,8 +318,8 @@ const STARTING_POSITION_TIMESTAMP_PATH: &str = "startingPositionTimestamp";
 
 /// See [`STARTING_POSITION_PATH`]: the member a mapping onto a DocumentDB cluster
 /// requires, nested in the structure it arrives in (`DocumentDBEventSourceConfig`,
-/// `DatabaseName`).
-const DOCUMENT_DB_DATABASE_NAME_PATH: &str = "documentDBEventSourceConfig.databaseName";
+/// `DatabaseName`), as the sentence that names it lists the two.
+const DOCUMENT_DB_DATABASE_NAME_PARAMETERS: &str = "documentDBEventSourceConfig, databaseName";
 
 /// The whole refusal a request that left out a required member answers: AWS's
 /// validation-error envelope over that member's path.
@@ -326,16 +330,22 @@ fn absent_member_refusal(member_path: &str) -> String {
     )
 }
 
-/// One row of the required-member table: what the request states, and either the member path
-/// its refusal must name or nothing at all, for a request the operation accepts.
+/// The whole refusal a request that left out the member nested inside its source's own
+/// configuration structure answers: the parameters that are wrong, outermost member first.
+fn invalid_parameters_refusal(parameters: &str) -> String {
+    format!("Invalid parameters: {parameters}")
+}
+
+/// One row of the required-member table: what the request states, and either the whole
+/// sentence its refusal must carry or nothing at all, for a request the operation accepts.
 struct MemberRow {
     case: &'static str,
     /// `EventSourceArn`, or `None` for the self-managed Apache Kafka cluster.
     event_source: Option<&'static str>,
     extras: Value,
-    /// The member path the refusal must name, and `None` for a request that needs no member
+    /// The sentence the refusal must carry, and `None` for a request that needs no member
     /// it left out.
-    absent: Option<&'static str>,
+    absent: Option<String>,
 }
 
 /// The rows: each of the two sources `StartingPosition` is "Required for" with and without
@@ -347,25 +357,25 @@ fn member_rows() -> Vec<MemberRow> {
             case: "a kinesis data stream with no starting position",
             event_source: Some(KINESIS_SOURCE),
             extras: json!({}),
-            absent: Some(STARTING_POSITION_PATH),
+            absent: Some(absent_member_refusal(STARTING_POSITION_PATH)),
         },
         MemberRow {
             case: "a dynamodb stream with no starting position",
             event_source: Some(DYNAMODB_SOURCE),
             extras: json!({ "BatchSize": 1 }),
-            absent: Some(STARTING_POSITION_PATH),
+            absent: Some(absent_member_refusal(STARTING_POSITION_PATH)),
         },
         MemberRow {
             case: "a kinesis data stream read from a timestamp that is not stated",
             event_source: Some(KINESIS_SOURCE),
             extras: json!({ "StartingPosition": "AT_TIMESTAMP" }),
-            absent: Some(STARTING_POSITION_TIMESTAMP_PATH),
+            absent: Some(absent_member_refusal(STARTING_POSITION_TIMESTAMP_PATH)),
         },
         MemberRow {
             case: "a documentdb change stream read from a timestamp that is not stated",
             event_source: Some(DOCDB_SOURCE),
             extras: json!({ "StartingPosition": "AT_TIMESTAMP" }),
-            absent: Some(STARTING_POSITION_TIMESTAMP_PATH),
+            absent: Some(absent_member_refusal(STARTING_POSITION_TIMESTAMP_PATH)),
         },
         MemberRow {
             case: "a kinesis data stream read from the latest records",
@@ -419,13 +429,13 @@ fn member_rows() -> Vec<MemberRow> {
             case: "a documentdb change stream naming no database",
             event_source: Some(DOCDB_SOURCE),
             extras: json!({}),
-            absent: Some(DOCUMENT_DB_DATABASE_NAME_PATH),
+            absent: Some(invalid_parameters_refusal(DOCUMENT_DB_DATABASE_NAME_PARAMETERS)),
         },
         MemberRow {
             case: "a documentdb change stream whose configuration names no database",
             event_source: Some(DOCDB_SOURCE),
             extras: json!({ "DocumentDBEventSourceConfig": { "CollectionName": "orders" } }),
-            absent: Some(DOCUMENT_DB_DATABASE_NAME_PATH),
+            absent: Some(invalid_parameters_refusal(DOCUMENT_DB_DATABASE_NAME_PARAMETERS)),
         },
         MemberRow {
             case: "a documentdb change stream naming the database it consumes",
@@ -447,9 +457,11 @@ fn member_rows() -> Vec<MemberRow> {
 }
 
 /// RULE: a member this operation requires for the source or the position a request names,
-/// though the model leaves it optional, is refused when absent as a request validation error
-/// — AWS's envelope over that member's own path — and nothing is stored; a request that needs
-/// no member it left out is accepted.
+/// though the model leaves it optional, is refused when absent with the modelled 400 —
+/// AWS's request-validation envelope over the member's own path for the two members of the
+/// input itself, and the parameters-are-wrong sentence for the one nested inside a source's
+/// own configuration structure — and nothing is stored; a request that needs no member it
+/// left out is accepted.
 #[tokio::test]
 async fn a_member_required_for_the_named_source_is_refused_as_a_validation_error_when_absent() {
     let router = emulator();
@@ -469,13 +481,13 @@ async fn a_member_required_for_the_named_source_is_refused_as_a_validation_error
         let listed = list_mappings(&router, &format!("FunctionName={function}")).await;
         let held = listed.mappings().len();
 
-        match row.absent {
-            Some(member_path) => {
+        match row.absent.as_deref() {
+            Some(expected) => {
                 assert_eq!(
                     answer.status,
                     400,
-                    "case {case:?}: this request leaves out {member_path}, so the create must \
-                     answer 400, got {} {}",
+                    "case {case:?}: this request leaves out a member its source requires, so \
+                     the create must answer 400, got {} {}",
                     answer.status,
                     answer.text()
                 );
@@ -486,10 +498,8 @@ async fn a_member_required_for_the_named_source_is_refused_as_a_validation_error
                 );
                 let message = answer.string("message").unwrap_or_default();
                 assert_eq!(
-                    message,
-                    absent_member_refusal(member_path),
-                    "case {case:?}: the refusal must name {member_path} as the member that \
-                     must not be null, got {message:?}"
+                    message, expected,
+                    "case {case:?}: expected the refusal {expected:?}, got {message:?}"
                 );
                 assert_eq!(
                     held, 0,
@@ -515,6 +525,120 @@ async fn a_member_required_for_the_named_source_is_refused_as_a_validation_error
                 );
             }
         }
+    }
+}
+
+/// RULE (the same requirement on the other call that states the structure): an
+/// `UpdateEventSourceMapping` that states a `DocumentDBEventSourceConfig` REPLACES the
+/// stored one, so a mapping onto a DocumentDB change stream whose update states that
+/// structure without a database name is refused with the same sentence the create answers,
+/// and the stored configuration is left alone; an update that states the structure WITH a
+/// database name, and one that states it not at all, are served.
+///
+/// The rows differ along what the rule generalises over: whether the update states the
+/// structure, whether the structure names a database, and which other member of the mapping
+/// the same update changes.
+#[tokio::test]
+async fn an_update_that_replaces_a_document_db_configuration_is_held_to_the_same_member() {
+    let router = emulator();
+    create_function(&router, "esm-docdb-update").await;
+    let created = create_mapping(
+        &router,
+        &create_request(
+            "esm-docdb-update",
+            Some(DOCDB_SOURCE),
+            &json!({ "DocumentDBEventSourceConfig": { "DatabaseName": "orders" } }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        202,
+        "setup: expected 202 from CreateEventSourceMapping, got {} {}",
+        created.status,
+        created.text()
+    );
+    let uuid = created
+        .string("UUID")
+        .expect("setup: the accepted mapping must report a UUID");
+    // A mapping is updatable once it has settled out of `Creating`, which the clock owes:
+    // look again until it has rather than waiting a span of this suite's own.
+    await_mapping_state(&router, "setup", &uuid, STATE_ENABLED).await;
+
+    // (case, what the update states, the sentence its refusal must carry)
+    let rows: &[(&str, Value, Option<String>)] = &[
+        (
+            "a configuration naming no database",
+            json!({ "DocumentDBEventSourceConfig": { "CollectionName": "orders" } }),
+            Some(invalid_parameters_refusal(DOCUMENT_DB_DATABASE_NAME_PARAMETERS)),
+        ),
+        (
+            "a configuration naming no database beside another change",
+            json!({
+                "BatchSize": 7,
+                "DocumentDBEventSourceConfig": { "FullDocument": "Default" },
+            }),
+            Some(invalid_parameters_refusal(DOCUMENT_DB_DATABASE_NAME_PARAMETERS)),
+        ),
+        (
+            "no configuration at all",
+            json!({ "BatchSize": 9 }),
+            None,
+        ),
+        (
+            "a configuration naming another database",
+            json!({ "DocumentDBEventSourceConfig": { "DatabaseName": "catalog" } }),
+            None,
+        ),
+    ];
+
+    for (case, body, refusal) in rows {
+        // The request states its own members beside the UUID the path carries.
+        let mut request = json!({ "UUID": uuid });
+        if let Some(members) = body.as_object() {
+            for (member, value) in members {
+                request[member] = value.clone();
+            }
+        }
+        let answer = call(&router, "PUT", &format!("{MAPPINGS_URI}/{uuid}"), &request).await;
+        let read = get_mapping(&router, &uuid).await;
+        match refusal {
+            Some(expected) => {
+                assert_eq!(
+                    answer.status,
+                    400,
+                    "case {case:?}: expected 400, got {} {}",
+                    answer.status,
+                    answer.text()
+                );
+                let code = answer.error_code();
+                assert!(
+                    code.contains(INVALID_PARAMETER),
+                    "case {case:?}: the refusal must be {INVALID_PARAMETER}, got {code:?}"
+                );
+                let message = answer.string("message").unwrap_or_default();
+                assert_eq!(
+                    &message, expected,
+                    "case {case:?}: expected the refusal {expected:?}, got {message:?}"
+                );
+                assert_eq!(
+                    read.json()["DocumentDBEventSourceConfig"]["DatabaseName"],
+                    json!("orders"),
+                    "case {case:?}: a refused update must leave the stored database alone, got {}",
+                    read.text()
+                );
+            }
+            None => {
+                assert_eq!(
+                    answer.status,
+                    202,
+                    "case {case:?}: expected 202, got {} {}",
+                    answer.status,
+                    answer.text()
+                );
+            }
+        }
+        await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
     }
 }
 

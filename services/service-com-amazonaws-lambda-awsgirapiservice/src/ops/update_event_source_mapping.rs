@@ -609,6 +609,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message.to_string()));
         }
 
+        // And the setting a DocumentDB change stream's own configuration has to state is held
+        // to the same rule a create is, against the value in force AFTER this update: a
+        // mapping onto such a cluster is consumed inside ONE database of it, so a
+        // `DocumentDBEventSourceConfig` this update states — which REPLACES the stored one —
+        // has to name that database, or the mapping would be left naming nothing to read (see
+        // [`crate::state::document_db_database_name_refusal`]). An update that states the
+        // structure not at all leaves the stored one alone and is not held to it.
+        if input.document_db_event_source_config.is_some()
+            && mapped_source.as_deref().and_then(crate::state::event_source_vendor)
+                == Some(crate::state::EVENT_SOURCE_VENDOR_DOCUMENT_DB)
+            && crate::state::names_no_document_db_database(
+                input.document_db_event_source_config.as_ref(),
+            )
+        {
+            return Err(invalid_parameter(
+                crate::state::document_db_database_name_refusal(),
+            ));
+        }
+
         // And the pair `BatchSize`'s own related setting binds is held to the same rule a
         // create is, against the values in force AFTER this update: what this request states
         // for each half, and the stored value for the half it leaves alone (see

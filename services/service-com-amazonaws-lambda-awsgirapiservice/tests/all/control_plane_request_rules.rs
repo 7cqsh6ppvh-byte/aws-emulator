@@ -654,7 +654,7 @@ async fn snap_start_is_refused_on_a_runtime_that_does_not_support_it() {
     for (runtime, supported) in rows {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        let expected = format!("SnapStart is not supported for the runtime {runtime}");
+        let expected = format!("{runtime} is not supported for SnapStart enabled functions.");
 
         // Applied by the create...
         let created = create_named(
@@ -733,8 +733,8 @@ async fn snap_start_is_refused_on_a_runtime_that_does_not_support_it() {
 #[tokio::test]
 async fn provisioned_concurrency_and_snap_start_are_exclusive() {
     /// The sentence the refusal carries.
-    const EXCLUSIVE_MESSAGE: &str = "Provisioned concurrency cannot be configured on a function \
-                                     version with SnapStart enabled";
+    const EXCLUSIVE_MESSAGE: &str = "The operation cannot be performed at this time. Provisioned \
+                                     Concurrency is not supported for SnapStart enabled functions";
 
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
@@ -817,9 +817,8 @@ async fn a_weighted_alias_routes_between_two_versions_of_one_role() {
     /// The three sentences AWS answers, spelled out here so a change to the crate's
     /// constants fails this suite.
     const TOO_MANY: &str = "Number of items in AdditionalVersionWeights cannot be greater than 1";
-    const ON_LATEST: &str = "Weighted alias cannot be mapped to $LATEST";
-    const ROLE_MISMATCH: &str =
-        "Weighted alias cannot be mapped to versions with different execution roles";
+    const ON_LATEST: &str = "$LATEST is not supported for an alias pointing to more than 1 version";
+    const ROLE_MISMATCH: &str = "Specified versions must be associated with the same execution role";
 
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);

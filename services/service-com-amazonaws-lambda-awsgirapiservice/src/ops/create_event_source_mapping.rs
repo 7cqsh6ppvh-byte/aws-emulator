@@ -704,18 +704,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names no database names nothing to read. The member is optional in the MODEL,
         // because one operation serves every source, so the requirement is stated here; it
         // is a statement about the REQUEST, decided before the source is resolved or the
-        // execution role is asked about at all.
+        // execution role is asked about at all, and Lambda states it as the parameters that
+        // are wrong (see [`invalid_parameters_message`]).
         if vendor == Some(crate::state::EVENT_SOURCE_VENDOR_DOCUMENT_DB)
-            && input
-                .document_db_event_source_config
-                .as_ref()
-                .and_then(|config| config.database_name.as_deref())
-                .is_none_or(str::is_empty)
+            && crate::state::names_no_document_db_database(
+                input.document_db_event_source_config.as_ref(),
+            )
         {
-            return Err(invalid_parameter(absent_required_nested_member(
-                DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER,
-                DATABASE_NAME_MEMBER,
-            )));
+            return Err(invalid_parameter(
+                crate::state::document_db_database_name_refusal(),
+            ));
         }
 
         // The function is resolved against this service's own store, which is locked for
@@ -1132,11 +1130,6 @@ const NO_TUMBLING_WINDOW: i32 = 0;
 const STARTING_POSITION_MEMBER: &str = "StartingPosition";
 /// See [`STARTING_POSITION_MEMBER`].
 const STARTING_POSITION_TIMESTAMP_MEMBER: &str = "StartingPositionTimestamp";
-/// See [`STARTING_POSITION_MEMBER`]: the structure a DocumentDB mapping's own settings
-/// arrive in, and the setting inside it that such a mapping requires.
-const DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER: &str = "DocumentDBEventSourceConfig";
-/// See [`DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER`].
-const DATABASE_NAME_MEMBER: &str = "DatabaseName";
 
 /// How this operation refuses a request that left out a member it requires for the event
 /// source or the starting position that request names.
@@ -1158,21 +1151,11 @@ fn absent_required_member(member: &str) -> String {
     )
 }
 
-/// [`absent_required_member`] for a member the request carries INSIDE a structure, whose
-/// path is the structure's member path and then its own — the same spelling the constraint
-/// walk produces for a violation found inside a structure.
-fn absent_required_nested_member(structure: &str, member: &str) -> String {
-    let path = format!(
-        "{}.{}",
-        ::aws_smithy_schema_server::constraints::path::member(structure),
-        ::aws_smithy_schema_server::constraints::path::member(member)
-    );
-    format!(
-        "{}.",
-        ::aws_smithy_schema_server::missing_member_message(&path)
-    )
-}
-
+/// The member a mapping's own source-specific configuration structure requires is NOT
+/// refused through that envelope: Lambda states that one as the parameters that are wrong,
+/// worded once for every operation that reaches it
+/// ([`crate::state::document_db_database_name_refusal`]).
+///
 /// The modelled 400 this operation refuses a request it cannot satisfy with.
 fn invalid_parameter(message: String) -> CreateEventSourceMappingError {
     CreateEventSourceMappingErrorModeled::InvalidParameterValueException(

@@ -67,12 +67,13 @@ pub fn runtime_supports_snap_start(runtime: Option<&str>) -> bool {
 
 /// The refusal a request applying SnapStart to a runtime that does not support it gets.
 ///
-/// The runtime is the one variable part: it is what the caller has to change, and it comes
-/// from the request or from the configuration the request leaves alone.
+/// The runtime is the one variable part — it is what the caller has to change, and it comes
+/// from the request or from the configuration the request leaves alone — and it opens the
+/// sentence, as AWS words this refusal.
 #[must_use]
 pub fn snap_start_unsupported_message(runtime: Option<&str>) -> String {
     format!(
-        "SnapStart is not supported for the runtime {}",
+        "{} is not supported for SnapStart enabled functions.",
         runtime.unwrap_or_default()
     )
 }
@@ -81,10 +82,11 @@ pub fn snap_start_unsupported_message(runtime: Option<&str>) -> String {
 /// applies SnapStart.
 ///
 /// Fixed text: the request already names the version, and the two features are exclusive
-/// for every version alike.
+/// for every version alike. It opens with the lead-in AWS gives this conflict — the
+/// operation cannot be performed as things stand — and then states why.
 pub const PROVISIONED_CONCURRENCY_WITH_SNAP_START_MESSAGE: &str =
-    "Provisioned concurrency cannot be configured on a function version with SnapStart \
-     enabled";
+    "The operation cannot be performed at this time. Provisioned Concurrency is not \
+     supported for SnapStart enabled functions";
 
 /// Whether `apply_on` — a `SnapStart$ApplyOn` as a configuration holds it — asks for
 /// SnapStart at all. The member's other value and its absence both mean no snapshot is

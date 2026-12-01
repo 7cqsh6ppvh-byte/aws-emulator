@@ -3,7 +3,7 @@
 //! What a request about an event source mapping has to STATE, read in one place for every
 //! operation that states it.
 //!
-//! Three questions are asked by more than one of `CreateEventSourceMapping`,
+//! Four questions are asked by more than one of `CreateEventSourceMapping`,
 //! `UpdateEventSourceMapping` and `ListEventSourceMappings`, so each is answered here rather
 //! than once per operation — two operations reading the same member two ways would accept a
 //! value in one call and refuse it in the next:
@@ -33,6 +33,14 @@
 //!    mapping's source would then be consumed by nothing. Both calls that STATE criteria
 //!    refuse it instead.
 //!
+//! 4. **whether a source-specific setting states what that source needs**
+//!    ([`document_db_database_name_refusal`]) — an Amazon DocumentDB change stream is
+//!    consumed INSIDE one database of the cluster, and `DocumentDBEventSourceConfig$DatabaseName`
+//!    is "the name of the database to consume within the DocumentDB cluster", so a mapping
+//!    onto such a cluster that states no database names nothing to read. The member is
+//!    optional in the MODEL, because one operation serves every kind of source, so the
+//!    requirement is stated here for both calls that state the structure it lives in.
+//!
 //! And one question is about the source RESOURCE rather than the value that names it
 //! ([`absent_event_source_message`]): an Amazon MQ broker is consumed by connecting to the
 //! endpoints of the named broker, which Lambda reads off the broker itself, so an
@@ -45,7 +53,7 @@
 //!
 //! A READ of the request and of those stores: every answer here decides, and changes nothing.
 
-use crate::ops::types::FilterCriteria;
+use crate::ops::types::{DocumentDBEventSourceConfig, FilterCriteria};
 
 /// The account field of an ARN FORMAT: the twelve-digit example id an ARN written as a
 /// SHAPE carries, beside the placeholder names of its resource half, in every format AWS
@@ -85,6 +93,59 @@ pub const QUEUE_BATCH_WINDOW_MESSAGE: &str =
 /// Entirely FIXED text — it names neither the filter nor what the pattern got wrong — and it
 /// states the one thing the value got wrong: the definition is not a pattern.
 pub const INVALID_FILTER_PATTERN_MESSAGE: &str = "Invalid filter pattern definition.";
+
+/// The Smithy member names of the structure a DocumentDB mapping's own settings arrive in and
+/// of the setting inside it such a mapping requires: naming a member by the model's own name
+/// is what keeps the names a refusal states tied to the model.
+pub const DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER: &str = "DocumentDBEventSourceConfig";
+/// See [`DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER`].
+pub const DATABASE_NAME_MEMBER: &str = "DatabaseName";
+
+/// How Lambda refuses a request that left out a member the KIND of event source it names
+/// requires INSIDE that source's own configuration structure.
+///
+/// Such a member is optional in the MODEL — it is required only for some of the sources the
+/// one operation serves — so nothing in the request walk can refuse it, and Lambda states the
+/// refusal as the PARAMETERS that are wrong: the lead-in, and then the member path from the
+/// outermost member inwards, comma separated, each in the lowerCamel spelling a member's name
+/// has on the wire ([`::aws_smithy_schema_server::constraints::path::member`]). So the caller
+/// reads out of the sentence which structure and which member inside it to fill in, and the
+/// names it carries come from the model rather than being spelled by hand.
+#[must_use]
+pub fn invalid_parameters_message(members: &[&str]) -> String {
+    let named: Vec<String> = members
+        .iter()
+        .map(|member| ::aws_smithy_schema_server::constraints::path::member(member))
+        .collect();
+    format!("Invalid parameters: {}", named.join(", "))
+}
+
+/// The refusal a mapping onto an Amazon DocumentDB change stream that names no database to
+/// consume gets: [`invalid_parameters_message`] over the two members that name the database
+/// ([`DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER`], [`DATABASE_NAME_MEMBER`]).
+///
+/// ONE spelling for every operation that states the requirement
+/// (`CreateEventSourceMapping`, `UpdateEventSourceMapping`), so one condition cannot be
+/// worded two ways.
+#[must_use]
+pub fn document_db_database_name_refusal() -> String {
+    invalid_parameters_message(&[
+        DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER,
+        DATABASE_NAME_MEMBER,
+    ])
+}
+
+/// Whether `config` — a `DocumentDBEventSourceConfig` as a request states it, `None` for a
+/// request that states none at all — names NO database to consume inside the cluster.
+///
+/// A structure that carries the member with nothing in it names no database either; the model
+/// admits no shorter value than one character, so such a value never reaches a handler.
+#[must_use]
+pub fn names_no_document_db_database(config: Option<&DocumentDBEventSourceConfig>) -> bool {
+    config
+        .and_then(|config| config.database_name.as_deref())
+        .is_none_or(str::is_empty)
+}
 
 /// The WHOLE sentence a request that WIRES a mapping to a function naming no function of this
 /// endpoint is refused with.

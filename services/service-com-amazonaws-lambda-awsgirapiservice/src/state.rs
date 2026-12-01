@@ -2679,12 +2679,18 @@ pub const TOO_MANY_ADDITIONAL_VERSIONS_MESSAGE: &str =
 /// Traffic is shifted between two SNAPSHOTS of the function, and the unpublished version
 /// is not one: its code and configuration keep changing under the weights, which is why
 /// an alias that routes invocations to a second version has to invoke a published one.
+///
+/// Fixed text as AWS words this refusal: the version the alias may not invoke, and the
+/// condition it is refused under — an alias that points at more than one version.
 pub const WEIGHTED_ALIAS_ON_UNPUBLISHED_MESSAGE: &str =
-    "Weighted alias cannot be mapped to $LATEST";
+    "$LATEST is not supported for an alias pointing to more than 1 version";
 
 /// The refusal a `RoutingConfig` whose versions do not share one execution role gets.
+///
+/// Fixed text as AWS words it: the versions the request specified, and the requirement they
+/// broke.
 pub const WEIGHTED_ALIAS_ROLE_MISMATCH_MESSAGE: &str =
-    "Weighted alias cannot be mapped to versions with different execution roles";
+    "Specified versions must be associated with the same execution role";
 
 /// The refusal a `RoutingConfig` whose `AdditionalVersionWeights` names the version the
 /// alias itself invokes gets.
@@ -3007,10 +3013,12 @@ pub use event_source_mapping::{EventSourceMappingRecord, ShardCursor, ShardSourc
 /// item is re-exported here, so a handler names them as `crate::state::…`.
 pub mod event_source_request;
 pub use event_source_request::{
-    absent_event_source_message, absent_mapping_function_message, event_source_arn_refusal,
-    filter_criteria_refusal, names_fifo_queue, propagated_queue_read_failure,
-    queue_batch_window_refusal, queue_event_source_read_refusal, unrecognized_event_source,
-    ABSENT_BROKER_MESSAGE, ABSENT_MAPPING_FUNCTION_MESSAGE, FIFO_BATCHING_WINDOW_MESSAGE,
+    absent_event_source_message, absent_mapping_function_message,
+    document_db_database_name_refusal, event_source_arn_refusal, filter_criteria_refusal,
+    invalid_parameters_message, names_fifo_queue, names_no_document_db_database,
+    propagated_queue_read_failure, queue_batch_window_refusal, queue_event_source_read_refusal,
+    unrecognized_event_source, ABSENT_BROKER_MESSAGE, ABSENT_MAPPING_FUNCTION_MESSAGE,
+    DATABASE_NAME_MEMBER, DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER, FIFO_BATCHING_WINDOW_MESSAGE,
     INVALID_FILTER_PATTERN_MESSAGE, MAX_QUEUE_BATCH_SIZE_WITHOUT_WINDOW,
     QUEUE_BATCH_WINDOW_MESSAGE, QUEUE_SOURCE_READ_CALL,
 };

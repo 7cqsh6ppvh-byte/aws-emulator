@@ -18,6 +18,44 @@ Issue-Commit: 2d5907cd7e831b17c8c4fd60b3b325267ed3fe4d
 
 # lambda: 6 net-new causes — layer-permission preconditions, event-source-mapping refusals, weighted aliases and SnapStart
 
+> _RESOLVED in part, and what is left is recorded here rather than dropped. Fixed: cause 1
+> (both layer-permission preconditions already answer AWS's sentence naming `GetLayerPolicy`),
+> cause 2(a) (the DocumentDB database-name requirement is refused as `Invalid parameters:
+> documentDBEventSourceConfig, databaseName`, on the create and on an update that replaces
+> that structure), cause 2(c), cause 3 (both weighted-alias sentences), cause 4 (a surviving
+> weighted alias reaches its additional version) and cause 5 (both SnapStart sentences). Eight
+> of the eleven recorded checks pass._
+>
+> _Still open, each needing work this change could not place or reach:_
+>
+> * _cause 2(b), `lambda.msk-esm-role-without-describe-cluster-rejected-before-the-cluster-is-looked-up`:
+>   the sentence AWS answers is already the one this crate renders for a cluster whose reads the
+>   execution role may not make (`state::event_source_authorization`, exercised end to end in
+>   `tests/all/event_source_mapping_role_access.rs` and `tests/all/event_source_read_refusal_sentence.rs`).
+>   The check's create is nevertheless SERVED, so the gate takes no decision about that
+>   fixture's role at all: the gate refuses nothing where IAM shows nothing about the role (no
+>   such role in this account's store, or a grant whose document the managed-policy catalog does
+>   not carry), and the role the fixture gives its function could not be reconstructed from the
+>   replay. The sibling check on an Amazon MQ broker passes through the SAME gate, which is what
+>   says the gate itself is right. The same check is also carried by
+>   `issues/things-that-do-not-work/20261118T165433Z-lambda-9-causes-invoke-s-not-found-message.md`
+>   (cause 8), which records the second half of it: with only `kafka:DescribeClusterV2` granted,
+>   the create becomes `404 ResourceNotFoundException "The cluster resource: <cluster ARN> you
+>   requested does not exist."`_
+> * _the rest of `lambda.docdb-esm-without-database-name-rejected-before-any-access-check`: its
+>   database-name assertion passes now, and the check then goes on to a mapping that STATES the
+>   database and whose role still cannot read the cluster. `EVENT_SOURCE_ACCESS` states no reads
+>   for an Amazon DocumentDB cluster, so no decision is taken there either; the actions AWS
+>   advises for that source and the sentence it words the refusal with were not available from
+>   the recording, and writing either by hand would be inventing AWS's text._
+> * _cause 6, `lambda.snapstart-python-before-snapshot-hook-that-raises-fails-the-published-version`:
+>   the published version can only settle `Failed` once something RUNS the before-snapshot hook
+>   at publish. The Python runtime of the invoke sandbox ships no `snapshot_restore_py` module
+>   for a hook to register through — the gap
+>   `issues/things-that-do-not-work/20261128T011751Z-lambda-tenant-isolation-client-context-oversize-payload-and.md`
+>   (cause 9) owns — so there is no hook to run and no failure to observe, and marking a version
+>   `Failed` without running one would be a status no engine produced._
+
 > _Note: this issue was identified against the code base at commit `2d5907cd7e831b17c8c4fd60b3b325267ed3fe4d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
