@@ -687,7 +687,7 @@ async fn a_refused_call_fails_the_task_with_the_services_own_error() {
 async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
     let cases: [(&str, &str); 2] = [
         (
-            "a service with no wire facts carried for it at all",
+            "a service AWS publishes no optimized integration for",
             "arn:aws:states:::batch:submitJob",
         ),
         (

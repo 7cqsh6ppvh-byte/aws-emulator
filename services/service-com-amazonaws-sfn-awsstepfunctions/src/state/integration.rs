@@ -4719,6 +4719,9 @@ mod rds;
 /// family alone.
 mod fis;
 
+/// AWS Batch's own wire facts, reached through the AWS SDK integration family alone.
+mod batch;
+
 /// AWS Secrets Manager's own wire facts, reached through the AWS SDK integration family
 /// alone.
 mod secretsmanager;

@@ -22156,6 +22156,7 @@ dependencies = [
  "hex",
  "http",
  "serde_json",
+ "service-com-amazonaws-batch-awsbatchv20160810",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-ecs-amazonec2containerservicev20141113",
  "service-com-amazonaws-eventbridge-awsevents",

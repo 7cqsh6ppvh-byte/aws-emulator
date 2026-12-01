@@ -256,7 +256,7 @@ fn a_resource_names_the_call_its_action_does() {
             false,
         ),
         (
-            "a service with no entry at all",
+            "a service AWS publishes no optimized integration for",
             "arn:aws:states:::batch:submitJob",
             None,
             false,

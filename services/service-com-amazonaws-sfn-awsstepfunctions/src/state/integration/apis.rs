@@ -457,6 +457,7 @@ pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &rds::RDS_API,
     &ec2::EC2_API,
     &fis::FIS_API,
+    &batch::BATCH_API,
     &s3::S3_API,
     &secretsmanager::SECRETSMANAGER_API,
 ];

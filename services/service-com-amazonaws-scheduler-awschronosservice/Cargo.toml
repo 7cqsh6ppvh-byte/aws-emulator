@@ -144,6 +144,11 @@ service-com-amazonaws-fis-faultinjectionsimulator = { workspace = true }
 # and the topic's own access policy and its tags are read through that service's own API,
 # which is where a client writes and reads them.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# AWS Batch, mounted beside this one on that same engine: a schedule whose UNIVERSAL
+# target names its tag write is asserted where that service holds the effect — the tags
+# `ListTagsForResource` reports for the resource the call acts on — and a call its
+# execution role withholds is asserted on the schedule's dead-letter queue.
+service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }
 
 [lints]
 workspace = true

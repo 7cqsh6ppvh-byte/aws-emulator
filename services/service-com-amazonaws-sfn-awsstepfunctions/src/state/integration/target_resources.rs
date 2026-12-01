@@ -705,6 +705,30 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: fis::FIS_EXPERIMENT_TEMPLATE,
         denied: None,
     },
+    // `arn:aws:states:::aws-sdk:batch:tagResource` applies tags to the resource its
+    // `resourceArn` names — "the Amazon Resource Name (ARN) of the resource that tags are
+    // added to" (`smithy_query(query="operation",operation="TagResource",
+    // model_path="services/service-com-amazonaws-batch-awsbatchv20160810/smithy-model/
+    // com-amazonaws-batch-awsbatchv20160810.json")`) — so the member IS the resource
+    // `batch:TagResource` is taken on, whichever kind of this service's resources the ARN
+    // names ("Batch resources that support tags are compute environments, jobs, job
+    // definitions, job queues, and scheduling policies"). It publishes its permission
+    // under its own operation name, so the entry states no action of its own, and it
+    // models no access-denied error — only this service's own client and server faults —
+    // so a refusal of it carries the code that service's front door answers such a call
+    // with ([`Api::access_denied_code`]) and reaches a `Task` state under its base SDK
+    // exception. The member is named by the spelling that operation's own MODEL uses — the
+    // same constant its path binding needs ([`batch::BATCH_REST`]) — which the reading of
+    // it resolves either way, member names being compared without regard to case
+    // ([`TargetResource::every_named_in`]).
+    TargetResource {
+        integration: batch::TAG_RESOURCE_INTEGRATION,
+        action: None,
+        member: batch::RESOURCE_ARN_MEMBER,
+        default: None,
+        named: TargetNaming::Arn,
+        denied: None,
+    },
     // The AWS Secrets Manager operations that act on ONE secret, the one their `SecretId`
     // names: each takes it as `@required` — "the ARN or name of the secret" — and
     // publishes its permission under its own operation name, so the access request is
