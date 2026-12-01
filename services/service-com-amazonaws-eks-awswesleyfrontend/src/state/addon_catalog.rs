@@ -2887,6 +2887,14 @@ pub(super) fn pod_identity_first_build(addon_name: &str) -> Option<(u32, u32, u3
 /// product, so a subscriber following it could never reach the terms that gate
 /// installing the add-on.
 ///
+/// A page is cited for a listing only from THAT listing's own published data: an
+/// address published alongside some other row — one read off a position in a
+/// listing of several add-ons, where which row it belongs to depends on the whole
+/// published roster — names whichever product that row is, which is not this
+/// listing's. Such an address is not carried here at all, because reporting it for
+/// the wrong listing sends a subscriber to another seller's product; the listing
+/// reports no page until its own address is published.
+///
 /// Rows are in add-on NAME order, like [`ADDON_CATALOG`]. EVERY add-on the
 /// catalog publishes as owned by [`ADDON_OWNER_MARKETPLACE`] has a row here —
 /// [`seed_addon_catalog`] panics on one that has none rather than publishing a
@@ -2990,12 +2998,15 @@ pub(super) const ADDON_MARKETPLACE_LISTINGS: &[(&str, &str, MarketplaceProductPa
         "prod-r4jkzwqmthxbv",
         MarketplaceProductPage::Uncited,
     ),
-    // The NetApp Trident operator listing, published as the stock-keeping unit it
-    // is sold under.
+    // The NetApp Trident operator listing: this catalog carries no page for it. The one
+    // address ever attributed to this row came from a position in a page listing several
+    // add-ons, which is the published ROSTER's datum and names whichever product that row
+    // is; the page a name-filtered read of this listing publishes for it is not available
+    // here, so the listing reports none until it is.
     (
         "netapp_trident-operator",
         "prod-g7nzkwqmbhtsx",
-        MarketplaceProductPage::StockKeepingUnit("3anbrahbid63isddiigf6j5qy"),
+        MarketplaceProductPage::Uncited,
     ),
     (
         "rafay-systems_rafay-operator",

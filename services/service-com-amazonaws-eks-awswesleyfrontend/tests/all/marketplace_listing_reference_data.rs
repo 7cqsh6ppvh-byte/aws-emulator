@@ -627,10 +627,7 @@ async fn each_listing_reports_the_product_page_the_catalog_carries_for_it() {
             "accuknox_kubearmor",
             Some("https://aws.amazon.com/marketplace/pp/prodview-5npox4ixz64qk"),
         ),
-        (
-            "netapp_trident-operator",
-            Some("https://aws.amazon.com/marketplace/pp?sku=3anbrahbid63isddiigf6j5qy"),
-        ),
+        ("netapp_trident-operator", None),
         (
             "chainguard_aws-efs-csi-driver-fips",
             Some("https://aws.amazon.com/marketplace/pp?sku=ev1rr6qr2ftfm4qjeljc5och7"),
@@ -676,8 +673,8 @@ fn a_published_product_page_is_addressed_in_one_of_the_marketplace_forms() {
         ),
         (
             "the stock-keeping-unit form",
-            MarketplaceProductPage::StockKeepingUnit("3anbrahbid63isddiigf6j5qy"),
-            Some("https://aws.amazon.com/marketplace/pp?sku=3anbrahbid63isddiigf6j5qy"),
+            MarketplaceProductPage::StockKeepingUnit("ev1rr6qr2ftfm4qjeljc5och7"),
+            Some("https://aws.amazon.com/marketplace/pp?sku=ev1rr6qr2ftfm4qjeljc5och7"),
         ),
         (
             "a listing whose page the catalog cannot cite",

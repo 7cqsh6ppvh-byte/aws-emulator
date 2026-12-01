@@ -96,10 +96,7 @@ async fn a_listing_reports_the_product_page_the_catalog_carries_for_it() {
             "accuknox_kubearmor",
             Some("https://aws.amazon.com/marketplace/pp/prodview-5npox4ixz64qk"),
         ),
-        (
-            "netapp_trident-operator",
-            Some("https://aws.amazon.com/marketplace/pp?sku=3anbrahbid63isddiigf6j5qy"),
-        ),
+        ("netapp_trident-operator", None),
         ("kubecost_kubecost", None),
     ];
 
