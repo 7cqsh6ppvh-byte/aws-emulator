@@ -211,8 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@idempotent`: an environment whose deletion has already been accepted is
         // reported as it stands, so a repeated call neither restarts the transition nor
         // moves `modifiedAt`. `DELETING` is the one such state a request still resolves:
-        // the `DELETED` the transition settles on is addressed by nothing (above).
-        let already_going_away = environment.state == crate::state::STATE_DELETING;
+        // the `DELETED` the transition settles on is addressed by nothing (above). Asked
+        // through the one predicate that states it
+        // ([`crate::state::StoredEnvironment::is_deleting`]).
+        let already_going_away = environment.is_deleting();
 
         // "Amazon EVS environments will only be enabled for deletion once the hosts are
         // deleted. You can delete hosts using the DeleteEnvironmentHost action."

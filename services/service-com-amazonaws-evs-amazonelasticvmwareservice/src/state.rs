@@ -1847,6 +1847,21 @@ impl StoredEnvironment {
         self.state != STATE_DELETED
     }
 
+    /// Whether this environment's TEARDOWN HAS STARTED: its `EnvironmentState` is
+    /// [`STATE_DELETING`], the state an accepted `DeleteEnvironment` moves it to and the
+    /// state it leaves when the transition that delete owes it comes due.
+    ///
+    /// The one predicate behind every path that asks whether a delete is already in
+    /// flight: the `@idempotent` repeat of the delete itself reports the record as it
+    /// stands rather than restarting the transition, and the resources the deletion
+    /// releases with the environment — its VLAN subnets, and the Elastic IP addresses
+    /// they were using ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::eip_allocation_holder`])
+    /// — are gone from the instant it was accepted. A `CREATING`, `CREATED`,
+    /// `CREATE_FAILED` or already `DELETED` environment answers `false`.
+    pub fn is_deleting(&self) -> bool {
+        self.state == STATE_DELETING
+    }
+
     /// Apply the owed lifecycle transition if `now` has reached its due instant, and
     /// the status change every entitlement of this environment is owed with it.
     ///
@@ -1864,7 +1879,7 @@ impl StoredEnvironment {
                 note_modified_at(&mut vlan.modified_at_ms, pending.due_at_ms);
             }
             self.pending = None;
-            if self.state == STATE_DELETED {
+            if self.is_finished() {
                 // The environment is gone as of this instant, so nothing that belongs
                 // to it is live any more — including a record that reached the
                 // environment after its deletion had started and so rode no transition
@@ -1971,7 +1986,10 @@ impl StoredEnvironment {
     /// never the instant of the read, so two reads report one `modifiedAt`.
     pub fn finish_dependent_deletions(&mut self, settled_at_ms: i64) {
         for connector in self.connectors.values_mut() {
-            if connector.state == CONNECTOR_DELETED {
+            // The one predicate that states which connector records this service is
+            // finished with ([`FinishedRecord`]): one already finished with is left
+            // exactly as it stands, so nothing moves a second time.
+            if connector.is_finished() {
                 continue;
             }
             connector.state = CONNECTOR_DELETED.to_string();
@@ -2119,9 +2137,9 @@ impl StoredEnvironment {
     /// on its way out (`DELETING`) is as present as one that is `CREATED`, and only the
     /// terminal `DELETED` state means the host is gone.
     pub fn live_hosts(&self) -> impl Iterator<Item = &StoredHost> {
-        self.hosts
-            .values()
-            .filter(|host| host.state != HOST_DELETED)
+        // Which host records this service is finished with is the one rule
+        // [`FinishedRecord`] states, so a host kept only for reporting occupies nothing.
+        self.hosts.values().filter(|host| !host.is_finished())
     }
 
     /// The host record of this environment that `host_name` ADDRESSES, or `None` when
@@ -3441,7 +3459,7 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
             // A DELETED environment carries its license key no longer, exactly as it
             // carries its name no longer ([`Self::name_is_taken`]): the key is free for
             // another environment again, so it is not counted as a user of it.
-            if environment.state == STATE_DELETED {
+            if !environment.is_live() {
                 continue;
             }
             // What a record is taken to CARRY is [`StoredEnvironment::license_keys`],
@@ -3679,7 +3697,7 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
         self.environments.values().any(|environment| {
             environment.region == region
                 && environment.environment_name.as_deref() == Some(name)
-                && environment.state != STATE_DELETED
+                && environment.is_live()
         })
     }
 
@@ -3693,7 +3711,7 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
         self.environments.values().any(|environment| {
             environment.region == region
                 && environment.vpc_id == vpc_id
-                && environment.state != STATE_DELETED
+                && environment.is_live()
         })
     }
 
@@ -3713,9 +3731,7 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
     pub fn eip_allocation_holder(&self, allocation_id: &str) -> Option<(String, String)> {
         self.environments
             .values()
-            .filter(|environment| {
-                environment.state != STATE_DELETED && environment.state != STATE_DELETING
-            })
+            .filter(|environment| environment.is_live() && !environment.is_deleting())
             .flat_map(|environment| {
                 environment.vlans.iter().flat_map(move |vlan| {
                     vlan.eip_associations
@@ -3749,7 +3765,7 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
     /// that cannot be added.
     pub fn host_name_is_taken(&self, host_name: &str) -> bool {
         self.environments.values().any(|environment| {
-            environment.state != STATE_DELETED
+            environment.is_live()
                 && environment
                     .live_hosts()
                     .any(|host| same_dns_name(&host.host_name, host_name))
@@ -3962,7 +3978,7 @@ pub fn live_connector_of_type<'a>(
     connector_type: &str,
 ) -> Option<&'a StoredConnector> {
     environment.connectors.values().find(|connector| {
-        connector.connector_type == connector_type && connector.state != CONNECTOR_DELETED
+        connector.connector_type == connector_type && !connector.is_finished()
     })
 }
 

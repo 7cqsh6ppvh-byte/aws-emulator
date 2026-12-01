@@ -258,7 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there, reported with the client error that fits a resource the service does hold
         // in a state the operation cannot be carried out in — the reading
         // `CreateEnvironmentHost` takes of an environment that is not deployed.
-        if environment.state == crate::state::STATE_DELETING {
+        // Asked through the one predicate that states whether an environment's teardown
+        // has started ([`crate::state::StoredEnvironment::is_deleting`]), the same one
+        // [`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::eip_allocation_holder`]
+        // asks when it answers which VLAN holds an allocation.
+        if environment.is_deleting() {
             return Err(AssociateEipToVlanErrorModeled::ValidationException(
                 crate::state::field_validation_error(
                     "environmentId",
