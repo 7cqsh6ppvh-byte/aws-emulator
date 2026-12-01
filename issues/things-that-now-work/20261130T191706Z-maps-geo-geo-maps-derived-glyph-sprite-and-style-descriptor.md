@@ -2906,3 +2906,49 @@ Not filed (named for completeness): cluster index 6 — geo-maps-vector-basemap-
 5. Causes 3 and 4: GET the paired /…/sprites/sprites.json for the sprite fixture's sheet AND for the sheet the vector-basemap workflow points at. Nearly every icon entry reports width=20,height=20 instead of its published rectangle (19/21/22/23/24/25/28/30), and the x (and later y) offsets drift by the accumulated width error.
 6. Causes 5 and 6: GET /v2/styles/{Style}/descriptor with the fixture's query knobs (color-scheme plus political-view/terrain/contour-density/traffic/travel-modes/buildings/poi-density/poi-categories) for both recorded scheme/variant pairs, and diff the returned style document against the recorded one — start at layers[id="rail_tunnel"].filter / .paint.line-color / .paint.line-width, then the admin_*, airport_*, bridge_* families and every layer's source-layer.
 7. Re-replay geo-maps-glyphs-fontstack-unicode-ranges#task#1 plus the five fixture#step bindings in trace_ids (they expand to all 11 failing steps) to confirm every cause is closed; ignore $.sprite's host:port, which is environment-specific.
+
+## Resolution, and what remains
+
+Fixed, Causes 3 and 4 (the sprite index): the catalog now carries every plate this report
+quotes a number for — the Australian state plate's own height at the family's width, the tall
+Emirati route plate, the Hungarian, Indian national and Indian state plates at widths of their
+own, the wide Indian plate, the three Japanese plates and the long Korean expressway plate —
+and a plate that differs from its family's box in ONE dimension is read from the catalog
+rather than falling back to the family's box in both. Every offset the report quotes is
+reproduced on both sheets (1744, 1765, 1786, 1814, 1876, 1900, 1925 and the 1953 that closes
+the row), and the sheet's width moved with those footprints so the published row break still
+falls where the index shows it: the first row closes with the Korean expressway shield and the
+second opens with the Korean national shield.
+
+Fixed, Causes 5 and 6 (the style document): a published layer now selects its features on the
+DATA the tiles carry rather than on one synthetic role attribute — its feature class on
+`kind`, the grade it draws (`is_tunnel` for the alignment under the ground, `is_bridge` for
+the one over it, neither for the one on it), the exclusions its network publishes (the
+serviced ways, which only the layer that draws them selects, and the grade whose `kind_detail`
+marks it disused) — and guards the geometry type LAST. The vector tiles carry those attributes
+per class and grade, so the filters select real features. A line layer's width ramp is stated
+over the style's zoom range (the catalog width at zoom 15, half again at the top zoom its
+tiles are published at, twice it at zoom 20) instead of over the layer's own lowest zoom, and
+a railway is painted from its own published track entry, which is the colour this report
+quotes for both of the schemes the fixture requests.
+
+Remaining, and declined:
+
+* Causes 1 and 2 — the glyph range's and the sprite sheet's BYTES. Both are published binary
+  artwork: an SDF rasterisation of a licensed typeface's outlines, and a PNG atlas of drawn
+  icons. The model says nothing about either payload, no rule in it or in the documentation
+  produces those bytes, and this report quotes no content for them — only a length and a
+  digest, which could be matched only by transcribing one recording's bytes. Everything the
+  record does expose about them is implemented: the ranges and stacks served, the index the
+  sheet is paired with, and the headers computed over the bytes returned.
+* Inside Causes 3 and 4, the `width`/`height` of the icons this report quotes no number for
+  (`shield-IN-National`'s and `shield-IN-State`'s heights, the Mexican, Malaysian, Qatari,
+  Uruguayan, US and Zambian plates, the kite, pentagon and rectangle plates, the `hgv-*`
+  plates, `truck-parking` and `stadium`) and the `x`/`y` that follow from a width: the pixel
+  sizes of individual pieces of published artwork, with no value quoted anywhere in the
+  report.
+* Inside Causes 5 and 6, the published content of the layer families the report quotes no
+  value for: the class lists of families other than rail, the per-layer `source-layer`
+  bindings, the `layout.*` members, the dash patterns and opacities the report lists as
+  missing without stating any, and the palette entries of the schemes it quotes no colour
+  for.

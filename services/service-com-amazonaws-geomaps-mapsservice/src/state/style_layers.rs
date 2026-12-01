@@ -767,6 +767,153 @@ pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     layer("poi_700_business_services_logistics", POI_LAYER, Icon, Poi, 16),
 ];
 
+/// Whether `spec` draws a RAILWAY rather than a carriageway: the family word of
+/// its id says so. A published document paints the track from its own palette
+/// entry, so the family has to be readable from the layer.
+pub fn is_rail(spec: &StyleLayerSpec) -> bool {
+    feature_kinds(spec).contains(&RAIL_KIND)
+}
+
+/// The class a railway's track carries.
+const RAIL_KIND: &str = "rail";
+
+/// What a published layer draws of its network's grade: the alignment carried
+/// under the ground, the one carried over it, or the one on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerGrade {
+    Surface,
+    Tunnel,
+    Bridge,
+}
+
+/// The grade `spec` draws, which its id states: a published catalogue declares
+/// the tunnel, the surface and the bridge alignment of one network as three
+/// layers, so the grade is read from the layer rather than from the data.
+pub fn grade(spec: &StyleLayerSpec) -> LayerGrade {
+    if spec.id.contains(TUNNEL_WORD) {
+        LayerGrade::Tunnel
+    } else if spec.id.contains(BRIDGE_WORD) {
+        LayerGrade::Bridge
+    } else {
+        LayerGrade::Surface
+    }
+}
+
+/// Whether `spec` draws a NETWORK: the ways a vehicle or a train travels,
+/// which are the layers whose published filters carry a grade requirement and
+/// the exclusions below. A surface, a water body or a boundary has no grade of
+/// its own.
+pub fn is_network(spec: &StyleLayerSpec) -> bool {
+    matches!(
+        spec.source_layer,
+        ROAD_LAYER | LOGISTICS_TILE_LAYER | TRANSIT_TILE_LAYER
+    )
+}
+
+/// Whether `spec` is the layer that DRAWS the serviced ways of its network —
+/// the yard, siding and access ways a `service` classification marks — which
+/// its id states. Every other layer of a network excludes them, because they
+/// are not the through network it draws.
+pub fn draws_service(spec: &StyleLayerSpec) -> bool {
+    spec.id.contains(SERVICE_WORD)
+}
+
+/// The feature classes one published layer selects, as the `kind` values of the
+/// tile features it draws.
+///
+/// A published filter selects on the CLASS of a feature, and a layer's id
+/// states the class it draws: the words of the id that are not its family, its
+/// grade, its role or a qualifier ARE the classes, so `road_motorway-trunk`
+/// draws the motorway and trunk classes and `water_waterway` the waterway
+/// class. A layer whose id states no class of its own draws its family's own
+/// class, as `water_fill` draws water.
+///
+/// [`FAMILY_FEATURE_KINDS`] overrides the reading for a family the published
+/// documents select on a class list its ids do not state, exactly as a
+/// published sprite's own plate overrides the box its name states.
+pub fn feature_kinds(spec: &StyleLayerSpec) -> Vec<&'static str> {
+    let (family, rest) = spec.id.split_once('_').unwrap_or((spec.id, ""));
+    if let Some((_, kinds)) = FAMILY_FEATURE_KINDS
+        .iter()
+        .find(|(name, _)| *name == family)
+    {
+        return kinds.to_vec();
+    }
+    let classes: Vec<&'static str> = rest
+        .split(['-', '_'])
+        .filter(|word| is_class_word(word, family))
+        .collect();
+    if classes.is_empty() {
+        vec![family]
+    } else {
+        classes
+    }
+}
+
+/// Whether one word of a layer id names a feature CLASS: a word that names the
+/// layer's own family, the tile layer behind it, the grade it draws, the role
+/// it draws it in or the zoom band it is drawn at does not.
+fn is_class_word(word: &str, family: &str) -> bool {
+    !word.is_empty()
+        && word != family
+        && !word.bytes().all(|byte| byte.is_ascii_digit())
+        && !NON_CLASS_WORDS.contains(&word)
+        && !TILE_LAYER_WORDS.contains(&word)
+}
+
+/// The words of a layer id that name something other than a feature class.
+const NON_CLASS_WORDS: &[&str] = &[
+    // The role the layer draws its features in.
+    "casing",
+    "shadow",
+    "mask",
+    "label",
+    "fill",
+    "line",
+    "lines",
+    "polygon",
+    "arrow",
+    "oneway",
+    // The grade it draws, which is its own clause.
+    TUNNEL_WORD,
+    BRIDGE_WORD,
+    "tie",
+    // The qualifiers: which alignment, which zoom band, which side of what it
+    // crosses.
+    "disputed",
+    "lowzoom",
+    "above",
+    "under",
+];
+
+/// The tile layer names a layer id can repeat: such a word names the DATA the
+/// layer reads rather than a class inside it.
+const TILE_LAYER_WORDS: &[&str] = &[
+    ADMIN_LAYER,
+    BUILDING_LAYER,
+    LANDUSE_LAYER,
+    POI_LAYER,
+    ROAD_LAYER,
+    WATER_LAYER,
+    LOGISTICS_TILE_LAYER,
+    TRANSIT_TILE_LAYER,
+];
+
+/// The id words that state a grade rather than a class, and the one that states
+/// the serviced ways of a network.
+const TUNNEL_WORD: &str = "tunnel";
+const BRIDGE_WORD: &str = "bridge";
+const SERVICE_WORD: &str = "service";
+
+/// The families whose published filters select a class list their layer ids do
+/// not state.
+///
+/// Source: the style documents the Maps style-descriptor endpoint publishes,
+/// the same catalog the layer IDs above are read from. The rail family draws
+/// the transit network's track as well as the rail class, which is why both are
+/// listed; a family absent here selects the classes its ids state.
+const FAMILY_FEATURE_KINDS: &[(&str, &[&str])] = &[("rail", &["transit", "rail"])];
+
 /// The sprite icon a symbol layer anchors to when a feature carries no icon
 /// name of its own.
 ///

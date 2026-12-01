@@ -264,6 +264,10 @@ pub struct Palette {
     pub land: Hsla,
     pub water: Hsla,
     pub road: Hsla,
+    /// The track a railway is drawn with. A published document paints rail from
+    /// its own entry rather than from the carriageway colour: a track is drawn
+    /// darker than the roads it crosses so it reads as a different network.
+    pub rail: Hsla,
     pub building: Hsla,
     pub graticule: Hsla,
     pub label: Hsla,
@@ -647,6 +651,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             land: Hsla::new(36, 24, 96),
             water: Hsla::new(210, 73, 78),
             road: Hsla::new(0, 0, 100),
+            rail: Hsla::new(0, 0, 91),
             building: Hsla::new(39, 21, 87),
             graticule: Hsla::new(37, 19, 82),
             label: Hsla::new(0, 0, 20),
@@ -656,6 +661,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             land: Hsla::new(180, 5, 16),
             water: Hsla::new(211, 50, 16),
             road: Hsla::new(213, 7, 25),
+            rail: Hsla::new(196, 10, 18),
             building: Hsla::new(214, 7, 21),
             graticule: Hsla::new(214, 6, 24),
             label: Hsla::new(0, 0, 90),
@@ -667,6 +673,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             land: Hsla::new(MONOCHROME_HUE, 0, 87),
             water: Hsla::new(MONOCHROME_HUE, 0, 85),
             road: Hsla::new(MONOCHROME_HUE, 0, 100),
+            rail: Hsla::new(MONOCHROME_HUE, 0, 91),
             building: Hsla::new(MONOCHROME_HUE, 0, 90),
             graticule: Hsla::new(MONOCHROME_HUE, 0, 80),
             label: Hsla::new(MONOCHROME_HUE, 0, 15),
@@ -676,6 +683,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             land: Hsla::new(MONOCHROME_HUE, 0, 12),
             water: Hsla::new(MONOCHROME_HUE, 0, 18),
             road: Hsla::new(MONOCHROME_HUE, 0, 30),
+            rail: Hsla::new(MONOCHROME_HUE, 0, 21),
             building: Hsla::new(MONOCHROME_HUE, 0, 20),
             graticule: Hsla::new(MONOCHROME_HUE, 0, 24),
             label: Hsla::new(MONOCHROME_HUE, 0, 95),
@@ -685,6 +693,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             land: Hsla::new(93, 23, 30),
             water: Hsla::new(211, 55, 23),
             road: Hsla::new(48, 47, 83),
+            rail: Hsla::new(48, 47, 74),
             building: Hsla::new(40, 8, 39),
             graticule: Hsla::new(89, 11, 49),
             label: Hsla::new(0, 0, 100),
@@ -694,6 +703,7 @@ fn palette(style: MapStyleKind, scheme: ColorSchemeKind) -> Palette {
             land: Hsla::new(93, 23, 17),
             water: Hsla::new(211, 55, 13),
             road: Hsla::new(47, 21, 65),
+            rail: Hsla::new(47, 21, 56),
             building: Hsla::new(42, 8, 25),
             graticule: Hsla::new(92, 11, 29),
             label: Hsla::new(0, 0, 94),
@@ -1241,7 +1251,7 @@ fn published_icon_family(name: &str, names: &[String], own: usize) -> usize {
 /// this section carries, which is why the two are one piece of catalog data: it
 /// is the first row's own width, so a footprint corrected in this section moves
 /// it, and the index's row break is what says where it has to land.
-pub const SPRITE_SHEET_WIDTH: u32 = 1958;
+pub const SPRITE_SHEET_WIDTH: u32 = 1973;
 
 /// The box most place (point-of-interest) icons occupy at `pixelRatio` 1: the
 /// published index reports this square for every place icon that does not
@@ -1344,11 +1354,19 @@ fn city_dot_box(name: &str) -> u32 {
 /// iconography with sprites" in the Amazon Location Service Developer Guide).
 /// A shield this list does not name is reported at the box its name's digit
 /// capacity produces.
+///
+/// A plate differs from the family's box in ONE dimension as readily as in
+/// both — a plate as wide as the base box but shorter than it, or as tall as
+/// the family but narrower — so such a shield is listed here with
+/// [`SHIELD_BASE_WIDTH`] or [`SHIELD_HEIGHT`] in the dimension it shares with
+/// the family rather than being left to the fallback, which would report the
+/// family's box in both.
 const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-AE", 21, 30),
     ("shield-AE:E-route", 21, 30),
     ("shield-AU:MR", 19, 20),
     ("shield-AU:NH", 19, 20),
+    ("shield-AU:S", SHIELD_BASE_WIDTH, 19),
     ("shield-AU:T", 21, 22),
     ("shield-BAB", 36, 20),
     ("shield-BR", 22, 27),
@@ -1359,6 +1377,15 @@ const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-CR:CR", 23, 26),
     ("shield-CR:national", 23, 26),
     ("shield-DE:BAB", 36, 20),
+    ("shield-Emirates routes", 21, 30),
+    ("shield-HU:national", 21, SHIELD_HEIGHT),
+    ("shield-IN-National", 19, SHIELD_HEIGHT),
+    ("shield-IN-National-wide", 28, 30),
+    ("shield-IN-State", 19, SHIELD_HEIGHT),
+    ("shield-JP:JP", 24, SHIELD_HEIGHT),
+    ("shield-JP:national", 24, 23),
+    ("shield-JP:prefectural", 25, 22),
+    ("shield-KR:expressway-long", 28, 28),
 ];
 
 /// The box the route shield `name` occupies at `pixelRatio` 1: its own

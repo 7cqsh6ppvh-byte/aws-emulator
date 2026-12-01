@@ -31,7 +31,10 @@ use service_com_amazonaws_geomaps_mapsservice::ops::types::{
     COLOR_SCHEME_VALUES, MAP_STYLE_VALUES, TILE_ADDITIONAL_FEATURE_VALUES, VARIANT_VALUES,
 };
 use service_com_amazonaws_geomaps_mapsservice::state::assets;
-use service_com_amazonaws_geomaps_mapsservice::state::vector_tile::Tile;
+use service_com_amazonaws_geomaps_mapsservice::state::style_layers::{
+    feature_kinds, BASEMAP_LAYERS,
+};
+use service_com_amazonaws_geomaps_mapsservice::state::vector_tile::{Feature, Tile};
 use service_com_amazonaws_geomaps_mapsservice::state::{
     route_shield_box, route_shield_width, ColorSchemeKind, Hsla, MapStyleKind, TileFormat,
     VariantKind, CITY_DOT_BOX, CITY_DOT_OPEN_BOX, INCIDENT_ICON_BOX, MARKER_BOX, PLACE_ICON_BOX,
@@ -2910,6 +2913,182 @@ async fn the_shields_wrap_at_the_published_row_break() {
                     "case {case:?}: {first_of_the_second_row} opens the row below a \
                      {row_height}-pixel row, got {x},{y}"
                 );
+            }
+        }
+    }
+}
+
+/// A published plate differs from its family's box in ONE dimension as readily
+/// as in both: a plate as wide as the base box but shorter than it, and plates
+/// as tall as the family but narrower or wider, are all reported at their own
+/// rectangle rather than at the family's.
+///
+/// Every row is a plate the published index reports. Source: the `sprites.json`
+/// index the Maps asset endpoint publishes for a sheet.
+#[tokio::test]
+async fn a_published_plate_can_differ_from_its_family_in_one_dimension() {
+    let emulator = Emulator::new();
+    // Rows: a plate shorter than the family box at the family's width, three
+    // plates narrower than the base box at the family's height, a plate wider
+    // than it at the family's height, two tall plates, two plates shorter than
+    // the family box at widths of their own, and a square plate wider than the
+    // base box.
+    let plates: [(&str, u32, u32); 10] = [
+        ("shield-AU:S", SHIELD_BASE_WIDTH, 19),
+        ("shield-IN-National", 19, SHIELD_BASE_WIDTH),
+        ("shield-IN-State", 19, SHIELD_BASE_WIDTH),
+        ("shield-HU:national", 21, SHIELD_BASE_WIDTH),
+        ("shield-JP:JP", 24, SHIELD_BASE_WIDTH),
+        ("shield-Emirates routes", 21, 30),
+        ("shield-IN-National-wide", 28, 30),
+        ("shield-JP:national", 24, 23),
+        ("shield-JP:prefectural", 25, 22),
+        ("shield-KR:expressway-long", 28, 28),
+    ];
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            // Rows: both pixel ratios the modeled file-name pattern admits.
+            for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
+                let index = sprite_index(&emulator, style, scheme, file).await;
+                for (name, width, height) in plates {
+                    let case = format!("{}/{}/{file}/{name}", style.as_wire(), scheme.as_wire());
+                    let entry = index
+                        .get(name)
+                        .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                    let (_, _, actual_width, actual_height) = entry_rectangle(&case, name, entry);
+                    assert_eq!(
+                        (actual_width, actual_height),
+                        (width * ratio, height * ratio),
+                        "case {case:?}: expected a {}x{} plate, got {actual_width}x{actual_height}",
+                        width * ratio,
+                        height * ratio
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The published offsets of the shields that CLOSE the first row: each sits
+/// where the plates listed before it leave it, so the run reproduces the
+/// published offsets right up to the row break.
+#[tokio::test]
+async fn the_shield_run_closing_the_first_row_reports_the_published_offsets() {
+    let emulator = Emulator::new();
+    // Rows: the `x` the published index reports for the run from the plate
+    // after the Autobahn plate to the plate that closes the row — across
+    // plates of five different widths, every later offset of which depends on
+    // the footprints before it. Source: the published `sprites.json` index.
+    let offsets: [(&str, u32); 8] = [
+        ("shield-Emirates routes", 1744),
+        ("shield-HU:national", 1765),
+        ("shield-IN-National-wide", 1786),
+        ("shield-IN-National", 1814),
+        ("shield-JP:national", 1876),
+        ("shield-JP:prefectural", 1900),
+        ("shield-KR:expressway-long", 1925),
+        ("shield-KR:expressway", 1953),
+    ];
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
+                let index = sprite_index(&emulator, style, scheme, file).await;
+                for (name, offset) in offsets {
+                    let case = format!("{}/{}/{file}/{name}", style.as_wire(), scheme.as_wire());
+                    let entry = index
+                        .get(name)
+                        .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                    let (x, y, _, _) = entry_rectangle(&case, name, entry);
+                    assert_eq!(
+                        (x, y),
+                        (offset * ratio, 0),
+                        "case {case:?}: expected the published offset {},0, got {x},{y}",
+                        offset * ratio
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The tiles carry the features the published style's layers select: every
+/// feature CLASS a layer of a tile layer draws is in the tile, and a network
+/// class carries the way on the surface, the one under the ground and the one
+/// over it — so each of the three grades of one network has something to draw.
+#[tokio::test]
+async fn the_tiles_carry_the_classes_and_grades_the_style_layers_select() {
+    let emulator = Emulator::new();
+    // Rows: tiles at three zooms and addresses, so the rule is not read off one
+    // tile's own geometry.
+    for (z, x, y) in [(4_u32, 8_u32, 5_u32), (8, 120, 90), (12, 2048, 1360)] {
+        let case = format!("vector.basemap/{z}/{x}/{y}");
+        let response = emulator
+            .get(&format!("/v2/tiles/vector.basemap/{z}/{x}/{y}"))
+            .await;
+        assert_ok(&case, &response);
+        let tile = Tile::decode(response.body().as_ref())
+            .unwrap_or_else(|error| panic!("case {case:?}: must decode as a vector tile: {error}"));
+
+        for layer in &tile.layers {
+            // The features of this tile layer, as the (class, grade attributes)
+            // pairs a style filter reads.
+            let string_tag = |feature: &Feature, key: &str| {
+                let index = layer.keys.iter().position(|k| k == key)?;
+                let pair = feature
+                    .tags
+                    .chunks(2)
+                    .find(|pair| pair[0] as usize == index)?;
+                layer.values.get(pair[1] as usize)?.string_value.clone()
+            };
+            let has_tag = |feature: &Feature, key: &str| {
+                layer
+                    .keys
+                    .iter()
+                    .position(|k| k == key)
+                    .is_some_and(|index| {
+                        feature
+                            .tags
+                            .chunks(2)
+                            .any(|pair| pair[0] as usize == index)
+                    })
+            };
+            let classes: BTreeSet<String> = layer
+                .features
+                .iter()
+                .filter_map(|feature| string_tag(feature, "kind"))
+                .collect();
+            // Every class the published catalogue selects from this tile layer.
+            let selected: BTreeSet<String> = BASEMAP_LAYERS
+                .iter()
+                .filter(|spec| spec.source_layer == layer.name && !spec.role.is_symbol())
+                .flat_map(feature_kinds)
+                .map(ToString::to_string)
+                .collect();
+            assert!(
+                selected.iter().all(|kind| classes.contains(kind)),
+                "case {case:?}: tile layer {} must carry every class its layers select, \
+                 selected {selected:?}, carried {classes:?}",
+                layer.name
+            );
+            for kind in &selected {
+                for grade in ["surface", "is_tunnel", "is_bridge"] {
+                    let found = layer.features.iter().any(|feature| {
+                        string_tag(feature, "kind").as_deref() == Some(kind.as_str())
+                            && match grade {
+                                "surface" => {
+                                    !has_tag(feature, "is_tunnel") && !has_tag(feature, "is_bridge")
+                                }
+                                other => has_tag(feature, other),
+                            }
+                    });
+                    assert!(
+                        found,
+                        "case {case:?}: tile layer {} must carry the {grade} grade of {kind}",
+                        layer.name
+                    );
+                }
             }
         }
     }

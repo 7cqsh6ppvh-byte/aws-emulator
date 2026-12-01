@@ -413,6 +413,27 @@ pub const AREA_ROLE: &str = "area";
 pub const WAY_ROLE: &str = "way";
 pub const POINT_ROLE: &str = "point";
 
+/// The attributes a vector-tile feature carries saying WHAT it is rather than
+/// what shape it has: the feature's class, the qualifier that narrows the
+/// class, whether the way it draws is carried under or over the ground, and the
+/// classification that marks a way as serving a yard or a siding rather than
+/// carrying the through network.
+///
+/// A published style layer selects on these — the data behind it is what says
+/// which features it draws — and [`vector_tile_bytes`] writes them, so the
+/// filter a client evaluates and the features it evaluates them against cannot
+/// drift apart.
+pub const KIND_ATTRIBUTE: &str = "kind";
+pub const KIND_DETAIL_ATTRIBUTE: &str = "kind_detail";
+pub const TUNNEL_ATTRIBUTE: &str = "is_tunnel";
+pub const BRIDGE_ATTRIBUTE: &str = "is_bridge";
+pub const SERVICE_ATTRIBUTE: &str = "service";
+
+/// The `kind_detail` value of a grade that is no longer in use: the published
+/// network layers exclude it, so a disused alignment is not drawn as live
+/// track.
+pub const DISUSED_KIND_DETAIL: &str = "disused";
+
 /// The attribute a boundary feature over a disputed territory carries, saying
 /// which country's political view claims it. Written by [`vector_tile_bytes`]
 /// and filtered on by the disputed-boundary style layers, so a request's
@@ -900,17 +921,26 @@ const LABEL_TEXT_SIZE: u32 = 12;
 /// `all`-rooted list of CLAUSES, each a complete expression, so a renderer that
 /// evaluates them draws exactly the features the layer is for.
 ///
-/// Three kinds of clause, in this order:
+/// The clauses, in this order:
 ///
-/// * the attribute values this layer draws, as a `match` over the attribute
-///   with its value list and its true/false arms — the form that states a set
-///   of values rather than a single comparison;
-/// * the geometry this layer's type can render, as an `==` against
-///   `geometry-type`, so a layer never tries to stroke a polygon or fill a
-///   line;
+/// * what the layer draws. A layer that draws a feature CLASS selects it on the
+///   class attribute the tiles carry, as a `match` over that attribute with its
+///   value list and its true/false arms — the form that states a set of values
+///   rather than a single comparison; a symbol layer places the point features
+///   of its tile layer, so it selects them on their role;
+/// * the GRADE of a network layer: the alignment carried under the ground
+///   requires the tunnel attribute, the one over it the bridge attribute, and
+///   the one on it requires neither, so the three layers of one network draw
+///   three disjoint sets of ways;
+/// * the exclusions a published network layer carries: the serviced ways, which
+///   only the layer that draws them selects, and the grade whose qualifier
+///   marks it as no longer in use;
 /// * the narrowing a request knob asks for — the political view whose
 ///   alternative boundary alignment a disputed layer draws, and the categories
-///   a point-of-interest band was asked for.
+///   a point-of-interest band was asked for;
+/// * the geometry this layer's type can render, LAST, as an `==` against
+///   `geometry-type`, so a layer never tries to stroke a polygon or fill a
+///   line.
 ///
 /// The ATTRIBUTES named are the ones the tiles behind these layers carry (see
 /// [`vector_tile_bytes`]), so the filter a client evaluates and the features it
@@ -921,11 +951,51 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
         LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => (WAY_ROLE, "LineString"),
         LayerRole::Label | LayerRole::Icon => (POINT_ROLE, "Point"),
     };
-    let mut clauses: Vec<serde_json::Value> = vec![
-        serde_json::json!("all"),
-        serde_json::json!(["match", ["get", ROLE_ATTRIBUTE], [role], true, false]),
-        serde_json::json!(["==", ["geometry-type"], geometry]),
-    ];
+    let mut clauses: Vec<serde_json::Value> = vec![serde_json::json!("all")];
+    if spec.role.is_symbol() {
+        clauses.push(serde_json::json!([
+            "match",
+            ["get", ROLE_ATTRIBUTE],
+            [role],
+            true,
+            false
+        ]));
+    } else {
+        clauses.push(serde_json::json!([
+            "match",
+            ["get", KIND_ATTRIBUTE],
+            style_layers::feature_kinds(spec),
+            true,
+            false
+        ]));
+    }
+    if !spec.role.is_symbol() && style_layers::is_network(spec) {
+        match style_layers::grade(spec) {
+            style_layers::LayerGrade::Tunnel => {
+                clauses.push(serde_json::json!(["has", TUNNEL_ATTRIBUTE]));
+            }
+            style_layers::LayerGrade::Bridge => {
+                clauses.push(serde_json::json!(["has", BRIDGE_ATTRIBUTE]));
+            }
+            style_layers::LayerGrade::Surface => {
+                clauses.push(serde_json::json!(["!", ["has", TUNNEL_ATTRIBUTE]]));
+                clauses.push(serde_json::json!(["!", ["has", BRIDGE_ATTRIBUTE]]));
+            }
+        }
+        if !style_layers::draws_service(spec) {
+            clauses.push(serde_json::json!(["!", ["has", SERVICE_ATTRIBUTE]]));
+        }
+        clauses.push(serde_json::json!([
+            "case",
+            [
+                "all",
+                ["has", KIND_DETAIL_ATTRIBUTE],
+                ["==", ["get", KIND_DETAIL_ATTRIBUTE], DISUSED_KIND_DETAIL],
+            ],
+            false,
+            true,
+        ]));
+    }
     // A disputed alignment is a boundary under ONE country's view, so the layer
     // that draws it selects the territories the view IN EFFECT claims, on the
     // `political_view` attribute such a feature carries — and selects nothing
@@ -947,6 +1017,7 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
             ["literal", options.poi_categories.clone()],
         ]));
     }
+    clauses.push(serde_json::json!(["==", ["geometry-type"], geometry]));
     serde_json::Value::Array(clauses)
 }
 
@@ -965,6 +1036,9 @@ fn layer_color(palette: &Palette, spec: &StyleLayerSpec) -> Hsla {
     }
     let base = match spec.source_layer {
         WATER_LAYER => palette.water,
+        // A railway is its own network: the published documents paint its
+        // track from their rail entry, not from the carriageway colour.
+        ROAD_LAYER | TRAFFIC_FLOW_LAYER if style_layers::is_rail(spec) => palette.rail,
         ROAD_LAYER | TRAFFIC_FLOW_LAYER => palette.road,
         BUILDING_LAYER => palette.building,
         POI_LAYER | TRAFFIC_INCIDENT_LAYER => palette.marker,
@@ -989,10 +1063,15 @@ const SHADOW_ALPHA: u16 = 300;
 const SHADING_ALPHA: u16 = 400;
 
 /// How wide a line layer draws, as the zoom interpolation a published style
-/// states it with: the catalog's width where the layer comes in, growing to
-/// [`WIDTH_ZOOM_FACTOR`] times that at the highest zoom the tiles reach — and
-/// an interpolation's stops must ASCEND, so a layer that comes in at that zoom
-/// grows over the one level above it.
+/// states it with.
+///
+/// The ramp is a property of the STYLE's zoom range rather than of the layer's
+/// own lowest zoom: a published document states the layer's catalog width from
+/// [`WIDTH_RAMP_ZOOM`], where the basemap reaches street detail, half again as
+/// much at the top zoom its vector tiles are published at, and
+/// [`WIDTH_ZOOM_FACTOR`] times it at [`STYLE_MAX_ZOOM`], the highest zoom the
+/// style is drawn at. The stops therefore ASCEND for every layer whatever zoom
+/// it comes in at.
 ///
 /// Contour lines are the one family whose width a request knob sets: the
 /// density asked for is how densely the available lines are rendered.
@@ -1006,21 +1085,31 @@ fn line_width_value(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json
     } else {
         style_layers::line_width(spec)
     };
-    let top_zoom = VECTOR_MAX_ZOOM.max(spec.min_zoom + 1);
     serde_json::json!([
         "interpolate",
         ["linear"],
         ["zoom"],
-        spec.min_zoom,
+        WIDTH_RAMP_ZOOM,
         width,
-        top_zoom,
+        VECTOR_MAX_ZOOM,
+        width * WIDTH_DETAIL_FACTOR,
+        STYLE_MAX_ZOOM,
         width * WIDTH_ZOOM_FACTOR,
     ])
 }
 
-/// How much wider a line is drawn at the top of the zoom range than at the
-/// zoom it comes in at.
-const WIDTH_ZOOM_FACTOR: f64 = 3.0;
+/// The zoom a published style states a line layer's catalog width at, and the
+/// highest zoom such a style is drawn at — both properties of the published
+/// style's own zoom range, read from the style documents the Maps
+/// style-descriptor endpoint publishes.
+const WIDTH_RAMP_ZOOM: u32 = 15;
+const STYLE_MAX_ZOOM: u32 = 20;
+
+/// How much wider a line is drawn at the top zoom its tiles are published at,
+/// and at the top of the style's zoom range, than at the zoom its width is
+/// stated for.
+const WIDTH_DETAIL_FACTOR: f64 = 1.5;
+const WIDTH_ZOOM_FACTOR: f64 = 2.0;
 
 /// How far apart point-of-interest labels are placed, in style pixels, for one
 /// `PoiDensity`: a denser value places more of them, so they sit closer.
@@ -1106,8 +1195,9 @@ pub fn tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[Strin
 const TILE_EXTENT: u32 = 4096;
 
 /// A vector tile: one layer per name the tileset record carries, plus one per
-/// requested `AdditionalFeatures` value, each carrying geometry and attributes
-/// derived from the tile's own address.
+/// requested `AdditionalFeatures` value, each carrying one feature set per
+/// feature CLASS the published style reads from that layer, with the geometry
+/// and the attributes those layers select on.
 fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[String]) -> Vec<u8> {
     let mut names: Vec<String> = tileset.layers.clone();
     for feature in additional {
@@ -1124,7 +1214,9 @@ fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[St
         let mut builder = LayerBuilder::new(name, TILE_EXTENT);
         let step = i32::try_from(index).unwrap_or(0) + 1;
         let margin = (step * 128).min(extent / 2 - 64);
-        let attributes = |role: &'static str| {
+        let attributes = |role: &'static str,
+                          class: Option<&'static str>,
+                          grade: Option<&'static str>| {
             let mut tags = vec![
                 ("layer", TagValue::Str(name.clone())),
                 ("tileset", TagValue::Str(tileset.id.clone())),
@@ -1138,6 +1230,15 @@ fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[St
                 ),
                 ("height", TagValue::Int(i64::from(12 + coord.z))),
             ];
+            // The feature's own class, which is what a published style layer
+            // selects on, and — for a way carried under or over the ground —
+            // the attribute the grade's layer requires.
+            if let Some(class) = class {
+                tags.push((KIND_ATTRIBUTE, TagValue::Str(class.to_string())));
+            }
+            if let Some(grade) = grade {
+                tags.push((grade, TagValue::Int(1)));
+            }
             // A boundary feature over a territory whose alignment depends on
             // the political view says which view claims it, so a style's
             // disputed-boundary layer has the attribute it filters on. The
@@ -1160,52 +1261,69 @@ fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[St
             tags
         };
 
-        // A ring covering the tile, inset per layer so the layers of one tile
-        // are distinguishable.
-        let mut ring = GeometryWriter::new();
-        ring.move_to(margin, margin);
-        ring.line_to(&[
-            (extent - margin, margin),
-            (extent - margin, extent - margin),
-            (margin, extent - margin),
-        ]);
-        ring.close_path();
-        builder.add_feature(
-            feature_id(coord, index, 0),
-            GeomType::Polygon,
-            ring.finish(),
-            &attributes(AREA_ROLE),
-        );
+        for (nth, class) in tile_feature_classes(name).into_iter().enumerate() {
+            let lane = (i32::try_from(nth).unwrap_or(0) * CLASS_LANE).min(extent / 4);
+            let inset = margin + lane;
+            let slot = u64::try_from(nth).unwrap_or(0) * SLOTS_PER_CLASS;
 
-        // A line across the tile.
-        let mut line = GeometryWriter::new();
-        line.move_to(margin, extent / 2);
-        line.line_to(&[(extent / 2, extent / 2 - margin), (extent - margin, extent / 2)]);
-        builder.add_feature(
-            feature_id(coord, index, 1),
-            GeomType::LineString,
-            line.finish(),
-            &attributes(WAY_ROLE),
-        );
+            // A ring covering the tile, inset per layer and per class so the
+            // feature sets of one tile are distinguishable.
+            let mut ring = GeometryWriter::new();
+            ring.move_to(inset, inset);
+            ring.line_to(&[
+                (extent - inset, inset),
+                (extent - inset, extent - inset),
+                (inset, extent - inset),
+            ]);
+            ring.close_path();
+            builder.add_feature(
+                feature_id(coord, index, slot),
+                GeomType::Polygon,
+                ring.finish(),
+                &attributes(AREA_ROLE, class, None),
+            );
 
-        // A point at the tile's centre.
-        let mut point = GeometryWriter::new();
-        point.move_to(extent / 2, extent / 2);
-        let mut point_attributes = attributes(POINT_ROLE);
-        point_attributes.push((
-            "category",
-            // The `category` attribute of a `places` feature, so a style's
-            // category filter has something to filter on. Drawn from the
-            // GENERATED `PoiCategory` list, not a copy of it, so a category the
-            // model adds appears in tiles without this file being edited.
-            TagValue::Str(POI_CATEGORY_VALUES[index % POI_CATEGORY_VALUES.len()].to_string()),
-        ));
-        builder.add_feature(
-            feature_id(coord, index, 2),
-            GeomType::Point,
-            point.finish(),
-            &point_attributes,
-        );
+            // The way on the surface, the one carried under the ground and the
+            // one carried over it: a published catalogue draws the three grades
+            // of a network as three layers, each requiring its own attribute,
+            // so a tile that carried only one of them would leave two of the
+            // three drawing nothing.
+            for (grade_index, grade) in [None, Some(TUNNEL_ATTRIBUTE), Some(BRIDGE_ATTRIBUTE)]
+                .into_iter()
+                .enumerate()
+            {
+                let offset = i32::try_from(grade_index).unwrap_or(0) * GRADE_LANE;
+                let axis = (extent / 2 - lane - offset).max(inset + GRADE_LANE);
+                let mut line = GeometryWriter::new();
+                line.move_to(inset, axis);
+                line.line_to(&[(extent / 2, axis - margin / 2), (extent - inset, axis)]);
+                builder.add_feature(
+                    feature_id(coord, index, slot + 1 + grade_index as u64),
+                    GeomType::LineString,
+                    line.finish(),
+                    &attributes(WAY_ROLE, class, grade),
+                );
+            }
+
+            // A point at the tile's centre.
+            let mut point = GeometryWriter::new();
+            point.move_to(extent / 2 + lane, extent / 2);
+            let mut point_attributes = attributes(POINT_ROLE, class, None);
+            point_attributes.push((
+                "category",
+                // The `category` attribute of a `places` feature, so a style's
+                // category filter has something to filter on. Drawn from the
+                // GENERATED `PoiCategory` list, not a copy of it, so a category the
+                // model adds appears in tiles without this file being edited.
+                TagValue::Str(POI_CATEGORY_VALUES[index % POI_CATEGORY_VALUES.len()].to_string()),
+            ));
+            builder.add_feature(
+                feature_id(coord, index, slot + SLOTS_PER_CLASS - 1),
+                GeomType::Point,
+                point.finish(),
+                &point_attributes,
+            );
+        }
 
         layers.push(builder.finish());
     }
@@ -1213,13 +1331,56 @@ fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[St
     Tile { layers }.encode_to_vec()
 }
 
-/// A feature id that is unique within a tile and stable across requests.
+/// The feature classes the published style reads from one tile layer, each as
+/// the `kind` value its layers select — and one unclassed set for a tile layer
+/// the published catalogue draws nothing from, so a tileset of a caller's own
+/// still carries features.
+///
+/// Read from the catalogue rather than listed here, so a layer added to
+/// [`style_layers::BASEMAP_LAYERS`] finds the features it selects in the tiles.
+/// A symbol layer selects the point features of its tile layer on their role
+/// rather than on a class, so it asks for no class of its own.
+fn tile_feature_classes(layer: &str) -> Vec<Option<&'static str>> {
+    let mut classes: Vec<Option<&'static str>> = Vec::new();
+    for spec in style_layers::BASEMAP_LAYERS {
+        if spec.source_layer != layer || spec.role.is_symbol() {
+            continue;
+        }
+        for kind in style_layers::feature_kinds(spec) {
+            if !classes.contains(&Some(kind)) {
+                classes.push(Some(kind));
+            }
+        }
+    }
+    if classes.is_empty() {
+        classes.push(None);
+    }
+    classes
+}
+
+/// How far apart, in tile units, the feature sets of two classes and the three
+/// grades of one class are drawn, so a client can tell them apart.
+const CLASS_LANE: i32 = 24;
+const GRADE_LANE: i32 = 48;
+
+/// How many features one class contributes: a surface, the three grades of its
+/// ways and a point.
+const SLOTS_PER_CLASS: u64 = 5;
+
+/// A feature id that is unique within a tile and stable across requests: the
+/// layer's place and the feature's slot in it are one number, which the tile's
+/// own address is folded into. Folding is a per-tile constant, so distinct
+/// (layer, slot) pairs stay distinct ids.
 fn feature_id(coord: TileCoord, layer: usize, slot: u64) -> u64 {
     (u64::from(coord.z) << 56)
         ^ (u64::from(coord.x) << 32)
         ^ (u64::from(coord.y) << 8)
-        ^ (layer as u64 * 8 + slot)
+        ^ (layer as u64 * FEATURE_SLOTS_PER_LAYER + slot)
 }
+
+/// How many feature slots one tile layer is given before the next layer's slots
+/// begin: more than the classes and grades any layer of the catalogue carries.
+const FEATURE_SLOTS_PER_LAYER: u64 = 1024;
 
 /// A raster tile: the terrain field sampled over the tile's own pixel grid, so
 /// the imagery really is a picture of this tile's ground.

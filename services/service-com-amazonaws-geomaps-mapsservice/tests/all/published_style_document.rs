@@ -823,3 +823,306 @@ async fn a_layer_is_declared_only_when_its_tiles_carry_it() {
         }
     }
 }
+
+/// A published layer selects the features it draws on the DATA the tiles carry:
+/// its feature class, the grade of the network it draws (the alignment under
+/// the ground requires the tunnel attribute, the one over it the bridge
+/// attribute, the one on it neither), the exclusions its network publishes (the
+/// serviced ways, which only the layer that draws them selects, and the grade
+/// marked as no longer in use), and the geometry guard LAST.
+#[tokio::test]
+async fn a_published_layer_selects_its_class_grade_and_exclusions() {
+    let emulator = Emulator::new();
+    // The two clauses every layer of a network carries after its grade.
+    let no_service = serde_json::json!(["!", ["has", "service"]]);
+    let not_disused = serde_json::json!([
+        "case",
+        [
+            "all",
+            ["has", "kind_detail"],
+            ["==", ["get", "kind_detail"], "disused"]
+        ],
+        false,
+        true
+    ]);
+    let line = serde_json::json!(["==", ["geometry-type"], "LineString"]);
+    let polygon = serde_json::json!(["==", ["geometry-type"], "Polygon"]);
+    let class = |attribute: &str, values: &[&str]| {
+        serde_json::json!(["match", ["get", attribute], values, true, false])
+    };
+
+    // Row = (layer, the whole filter the rule states for it): the three grades
+    // of one network, two grades of another whose class list its ids state, the
+    // layer that DRAWS the serviced ways, and two layers of tile layers that
+    // have no grade at all.
+    let rows: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "rail_tunnel",
+            serde_json::json!([
+                "all",
+                class("kind", &["transit", "rail"]),
+                ["has", "is_tunnel"],
+                no_service,
+                not_disused,
+                line
+            ]),
+        ),
+        (
+            "rail_bridge",
+            serde_json::json!([
+                "all",
+                class("kind", &["transit", "rail"]),
+                ["has", "is_bridge"],
+                no_service,
+                not_disused,
+                line
+            ]),
+        ),
+        (
+            "rail_road",
+            serde_json::json!([
+                "all",
+                class("kind", &["transit", "rail"]),
+                ["!", ["has", "is_tunnel"]],
+                ["!", ["has", "is_bridge"]],
+                no_service,
+                not_disused,
+                line
+            ]),
+        ),
+        (
+            "road_motorway-trunk",
+            serde_json::json!([
+                "all",
+                class("kind", &["motorway", "trunk"]),
+                ["!", ["has", "is_tunnel"]],
+                ["!", ["has", "is_bridge"]],
+                no_service,
+                not_disused,
+                line
+            ]),
+        ),
+        (
+            "tunnel_primary",
+            serde_json::json!([
+                "all",
+                class("kind", &["primary"]),
+                ["has", "is_tunnel"],
+                no_service,
+                not_disused,
+                line
+            ]),
+        ),
+        (
+            "road_service",
+            serde_json::json!([
+                "all",
+                class("kind", &["service"]),
+                ["!", ["has", "is_tunnel"]],
+                ["!", ["has", "is_bridge"]],
+                not_disused,
+                line
+            ]),
+        ),
+        (
+            "water_waterway",
+            serde_json::json!(["all", class("kind", &["waterway"]), line]),
+        ),
+        (
+            "landuse_glacier",
+            serde_json::json!(["all", class("kind", &["glacier"]), polygon]),
+        ),
+    ];
+    let mut checked = 0_usize;
+
+    for (case, path) in style_cases() {
+        let document = document(&emulator, &case, &path).await;
+        let by_id: BTreeMap<String, serde_json::Value> = document["layers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|layer| {
+                layer["id"]
+                    .as_str()
+                    .map(|id| (id.to_string(), layer.clone()))
+            })
+            .collect();
+        for (id, filter) in &rows {
+            // A style whose tiles are imagery declares no vector layer at all,
+            // so the rule is checked on the documents that carry them.
+            let Some(layer) = by_id.get(*id) else {
+                continue;
+            };
+            assert_eq!(
+                &layer["filter"],
+                filter,
+                "case {case:?}: layer {id} must select its class, grade and exclusions, got {}",
+                layer["filter"]
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= rows.len(),
+        "every row must be checked on the documents that declare it, checked {checked}"
+    );
+}
+
+/// A line layer's width ramp is stated over the published style's own zoom
+/// range rather than over the layer's lowest zoom: the catalog width at the
+/// zoom the basemap reaches street detail, half again as much at the top zoom
+/// its tiles are published at, and twice it at the top of the style's range.
+#[tokio::test]
+async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
+    let emulator = Emulator::new();
+    // The zooms every published line layer states a width at.
+    let zooms = [15.0_f64, 17.0, 20.0];
+    let mut checked = 0_u32;
+    for (case, path) in style_cases() {
+        // Every knob that adds a line family, so the contour and traffic
+        // families are covered too and not only the always-on ones.
+        let path = format!("{path}&traffic=All&contour-density=High&travel-modes=Truck");
+        let document = document(&emulator, &case, &path).await;
+        for layer in document["layers"].as_array().into_iter().flatten() {
+            if layer["type"] != "line" {
+                continue;
+            }
+            let id = layer["id"].as_str().unwrap_or_default();
+            let ramp = layer["paint"]["line-width"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: layer {id} must state its width as an interpolation, got {}",
+                        layer["paint"]["line-width"]
+                    )
+                });
+            let stops: Vec<(f64, f64)> = ramp[3..]
+                .chunks(2)
+                .filter_map(|pair| Some((pair[0].as_f64()?, pair.get(1)?.as_f64()?)))
+                .collect();
+            let base = stops.first().map(|stop| stop.1).unwrap_or_default();
+            assert!(
+                base > 0.0,
+                "case {case:?}: layer {id} must be drawn wider than nothing, got {}",
+                layer["paint"]["line-width"]
+            );
+            let expected = [
+                (zooms[0], base),
+                (zooms[1], base * 1.5),
+                (zooms[2], base * 2.0),
+            ];
+            assert_eq!(
+                stops.len(),
+                expected.len(),
+                "case {case:?}: layer {id} must state one width per zoom of the range, got {}",
+                layer["paint"]["line-width"]
+            );
+            for (stop, (zoom, width)) in stops.iter().zip(expected) {
+                assert!(
+                    (stop.0 - zoom).abs() < f64::EPSILON && (stop.1 - width).abs() < 1e-9,
+                    "case {case:?}: layer {id} must be {width} wide at zoom {zoom}, got {}",
+                    layer["paint"]["line-width"]
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(
+        checked > 100,
+        "the rule must be checked over the published line layers, checked {checked}"
+    );
+}
+
+/// A railway is painted from the published track colour, not from the
+/// carriageway colour: the two differ in every published style, the track is
+/// the darker of them, and the schemes the record publishes a track colour for
+/// state exactly that colour.
+#[tokio::test]
+async fn a_railway_is_painted_from_its_own_track_colour() {
+    let emulator = Emulator::new();
+    // Row = (style, scheme, the track colour the published document states), for
+    // the schemes the record publishes one for. Source: the style documents the
+    // Maps style-descriptor endpoint publishes.
+    let published = [
+        (
+            MapStyleKind::Standard,
+            ColorSchemeKind::Dark,
+            "hsl(196, 10%, 18%)",
+        ),
+        (
+            MapStyleKind::Monochrome,
+            ColorSchemeKind::Light,
+            "hsl(228, 0%, 91%)",
+        ),
+    ];
+    let mut checked = 0_usize;
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            let case = format!("{}/{}", style.as_wire(), scheme.as_wire());
+            let document = document(
+                &emulator,
+                &case,
+                &format!(
+                    "/v2/styles/{}/descriptor?color-scheme={}",
+                    style.as_wire(),
+                    scheme.as_wire()
+                ),
+            )
+            .await;
+            let colour = |id: &str| {
+                document["layers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|layer| layer["id"] == id)
+                    .and_then(|layer| layer["paint"]["line-color"].as_str())
+                    .map(ToString::to_string)
+            };
+            // A style whose tiles are imagery declares no vector layer at all.
+            let Some(track) = colour("rail_road") else {
+                continue;
+            };
+            checked += 1;
+            // Every grade of the railway is painted from the one entry.
+            for id in ["rail_tunnel", "rail_bridge", "rail_tie"] {
+                assert_eq!(
+                    colour(id).as_deref(),
+                    Some(track.as_str()),
+                    "case {case:?}: {id} is the same network as rail_road, so it is painted from \
+                     the same entry"
+                );
+            }
+            let carriageway = colour("road_minor")
+                .unwrap_or_else(|| panic!("case {case:?}: road_minor must be painted"));
+            assert_ne!(
+                track, carriageway,
+                "case {case:?}: a railway is not painted from the carriageway colour"
+            );
+            let (_, _, track_light, _) = parse_css(&track)
+                .unwrap_or_else(|| panic!("case {case:?}: expected an hsl() literal, got {track}"));
+            let (_, _, road_light, _) = parse_css(&carriageway).unwrap_or_else(|| {
+                panic!("case {case:?}: expected an hsl() literal, got {carriageway}")
+            });
+            assert!(
+                track_light < road_light,
+                "case {case:?}: the track is drawn darker than the carriageway, got {track_light}% \
+                 against {road_light}%"
+            );
+            if let Some((_, _, literal)) = published
+                .iter()
+                .find(|(row_style, row_scheme, _)| *row_style == style && *row_scheme == scheme)
+            {
+                assert_eq!(
+                    track, *literal,
+                    "case {case:?}: expected the published track colour {literal}, got {track}"
+                );
+            }
+        }
+    }
+    assert!(
+        checked >= published.len(),
+        "the rule must be checked on every style that declares a railway, checked {checked}"
+    );
+}

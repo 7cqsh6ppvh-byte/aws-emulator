@@ -16,8 +16,8 @@
 //!   request that read it;
 //! * a layer's `filter` is an `all`-rooted list of complete clause
 //!   expressions: a `match` over an attribute with its value list and
-//!   true/false arms, and an `==` against `geometry-type` naming the geometry
-//!   the layer's type draws;
+//!   true/false arms, and LAST an `==` against `geometry-type` naming the
+//!   geometry the layer's type draws;
 //! * a layer declares the layout its type needs — a line layer states how its
 //!   segments are joined, a fill states no layout at all.
 
@@ -295,12 +295,14 @@ async fn every_layer_filters_through_an_all_rooted_clause_list() {
                 (Some(true), Some(false)),
                 "case {case:?}: layer {id}'s match must carry true/false arms, got {selector}"
             );
-            // Clause 2: the geometry this layer's type draws.
+            // The last clause: the geometry this layer's type draws, which a
+            // published filter guards with after the clauses that select the
+            // features themselves.
             assert_eq!(
-                clauses[2],
-                serde_json::json!(["==", ["geometry-type"], geometry]),
-                "case {case:?}: layer {id} is a {layer_type} layer, so it must select {geometry}, got {}",
-                clauses[2]
+                clauses.last(),
+                Some(&serde_json::json!(["==", ["geometry-type"], geometry])),
+                "case {case:?}: layer {id} is a {layer_type} layer, so it must select {geometry} last, got {}",
+                layer["filter"]
             );
             // No clause is a bare string: a renderer evaluates expressions.
             for (position, clause) in clauses.iter().enumerate().skip(1) {
