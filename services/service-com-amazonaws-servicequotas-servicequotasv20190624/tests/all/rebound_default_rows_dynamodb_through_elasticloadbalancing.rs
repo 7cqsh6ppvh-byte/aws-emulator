@@ -101,17 +101,20 @@ const ROWS: &[Row] = &[
         period: None,
         metric: Metric::None,
     },
-    // The export-job concurrency that binding displaced, on the code it vacated and with
-    // that code's published adjustability.
+    // The PROVISIONED table-level read plane, which the recorded listing publishes under
+    // this code with the throughput sentence of its class; the on-demand plane this catalog
+    // had served here is published under no code at all.
     Row {
         service_code: "dynamodb",
-        quota_code: "L-6F30DCE1",
-        quota_name: "Concurrent export jobs",
-        value: 300.0,
+        quota_code: "L-CF0CBE56",
+        quota_name: "Table-level read throughput limit",
+        value: 40_000.0,
         unit: "None",
-        adjustable: false,
-        description: "The maximum number of concurrent export jobs in this account in the \
-                      current Region.",
+        adjustable: true,
+        description: "The maximum number of read throughput allocated for a table or global \
+                      secondary index. For more information, see \
+                      https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/\
+                      Limits.html#default-limits-throughput-capacity-modes",
         period: None,
         metric: Metric::None,
     },
@@ -241,29 +244,14 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         description: "The maximum number of BatchCheckLayerAvailability requests that you can \
-                      make per second in the current Region. When an image is pushed, the \
-                      BatchCheckLayerAvailability API is called once per image layer to \
-                      verify if that image layer has already been uploaded.",
+                      make per second in the current Region. When an image is pushed to a \
+                      repository, each image layer is checked to verify if it has been \
+                      uploaded before. If it has been uploaded, then the image layer is \
+                      skipped.",
         period: Some((1, "SECOND")),
         metric: Metric::Calls {
             usage_service: "ECR",
             api: "BatchCheckLayerAvailability",
-        },
-    },
-    // The pull-path rate the PutImage binding displaced, on the code it vacated.
-    Row {
-        service_code: "ecr",
-        quota_code: "L-CFEB8E8D",
-        quota_name: "Rate of GetDownloadUrlForLayer requests",
-        value: 3000.0,
-        unit: "None",
-        adjustable: true,
-        description: "The maximum number of GetDownloadUrlForLayer requests that you can make \
-                      per second in the current Region.",
-        period: Some((1, "SECOND")),
-        metric: Metric::Calls {
-            usage_service: "ECR",
-            api: "GetDownloadUrlForLayer",
         },
     },
     // The two EKS planes whose allowance is specified with the cluster, and the access-entry
@@ -300,7 +288,7 @@ const ROWS: &[Row] = &[
         value: 300.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of parameter groups you can create in a Region.",
+        description: "The maximum number of parameters groups you can create in a Region.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "ElastiCache",
@@ -324,21 +312,20 @@ const ROWS: &[Row] = &[
             resource: "NodesPerRegion",
         },
     },
-    // The shard plane the Memcached node binding displaced, on the code it vacated and with
-    // that code's published adjustability.
+    // The node plane of one SHARD, which the recorded listing publishes under this code as
+    // not adjustable and without a resource count of its own; the per-cluster shard plane
+    // this catalog had served here is published under no code at all.
     Row {
         service_code: "elasticache",
         quota_code: "L-7D6587E6",
-        quota_name: "Shards per cluster (cluster mode enabled)",
-        value: 500.0,
+        quota_name: "Nodes per shard",
+        value: 6.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of shards in one cluster with cluster mode enabled.",
-        period: Some((5, "MINUTE")),
-        metric: Metric::Resources {
-            usage_service: "ElastiCache",
-            resource: "ShardsPerCluster",
-        },
+        description: "The maximum number of nodes in an individual shard (node group). One \
+                      node is the read/write Primary. All other nodes are read-only Replicas.",
+        period: None,
+        metric: Metric::None,
     },
     // Two EFS planes published in a unit of their own: the throughput of one NFS client,
     // over the one-second window, and the length of a symbolic link, in bytes.
@@ -349,7 +336,8 @@ const ROWS: &[Row] = &[
         value: 1500.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The maximum throughput allowed per NFS client",
+        description: "The maximum throughput that you can drive for each NFS client connected \
+                      to an EFS file system",
         period: Some((1, "SECOND")),
         metric: Metric::None,
     },
@@ -422,8 +410,9 @@ const ROWS: &[Row] = &[
             resource: "ReservedApplicationLoadBalancerCapacityUnitsPerRegion",
         },
     },
-    // The two Gateway Load Balancer planes the certificate bindings displaced, each on a
-    // code those bindings vacated.
+    // The Gateway Load Balancer listener plane the certificate binding displaced, on a code
+    // that binding vacated, beside the Region's reserved NETWORK Load Balancer capacity the
+    // recorded listing publishes under its own code.
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-69A177A2",
@@ -441,16 +430,16 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-723DCCB6",
-        quota_name: "Targets per Availability Zone per Gateway Load Balancer",
-        value: 300.0,
+        quota_name: "Reserved Network Load Balancer Capacity Units (LCU) per Region",
+        value: 0.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of targets per Availability Zone per Gateway Load \
-                      Balancer",
+        description: "The maximum number of Reserved Network Load Balancer Capacity Units \
+                      (LCU) per Region",
         period: None,
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",
-            resource: "TargetsPerAvailabilityZonePerGatewayLoadBalancer",
+            resource: "ReservedNetworkLoadBalancerCapacityUnitsPerRegion",
         },
     },
 ];
@@ -708,9 +697,17 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
                         "case {case}: expected the capacity-plane form, got {text:?}"
                     );
                 }
-                // Amazon EFS closes a PLANE's sentence without a full stop; its per-API
-                // rates are a family of their own.
-                "elasticfilesystem" if !name.starts_with("Rate of ") => {
+                // Amazon EFS closes a PLANE's sentence without a full stop, except on the
+                // two planes the recorded listing publishes WITH one: the file-system
+                // operation rate and the read IOPS of a file system using Elastic
+                // throughput. Its per-API rates are a family of their own.
+                "elasticfilesystem"
+                    if !name.starts_with("Rate of ")
+                        && !matches!(
+                            code,
+                            "L-336A920F" | "L-B34D07B4"
+                        ) =>
+                {
                     *families.entry("efs planes").or_default() += 1;
                     assert!(
                         !text.ends_with('.'),
@@ -731,11 +728,13 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
                              in the current Region."
                         );
                         let on_push = format!("{class} When an image is pushed");
+                        let on_pull = format!("{class} When an image is pulled");
                         assert!(
                             text == class
-                                || (text.starts_with(&on_push) && text.ends_with('.')),
-                            "case {case}: expected {class:?}, alone or closing on the push-path \
-                             clause, got {text:?}"
+                                || ((text.starts_with(&on_push) || text.starts_with(&on_pull))
+                                    && text.ends_with('.')),
+                            "case {case}: expected {class:?}, alone or closing on the \
+                             invocation clause, got {text:?}"
                         );
                     }
                 }
@@ -775,7 +774,7 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
     for (family, wanted) in [
         ("ebs capacity", 7),
         ("ebs modifications", 3),
-        ("ecr rates", 14),
+        ("ecr rates", 13),
         ("efs planes", 10),
         ("eks specified-at", 2),
         ("elb planes", 25),
@@ -799,37 +798,47 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
     // `(ServiceCode, QuotaName, the code the plane moved OFF)` — the plane now answers a
     // code of its own, or none, and the code it left answers the quota that took it.
     const DISPLACED: &[(&str, &str, &str)] = &[
-        ("dynamodb", "Concurrent export jobs", "L-F7858A77"),
         ("ebs", "Storage for Magnetic (standard) volumes, in TiB", "L-9A0E0F82"),
         ("ecr", "Rate of GetDownloadUrlForLayer requests", "L-AD52DFB2"),
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-3F15A733"),
-        ("elasticache", "Shards per cluster (cluster mode enabled)", "L-8C334AD1"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
         ("elasticloadbalancing", "Listeners per Gateway Load Balancer", "L-52964454"),
         ("elasticloadbalancing", "Network Load Balancers per Region", "L-1A491844"),
         ("elasticloadbalancing", "Target groups per Region", "L-332EE142"),
-        (
-            "elasticloadbalancing",
-            "Targets per Availability Zone per Gateway Load Balancer",
-            "L-9365A611",
-        ),
     ];
     // The planes this catalog can cite no code for at all: published under NO row, rather
     // than under a neighbour's code.
     const UNCITED: &[(&str, &str)] = &[
         ("dynamodb", "Account-level read throughput limit (On-demand mode)"),
+        ("dynamodb", "Account-level write throughput limit (On-demand mode)"),
+        ("dynamodb", "Concurrent export jobs"),
+        ("dynamodb", "Table-level read throughput limit (On-demand mode)"),
         ("ebs", "Rate of CopySnapshot requests"),
         ("ebs", "Rate of UnlockSnapshot requests"),
         ("ebs", "Rate of ModifySnapshotAttribute requests"),
         ("ebs", "Rate of DeleteSnapshot requests"),
         ("ebs", "Rate of DescribeVolumeStatus requests"),
+        ("ebs", "Rate of ModifyVolume requests"),
+        ("ebs", "Rate of CompleteSnapshot requests"),
+        ("ebs", "Rate of DescribeVolumes requests"),
+        ("ebs", "Rate of LockSnapshot requests"),
+        ("ecr", "Filters per lifecycle policy rule"),
+        ("ecr", "Rate of DescribeImages requests"),
         ("elasticache", "Manual backups per Region"),
         ("elasticache", "Security groups per Region"),
+        ("elasticache", "Shards per cluster (cluster mode enabled)"),
         ("elasticfilesystem", "Total provisioned throughput per Region"),
         ("elasticfilesystem", "Rate of DescribeAccessPoints requests"),
+        ("elasticfilesystem", "Rate of CreateMountTarget requests"),
+        ("elasticfilesystem", "VPCs per file system"),
         ("elasticloadbalancing", "Subnets per Availability Zone per load balancer"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
+        ("elasticloadbalancing", "Listeners per Network Load Balancer"),
+        (
+            "elasticloadbalancing",
+            "Targets per Availability Zone per Gateway Load Balancer",
+        ),
     ];
 
     let mut catalogs: BTreeMap<&str, BTreeMap<String, Value>> = BTreeMap::new();

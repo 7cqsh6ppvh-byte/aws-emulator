@@ -253,9 +253,10 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         description: "The maximum number of BatchCheckLayerAvailability requests that you can \
-                      make per second in the current Region. When an image is pushed, the \
-                      BatchCheckLayerAvailability API is called once per image layer to \
-                      verify if that image layer has already been uploaded.",
+                      make per second in the current Region. When an image is pushed to a \
+                      repository, each image layer is checked to verify if it has been \
+                      uploaded before. If it has been uploaded, then the image layer is \
+                      skipped.",
         period: Some((1, "SECOND")),
         metric: Metric::Calls {
             usage_service: "ECR",
@@ -420,8 +421,9 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: false,
         description: "The maximum number of file system operations per second for a file system \
-                      using General Purpose performance mode. Each read operation consumes one \
-                      file operation, and each write operation consumes five file operations",
+                      using General Purpose performance mode. Data or metadata read \
+                      operations consume one file operation, and data or metadata write \
+                      operations consume five file operations.",
         period: None,
         metric: Metric::None,
         context: None,

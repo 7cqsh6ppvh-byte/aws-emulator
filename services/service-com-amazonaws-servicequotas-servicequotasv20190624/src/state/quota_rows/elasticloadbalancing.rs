@@ -86,6 +86,18 @@ fn elb_description(counted: &str) -> String {
 /// the default-quota-set gap — a code identifies ONE quota (see
 /// [`super::descriptive_quota_code`]).
 ///
+/// That listing also states the quota published under four codes this catalog had bound to
+/// other planes: the Region's RESERVED Network Load Balancer capacity (`L-723DCCB6`,
+/// published with nothing reserved and metered under the series that spells its units out),
+/// the CLASSIC Load Balancer plane of the Region (`L-E9E9831D`, at the limit and under the
+/// resource count it states for it), the CA certificates of a trust store (`L-43FE5A42`,
+/// published as `CA certificates per trust store`) and the per-Availability Zone target
+/// plane of a Network Load Balancer, whose sentence it publishes with the availability zone
+/// in lower case. The listener plane of a Network Load Balancer those bindings displaced
+/// and the per-Availability Zone target plane of a Gateway Load Balancer name no code any
+/// source here states, so both join that gap rather than being published under a code whose
+/// own quota this catalog cannot cite.
+///
 /// Adjustability is published PER CODE and is not a property of the plane: the recorded
 /// listing reports the trust-store, certificate, condition, security-group, tag and
 /// reserved-capacity planes as adjustable, so each row carries the adjustability the
@@ -121,13 +133,6 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             50.0,
             "ApplicationLoadBalancersPerRegion",
             "Application Load Balancers",
-        ),
-        metered(
-            "L-0BB7B635",
-            "Classic Load Balancers per Region",
-            20.0,
-            "ClassicLoadBalancersPerRegion",
-            "Classic Load Balancers",
         ),
         // The listener plane of a Classic Load Balancer, published under the code the
         // recorded listing states for it, with that plane's own resource count; the
@@ -171,11 +176,17 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             500_000.0,
             "Revocation entries per trust store",
         ),
+        // The CA-certificate plane of a trust store, published under the code and the name
+        // the recorded listing states for it: the certificate authority certificates one
+        // trust store may hold, which that listing publishes as `CA certificates` and with
+        // no resource count of its own. The listener plane of a Network Load Balancer this
+        // catalog had served here names no code any source states, so it is left to the
+        // default-quota-set gap.
         unmetered(
             "L-43FE5A42",
-            "Listeners per Network Load Balancer",
-            50.0,
-            "listeners per Network Load Balancer",
+            "CA certificates per trust store",
+            25.0,
+            "CA certificates per trust store",
         ),
         // The certificate plane of a Network Load Balancer, published under the code the
         // recorded listing states for it, with that plane's own resource count.
@@ -210,12 +221,25 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             1.0,
             "listeners per Gateway Load Balancer",
         ),
-        plane(
-            "L-723DCCB6",
-            "Targets per Availability Zone per Gateway Load Balancer",
-            300.0,
-            "targets per Availability Zone per Gateway Load Balancer",
-        ),
+        // The RESERVED capacity plane of the Region for NETWORK Load Balancers, published
+        // under the code the recorded listing states for it and, like the Application Load
+        // Balancer plane beside it, with nothing reserved by default. CloudWatch carries its
+        // count under a series that spells the units out rather than under the initialism
+        // the quota's own name parenthesises, so the series is named here. The per-Availability
+        // Zone target plane of a Gateway Load Balancer this catalog had served under this
+        // code names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota(
+            "Reserved Network Load Balancer Capacity Units (LCU) per Region",
+            0.0,
+        )
+        .code("L-723DCCB6")
+        .metric_without_period(elb_plane_metric(
+            "ReservedNetworkLoadBalancerCapacityUnitsPerRegion",
+        ))
+        .describe(&elb_description(
+            "Reserved Network Load Balancer Capacity Units (LCU) per Region",
+        )),
         unmetered(
             "L-7A15E3C5",
             "Targets per Network Load Balancer",
@@ -293,14 +317,19 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
         unmetered("L-A8F7060B", "Condition values per rule", 5.0, "condition values per rule"),
         // The per-Availability Zone target plane of a Network Load Balancer, published
         // under the code the recorded listing states for it, with that plane's own resource
-        // count. The condition-wildcard plane of a rule this catalog had served here names
-        // no other code that listing states, so it is left to the default-quota-set gap.
+        // count and with the availability zone in LOWER CASE in its sentence, which is how
+        // that listing publishes it. The condition-wildcard plane of a rule this catalog had
+        // served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
         plane(
             "L-B211E961",
             "Targets per Availability Zone per Network Load Balancer",
             500.0,
             "targets per Availability Zone per Network Load Balancer",
-        ),
+        )
+        .describe(&elb_description(
+            "targets per availability zone per Network Load Balancer",
+        )),
         plane(
             "L-B22855CB",
             "Load balancers per target group",
@@ -319,11 +348,16 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             10.0,
             "trust stores in this account in the current Region",
         ),
-        plane(
+        // The CLASSIC Load Balancer plane of the Region, published under the code, the
+        // limit and the resource count the recorded listing states for it; the trust store's
+        // CA certificates this catalog had served here are published under their own code
+        // above.
+        metered(
             "L-E9E9831D",
-            "Certificate authority certificates per trust store",
-            25.0,
-            "certificate authority certificates per trust store",
+            "Classic Load Balancers per Region",
+            20.0,
+            "ClassicLoadBalancersPerRegion",
+            "Classic Load Balancers",
         ),
         // The per-Region target group plane the revocation-list binding above displaced: it
         // takes the code that binding vacated, with that code's published adjustability.

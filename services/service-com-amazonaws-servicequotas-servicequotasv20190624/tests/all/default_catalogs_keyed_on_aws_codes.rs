@@ -74,7 +74,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "dynamodb",
         service_name: "Amazon DynamoDB",
-        quota_count: 13,
+        quota_count: 12,
         withdrawn: &[
             "AccountLevelWriteThroughputLimit",
             "GlobalSecondaryIndexesPerTable",
@@ -89,7 +89,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "ecr",
         service_name: "Amazon Elastic Container Registry (Amazon ECR)",
-        quota_count: 23,
+        quota_count: 21,
         withdrawn: &["Repositories", "ImagesPerRepository"],
     },
     Catalog {
@@ -123,7 +123,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "elasticloadbalancing",
         service_name: "Elastic Load Balancing (ELB)",
-        quota_count: 31,
+        quota_count: 30,
         withdrawn: &[
             "ApplicationLoadBalancersPerRegion",
             "ClassicLoadBalancersPerRegion",
@@ -225,10 +225,10 @@ const ROWS: &[Row] = &[
         value: 2500.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of tables that can be created per account. For more \
+        description: "The maximum number of tables that can be created per region. For more \
                       information, see \
-                      https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Limits\
-                      .html#limits-tables",
+                      https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/\
+                      ServiceQuotas.html#limits-tables",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "DynamoDB",
@@ -327,7 +327,7 @@ const ROWS: &[Row] = &[
         value: 20.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of subnets you can add to a subnet group.",
+        description: "The maximum number of subnets you can define for a subnet group.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "ElastiCache",

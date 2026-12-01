@@ -105,6 +105,18 @@ const IOPS_COUNTED: &str = "number of IOPS";
 /// each answers a row — the attachment plane of a Multi-Attach enabled volume and the
 /// fast-snapshot-restore plane of the Region, the two planes this service publishes that no
 /// other code here names.
+///
+/// The listing also states the quota published under four codes this catalog had bound to a
+/// row of the per-API rate class: the VOLUME-INITIALIZATION rate the account may provision
+/// across concurrent volume creations (`L-A37D9CF3`, with the aggregated sentence it is
+/// published with and in the MiB/s named in that sentence), the snapshot RESTORES from the
+/// archive tier that may be in progress for the account (`L-07399329`), the
+/// storage-modification plane of the Provisioned IOPS SSD (io1) type (`L-5F80CA91`, at the
+/// limit it states for it) and the snapshots created with the direct `StartSnapshot` API
+/// that may be pending at once (`L-94D7AB7D`, published as NOT adjustable). The
+/// `ModifyVolume`, `CompleteSnapshot`, `DescribeVolumes` and `LockSnapshot` rates those
+/// bindings displaced name no other code that listing states, so they are left to the
+/// default-quota-set gap.
 pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
     let rate =
         |code: &str, api: &str, per_second: f64| request_rate(code, EBS_USAGE_SERVICE, api, per_second);
@@ -151,7 +163,18 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
     vec![
         // The one volume-attachment rate AWS publishes as not adjustable.
         rate("L-028ACFB9", "AttachVolume", 100.0).fixed(),
-        rate("L-07399329", "CompleteSnapshot", 100.0),
+        // The snapshot RESTORES from the archive storage tier that may be in progress for
+        // the account at once, published under the code the recorded listing states for it;
+        // the `CompleteSnapshot` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap. The sentence AWS
+        // publishes for the plane is not among the data available here, so it is worded in
+        // the voice this service words its other in-progress plane with rather than cited.
+        quota("In-progress snapshot restores from archive per account", 5.0)
+            .code("L-07399329")
+            .describe(
+                "The maximum number of snapshot restores from the archive storage tier that \
+                 can be in progress at once in this account in the current Region.",
+            ),
         // The provisioned-storage plane of the Provisioned IOPS SSD (io2) type, published
         // under the code the recorded listing states for it; the `CopySnapshot` rate this
         // catalog had served here names no other code that listing states, so it is left to
@@ -188,7 +211,11 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         // rate this catalog had served here names no other code that listing states, so it
         // is left to the default-quota-set gap.
         storage_modifications("L-59C8FC87", "General Purpose SSD (gp3)", 500.0),
-        rate("L-5F80CA91", "DescribeVolumes", 100.0),
+        // The storage-modification plane of the Provisioned IOPS SSD (io1) type, published
+        // under the code the recorded listing states for it and at the limit it states;
+        // the `DescribeVolumes` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap.
+        storage_modifications("L-5F80CA91", "Provisioned IOPS SSD (io1)", 500.0),
         rate("L-631ECBD3", "DescribeVolumesModifications", 100.0),
         rate("L-651D1834", "DetachVolume", 100.0),
         rate("L-750405C3", "DisableFastSnapshotRestores", 10.0).fixed(),
@@ -207,7 +234,20 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         // displaced: it takes the code that binding vacated.
         storage("L-8D977E7E", "Magnetic (standard)", 20.0),
         rate("L-915A3DBB", "ListSnapshotBlocks", 100.0).fixed(),
-        rate("L-94D7AB7D", "LockSnapshot", 10.0).fixed(),
+        // The snapshots created with the EBS direct `StartSnapshot` API that may be PENDING
+        // at once for the account, published under the code the recorded listing states for
+        // it and as not adjustable; the EBS direct APIs are documented to allow five such
+        // pending snapshots per account in a Region, which is the limit this row carries.
+        // The `LockSnapshot` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap, and the plane's
+        // sentence is worded in this service's in-progress voice rather than cited.
+        quota("Pending snapshots created with StartSnapshot API", 5.0)
+            .code("L-94D7AB7D")
+            .fixed()
+            .describe(
+                "The maximum number of snapshots created with the StartSnapshot API that can \
+                 be pending at once in this account in the current Region.",
+            ),
         // The IOPS-modification plane of the Provisioned IOPS SSD (io1) type, published
         // under the code the recorded listing states for it; the
         // `ModifySnapshotAttribute` rate this catalog had served here names no other code
@@ -219,7 +259,23 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         storage_modifications("L-9A0E0F82", "Provisioned IOPS SSD (io2)", 20.0),
         storage("L-9CF3C2EB", "Cold HDD (sc1)", 50.0),
         rate("L-9F6E7C4E", "ModifySnapshotTier", 10.0).fixed(),
-        rate("L-A37D9CF3", "ModifyVolume", 100.0),
+        // The aggregated Provisioned Rate for Volume Initialization the account may request
+        // across the volume creations running at once in the Region, published under the
+        // code the recorded listing states for it: the plane is counted in the MiB/s named
+        // in its own sentence, so the row carries no `Unit` of its own. The `ModifyVolume`
+        // rate this catalog had served here names no other code that listing states, so it
+        // is left to the default-quota-set gap.
+        quota(
+            "Provisioned Rate for Volume Initialization across concurrent volume creation \
+             requests per Region",
+            5000.0,
+        )
+        .code("L-A37D9CF3")
+        .describe(
+            "The maximum aggregated Provisioned Rate for Volume Initialization, in MiB/s, \
+             that can be requested across concurrent volume creation requests in this \
+             Region.",
+        ),
         rate("L-AFAE1BE8", "PutSnapshotBlock", 1000.0),
         rate("L-AFEBDF7A", "ResetSnapshotAttribute", 100.0).fixed(),
         iops("L-B3A130E6", "Provisioned IOPS SSD (io1)", 300_000.0),

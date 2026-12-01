@@ -15,16 +15,37 @@ use super::*;
 /// published catalog names no quota this catalog can cite under the remaining codes
 /// that listing reports, so those rows are left to the default-quota-set gap rather
 /// than published under a guessed binding (see [`super::descriptive_quota_code`]).
+///
+/// That listing does state three further quotas of this service: the RA3 node plane of a
+/// cluster (`L-93AC8AE6`, published as adjustable, with the sentence it states for it), the
+/// CONCURRENCY level the account's user-defined manual WLM queues share (`L-24D7B305`) and
+/// the SUBNET-GROUP plane of the account (`L-BE12F428`), so those are published here under
+/// those codes. The sentence the last two are published with is not among the data
+/// available here, so each is worded in the voice this service words its own rows with
+/// rather than cited.
 pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
     vec![
         // The STORED-PROCEDURE plane of a database, which the recorded listing publishes
-        // under this code as NOT adjustable at its published default. Its sentence is not
-        // among the data available here, so it is written in the voice this service words
-        // its own rows with rather than cited.
+        // under this code as NOT adjustable at its published default, with the sentence it
+        // states for it: the plane is worded as the procedures themselves, without naming
+        // the database they belong to.
         quota("Stored procedures in a database", 10_000.0)
             .code("L-21B48DE6")
             .fixed()
-            .describe("The maximum number of stored procedures for a database."),
+            .describe("The maximum number of stored procedures."),
+        // The CONCURRENCY level the account's user-defined manual WLM queues share — the
+        // query slots they may run together — published under the code and at the limit the
+        // recorded listing states for it, and as not adjustable: the slot count is a
+        // property of workload management rather than an account allowance.
+        quota(
+            "Concurrency level (query slots) for all user-defined manual WLM queues",
+            50.0,
+        )
+        .code("L-24D7B305")
+        .fixed()
+        .describe(
+            "The maximum number of query slots for all user-defined manual WLM queues.",
+        ),
         // The schema plane of a database, which AWS publishes as not adjustable.
         quota("Schemas in each database per cluster", 9900.0)
             .code("L-4E1FE923")
@@ -71,6 +92,13 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
             "The maximum number of AWS accounts that you can authorize to restore a \
              snapshot, per snapshot.",
         ),
+        // The RA3 node plane of a cluster, published under the code the recorded listing
+        // states for it, as adjustable and with that listing's sentence: the RA3 nodes a
+        // single cluster may be allocated, which is the same count the DC2 plane above
+        // publishes for its own node type.
+        quota("RA3 nodes in a cluster", 128.0)
+            .code("L-93AC8AE6")
+            .describe("The maximum number of RA3 nodes that you can allocate to a cluster."),
         // The two TABLE planes of a cluster node type, and the node plane of a
         // cluster: AWS publishes all three as NOT adjustable, so no increase can be
         // asked for them.
@@ -85,6 +113,12 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
                 "The maximum number of nodes that you can allocate to a cluster, based on \
                  the cluster's node type.",
             ),
+        // The SUBNET-GROUP plane of the account, published under the code the recorded
+        // listing states for it, at the limit the "Quotas and limits in Amazon Redshift"
+        // page publishes for the plane.
+        quota("Subnet groups", 20.0)
+            .code("L-BE12F428")
+            .describe("The maximum number of subnet groups."),
         // The DATABASE plane of a cluster, which the recorded listing publishes under
         // this code as NOT adjustable: how many databases a cluster may hold is a
         // property of the cluster rather than an account allowance. Its sentence is not
@@ -100,18 +134,17 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
         // A plane MEASURED in kilobytes rather than counted: the recorded listing
         // publishes this code's limit in `Kilobytes` at the size the service's published
         // limits state for a string value read out of an ION or JSON file through an AWS
-        // Glue Data Catalog, which is the one plane that page publishes at that size. Its
-        // sentence is written in this service's measured-plane voice rather than cited.
+        // Glue Data Catalog, and publishes the plane as the ALLOWED size per such file,
+        // which is the name and the sentence carried here.
         quota(
-            "Size of a string value in an ION or JSON file when using an AWS Glue Data \
-             Catalog",
+            "Allowed string value size per ION or JSON file when using AWS Glue Data Catalog",
             16.0,
         )
         .code("L-D236BDB3")
         .unit("Kilobytes")
         .describe(
-            "The maximum size of a string value in an ION or JSON file when using an AWS \
-             Glue Data Catalog.",
+            "The maximum allowed size of a string value in an ION or JSON file when using \
+             an AWS Glue Data Catalog.",
         ),
         quota("Tables for 16xlarge cluster node type", 200_000.0)
             .code("L-FA4166C9")

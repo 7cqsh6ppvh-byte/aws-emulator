@@ -137,13 +137,13 @@ const PUBLISHED_ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         period: Some((1, "HOUR")),
-        usage_series: resource_count("RDS", "ReservedDBInstances"),
+        usage_series: resource_count("RDS", "ReservedDbInstances"),
     },
     Row {
         service_code: "rds",
         quota_code: "L-D87A28C7",
         quota_name: "Data API HTTP request body size",
-        description: "The maximum size of the HTTP request body in a Data API request",
+        description: "The maximum size allowed for the HTTP request body.",
         value: 4.0,
         unit: "Megabytes",
         adjustable: false,
@@ -156,7 +156,7 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "redshift",
         quota_code: "L-21B48DE6",
         quota_name: "Stored procedures in a database",
-        description: "The maximum number of stored procedures for a database.",
+        description: "The maximum number of stored procedures.",
         value: 10_000.0,
         unit: "None",
         adjustable: false,
@@ -189,10 +189,10 @@ const PUBLISHED_ROWS: &[Row] = &[
     Row {
         service_code: "redshift",
         quota_code: "L-D236BDB3",
-        quota_name: "Size of a string value in an ION or JSON file when using an AWS Glue Data \
+        quota_name: "Allowed string value size per ION or JSON file when using AWS Glue Data \
                      Catalog",
-        description: "The maximum size of a string value in an ION or JSON file when using an \
-                      AWS Glue Data Catalog.",
+        description: "The maximum allowed size of a string value in an ION or JSON file when \
+                      using an AWS Glue Data Catalog.",
         value: 16.0,
         unit: "Kilobytes",
         adjustable: true,
@@ -206,7 +206,7 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "route53resolver",
         quota_code: "L-4A669CC0",
         quota_name: "Maximum number of resolver endpoints per AWS Region",
-        description: "Maximum number of resolver endpoints per AWS Region",
+        description: "Resolver endpoints per AWS Region",
         value: 4.0,
         unit: "None",
         adjustable: true,
@@ -217,7 +217,8 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "route53resolver",
         quota_code: "L-740A4B31",
         quota_name: "Domains per account",
-        description: "The maximum number of domains per account.",
+        description: "The maximum number of domains that you can specify across all of the \
+                      domain lists for an account.",
         value: 100_000.0,
         unit: "None",
         adjustable: true,
@@ -251,8 +252,8 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "route53resolver",
         quota_code: "L-F8A07EF1",
         quota_name: "DNS Firewall rule groups associations to a Route 53 Profile.",
-        description: "The maximum number of DNS Firewall rule group associations per Route 53 \
-                      Profile.",
+        description: "The maximum number of DNS Firewall rule groups that can be associated to \
+                      a Route 53 Profile.",
         value: 5.0,
         unit: "None",
         adjustable: false,
@@ -276,7 +277,7 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "s3",
         quota_code: "L-748707F3",
         quota_name: "Bucket policy",
-        description: "The maximum size of an Amazon S3 bucket policy.",
+        description: "The maximum size (in KB) of a bucket policy for an Amazon S3 bucket",
         value: 20.0,
         unit: "Kilobytes",
         adjustable: false,
@@ -287,7 +288,8 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "s3",
         quota_code: "L-775A314D",
         quota_name: "Directory buckets",
-        description: "The maximum number of directory buckets.",
+        description: "The number of Amazon S3 directory buckets that you can create in an \
+                      account",
         value: 100.0,
         unit: "None",
         adjustable: true,
@@ -298,11 +300,11 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "s3",
         quota_code: "L-9CD4D118",
         quota_name: "Object size (Console upload)",
-        description: "The maximum size of an object that you can upload with the Amazon S3 \
-                      console.",
+        description: "The maximum size (in GB) of an Amazon S3 object that you can upload \
+                      using the console",
         value: 160.0,
         unit: "Gigabytes",
-        adjustable: true,
+        adjustable: false,
         period: None,
         usage_series: None,
     },
@@ -310,7 +312,8 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "s3",
         quota_code: "L-FAABEEBA",
         quota_name: "Access Points",
-        description: "The maximum number of access points per Region.",
+        description: "The number of Amazon S3 Access Points that you can create per region in \
+                      an account",
         value: 10_000.0,
         unit: "None",
         adjustable: true,

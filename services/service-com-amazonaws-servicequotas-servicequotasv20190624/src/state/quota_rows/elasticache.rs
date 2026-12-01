@@ -57,8 +57,10 @@ fn nodes_per_cluster_description(engine: &str) -> String {
 /// parameter-group plane and the node plane of the Region are published under, and
 /// `L-AD484FC5`, which it had published the cache-security-group plane under, is the code
 /// the USER-GROUP plane of the Region is published under. The Memcached node plane is
-/// published under `L-8C334AD1`, and the shard plane that binding displaced takes the code
-/// it vacated, with that code's published adjustability.
+/// published under `L-8C334AD1`, under the engine's own per-cluster node series, and
+/// `L-7D6587E6` is the code the node plane of one SHARD is published under; the
+/// per-cluster shard plane this catalog had served under that code names no other code the
+/// listing states, so it too is left to that gap.
 pub(in crate::state) fn elasticache_quotas() -> Vec<QuotaRow> {
     let metered = |code: &str, name: &str, value: f64, resource: &str, counted: &str| {
         resource_count_plane(code, name, value, ELASTICACHE_USAGE_SERVICE, resource, counted)
@@ -86,13 +88,14 @@ pub(in crate::state) fn elasticache_quotas() -> Vec<QuotaRow> {
         ),
         // The parameter-group plane of the Region, published under the code the recorded
         // listing states for it, with that plane's own resource count and the window those
-        // counts are published over.
+        // counts are published over. Its sentence counts `parameters groups`, which is how
+        // that listing publishes it.
         metered(
             "L-3F15A733",
             "Parameter groups per Region",
             300.0,
             "ParameterGroup",
-            "parameter groups",
+            "parameters groups",
         ),
         // The snapshot plane of ONE serverless cache, counted inside the cache rather than
         // across the Region, which is what its own sentence names.
@@ -105,18 +108,20 @@ pub(in crate::state) fn elasticache_quotas() -> Vec<QuotaRow> {
         .describe(
             "The maximum number of snapshots that can be taken per day per serverless cache.",
         ),
-        // The shard plane of ONE cluster with cluster mode enabled, counted inside the
-        // cluster and metered under that plane's own series. It is the plane the Memcached
-        // node binding below displaced: it takes the code that binding vacated, with that
-        // code's published adjustability.
-        inside(
-            "L-7D6587E6",
-            "Shards per cluster (cluster mode enabled)",
-            500.0,
-            "ShardsPerCluster",
-        )
-        .fixed()
-        .describe("The maximum number of shards in one cluster with cluster mode enabled."),
+        // The node plane of ONE SHARD (node group), published under the code the recorded
+        // listing states for it, as NOT adjustable and with the sentence that listing
+        // publishes for it: the shard's one primary plus its read-only replicas. The
+        // listing publishes the row without a resource count of its own, so it carries
+        // neither a metric nor a window. The per-cluster shard plane this catalog had
+        // served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota("Nodes per shard", 6.0)
+            .code("L-7D6587E6")
+            .fixed()
+            .describe(
+                "The maximum number of nodes in an individual shard (node group). One node \
+                 is the read/write Primary. All other nodes are read-only Replicas.",
+            ),
         metered(
             "L-80E085C7",
             "Users per Region",
@@ -127,13 +132,13 @@ pub(in crate::state) fn elasticache_quotas() -> Vec<QuotaRow> {
         // The node plane of ONE Memcached cluster, published under the code the recorded
         // listing states for it, in the sentence this service words a per-cluster node
         // plane with and metered the way it meters a plane counted inside a cluster: the
-        // listing publishes this code with a resource count over the window those counts
-        // are published with.
+        // listing publishes this code with the ENGINE'S OWN per-cluster node series, over
+        // the window those counts are published with, at the limit it states for it.
         inside(
             "L-8C334AD1",
             "Nodes per cluster (Memcached)",
-            40.0,
-            "NodesPerCluster",
+            60.0,
+            "MemcachedNodesPerCluster",
         )
         .describe(&nodes_per_cluster_description("Memcached")),
         // The user plane of ONE user group, counted inside the group. The service words
@@ -151,7 +156,7 @@ pub(in crate::state) fn elasticache_quotas() -> Vec<QuotaRow> {
             20.0,
             "SubnetsPerSubnetGroup",
         )
-        .describe("The maximum number of subnets you can add to a subnet group."),
+        .describe("The maximum number of subnets you can define for a subnet group."),
         // The user-group plane of the Region, published under the code the recorded listing
         // states for it, with that plane's own resource count; the cache-security-group
         // plane this catalog had served here names no other code that listing states, so it
@@ -173,13 +178,18 @@ pub(in crate::state) fn elasticache_quotas() -> Vec<QuotaRow> {
             "NodesPerCluster",
         )
         .describe(&nodes_per_cluster_description("Redis or Valkey")),
+        // The serverless-cache plane of the Region, published under the name, the sentence
+        // and the CACHE series the recorded listing states for it: the sentence counts the
+        // caches that are IN the Region rather than what the account may create there,
+        // which is the voice the planes beside it are published in.
         metered(
             "L-BBCDAECC",
-            "Serverless caches per Region",
+            "Serverless Caches per Region",
             40.0,
-            "ServerlessCachesPerRegion",
+            "CachesPerRegion",
             "serverless caches",
-        ),
+        )
+        .describe("The maximum number of serverless caches in a Region."),
         // The node plane of the Region, published under the code the recorded listing
         // states for it; the manual-backup plane this catalog had served here names no
         // other code that listing states, so it is left to the default-quota-set gap. The

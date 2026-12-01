@@ -232,23 +232,6 @@ const ROWS: &[Row] = &[
             api: "InitiateLayerUpload",
         },
     },
-    // The image-read rate that binding displaced, on the code it vacated and with that
-    // code's published adjustability.
-    Row {
-        service_code: "ecr",
-        quota_code: "L-C0B33BA1",
-        quota_name: "Rate of BatchGetImage requests",
-        value: 10_000.0,
-        unit: "None",
-        adjustable: false,
-        description: "The maximum number of BatchGetImage requests that you can make per \
-                      second in the current Region.",
-        period: Some((1, "SECOND")),
-        metric: Metric::Calls {
-            usage_service: "ECR",
-            api: "BatchGetImage",
-        },
-    },
     // The user-group plane of an ElastiCache Region, on the code the recorded listing states
     // for it: metered over the window a resource count is published with, under the resource
     // TYPE the count is carried as.
@@ -272,14 +255,14 @@ const ROWS: &[Row] = &[
         service_code: "elasticache",
         quota_code: "L-8C334AD1",
         quota_name: "Nodes per cluster (Memcached)",
-        value: 40.0,
+        value: 60.0,
         unit: "None",
         adjustable: true,
         description: "The maximum number of nodes in an individual Memcached cluster.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "ElastiCache",
-            resource: "NodesPerCluster",
+            resource: "MemcachedNodesPerCluster",
         },
     },
     Row {
@@ -407,7 +390,7 @@ const ROWS: &[Row] = &[
         value: 500.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of targets per Availability Zone per Network Load \
+        description: "The maximum number of targets per availability zone per Network Load \
                       Balancer",
         period: None,
         metric: Metric::Resources {
@@ -614,8 +597,10 @@ async fn a_familys_sentence_holds_on_every_row_of_the_family() {
                         "case {case}: expected the aggregated-plane form, got {text:?}"
                     );
                 }
-                // An ECR rate of an operation on the PUSH PATH closes on the clause naming
-                // when THAT operation is called during a push, with the API named in it.
+                // An ECR rate of an operation on the PUSH or the PULL path closes on the
+                // clause naming when THAT operation is called, with the API named in it —
+                // except where the service words the clause around the layer check itself
+                // rather than around the API.
                 "ecr" => {
                     if let Some(api) = name
                         .strip_prefix("Rate of ")
@@ -627,11 +612,18 @@ async fn a_familys_sentence_holds_on_every_row_of_the_family() {
                         );
                         if let Some(clause) = text.strip_prefix(&format!("{class} ")) {
                             *families.entry("ecr push path").or_default() += 1;
+                            // The layer-availability row is the one the service words
+                            // around the layer CHECK itself rather than around the API's
+                            // name, so it is excepted by code; every other row of the
+                            // family names its own API in the clause.
+                            let names_its_api = code != "L-B9173138";
                             assert!(
-                                clause.starts_with("When an image is pushed")
-                                    && clause.contains(&format!("the {api} API is called"))
+                                (clause.starts_with("When an image is pushed")
+                                    || clause.starts_with("When an image is pulled"))
+                                    && (!names_its_api
+                                        || clause.contains(&format!("the {api} API is called")))
                                     && clause.ends_with('.'),
-                                "case {case}: expected the push-path clause of this API, got \
+                                "case {case}: expected the invocation clause of this API, got \
                                  {clause:?}"
                             );
                         } else {
@@ -692,7 +684,6 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
     // `(ServiceCode, QuotaName, the code the plane moved OFF)`.
     const DISPLACED: &[(&str, &str, &str)] = &[
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
-        ("elasticache", "Shards per cluster (cluster mode enabled)", "L-8C334AD1"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-7D6587E6"),
         ("elasticfilesystem", "Rate of DeleteAccessPoint requests", "L-848C634D"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
@@ -705,7 +696,9 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
         ("dynamodb", "Account-level read throughput limit (On-demand mode)"),
         ("ebs", "Rate of DeleteSnapshot requests"),
         ("ebs", "Rate of DescribeVolumeStatus requests"),
+        ("ecr", "Rate of DescribeImages requests"),
         ("elasticache", "Security groups per Region"),
+        ("elasticache", "Shards per cluster (cluster mode enabled)"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
     ];
 

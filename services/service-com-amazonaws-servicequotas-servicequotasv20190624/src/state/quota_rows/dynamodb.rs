@@ -94,14 +94,26 @@ fn capacity_units_description(capacity: &str, allowance: &str, applicable_to: &s
 ///
 /// The recorded listing states `L-F7858A77` for the SECONDARY-INDEX plane of a table and
 /// publishes the decrease rule's name as the provisioned capacity decreases of a day, so
-/// those are the bindings and the name carried here; the export-job concurrency that
-/// binding displaced takes the code it vacated (`L-6F30DCE1`) with that code's published
-/// adjustability, which is the one member of it no source names for that plane.
+/// those are the bindings and the name carried here.
 ///
 /// It states `L-923BEB7A` for the write-throughput plane of a table with STREAMS enabled,
 /// so that plane is what the code publishes here; the on-demand read plane of the account
 /// this catalog had served under it names no other code any source states, so it is left to
 /// the default-quota-set gap.
+///
+/// It also states the quota published under four further codes this catalog had bound to
+/// other planes: the PROVISIONED table-level read plane is published under `L-CF0CBE56`,
+/// with the throughput sentence of its class; the INCREMENTAL EXPORT period window is
+/// published as a pair of quotas — its maximum under `L-6F30DCE1`, at the window's upper
+/// bound, and its minimum under `L-C2098644`, published as NOT adjustable — and the table
+/// plane of the account counts its tables per REGION and points at the Service Quotas page
+/// for them. The export-job concurrency, the on-demand account-write plane and the
+/// on-demand table-level READ plane those bindings displaced name no code any source here
+/// states, so all three are left to the default-quota-set gap rather than published under a
+/// code whose own quota this catalog cannot cite.
+///
+/// Neither window row's published sentence is stated by any source available here, so each
+/// is worded in this service's own voice rather than cited.
 pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
     // The account-level provisioned-throughput planes, the two DynamoDB publishes an
     // `AWS/Usage` resource count for: the capacity units provisioned across the
@@ -138,25 +150,23 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 "The maximum number of allowed concurrent control plane operations. {}",
                 see_developer_guide("Limits", "limits-api")
             )),
-        quota("Table-level read throughput limit", 40_000.0)
-            .code("L-2A593B99")
-            .describe(&throughput_description(
-                "read",
-                "for a table or global secondary index",
-            )),
         account_provisioned("L-34F6A552", "read", "AccountProvisionedReadCapacityUnits"),
         account_provisioned("L-34F8CCC8", "write", "AccountProvisionedWriteCapacityUnits"),
-        // The export-job concurrency of the account, the plane the secondary-index binding
-        // below displaced: it takes the code that binding vacated, and keeps the
-        // adjustability the recorded listing reports for THAT code, which is the one member
-        // of it no source names for this plane.
-        quota("Concurrent export jobs", 300.0)
+        // The UPPER bound of the period window an incremental export may cover, published
+        // under the code the recorded listing states for it and as not adjustable. DynamoDB
+        // documents the window as at most 24 hours and at least 15 minutes ("Requesting an
+        // incremental export" in the Developer Guide), which is the bound this row and the
+        // minimum below carry. The sentence each is published with is not among the data
+        // available here, so each is worded in this service's own voice — the limit named,
+        // then the page of the guide that states it — rather than cited.
+        quota("Maximum Incremental Export period window", 24.0)
             .code("L-6F30DCE1")
             .fixed()
-            .describe(
-                "The maximum number of concurrent export jobs in this account in the current \
-                 Region.",
-            ),
+            .describe(&format!(
+                "The maximum period window, in hours, that an incremental export can \
+                 cover. {}",
+                see_developer_guide("ServiceQuotas", "")
+            )),
         // The write-throughput plane of a table WITH STREAMS ENABLED, published under the
         // code the recorded listing states for it: the capacity units a streaming table may
         // be allocated, closing on the clause that other quotas may apply as well and on the
@@ -184,24 +194,22 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 "write",
                 "for a table or global secondary index",
             )),
-        quota(
-            "Account-level write throughput limit (On-demand mode)",
-            40_000.0,
-        )
-        .code("L-C2098644")
-        .describe(
-            "The maximum number of write request units that all on-demand tables in this \
-             account in the current Region can serve per second.",
-        ),
-        quota(
-            "Table-level read throughput limit (On-demand mode)",
-            40_000.0,
-        )
-        .code("L-CF0CBE56")
-        .describe(
-            "The maximum number of read request units that a single on-demand table can \
-             serve per second.",
-        ),
+        // The LOWER bound of that same window, the other half of the pair, published under
+        // the code the recorded listing states for it and likewise as not adjustable.
+        quota("Minimum Incremental Export period window", 15.0)
+            .code("L-C2098644")
+            .fixed()
+            .describe(&format!(
+                "The minimum period window, in minutes, that an incremental export can \
+                 cover. {}",
+                see_developer_guide("ServiceQuotas", "")
+            )),
+        quota("Table-level read throughput limit", 40_000.0)
+            .code("L-CF0CBE56")
+            .describe(&throughput_description(
+                "read",
+                "for a table or global secondary index",
+            )),
         quota(
             "Table-level write throughput limit (On-demand mode)",
             40_000.0,
@@ -247,8 +255,8 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
                 ],
             ))
             .describe(&format!(
-                "The maximum number of tables that can be created per account. {}",
-                see_developer_guide("Limits", "limits-tables")
+                "The maximum number of tables that can be created per region. {}",
+                see_developer_guide("ServiceQuotas", "limits-tables")
             )),
     ]
 }

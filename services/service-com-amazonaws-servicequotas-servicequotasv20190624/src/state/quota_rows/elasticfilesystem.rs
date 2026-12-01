@@ -37,6 +37,12 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 /// is the code it is published under here, with that code's published adjustability; the
 /// `DeleteAccessPoint` rate this catalog had served there takes the code that binding
 /// vacated (`L-03A6A61D`), with the adjustability of this service's rate class.
+///
+/// It states two further bindings this catalog had bound elsewhere: the NAME length of a
+/// file system is published under `L-207AE8E0`, in the bytes it is measured in, and the
+/// mount targets of ONE VPC under `L-7391004C`, each as NOT adjustable. The VPC plane of a
+/// file system and the `CreateMountTarget` rate those bindings displaced name no other code
+/// that listing states, so they are left to the default-quota-set gap as well.
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // This service publishes its per-API rates as NOT adjustable — a per-second API rate is
     // a property of the service rather than a ceiling an account can have raised — so the
@@ -69,7 +75,8 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .fixed()
             .period(1, "SECOND")
             .describe(&plane_sentence(
-                "The maximum throughput allowed per NFS client.",
+                "The maximum throughput that you can drive for each NFS client connected to \
+                 an EFS file system",
             )),
         quota("Mount targets per file system per Availability Zone", 1.0)
             .code("L-1E30FF38")
@@ -78,12 +85,16 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                 "The maximum number of mount targets that one file system can have in one \
                  Availability Zone.",
             )),
-        quota("VPCs per file system", 1.0)
+        // The NAME plane of a file system: how long a file-system name may be, published in
+        // the bytes it is measured in and as fixed. The recorded listing states this code
+        // for that plane, so it carries it here; the VPC plane of a file system this catalog
+        // had published under it names no other code that listing states and is left to the
+        // default-quota-set gap.
+        quota("File system name length", 255.0)
             .code("L-207AE8E0")
+            .unit("Bytes")
             .fixed()
-            .describe(&plane_sentence(
-                "The maximum number of VPCs that one file system can be mounted from.",
-            )),
+            .describe(&plane_sentence("The maximum length of a file system name")),
         quota("Security groups per mount target", 5.0)
             .code("L-29770CF9")
             .fixed()
@@ -94,15 +105,17 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
         // window of its own rather than as one of the per-API rates below, and as FIXED:
         // it is a property of the performance mode the file system runs in. Its own
         // sentence names that mode and what each kind of operation costs against the
-        // limit, because a read and a write do not cost the same.
+        // limit, because a read and a write do not cost the same, and — unlike the planes
+        // beside it — the recorded listing publishes it closed with a full stop.
         quota("Rate of file system operations", 250_000.0)
             .code("L-336A920F")
             .fixed()
-            .describe(&plane_sentence(
+            .describe(
                 "The maximum number of file system operations per second for a file system \
-                 using General Purpose performance mode. Each read operation consumes one \
-                 file operation, and each write operation consumes five file operations.",
-            )),
+                 using General Purpose performance mode. Data or metadata read operations \
+                 consume one file operation, and data or metadata write operations consume \
+                 five file operations.",
+            ),
         quota("Replication configurations per file system", 1.0)
             .code("L-3D348029")
             .fixed()
@@ -125,7 +138,17 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             )),
         rate("L-509A1582", "CreateAccessPoint", 5.0),
         rate("L-6D380DD0", "CreateFileSystem", 5.0),
-        rate("L-7391004C", "CreateMountTarget", 5.0),
+        // The mount-target plane of ONE VPC, published under the code the recorded listing
+        // states for it and as not adjustable: the EFS mount targets a single VPC may hold,
+        // at the limit the Amazon EFS User Guide publishes for that plane. The
+        // `CreateMountTarget` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap.
+        quota("Mount targets per VPC", 400.0)
+            .code("L-7391004C")
+            .fixed()
+            .describe(&plane_sentence(
+                "The maximum number of EFS mount targets allowed for each VPC",
+            )),
         rate("L-7FEABCD7", "CreateReplicationConfiguration", 5.0),
         // The file-system plane of the account, published under the code the recorded
         // listing states for it and with that code's published adjustability: the file
@@ -147,9 +170,9 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
         )
         .code("L-B34D07B4")
         .period(1, "SECOND")
-        .describe(&plane_sentence(
-            "The maximum read IOPS for one file system with Elastic throughput mode enabled.",
-        )),
+        .describe(
+            "The maximum read IOPS file systems using Elastic throughput can achieve.",
+        ),
         // The symbolic-link plane of a file system: how long a link may be, published in
         // bytes and as fixed. The recorded listing states this code for that plane, so it
         // carries it here; the `DescribeAccessPoints` rate this catalog had served under it
@@ -172,8 +195,8 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-FA0AAA42")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of active users per NFS client that can have files open \
-                 at the same time",
+                "The maximum number of active users that can have files open at the same \
+                 time for each NFS client",
             )),
     ]
 }

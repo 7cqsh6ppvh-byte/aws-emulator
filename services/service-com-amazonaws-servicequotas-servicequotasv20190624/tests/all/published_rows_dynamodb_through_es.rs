@@ -324,8 +324,8 @@ const ROWS: &[Row] = &[
         value: 250_000.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum read IOPS for one file system with Elastic throughput mode \
-                      enabled",
+        description: "The maximum read IOPS file systems using Elastic throughput can \
+                      achieve.",
         period: Some((1, "SECOND")),
         metric: Metric::None,
     },
@@ -336,8 +336,8 @@ const ROWS: &[Row] = &[
         value: 65_536.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of active users per NFS client that can have files \
-                      open at the same time",
+        description: "The maximum number of active users that can have files open at the same \
+                      time for each NFS client",
         period: None,
         metric: Metric::None,
     },
@@ -581,15 +581,17 @@ async fn every_row_carries_its_services_published_wording() {
                             "The maximum number of {api} requests that you can make per second \
                              in the current Region."
                         );
-                        // A rate of an operation a client calls on the PUSH PATH closes on
-                        // the clause that states when it is invoked during a push, which
-                        // the service publishes per operation.
+                        // A rate of an operation a client calls on the PUSH or the PULL
+                        // path closes on the clause that states when it is invoked during
+                        // that push or pull, which the service publishes per operation.
                         let on_push = format!("{class} When an image is pushed");
+                        let on_pull = format!("{class} When an image is pulled");
                         assert!(
                             text == class
-                                || (text.starts_with(&on_push) && text.ends_with('.')),
+                                || ((text.starts_with(&on_push) || text.starts_with(&on_pull))
+                                    && text.ends_with('.')),
                             "case {case}: expected {class:?}, alone or closing on the \
-                             push-path clause, got {text:?}"
+                             invocation clause, got {text:?}"
                         );
                     }
                 }
@@ -630,9 +632,13 @@ async fn every_row_carries_its_services_published_wording() {
                 // Amazon ElastiCache words a plane of the Region as what an account may
                 // create in a Region, without naming the account. The node plane of the
                 // Region is the one AWS words around the reserved and non-reserved nodes
-                // the count is made up of instead, so it states its own sentence.
+                // the count is made up of instead, and the serverless-cache plane the one
+                // it words as the caches that are IN the Region, so each states its own
+                // sentence.
                 "elasticache" => {
-                    if name.ends_with(" per Region") && name != "Nodes per Region" {
+                    if name.ends_with(" per Region")
+                        && !matches!(name, "Nodes per Region" | "Serverless Caches per Region")
+                    {
                         matched += 1;
                         assert!(
                             text.ends_with(" you can create in a Region.")
@@ -670,8 +676,14 @@ async fn every_row_carries_its_services_published_wording() {
         let wanted_matches = match *service_code {
             "dynamodb" => 6,
             "ebs" => 10,
-            "ecr" => 14,
-            "elasticache" => 5,
+            // Thirteen of ECR's rate rows carry the guarded form; the fourteenth code the
+            // catalog had served a rate under publishes a quota no source names, so it
+            // answers no row.
+            "ecr" => 13,
+            // Four of ElastiCache's five per-Region planes carry the guarded form: the
+            // serverless-cache plane is the one AWS words as the caches that are IN the
+            // Region, so the guard excludes it.
+            "elasticache" => 4,
             _ => 0,
         };
         assert!(
