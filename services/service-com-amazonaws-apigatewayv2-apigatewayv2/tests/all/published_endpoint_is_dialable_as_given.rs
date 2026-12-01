@@ -187,32 +187,53 @@ fn host_of(authority: &str) -> &str {
     host.trim_start_matches('[').trim_end_matches(']')
 }
 
-/// Assert `published` is an address the row's client can dial AS GIVEN, and answer the
-/// authority and base path an invoke URL is built from.
+/// Assert `published` is an address the client that was handed it can dial AS GIVEN, and answer
+/// the authority and base path an invoke URL is built from.
 ///
 /// The three addresses that are: an address LITERAL (the socket this emulator opened for the
 /// api's plane, or the endpoint the client is configured with written as an address), the
-/// endpoint the client is configured with exactly as it wrote it, and the api's own documented
-/// `execute-api` host, which AWS answers for. A name this emulator minted under the zone
-/// reserved for the loopback interface is none of them, whatever else it carries.
-fn assert_dialable_as_given(row: &Row, api_id: &str, published: &str) -> (String, String) {
-    let case = row.case;
+/// endpoint the client is configured with exactly as it wrote it (`endpoint`), and the api's own
+/// documented `execute-api` host, which AWS answers for. A name this emulator minted under the
+/// zone reserved for the loopback interface is none of them, whatever else it carries.
+///
+/// `documented_only` narrows that to the documented host alone, which is what a caller asserts
+/// for a client whose own endpoint is NOT an address of this emulator: such a client is
+/// announced the api's own host, and the control-plane endpoint it was configured with is no
+/// address of the api's data plane.
+///
+/// `pub(crate)` because this is the crate's ONE reading of whether a published value is
+/// dialable, so a suite that drives the published address further —
+/// `published_endpoint_lambda_route_answers` takes it through to the answers a Lambda-backed
+/// route owes — asserts the address half here rather than restating it.
+pub(crate) fn assert_dialable_as_given(
+    case: &str,
+    endpoint: &str,
+    region: &str,
+    api_id: &str,
+    published: &str,
+    documented_only: bool,
+) -> (String, String) {
     assert!(
         published.starts_with("https://"),
         "case {case:?}: an HTTP api is invoked over https, got {published:?}"
     );
     let (authority, base_path) = published_parts(published);
     let host = host_of(&authority).to_ascii_lowercase();
-    let documented = format!("{api_id}.execute-api.{}.amazonaws.com", row.region);
-    let dialable = host.parse::<std::net::IpAddr>().is_ok()
-        || authority == row.host
-        || host == documented;
+    let documented = format!("{api_id}.execute-api.{region}.amazonaws.com");
+    let dialable = match documented_only {
+        true => host == documented,
+        false => {
+            host.parse::<std::net::IpAddr>().is_ok()
+                || authority == endpoint
+                || host == documented
+        }
+    };
     assert!(
         dialable,
         "case {case:?}: the published authority must be one the client can dial as given — an \
-         address literal, the endpoint it is configured with ({:?}) or the api's own documented \
-         host ({documented:?}) — got {published:?}",
-        row.host
+         address literal or the endpoint it is configured with ({endpoint:?}) for a client of \
+         this emulator's own endpoint, the api's own documented host ({documented:?}) for a \
+         client that resolves AWS's own hostnames — got {published:?}"
     );
     assert!(
         !host.ends_with(RESERVED_ZONE_SUFFIX),
@@ -352,7 +373,8 @@ async fn a_published_endpoint_is_dialable_as_given_and_serves_the_apis_route() {
         }
         given_stage(&emulator, &row, &api_id).await;
 
-        let (authority, base_path) = assert_dialable_as_given(&row, &api_id, &published);
+        let (authority, base_path) =
+            assert_dialable_as_given(case, row.host, row.region, &api_id, &published, false);
 
         // The value is the api's own, settled when it was minted, so every reporter repeats it.
         let (status, fetched) = call_at_host(

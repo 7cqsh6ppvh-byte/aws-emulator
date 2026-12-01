@@ -64,8 +64,12 @@ const FUNCTION_TIMEOUT_SECONDS: i32 = 29;
 
 /// The status and sentence an HTTP api answers for an integration that produced no
 /// response.
-const INTEGRATION_FAULT: u16 = 500;
-const INTEGRATION_FAULT_MESSAGE: &str = "Internal Server Error";
+///
+/// `pub(crate)` because it is the answer the data plane owns for that class wherever a suite
+/// drives it: `published_endpoint_lambda_route_answers` asserts it at the address an api
+/// PUBLISHES, so the crate states the status and the sentence once.
+pub(crate) const INTEGRATION_FAULT: u16 = 500;
+pub(crate) const INTEGRATION_FAULT_MESSAGE: &str = "Internal Server Error";
 
 /// The redirect an `HTTP_PROXY` upstream this emulator serves nothing at is answered with:
 /// the caller is sent to the backend, because this emulator makes no request of its own to an
