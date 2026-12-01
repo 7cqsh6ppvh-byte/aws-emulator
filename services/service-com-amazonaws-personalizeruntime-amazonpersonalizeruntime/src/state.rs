@@ -13,16 +13,28 @@
 //! writes to the registry; the one value a call mints is its own `recommendationId`
 //! (see [`ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState::issue_recommendation_id`]).
 //!
-//! Resolving one of those ARNs has TWO refusals, not one, and they are told apart by
-//! what the ARN itself claims:
+//! Resolving one of those ARNs has TWO refusals, not one, and which of them applies is
+//! decided by whether the value is a COMPLETE reference at all:
 //!
-//! * An ARN whose own resource part names another resource type than the member it
-//!   arrived in ([`ResourceKind`]) is no reference to such a resource at all, so
-//!   nothing is looked up: `InvalidInputException` (HTTP 400) with the message
-//!   `The given <kind> ARN is invalid: <arn>` (see [`Denied::invalid_arn`]).
-//! * An ARN of the RIGHT resource type this registry does not hold is
+//! * A value that references no resource of the member's kind references nothing this
+//!   registry could ever hold, so nothing is looked up: `InvalidInputException` (HTTP 400)
+//!   with an invalid-ARN message. A reference names a resource when its resource part
+//!   carries the member's own resource type ([`ResourceKind`]) and a non-empty resource id
+//!   after it, and the ARN names the account that owns it: an ARN of another resource type,
+//!   one carrying no account (`…:us-west-2::campaign/c`) and one that stops after the type
+//!   (`…:campaign/`) all fail it, and none of them can be made to resolve by waiting. The
+//!   SENTENCE is the operation's own for the last of the three ([`InvalidArnWording`]) —
+//!   `GetActionRecommendations` names the member's resource kind (`The given <kind> ARN is
+//!   invalid: <arn>`, [`Denied::invalid_arn`]) while `GetRecommendations` and
+//!   `GetPersonalizedRanking` state the unqualified `The given ARN is invalid: <arn>`
+//!   ([`Denied::invalid_reference`]) — while a value that does not CLAIM to be a resource
+//!   of that kind at all (another resource type, no account) is reported with the kind by
+//!   every operation.
+//! * A COMPLETE reference of the right resource type this registry does not hold is
+//! * A COMPLETE reference of the right resource type this registry does not hold is
 //!   `InvalidInputException` (HTTP 400) with the message `<arn> does not exist or is
-//!   not active yet.` for all three operations — the inference data plane cannot tell a
+//!   not active yet.` for all three operations, whatever partition, Region or account the
+//!   reference names — the inference data plane cannot tell a
 //!   resource that was never created from one that was created but has not reached
 //!   ACTIVE, so it refuses both through the INVALID-INPUT channel (see
 //!   [`Denied::unresolvable`]). A missing
@@ -55,10 +67,11 @@
 //!   would make `GetRecommendations` answer 200 for a campaign that was never
 //!   created, which is the one answer the real service never gives.
 //! * A seam registers a resource only under an ARN that references a resource of ITS OWN
-//!   kind, through the same [`require_resource_kind`] every read path applies: an ARN
-//!   whose resource type names another resource is no reference to this kind at all, so
-//!   no read path could ever resolve the entry and the seam refuses it instead of storing
-//!   one that is dead on arrival.
+//!   kind, through the same [`require_resource_kind`] every read path applies: an ARN whose
+//!   resource type names another resource, which carries no owning account, or which names
+//!   no resource after that type at all, is no reference to this kind, so no read path
+//!   could ever resolve the entry and the seam refuses it instead of storing one that is
+//!   dead on arrival.
 //! * The item and action catalogs are stored with the campaign or recommender that
 //!   serves them, because that is what the resolved resource's solution version was
 //!   trained on — and a resource fitted to a dataset group also reads what the INGESTION
@@ -597,17 +610,18 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
 
     /// The registered campaign under `arn`, or a refusal.
     ///
-    /// An ARN whose resource part names something other than a campaign is refused as
-    /// the invalid campaign reference it is, before the registry is consulted at all
-    /// ([`require_resource_kind`]).
+    /// A value that is no complete reference to a campaign — another resource type, or no
+    /// resource named after the `campaign` type at all — is refused as the invalid campaign
+    /// reference it is, before the registry is consulted ([`require_reference`], worded as
+    /// `wording` says the calling operation words it).
     ///
     /// A campaign whose create the clock has not completed yet resolves to the SAME
     /// refusal as one that was never registered: the inference plane serves a campaign
     /// only once it is ACTIVE and cannot tell the two apart, which is what that refusal
     /// states (see [`Denied::unresolvable`] and [`Campaign::active_at`]). A pure read —
     /// whether the create is due is a function of the stored instant and the clock.
-    pub fn campaign(&self, arn: &str) -> Result<&Campaign, Denied> {
-        require_resource_kind(arn, ResourceKind::Campaign)?;
+    pub fn campaign(&self, arn: &str, wording: InvalidArnWording) -> Result<&Campaign, Denied> {
+        require_reference(arn, ResourceKind::Campaign, wording)?;
         self.campaigns
             .get(arn)
             .filter(|campaign| campaign.is_active(SystemTime::now()))
@@ -616,10 +630,14 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
 
     /// The registered recommender under `arn`, or [`Denied::unresolvable`].
     ///
-    /// An ARN that names no recommender resource type is refused as the invalid
-    /// reference it is, before anything is looked up ([`require_resource_kind`]).
-    pub fn recommender(&self, arn: &str) -> Result<&Recommender, Denied> {
-        require_resource_kind(arn, ResourceKind::Recommender)?;
+    /// A value that is no complete reference to a recommender is refused as the invalid
+    /// reference it is, before anything is looked up ([`require_reference`]).
+    pub fn recommender(
+        &self,
+        arn: &str,
+        wording: InvalidArnWording,
+    ) -> Result<&Recommender, Denied> {
+        require_reference(arn, ResourceKind::Recommender, wording)?;
         self.recommenders
             .get(arn)
             .ok_or_else(|| Denied::unresolvable(arn))
@@ -627,10 +645,10 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
 
     /// The registered filter under `arn`, or [`Denied::unresolvable`].
     ///
-    /// An ARN that names no filter resource type is refused as the invalid reference it
-    /// is, before anything is looked up ([`require_resource_kind`]).
-    pub fn filter(&self, arn: &str) -> Result<&Filter, Denied> {
-        require_resource_kind(arn, ResourceKind::Filter)?;
+    /// A value that is no complete reference to a filter is refused as the invalid
+    /// reference it is, before anything is looked up ([`require_reference`]).
+    pub fn filter(&self, arn: &str, wording: InvalidArnWording) -> Result<&Filter, Denied> {
+        require_reference(arn, ResourceKind::Filter, wording)?;
         self.filters
             .get(arn)
             .ok_or_else(|| Denied::unresolvable(arn))
@@ -645,11 +663,12 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
         arn: Option<&str>,
         entity: Entity,
         filter_values: Option<&HashMap<String, String>>,
+        wording: InvalidArnWording,
     ) -> Result<Option<BoundFilter>, Denied> {
         let Some(arn) = arn else {
             return Ok(None);
         };
-        let stored = self.filter(arn)?;
+        let stored = self.filter(arn, wording)?;
         filter::bind(&stored.parsed, entity, filter_values)
             .map(Some)
             .map_err(Denied::invalid)
@@ -691,8 +710,8 @@ impl Denied {
         Self::invalid(format!("{arn} does not exist or is not active yet."))
     }
 
-    /// The refusal for a value that references no resource of `kind` at all: its ARN's
-    /// resource part names another resource type, or none.
+    /// The refusal for a value whose ARN's resource part names another resource type
+    /// than `kind`, or none at all.
     ///
     /// Deliberately NOT [`Denied::unresolvable`]: both are `InvalidInputException`
     /// (HTTP 400), so the message is the only observable separating them, and they are
@@ -700,8 +719,23 @@ impl Denied {
     /// anything the caller waits for, while "does not exist or is not active yet" is a
     /// condition that changes by itself once the create the caller started completes.
     /// `given` is the value the request sent, reported back verbatim.
+    ///
+    /// It is also the sentence `GetActionRecommendations` states for EVERY value that is
+    /// no complete reference, where the two sibling operations state the unqualified
+    /// [`Denied::invalid_reference`]; [`InvalidArnWording`] is where that choice is made.
     pub fn invalid_arn(kind: ResourceKind, given: &str) -> Self {
         Self::invalid(format!("The given {} ARN is invalid: {given}", kind.as_str()))
+    }
+
+    /// The refusal for a value that is no complete reference to any resource at all,
+    /// worded WITHOUT the resource kind.
+    ///
+    /// The same condition [`Denied::invalid_arn`] reports and the same channel
+    /// (`InvalidInputException`, HTTP 400); what differs is only which operation words it
+    /// this way (see [`InvalidArnWording`]). `given` is the value the request sent,
+    /// reported back verbatim.
+    pub fn invalid_reference(given: &str) -> Self {
+        Self::invalid(format!("The given ARN is invalid: {given}"))
     }
 
     /// The refusal's message.
@@ -741,20 +775,115 @@ impl ResourceKind {
     }
 }
 
-/// Check that `arn` references a resource of `kind` before anything is looked up.
+/// What a caller-supplied value fails to be, read as a reference to a resource of one
+/// [`ResourceKind`].
 ///
-/// A reference whose resource type is another one is not a reference to a `kind` the
-/// registry could hold — no campaign can ever answer to a schema ARN — so existence is
-/// never consulted for it and the refusal says what is wrong with the request instead
-/// (see [`Denied::invalid_arn`]). The resource type is read through this tree's one
-/// caller-supplied-ARN parse (`service_common::arn`), which also answers `None` for a
-/// value that is no resource ARN at all — a value that references nothing of this kind
-/// either.
-pub fn require_resource_kind(arn: &str, kind: ResourceKind) -> Result<(), Denied> {
-    if ::service_common::arn::resource_type(arn) == Some(kind.as_str()) {
-        return Ok(());
+/// The two arms are different faults and the operations word them differently (see
+/// [`InvalidArnWording`]), so the check reports WHICH one it found rather than a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotAReference {
+    /// The value does not CLAIM to be a resource of the member's kind at all: its resource
+    /// part names another resource type, or it names no owning account — the two fields
+    /// that say WHICH resource an ARN is a reference to.
+    NoResourceOfThisKind,
+    /// The value claims a resource of the member's kind — the right resource type, owned by
+    /// an account — but names no resource after that type (`…:campaign/`, `…:campaign`), so
+    /// there is no resource for the registry to look up.
+    NoResourceId,
+}
+
+/// Read `arn` as a reference to a resource of `kind`, as far as the value itself says.
+///
+/// Three fields of the value decide it, and none of them is state:
+///
+/// * the resource TYPE, which has to be the member's own: no campaign can ever answer to a
+///   schema ARN;
+/// * the ACCOUNT, which a reference to a campaign, recommender or filter always carries,
+///   because those resources are owned by an account — a value leaving it out names no
+///   particular resource of that kind;
+/// * the resource ID after the type, which has to name a resource: a value that stops at
+///   `campaign/` identifies nothing to look up.
+///
+/// All three are read through this tree's one caller-supplied-ARN parse
+/// (`service_common::arn`), which answers `None` for a value that is no resource ARN at all
+/// — a value that references nothing of this kind either. Existence is never consulted for
+/// a value failing any of them, so the refusal says what is wrong with the request instead.
+///
+/// The partition and the Region are deliberately NOT read: a complete reference of this
+/// kind that this registry does not hold is the condition [`Denied::unresolvable`] states,
+/// whatever Region it names. Whether the CALLER may reference a resource of ANOTHER
+/// account is decided before any of this, and an account-less value is left to this check
+/// by that gate on purpose (see [`authorization`]).
+pub fn resource_reference(arn: &str, kind: ResourceKind) -> Result<(), NotAReference> {
+    let Some(parsed) = ::service_common::arn::parse(arn) else {
+        return Err(NotAReference::NoResourceOfThisKind);
+    };
+    if parsed.resource_type() != kind.as_str() || parsed.account.is_empty() {
+        return Err(NotAReference::NoResourceOfThisKind);
     }
-    Err(Denied::invalid_arn(kind, arn))
+    match ::service_common::arn::resource_id_of_type(arn, kind.as_str()) {
+        Some(id) if !id.is_empty() => Ok(()),
+        _ => Err(NotAReference::NoResourceId),
+    }
+}
+
+/// Check that `arn` references a resource of `kind` before anything is looked up — the
+/// check a REGISTRATION seam applies, which answers to no operation.
+///
+/// The refusal is the kind-qualified [`Denied::invalid_arn`]; a READ path words it per
+/// operation ([`require_reference`]).
+pub fn require_resource_kind(arn: &str, kind: ResourceKind) -> Result<(), Denied> {
+    resource_reference(arn, kind).map_err(|_| Denied::invalid_arn(kind, arn))
+}
+
+/// Which sentence an operation refuses a value that names no resource with.
+///
+/// Both sentences carry the same code and status (`InvalidInputException`, HTTP 400), so
+/// the wording is the only observable, and Amazon Personalize Runtime does not word this
+/// refusal the same way on all three operations: `GetActionRecommendations` names the
+/// member's resource kind, `GetRecommendations` and `GetPersonalizedRanking` do not. It is
+/// a property of the OPERATION, which is why each handler states its own rather than the
+/// registry deciding for them.
+///
+/// It applies to [`NotAReference::NoResourceId`] alone: a value that does not claim to be a
+/// resource of the member's kind at all is reported with the kind by every operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidArnWording {
+    /// `The given ARN is invalid: <arn>` — `GetRecommendations`, `GetPersonalizedRanking`.
+    Unqualified,
+    /// `The given <kind> ARN is invalid: <arn>` — `GetActionRecommendations`.
+    KindQualified,
+}
+
+impl InvalidArnWording {
+    /// This operation's refusal of `arn`, a value that names no resource of `kind`.
+    pub fn refusal(self, kind: ResourceKind, arn: &str) -> Denied {
+        match self {
+            Self::Unqualified => Denied::invalid_reference(arn),
+            Self::KindQualified => Denied::invalid_arn(kind, arn),
+        }
+    }
+}
+
+/// Read `arn` as a reference to a resource of `kind` this registry could hold, or the
+/// refusal the operation wording its invalid-ARN message as `wording` earns it.
+///
+/// Taken BEFORE any existence lookup, so a value that references no resource of this kind
+/// is never reported as a resource that does not exist or is not ACTIVE yet — a condition
+/// that changes by itself, which none of these can.
+pub fn require_reference(
+    arn: &str,
+    kind: ResourceKind,
+    wording: InvalidArnWording,
+) -> Result<(), Denied> {
+    match resource_reference(arn, kind) {
+        Ok(()) => Ok(()),
+        // A value that does not claim to be a resource of this kind is reported the same
+        // way by every operation: it references something else, rather than referencing
+        // nothing in particular.
+        Err(NotAReference::NoResourceOfThisKind) => Err(Denied::invalid_arn(kind, arn)),
+        Err(NotAReference::NoResourceId) => Err(wording.refusal(kind, arn)),
+    }
 }
 
 /// The number of results to compute, from the request's `numResults`.

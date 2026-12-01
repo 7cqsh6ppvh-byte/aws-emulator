@@ -24,6 +24,12 @@ use service_com_amazonaws_personalizeevents_amazonpersonalizeevents as ingestion
 use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime as runtime;
 use runtime::state::{Action, Item};
 
+/// The Region every suite's requests are signed for, and the Region the ARNs they name
+/// live in: a campaign, recommender or filter is a REGIONAL resource, so the endpoint
+/// serving a request resolves only references of its own Region (see `arn_locality.rs`,
+/// which owns that rule).
+pub const REGION: &str = "us-east-1";
+
 /// The endpoint host an Amazon Personalize Runtime caller addresses
 /// (`endpointPrefix: personalize-runtime`).
 pub const HOST: &str = "personalize-runtime.us-east-1.amazonaws.com";
@@ -42,11 +48,15 @@ pub const INGESTION_HOST: &str = "personalize-events.us-east-1.amazonaws.com";
 pub const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
 
 /// A SigV4 `Authorization` header whose credential scope names this service's signing
-/// name (`personalize`) — the routing signal the router reads first. Request
+/// name (`personalize`) and the Region `region` — the routing signal the router reads
+/// first, and the signal a handler reads the Region it serves from. Request
 /// authentication is off in tests, so the signature itself is never verified.
-const SIGV4_HEADER: &str = "AWS4-HMAC-SHA256 \
-     Credential=AKIDEXAMPLE/20260101/us-east-1/personalize/aws4_request, \
-     SignedHeaders=host, Signature=0";
+fn sigv4_header(region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/personalize/aws4_request, \
+         SignedHeaders=host, Signature=0"
+    )
+}
 
 /// `GetRecommendations`: `POST /recommendations`.
 pub const RECOMMENDATIONS: &str = "/recommendations";
@@ -113,14 +123,16 @@ impl Emulator {
 
     /// Dispatch one request and return the raw HTTP response, headers included.
     async fn dispatch(&self, route: &str, body: &Value) -> ::http::Response<Bytes> {
-        self.dispatch_to(HOST, route, body).await
+        self.dispatch_to(HOST, REGION, route, body).await
     }
 
-    /// [`dispatch`](Self::dispatch) against a named endpoint host, for a call to the
-    /// ingestion data plane (whose endpoint prefix is `personalize-events`).
+    /// [`dispatch`](Self::dispatch) against a named endpoint host, signed for `region`:
+    /// for a call to the ingestion data plane (whose endpoint prefix is
+    /// `personalize-events`), or to this service's endpoint in another Region.
     async fn dispatch_to(
         &self,
         host: &str,
+        region: &str,
         route: &str,
         body: &Value,
     ) -> ::http::Response<Bytes> {
@@ -129,10 +141,35 @@ impl Emulator {
             .uri(format!("https://{host}{route}"))
             .header("host", host)
             .header("content-type", "application/json")
-            .header("authorization", SIGV4_HEADER)
+            .header("authorization", sigv4_header(region))
             .body(Bytes::from(body.to_string()))
             .expect("the test request is well formed");
         self.router().dispatch(request).await
+    }
+
+    /// The endpoint host of this service in `region`, as a caller addresses it.
+    fn host_in(region: &str) -> String {
+        format!("personalize-runtime.{region}.amazonaws.com")
+    }
+
+    /// Dispatch one request to this service's endpoint in `region`, signed for that
+    /// Region, and return `(http status, parsed body)` — for a suite whose subject is
+    /// WHICH endpoint serves a reference.
+    pub async fn call_in(&self, region: &str, route: &str, body: &Value) -> (u16, Value) {
+        let response = self
+            .dispatch_to(&Self::host_in(region), region, route, body)
+            .await;
+        let status = response.status().as_u16();
+        let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        (status, parsed)
+    }
+
+    /// [`refusal`](Self::refusal) against this service's endpoint in `region`.
+    pub async fn refusal_in(&self, region: &str, route: &str, body: Value) -> Refusal {
+        let response = self
+            .dispatch_to(&Self::host_in(region), region, route, &body)
+            .await;
+        read_refusal(response, route, &body)
     }
 
     /// Dispatch one INGESTION call (Amazon Personalize Events) that must succeed.
@@ -140,7 +177,9 @@ impl Emulator {
     /// Its modelled output is `Unit`, so there is nothing to read back but the status:
     /// what the call produced is what it persisted, which an inference call then reads.
     pub async fn ingest(&self, route: &str, body: Value) {
-        let response = self.dispatch_to(INGESTION_HOST, route, &body).await;
+        let response = self
+            .dispatch_to(INGESTION_HOST, REGION, route, &body)
+            .await;
         let status = response.status().as_u16();
         assert_eq!(
             status,
@@ -163,29 +202,7 @@ impl Emulator {
     /// resolves the error SHAPE from, the body's `__type` and its `message`.
     pub async fn refusal(&self, route: &str, body: Value) -> Refusal {
         let response = self.dispatch(route, &body).await;
-        let status = response.status().as_u16();
-        let errortype = response
-            .headers()
-            .get("x-amzn-errortype")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            // AWS appends a Coral namespace after a colon; a client reads the shape
-            // name in front of it.
-            .split(':')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-        assert_ne!(
-            status, 200,
-            "case {route} {body}: expected a failure, got HTTP 200 with {parsed}"
-        );
-        Refusal {
-            status,
-            errortype,
-            code: error_code(&parsed),
-            message: error_message(&parsed),
-        }
+        read_refusal(response, route, &body)
     }
 
     /// Dispatch one request that must succeed, and return its body.
@@ -206,6 +223,36 @@ impl Emulator {
             "case {route} {body}: expected a failure, got HTTP 200 with {parsed}"
         );
         (status, error_code(&parsed))
+    }
+}
+
+/// Read a refused response the way a client does: the status, the `x-amzn-errortype`
+/// header restJson1 resolves the error SHAPE from, the body's `__type` and its `message`.
+///
+/// `route` and `body` are the request, named in the assertion that it really was refused.
+fn read_refusal(response: ::http::Response<Bytes>, route: &str, body: &Value) -> Refusal {
+    let status = response.status().as_u16();
+    let errortype = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        // AWS appends a Coral namespace after a colon; a client reads the shape
+        // name in front of it.
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_ne!(
+        status, 200,
+        "case {route} {body}: expected a failure, got HTTP 200 with {parsed}"
+    );
+    Refusal {
+        status,
+        errortype,
+        code: error_code(&parsed),
+        message: error_message(&parsed),
     }
 }
 

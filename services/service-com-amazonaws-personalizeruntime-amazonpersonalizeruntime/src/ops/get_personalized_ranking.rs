@@ -18,9 +18,15 @@
 //!    provide is 10" — see [`crate::state::requested_metadata_columns`]). The column cap
 //!    is settled in front of `inputList`'s bound, because that bound is read off the same
 //!    map: a column list the cap refuses never lowers it.
-//! 2. `campaignArn` is resolved against the registry in [`crate::state`] (400 "does
-//!    not exist or is not active yet" when it resolves to nothing — see
-//!    [`crate::state::Denied::unresolvable`]), and the campaign must deploy a
+//! 2. `campaignArn` is resolved against the registry in [`crate::state`]: 400 "The
+//!    given ARN is invalid" for a value that names no resource after the `campaign` type,
+//!    400 "The given campaign ARN is invalid" for one that references no campaign at all
+//!    (another resource type, no owning account — see
+//!    [`crate::state::require_reference`]), and 400 "does not exist or is
+//!    not active yet" when a complete reference resolves to nothing (see
+//!    [`crate::state::Denied::unresolvable`]). This operation words the first refusal
+//!    WITHOUT the member's resource kind, where `GetActionRecommendations` names it
+//!    ([`crate::state::InvalidArnWording`]). The campaign must then deploy a
 //!    `PERSONALIZED_RANKING` solution
 //!    version ("The solution backing the campaign must have been created using a
 //!    recipe of type PERSONALIZED_RANKING") — otherwise 400.
@@ -122,7 +128,12 @@ use super::types::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use crate::state::{self as registry, scoring, Denied, Entity, RecipeType};
+use crate::state::{self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType};
+
+/// How THIS operation words its refusal of a value that names no resource of the kind its
+/// member references: WITHOUT the member's resource kind, where
+/// `GetActionRecommendations` names it ([`crate::state::InvalidArnWording`]).
+const INVALID_ARN_WORDING: InvalidArnWording = InvalidArnWording::Unqualified;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -244,15 +255,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested_metadata =
             registry::requested_metadata_columns(input.metadata_columns.as_ref()).map_err(deny)?;
 
-        // 2. The campaign, and the recipe type this operation serves. `campaignArn` is
-        //    `@required` and targets `Arn`, whose `@pattern` no empty or blank string
-        //    satisfies, so the boundary has already refused anything that names no
-        //    campaign at all: every value reaching this line is an ARN the boundary
-        //    admitted, which the registry either resolves or reports unresolvable.
+        // 2. The campaign, and the recipe type this operation serves.
         //    WHICH operation serves a campaign is the registry's rule, stated once in
         //    [`RecipeType::operation`] and asked here with this operation's own name
         //    ([`RecipeType::served_by`]).
-        let campaign = guard.campaign(&input.campaign_arn).map_err(deny)?.clone();
+        //    `campaignArn` is `@required` and targets `Arn`, whose `@pattern` no empty or
+        //    blank string satisfies, so the boundary has already refused anything that is
+        //    no ARN at all: every value reaching this line is an ARN the boundary
+        //    admitted, which this registry either reads as a complete campaign reference
+        //    and resolves, or refuses.
+        let campaign = guard
+            .campaign(&input.campaign_arn, INVALID_ARN_WORDING)
+            .map_err(deny)?
+            .clone();
         if !campaign.recipe_type.served_by(Self::NAME) {
             return Err(invalid(format!(
                 "Campaign {} deploys a solution version trained with the {} recipe type; the \
@@ -289,6 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 registry::present(input.filter_arn.as_deref()),
                 Entity::Items,
                 input.filter_values.as_ref(),
+                INVALID_ARN_WORDING,
             )
             .map_err(deny)?;
 

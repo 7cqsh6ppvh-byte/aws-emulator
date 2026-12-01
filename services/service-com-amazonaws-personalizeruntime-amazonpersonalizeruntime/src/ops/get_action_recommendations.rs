@@ -12,11 +12,15 @@
 //! 1. `numResults` and the maximum it has to satisfy ("The default is 5. The maximum
 //!    is 100.") are facts about the REQUEST, so that bound is settled first — before
 //!    `campaignArn` is read as a reference to a campaign at all.
-//! 2. `campaignArn` is then resolved against the registry (400 "The given campaign ARN
-//!    is invalid" when the request names none, 400 "does not exist or is not active
-//!    yet" when it resolves to nothing — see [`crate::state::Denied::unresolvable`])
-//!    and the campaign must deploy a `PERSONALIZED_ACTIONS` solution version —
-//!    otherwise 400.
+//! 2. `campaignArn` is then resolved against the registry: 400 "The given campaign ARN
+//!    is invalid" when the request names no campaign, or names a value that references no
+//!    campaign (another resource type, no owning account, or no resource named after the
+//!    `campaign` type — see [`crate::state::require_reference`]); 400 "does not
+//!    exist or is not active yet" when a complete reference resolves to nothing (see
+//!    [`crate::state::Denied::unresolvable`]). This operation words the refusal of a value
+//!    that names no resource with the member's own resource kind, where the two sibling
+//!    operations do not ([`crate::state::InvalidArnWording`]). The campaign must then
+//!    deploy a `PERSONALIZED_ACTIONS` solution version — otherwise 400.
 //! 3. `userId` is the personalization input the RESOLVED campaign needs, not a fact
 //!    about the request: the model marks it optional, so its absence is answered only
 //!    once the campaign is in hand, and the refusal names that campaign.
@@ -90,7 +94,16 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::{self as registry, scoring, Denied, Entity, RecipeType, RequiredInput};
+use crate::state::{
+    self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType, RequiredInput,
+};
+
+/// How THIS operation words its refusal of a value that names no resource of the kind its
+/// member references: with the member's own resource kind, which is also the sentence a
+/// request naming no campaign at all earns (see [`invalid_campaign_arn`]). The two sibling
+/// operations state the unqualified sentence instead
+/// ([`crate::state::InvalidArnWording`]).
+const INVALID_ARN_WORDING: InvalidArnWording = InvalidArnWording::KindQualified;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -216,7 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(campaign_arn) = registry::present(input.campaign_arn.as_deref()) else {
             return Err(invalid_campaign_arn(input.campaign_arn.as_deref()));
         };
-        let campaign = guard.campaign(campaign_arn).map_err(deny)?.clone();
+        let campaign = guard
+            .campaign(campaign_arn, INVALID_ARN_WORDING)
+            .map_err(deny)?
+            .clone();
         if !campaign.recipe_type.served_by(Self::NAME) {
             return Err(invalid(format!(
                 "Campaign {} deploys a solution version trained with the {} recipe type; this \
@@ -260,6 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 registry::present(input.filter_arn.as_deref()),
                 Entity::Actions,
                 input.filter_values.as_ref(),
+                INVALID_ARN_WORDING,
             )
             .map_err(deny)?;
 

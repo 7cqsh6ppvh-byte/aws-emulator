@@ -17,12 +17,15 @@
 //!    column cap settled in front of `numResults` because its bound is read off the same
 //!    map, and the `promotions` members a promoted subset cannot be defined without.
 //! 2. **Resolve the resource.** Exactly one of `campaignArn` / `recommenderArn`
-//!    identifies what to recommend from; an ARN whose own resource part names another
-//!    resource type references no such resource at all, which is
-//!    `InvalidInputException` (400), "The given … ARN is invalid" (see
-//!    [`crate::state::Denied::invalid_arn`]), and an ARN of the right type the registry
-//!    does not hold is `InvalidInputException` (400), "does not exist or is not active
-//!    yet" (see
+//!    identifies what to recommend from; a value that names no resource after that
+//!    member's own resource type references nothing the registry could hold, which is
+//!    `InvalidInputException` (400), "The given ARN is invalid" (unqualified by the
+//!    member's kind on this operation, see [`crate::state::require_reference`] and
+//!    [`crate::state::InvalidArnWording`]); a value that does not claim to be a resource
+//!    of that kind at all — another resource type, no owning account — is reported with
+//!    the kind (see [`crate::state::Denied::invalid_arn`]), and a COMPLETE reference the
+//!    registry does not hold is `InvalidInputException` (400), "does not exist or is not
+//!    active yet" (see
 //!    [`crate::state::Denied::unresolvable`]). A campaign whose solution version was
 //!    trained with `PERSONALIZED_RANKING` or `PERSONALIZED_ACTIONS` is served by
 //!    another operation, so it is `InvalidInputException` (400) here.
@@ -145,8 +148,13 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::{
-    self as registry, scoring, BoundFilter, Denied, Entity, Item, RequiredInput,
+    self as registry, scoring, BoundFilter, Denied, Entity, InvalidArnWording, Item, RequiredInput,
 };
+
+/// How THIS operation words its refusal of a value that names no resource of the kind its
+/// member references: WITHOUT the member's resource kind, where
+/// `GetActionRecommendations` names it ([`crate::state::InvalidArnWording`]).
+const INVALID_ARN_WORDING: InvalidArnWording = InvalidArnWording::Unqualified;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -334,6 +342,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 registry::present(input.filter_arn.as_deref()),
                 Entity::Items,
                 input.filter_values.as_ref(),
+                INVALID_ARN_WORDING,
             )
             .map_err(deny)?;
         let promotion = bind_promotion(&guard, requested_promotion)?;
@@ -519,7 +528,7 @@ fn resolve(
         (Some(_), Some(_)) => Err(invalid(BOTH_INFERENCE_TARGETS)),
         (None, None) => Err(invalid(NO_INFERENCE_TARGET)),
         (Some(arn), None) => {
-            let campaign = state.campaign(arn).map_err(deny)?;
+            let campaign = state.campaign(arn, INVALID_ARN_WORDING).map_err(deny)?;
             if !campaign.recipe_type.served_by(operation) {
                 return Err(invalid(format!(
                     "Campaign {arn} deploys a solution version trained with the {} recipe type; \
@@ -543,7 +552,7 @@ fn resolve(
             })
         }
         (None, Some(arn)) => {
-            let recommender = state.recommender(arn).map_err(deny)?;
+            let recommender = state.recommender(arn, INVALID_ARN_WORDING).map_err(deny)?;
             Ok(Resolved {
                 scope: recommender.arn.clone(),
                 description: format!("recommender {} ({})", recommender.arn, recommender.use_case),
@@ -629,6 +638,7 @@ fn bind_promotion(
             Some(requested.filter_arn),
             Entity::Items,
             requested.filter_values,
+            INVALID_ARN_WORDING,
         )
         .map_err(deny)?
     else {
