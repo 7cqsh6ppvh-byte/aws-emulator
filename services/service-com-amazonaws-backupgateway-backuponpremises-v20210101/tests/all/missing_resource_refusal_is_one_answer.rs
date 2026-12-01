@@ -7,12 +7,14 @@
 //! operation.
 //!
 //! The kind of resource that is missing is decided by what the operation resolves: an
-//! operation that resolves exactly one resource type is missing THAT resource whatever
-//! resource type the ARN happens to spell, and the tagging operations, which take any of
-//! this service's resources in one member, read the kind off the ARN. Every kind this
+//! operation that resolves exactly one resource type is missing THAT resource, and the
+//! tagging operations, which take any of this service's resources in one member, read the
+//! kind off the ARN. Every kind this
 //! service names is answered HTTP 400 with the `ErrorCode` naming it and a fixed sentence
-//! that carries no part of the request; an ARN of a resource type this service does not
-//! name at all keeps the status the modelled shape declares.
+//! that carries no part of the request. An ARN whose resource-type segment is not a kind
+//! the member names is not of that class at all: it identifies no resource of this endpoint,
+//! so it is refused as the invalid resource ARN it is
+//! (`region_scope_is_an_arn_validation_fault`) before any record is looked for.
 //!
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
 //! reusing the harness of `gateway_lifecycle`, so what is asserted is the wire behaviour.
@@ -27,8 +29,7 @@
 //! then the tagging operations crossed with every resource type this service's ARNs can
 //! name, which is the one member that has to tell them apart; and last, those same
 //! operations crossed with resource-type segments this service has no resource type for at
-//! all — the one arm whose refusal keeps the status the modelled shape declares and names
-//! no kind of resource in an `ErrorCode`.
+//! all — the class that identifies no resource of this endpoint and is refused as that.
 
 use std::collections::BTreeSet;
 
@@ -77,6 +78,45 @@ fn not_found(error_code: &str, message: &str) -> Refusal {
         shape: Some("ResourceNotFoundException".to_string()),
         error_code: Some(error_code.to_string()),
         message: message.to_string(),
+    }
+}
+
+/// The sentence this service states for an ARN whose RESOURCE TYPE is not a kind the member
+/// that carried it names. Written out rather than read off the crate, so what is asserted
+/// does not depend on the code under test.
+const UNEXPECTED_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
+
+/// The refusal this service states for an ARN it can identify no resource by: the common
+/// `ValidationException` at HTTP 400 with `ErrorCode` `InvalidResourceARN` and the fixed
+/// sentence for the way the ARN failed — one answer for that condition across the service
+/// (`region_scope_is_an_arn_validation_fault`), never a missing resource.
+fn invalid_resource_arn(message: &str) -> Refusal {
+    Refusal {
+        status: 400,
+        shape: Some("ValidationException".to_string()),
+        error_code: Some("InvalidResourceARN".to_string()),
+        message: message.to_string(),
+    }
+}
+
+/// What an ARN naming no gateway of this endpoint is refused with: the missing GATEWAY for a
+/// `gateway/<id>` ARN, and the invalid-resource-ARN answer for an ARN of any other kind —
+/// which is what the length rows take too, the modelled 50-character minimum being too
+/// short to spell `gateway/`.
+fn expected_for_gateway_arn(arn: &str) -> Refusal {
+    if arn.contains(":gateway/") {
+        not_found(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE)
+    } else {
+        invalid_resource_arn(UNEXPECTED_TYPE_MESSAGE)
+    }
+}
+
+/// [`expected_for_gateway_arn`] for the member that names a HYPERVISOR.
+fn expected_for_server_arn(arn: &str) -> Refusal {
+    if arn.contains(":hypervisor/") {
+        not_found(HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE)
+    } else {
+        invalid_resource_arn(UNEXPECTED_TYPE_MESSAGE)
     }
 }
 
@@ -209,7 +249,7 @@ async fn one_condition_is_answered_with_one_refusal_whichever_operation_asked() 
             answers.push((operation, refusal_of(&reply)));
         }
 
-        let expected = not_found(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE);
+        let expected = expected_for_gateway_arn(&arn);
         for (operation, answer) in &answers {
             assert_eq!(
                 answer, &expected,
@@ -270,9 +310,9 @@ async fn the_operation_that_models_no_resource_not_found_states_the_same_refusal
         .await;
         assert_eq!(
             refusal_of(&refused),
-            not_found(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE),
+            expected_for_gateway_arn(&arn),
             "case {case:?}: AssociateGatewayToServer must answer the service's one refusal \
-             for a missing gateway, got {:?}",
+             for that ARN's own condition, got {:?}",
             refused.body
         );
 
@@ -370,8 +410,8 @@ async fn the_server_end_of_an_association_states_the_same_refusal() {
     // refusal is about the ARN that was asked for rather than an empty store.
     let gateway = create(&router, "gw-assoc-server-end").await;
 
-    let expected = not_found(HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE);
     for (case, arn) in server_arns_naming_nothing(&router).await {
+        let expected = expected_for_server_arn(&arn);
         let refused = call(
             &router,
             "AssociateGatewayToServer",
@@ -382,16 +422,19 @@ async fn the_server_end_of_an_association_states_the_same_refusal() {
         assert_eq!(
             answer, expected,
             "case {case:?}: AssociateGatewayToServer must answer the service's one refusal \
-             for a missing hypervisor with {expected:?}, got {answer:?}"
+             for that ARN's own condition with {expected:?}, got {answer:?}"
         );
-        // Stated the other way round as well, because this is the half a reader could take
-        // for an invalid parameter: a missing resource is never re-told as one.
-        assert_ne!(
-            answer.shape.as_deref(),
-            Some("ValidationException"),
-            "case {case:?}: an ARN that resolves to nothing must not be refused as an \
-             invalid parameter, got {answer:?}"
-        );
+        // Stated the other way round as well for the rows that really name a hypervisor,
+        // because this is the half a reader could take for an invalid parameter: a missing
+        // resource is never re-told as one.
+        if arn.contains(":hypervisor/") {
+            assert_ne!(
+                answer.shape.as_deref(),
+                Some("ValidationException"),
+                "case {case:?}: an ARN that resolves to nothing must not be refused as an \
+                 invalid parameter, got {answer:?}"
+            );
+        }
         assert!(
             !answer.message.contains(arn.as_str()),
             "case {case:?}: the refusal must not echo the ARN the request carried, got \
@@ -428,7 +471,8 @@ async fn the_server_end_of_an_association_states_the_same_refusal() {
 /// The other half of the rule: the operations that take ANY resource of this service in one
 /// member answer for the resource TYPE the ARN names, so unifying the answer per condition
 /// did not flatten refusals that differ on the wire. A type this service does not name at
-/// all has no `ErrorCode` of its own and keeps the status the modelled shape declares.
+/// all names no resource of this endpoint, so it is refused as the invalid resource ARN it
+/// is rather than as a missing resource of some kind.
 #[tokio::test]
 async fn the_tagging_operations_answer_for_the_resource_type_the_arn_names() {
     let engine = build_engine();
@@ -475,15 +519,7 @@ async fn the_tagging_operations_answer_for_the_resource_type_the_arn_names() {
         (
             "a resource type this service does not name",
             arn_of("appliance", "ap-1111111111111111"),
-            Refusal {
-                status: 404,
-                shape: Some("ResourceNotFoundException".to_string()),
-                error_code: None,
-                message: format!(
-                    "The resource 'arn:aws:backup-gateway:{REGION}:{}:appliance/ap-1111111111111111' was not found.",
-                    engine::EMULATOR_ACCOUNT_ID
-                ),
-            },
+            invalid_resource_arn(UNEXPECTED_TYPE_MESSAGE),
         ),
     ];
 
@@ -500,12 +536,6 @@ async fn the_tagging_operations_answer_for_the_resource_type_the_arn_names() {
         }
     }
 }
-
-/// The status `ResourceNotFoundException`'s own `@httpError` declares, which the refusal of
-/// an ARN naming a resource type this service has none of KEEPS
-/// (`smithy_query(query="operation",operation="TagResource")` lists the shape as
-/// `httpError: 404`); every resource type this service does name overrides it with 400.
-const MODELLED_NOT_FOUND_STATUS: u16 = 404;
 
 /// Resource-type segments this service has no resource type for — neither its
 /// `GATEWAY_RESOURCE_TYPE`, nor its `HYPERVISOR_RESOURCE_TYPE`, nor its
@@ -552,24 +582,19 @@ fn arns_of_types_this_service_has_none_of() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The one arm the rule carves out, over the whole class and not one ARN: an ARN whose
-/// resource-type segment names no resource type this service has is refused with the status
-/// the modelled shape declares, with NO `ErrorCode` member — there is no kind of resource
-/// for a code to name — and with the one sentence that words the condition around the ARN
-/// asked for, the same from all three operations that can be handed such an ARN.
+/// The class the rule carves out, over the whole class and not one ARN: an ARN whose
+/// resource-type segment names no resource type this service has identifies no resource of
+/// this endpoint at all, so it is refused as the invalid resource ARN it is — the common
+/// `ValidationException` at 400 with `ErrorCode` `InvalidResourceARN` and the fixed sentence
+/// for an unexpected type, which echoes no part of the request — the same from all three
+/// operations that can be handed such an ARN, and never as a missing resource of some kind.
 #[tokio::test]
-async fn a_resource_type_this_service_has_none_of_keeps_the_status_the_shape_declares() {
+async fn a_resource_type_this_service_has_none_of_is_refused_as_an_invalid_resource_arn() {
     let engine = build_engine();
     let router = build_router(&engine);
 
+    let expected = invalid_resource_arn(UNEXPECTED_TYPE_MESSAGE);
     for (case, arn) in arns_of_types_this_service_has_none_of() {
-        let expected = Refusal {
-            status: MODELLED_NOT_FOUND_STATUS,
-            shape: Some("ResourceNotFoundException".to_string()),
-            error_code: None,
-            message: format!("The resource '{arn}' was not found."),
-        };
-
         let mut answers: Vec<(&str, Refusal)> = Vec::new();
         for (operation, body) in tagging_requests(&arn) {
             let refused = call(&router, operation, &body).await;
@@ -580,15 +605,15 @@ async fn a_resource_type_this_service_has_none_of_keeps_the_status_the_shape_dec
                  none of must answer {expected:?}, got {answer:?}"
             );
             assert!(
-                answer.error_code.is_none(),
-                "case {case:?}: {operation} must state no ErrorCode where no kind of \
-                 resource is named, got {answer:?}"
+                !answer.message.contains(arn.as_str()),
+                "case {case:?}: {operation} must not echo the ARN the request carried, got \
+                 {answer:?}"
             );
             assert_ne!(
                 answer.shape.as_deref(),
-                Some("ValidationException"),
-                "case {case:?}: {operation} must not re-tell a missing resource as an \
-                 invalid parameter, got {answer:?}"
+                Some("ResourceNotFoundException"),
+                "case {case:?}: {operation} must not re-tell an ARN it can identify no \
+                 resource by as a resource it looked for and missed, got {answer:?}"
             );
             answers.push((operation, answer));
         }
@@ -636,9 +661,11 @@ async fn the_carve_out_leaves_the_resource_types_this_service_does_have_served()
         for (operation, body) in tagging_requests(&arn) {
             let refused = call(&router, operation, &body).await;
             assert_eq!(
-                refused.status, MODELLED_NOT_FOUND_STATUS,
+                refusal_of(&refused),
+                invalid_resource_arn(UNEXPECTED_TYPE_MESSAGE),
                 "case {case:?}: {operation} must still refuse the ARN, got {} {:?}",
-                refused.status, refused.body
+                refused.status,
+                refused.body
             );
         }
     }

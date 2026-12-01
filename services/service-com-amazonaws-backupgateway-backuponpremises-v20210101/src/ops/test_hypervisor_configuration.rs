@@ -33,7 +33,11 @@
 //! conditions: a `GatewayArn` naming no gateway makes the configuration under test an
 //! invalid REQUEST (`ValidationException` with [`crate::state::INVALID_PARAMETER`]),
 //! while a `Host` no record of this service names is the missing HYPERVISOR this service
-//! refuses one way everywhere ([`crate::state::MissingResource::Hypervisor`]).
+//! refuses one way everywhere ([`crate::state::MissingResource::Hypervisor`]). Before
+//! either, a `GatewayArn` that identifies no gateway of this endpoint at all — of another
+//! region, or of another resource type — is refused as the invalid resource identifier it
+//! is ([`crate::state::resolve_resource_arn`]) — a fact of the request, so it is
+//! settled before the store is asked anything.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +180,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A gateway and a hypervisor are both REGIONAL — the region each is minted in is a
-        // segment of the ARN it is keyed under — so this endpoint reaches only the records
-        // of the region the request itself was addressed to
-        // (`crate::state::arn_is_in_region`): neither a gateway nor a hypervisor record of
-        // another region is part of what this endpoint holds, exactly as this region's
-        // listings do not report them. WHICH refusal states that for the `GatewayArn` is
-        // this operation's own: it is the carve-out `crate::state`'s region-scope rule
-        // names, because the invalid-request refusal below is asked for the whole
-        // configuration under test rather than resolved as a resource.
+        // A gateway and a hypervisor are both REGIONAL, and a `GatewayArn` names a GATEWAY
+        // — the region and the resource type being segments of the ARN this service minted
+        // and keys the record under. So a `GatewayArn` of another region, and one naming
+        // another kind of resource, identify no gateway HERE, exactly as this region's
+        // `ListGateways` does not report one: either way it is refused as the invalid
+        // resource identifier it is (`crate::state::resolve_resource_arn`, the one place
+        // this service answers that condition) rather than as the invalid-request refusal
+        // below, which is about the configuration under test. The hypervisor this test
+        // reaches is named by its HOST and not by an ARN, so for that half the region
+        // decides only which records the lookup sees.
+        crate::state::resolve_resource_arn(
+            &input.gateway_arn,
+            &[crate::state::MintedResource::Gateway],
+            ctx.parts(),
+            TestHypervisorConfigurationErrorModeled::ValidationException,
+        )?;
         let region = crate::state::request_region(ctx.parts());
-        let gateway_in_request_region =
-            crate::state::arn_is_in_region(&input.gateway_arn, &region);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TestHypervisorConfigurationErrorModeled::InternalServerException(
@@ -218,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ValidationException` and `crate::state::INVALID_PARAMETER`, not through
         // `crate::state::MissingResource`. The sentence states no member and echoes no
         // value, so nothing of the request comes back in it.
-        if !gateway_in_request_region || store.gateway(&input.gateway_arn).is_none() {
+        if store.gateway(&input.gateway_arn).is_none() {
             return Err(TestHypervisorConfigurationErrorModeled::ValidationException(
                 ValidationException {
                     error_code: Some(crate::state::INVALID_PARAMETER.to_string()),
@@ -244,7 +253,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // hypervisor that is missing. The sentence that case states names no value, so
             // the host the caller named the hypervisor by is not echoed back.
             return Err(crate::state::MissingResource::Hypervisor.refusal(
-                &input.host,
                 TestHypervisorConfigurationErrorModeled::ResourceNotFoundException,
             ));
         }

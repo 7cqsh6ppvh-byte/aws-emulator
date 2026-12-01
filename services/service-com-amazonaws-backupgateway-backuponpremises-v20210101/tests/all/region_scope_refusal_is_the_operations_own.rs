@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for WHICH refusal an out-of-region ARN takes, operation by operation.
+//! End-to-end tests for WHICH refusal an ARN that names no record takes, operation by
+//! operation.
 //!
-//! The rule under test: an operation that resolves a single ARN reaches only the records of
-//! the Region its request was addressed to, so an ARN of another Region names no resource
-//! that endpoint holds and takes exactly the refusal that SAME operation states for an ARN
-//! naming no record at all — the missing-resource refusal where the operation resolves the
-//! ARN, and the operation's OWN gate refusal where that gate is asked before any
-//! existence lookup, because one gate refusal covers every ARN the operation cannot act on
-//! and splitting it would tell the cases apart. Nothing is read and nothing is written
-//! either way.
+//! The rule under test: an ARN OF THE REGION a request was addressed to that names no
+//! record of this service is refused by the refusal that OPERATION states — the
+//! missing-resource refusal naming the kind of resource it resolves, and the operation's OWN
+//! gate refusal where that gate is asked before any existence lookup, because one gate
+//! refusal covers every ARN the operation cannot act on and splitting it would tell the
+//! cases apart. Nothing is read and nothing is written either way.
 //!
-//! The sibling `regional_single_resource_scope` pins the EQUALITY — a cross-Region call is
-//! answered exactly as a call naming nothing is — over every single-ARN operation; this
-//! suite pins the ANSWER each class of operation states, so the two gated operations
-//! (`StartVirtualMachinesMetadataSync`'s property-mappings precondition and
-//! `TestHypervisorConfiguration`'s invalid-request refusal) cannot drift into a
-//! missing-resource refusal that reveals whether the ARN named a record of another Region.
+//! An ARN of ANOTHER region is a different condition: it identifies no resource at this
+//! endpoint at all, which this service answers the one way for every operation — the
+//! sibling `region_scope_is_an_arn_validation_fault` pins that answer, and
+//! `regional_single_resource_scope` the scope it follows from. This suite is the other side
+//! of that line: what an operation states when the ARN really is one of its own region's.
 //!
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter` —
 //! the harness of `gateway_lifecycle` — so what is asserted is the wire behaviour, and the
@@ -24,52 +22,27 @@
 //!
 //! The table below spans the class the rule generalises over: reads, writes, deletes and
 //! the tagging operations, over all three resource kinds this service names, crossed with
-//! Regions differing in whether they hold records of their own — plus the two operations
-//! whose own gate answers first, which is the carve-out the rule has to state.
-
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::SystemTime;
+//! the Regions a request is addressed to — plus the two operations whose own gate answers
+//! first, which is the carve-out the rule has to state.
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
-
-use backup_gateway::state::{service_state, VirtualMachineInventory};
-
-use crate::gateway_lifecycle::{
-    build_engine, build_router, call_in_region, create_body, issued_activation_key_for, Reply,
-    REGION,
-};
+use crate::gateway_lifecycle::{build_engine, build_router, call_in_region, Reply, REGION};
 use crate::gateway_server_association::message_of;
 use crate::hypervisor_configuration_test::store_snapshot;
 
-/// The region whose records every cross-region call below names: the one the sibling suites
-/// sign for.
-const OWNER: &str = REGION;
-
-/// The `Host` each region's hypervisor is configured for, inside the modelled
-/// `@length(min: 3, max: 128)` (`smithy_query(query="shape",shape="Host")`). One host per
-/// region, so a host resolves a configuration in exactly one of them.
-const OWNER_HOST: &str = "198.51.100.91";
-const NEIGHBOUR_HOST: &str = "198.51.100.92";
-
-/// The client tag every seeded record carries, so an untagging call has a key to remove.
-const TAG_KEY: &str = "env";
-
-/// The regions that did NOT mint the records under test, and why each is a row: the rows
-/// differ in what the refusing region holds of its own.
-const OTHER_REGIONS: [(&str, &str); 2] = [
-    (
-        "another continent's region, holding records of its own",
-        NEIGHBOUR,
-    ),
-    ("a region holding no record at all", "ap-southeast-2"),
+/// The regions every call below is addressed to, and why each is a row: the rule is about
+/// the refusal an operation states, so the rows differ in the region the request names its
+/// own records in — including the one an unsigned request falls back to.
+const REGIONS: [(&str, &str); 3] = [
+    ("the region the sibling suites sign for", REGION),
+    ("another continent's region", "eu-central-1"),
+    ("the region an unsigned request falls back to", "us-east-1"),
 ];
 
-/// The second region the fixture seeds records in.
-const NEIGHBOUR: &str = "eu-central-1";
+/// The client tag an untagging call names, so the request is well formed whatever the ARN
+/// resolves to.
+const TAG_KEY: &str = "env";
 
 /// One refusal as a client reads it: the HTTP status, the awsJson error shape, the
 /// `ErrorCode` member of that shape and the whole sentence.
@@ -123,19 +96,41 @@ const INVALID_REQUEST: Expected = (
     "The specified request contains invalid parameters.",
 );
 
-/// The resources of one region, as that region's endpoint minted them.
+/// ARNs of one region that NOTHING was ever created under: well formed enough to reach a
+/// handler and of the very region the request is addressed to, so the only thing left for
+/// the handler to refuse is that the ARN names no record.
 #[derive(Debug, Clone)]
 struct Arns {
     gateway: String,
     hypervisor: String,
     machine: String,
-    /// The host the hypervisor above is configured for — what a configuration test names
-    /// instead of an ARN.
+    /// The host a configuration test names instead of an ARN — one no record of this
+    /// service is configured for.
     host: String,
 }
 
+/// An ARN of this service in `region` naming `resource_type`/`id`, spelled out here rather
+/// than taken from the crate so what is asserted does not depend on the code that mints
+/// one: `arn:aws:backup-gateway:<region>:<account>:<type>/<id>`
+/// (`smithy_query(query="shape",shape="GatewayArn")`).
+fn arn_in(region: &str, resource_type: &str, id: &str) -> String {
+    format!(
+        "arn:aws:backup-gateway:{region}:{}:{resource_type}/{id}",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+fn absent_arns(region: &str) -> Arns {
+    Arns {
+        gateway: arn_in(region, "gateway", "bgw-0000000000000921"),
+        hypervisor: arn_in(region, "hypervisor", "hv-0000000000000921"),
+        machine: arn_in(region, "vm", "vm-0000000000000921"),
+        host: "203.0.113.91".to_string(),
+    }
+}
+
 /// One operation under test, the request body naming the resources of `arns`, and the
-/// refusal that operation states for an ARN it cannot act on.
+/// refusal that operation states for an ARN of its own region it cannot act on.
 ///
 /// Every other modelled constraint on the body is satisfied, so the only thing left for a
 /// handler to decide is whether it resolves the ARN at all.
@@ -194,7 +189,7 @@ fn rows() -> Vec<Row> {
             resource: "gateway",
             operation: "UpdateGatewayInformation",
             body: |arns| {
-                json!({ "GatewayArn": arns.gateway, "GatewayDisplayName": "renamed-elsewhere" })
+                json!({ "GatewayArn": arns.gateway, "GatewayDisplayName": "renamed-nowhere" })
             },
             expected: MISSING_GATEWAY,
         },
@@ -276,7 +271,7 @@ fn rows() -> Vec<Row> {
             body: |arns| {
                 json!({
                     "ResourceARN": arns.hypervisor,
-                    "Tags": [{ "Key": TAG_KEY, "Value": "written-elsewhere" }],
+                    "Tags": [{ "Key": TAG_KEY, "Value": "written-nowhere" }],
                 })
             },
             expected: MISSING_HYPERVISOR,
@@ -294,7 +289,7 @@ fn rows() -> Vec<Row> {
             expected: MISSING_MACHINE,
         },
         // The two carve-outs: the gate each one asks BEFORE any existence lookup is what
-        // answers, so the out-of-region ARN takes that one refusal and not a
+        // answers, so an ARN naming no record takes that one refusal and not a
         // missing-resource one.
         Row {
             resource: "hypervisor",
@@ -309,31 +304,6 @@ fn rows() -> Vec<Row> {
             expected: INVALID_REQUEST,
         },
     ]
-}
-
-/// An ARN of this service in `region` naming `resource_type`/`id`, spelled out here rather
-/// than taken from the crate so what is asserted does not depend on the code that mints
-/// one: `arn:aws:backup-gateway:<region>:<account>:<type>/<id>`
-/// (`smithy_query(query="shape",shape="GatewayArn")`).
-fn arn_in(region: &str, resource_type: &str, id: &str) -> String {
-    format!(
-        "arn:aws:backup-gateway:{region}:{}:{resource_type}/{id}",
-        engine::EMULATOR_ACCOUNT_ID
-    )
-}
-
-/// ARNs of `region` that NOTHING was ever created under — the comparison every cross-region
-/// answer is held against: well formed enough to reach a handler, so the only thing left
-/// for it to refuse is that the ARN names no record.
-fn absent_arns(region: &str) -> Arns {
-    Arns {
-        gateway: arn_in(region, "gateway", "bgw-0000000000000921"),
-        hypervisor: arn_in(region, "hypervisor", "hv-0000000000000921"),
-        machine: arn_in(region, "vm", "vm-0000000000000921"),
-        // A host no region of this fixture holds a configuration for, so a configuration
-        // test naming it resolves no hypervisor either.
-        host: "203.0.113.91".to_string(),
-    }
 }
 
 /// What one refusal said, reduced to the parts a client branches on.
@@ -366,247 +336,92 @@ fn expected_refusal(expected: Expected) -> Refusal {
     }
 }
 
-/// One store, holding a full set of records in `OWNER` and another in `NEIGHBOUR`.
-struct Fixture {
-    engine: Arc<engine::InMemoryEngine>,
-    router: MultiServiceRouter,
-    owner: Arns,
-}
-
-/// One call that must be SERVED, and its reply.
-async fn served(router: &MultiServiceRouter, region: &str, operation: &str, body: &Value) -> Reply {
-    let reply = call_in_region(router, region, operation, body).await;
-    assert_eq!(
-        reply.status, 200,
-        "seeding {region}: {operation} must answer 200, got {} {:?}",
-        reply.status, reply.body
-    );
-    reply
-}
-
-/// Everything one region holds: a gateway, a hypervisor it is associated with, the property
-/// mappings a metadata sync needs, one virtual machine of that hypervisor's inventory, and
-/// a client tag on each of the three — so every row below names a record that really
-/// exists, in the region that minted it.
-async fn seed_region(
-    engine: &Arc<engine::InMemoryEngine>,
-    router: &MultiServiceRouter,
-    region: &str,
-    host: &str,
-) -> Arns {
-    let activation_key = issued_activation_key_for(router, region).await;
-    let created = served(
-        router,
-        region,
-        "CreateGateway",
-        &create_body(&format!("gw-{region}"), &activation_key, &BTreeMap::new()),
-    )
-    .await;
-    let gateway = created.gateway_arn().to_string();
-
-    let imported = served(
-        router,
-        region,
-        "ImportHypervisorConfiguration",
-        &json!({ "Name": format!("hv-{region}"), "Host": host }),
-    )
-    .await;
-    let hypervisor = imported
-        .str_at("/HypervisorArn")
-        .unwrap_or_else(|| panic!("no HypervisorArn in {:?}", imported.body))
-        .to_string();
-
-    served(
-        router,
-        region,
-        "AssociateGatewayToServer",
-        &json!({ "GatewayArn": gateway, "ServerArn": hypervisor }),
-    )
-    .await;
-    served(
-        router,
-        region,
-        "PutHypervisorPropertyMappings",
-        &json!({
-            "HypervisorArn": hypervisor,
-            "IamRoleArn": role_arn(),
-            "VmwareToAwsTagMappings": property_mappings(),
-        }),
-    )
-    .await;
-
-    // A virtual machine is not minted by any operation of this model: it reaches the
-    // service as part of the inventory of the hypervisor it runs on — in that hypervisor's
-    // own region — which is the channel `record_virtual_machine` stands for.
-    let machine = {
-        let state = service_state(&**engine).expect("the in-memory engine must expose this state");
-        let mut store = state.lock();
-        store
-            .record_virtual_machine(
-                region,
-                &hypervisor,
-                VirtualMachineInventory {
-                    name: format!("vm-{region}"),
-                    host_name: format!("vm-{region}"),
-                    path: "/Datacenter/vm/0".to_string(),
-                    last_backup_date: None,
-                    vmware_tags: Vec::new(),
-                },
-                SystemTime::now(),
-            )
-            .unwrap_or_else(|| {
-                panic!("the store must record a machine on the hypervisor imported in {region}")
-            })
-            .arn
-    };
-
-    for arn in [&gateway, &hypervisor, &machine] {
-        served(
-            router,
-            region,
-            "TagResource",
-            &json!({ "ResourceARN": arn, "Tags": [{ "Key": TAG_KEY, "Value": "seeded" }] }),
-        )
-        .await;
-    }
-
-    Arns {
-        gateway,
-        hypervisor,
-        machine,
-        host: host.to_string(),
-    }
-}
-
-async fn fixture() -> Fixture {
+/// RULE: an ARN of the region a request was addressed to that names no record takes exactly
+/// the refusal its own operation states — the missing resource the ARN names where the
+/// operation resolves it, and the gate's own refusal where that gate is asked first — and
+/// nothing is read or written.
+#[tokio::test]
+async fn an_arn_naming_no_record_takes_the_refusal_its_own_operation_states() {
     let engine = build_engine();
     let router = build_router(&engine);
-    let owner = seed_region(&engine, &router, OWNER, OWNER_HOST).await;
-    seed_region(&engine, &router, NEIGHBOUR, NEIGHBOUR_HOST).await;
-    Fixture {
-        engine,
-        router,
-        owner,
-    }
-}
-
-/// RULE: an ARN of another Region takes exactly the refusal its own operation states for an
-/// ARN naming no record at all — the missing resource the ARN names where the operation
-/// resolves it, and the gate's own refusal where that gate is asked first — and nothing is
-/// read or written.
-#[tokio::test]
-async fn an_out_of_region_arn_takes_the_refusal_its_own_operation_states() {
-    let fixture = fixture().await;
-    let before = store_snapshot(&fixture.engine);
+    let before = store_snapshot(&engine);
 
     for row in rows() {
-        for (region_case, region) in OTHER_REGIONS {
-            let crossed = refusal_of(
-                &call_in_region(
-                    &fixture.router,
-                    region,
-                    row.operation,
-                    &(row.body)(&fixture.owner),
-                )
-                .await,
+        for (region_case, region) in REGIONS {
+            let refused = refusal_of(
+                &call_in_region(&router, region, row.operation, &(row.body)(&absent_arns(region)))
+                    .await,
             );
             assert_eq!(
-                crossed,
+                refused,
                 expected_refusal(row.expected),
-                "case {} on a {} of {OWNER} signed for {region} ({region_case}): the refusal \
-                 must be the one this operation states, got {crossed:?}",
+                "case {} on a {} of {region} ({region_case}) naming no record: the refusal \
+                 must be the one this operation states, got {refused:?}",
                 row.operation,
                 row.resource
-            );
-
-            // ... and it is the SAME answer that operation gives an ARN of the Region it was
-            // addressed to that names nothing at all, so no part of it tells a record of
-            // another Region from no record.
-            let absent = refusal_of(
-                &call_in_region(
-                    &fixture.router,
-                    region,
-                    row.operation,
-                    &(row.body)(&absent_arns(region)),
-                )
-                .await,
-            );
-            assert_eq!(
-                absent, crossed,
-                "case {} in {region} ({region_case}): an ARN naming no record must take the \
-                 very same refusal, got {absent:?} against {crossed:?}",
-                row.operation
             );
         }
     }
 
-    let after = store_snapshot(&fixture.engine);
+    let after = store_snapshot(&engine);
     assert_eq!(
         after, before,
-        "a call another region's endpoint refused must leave the store as it was, got \
-         {after} against {before}"
+        "a refused call must leave the store as it was, got {after} against {before}"
     );
 }
 
-/// RULE (its carve-out half): the two operations whose own gate is asked BEFORE any
-/// existence lookup answer an out-of-region ARN through that gate — never with a
-/// missing-resource refusal, which would reveal that the ARN named a record of another
-/// Region — while the Region that owns the records serves the very same request.
-#[tokio::test]
-async fn a_gated_operation_answers_an_out_of_region_arn_through_its_own_gate() {
-    let fixture = fixture().await;
-    let before = store_snapshot(&fixture.engine);
+/// One gated operation: the case, the operation, the body naming nothing, and the gate
+/// refusal it states.
+type GatedRow = (&'static str, &'static str, fn(&Arns) -> Value, Expected);
 
-    // (case, operation, the body naming the owner's records, that operation's gate refusal)
-    let gated: [(&str, &str, Value, Expected); 2] = [
+/// RULE (its carve-out half): the two operations whose own gate is asked BEFORE any
+/// existence lookup answer an ARN naming no record through that gate — never with a
+/// missing-resource refusal, which would reveal whether the ARN named a record at all.
+#[tokio::test]
+async fn a_gated_operation_answers_an_unresolvable_arn_through_its_own_gate() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+    let before = store_snapshot(&engine);
+
+    // (case, operation, the body naming nothing, that operation's gate refusal)
+    let gated: [GatedRow; 2] = [
         (
-            "a metadata sync of a hypervisor of another region, whose mappings ARE configured \
-             where it lives",
+            "a metadata sync of a hypervisor this service holds no record of",
             "StartVirtualMachinesMetadataSync",
-            json!({ "HypervisorArn": fixture.owner.hypervisor }),
+            |arns| json!({ "HypervisorArn": arns.hypervisor }),
             MAPPINGS_NOT_CONFIGURED,
         ),
         (
-            "a configuration test naming a gateway of another region",
+            "a configuration test naming a gateway this service holds no record of",
             "TestHypervisorConfiguration",
-            json!({ "GatewayArn": fixture.owner.gateway, "Host": fixture.owner.host }),
+            |arns| json!({ "GatewayArn": arns.gateway, "Host": arns.host }),
             INVALID_REQUEST,
         ),
     ];
 
     for (case, operation, body, expected) in &gated {
-        for (region_case, region) in OTHER_REGIONS {
-            let refused =
-                refusal_of(&call_in_region(&fixture.router, region, operation, body).await);
+        for (region_case, region) in REGIONS {
+            let refused = refusal_of(
+                &call_in_region(&router, region, operation, &body(&absent_arns(region))).await,
+            );
             assert_eq!(
                 refused,
                 expected_refusal(*expected),
-                "case {case:?} signed for {region} ({region_case}): the gate's own refusal \
+                "case {case:?} addressed to {region} ({region_case}): the gate's own refusal \
                  must answer, got {refused:?}"
             );
             assert_ne!(
                 refused.shape.as_deref(),
                 Some("ResourceNotFoundException"),
-                "case {case:?} signed for {region} ({region_case}): the gate refusal must not \
-                 become a missing-resource refusal, got {refused:?}"
+                "case {case:?} addressed to {region} ({region_case}): the gate refusal must \
+                 not become a missing-resource refusal, got {refused:?}"
             );
         }
     }
 
-    let after = store_snapshot(&fixture.engine);
+    let after = store_snapshot(&engine);
     assert_eq!(
         after, before,
         "a gate refusal must leave the store as it was, got {after} against {before}"
     );
-
-    // The Region that OWNS the records serves both requests, so what the gate refusals
-    // above answered is the Region the call was addressed to and not the request itself.
-    for (case, operation, body, _) in &gated {
-        let owned = call_in_region(&fixture.router, OWNER, operation, body).await;
-        assert_eq!(
-            owned.status, 200,
-            "case {case:?}: {OWNER} must serve the very same request, got {} {:?}",
-            owned.status, owned.body
-        );
-    }
 }

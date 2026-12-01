@@ -104,7 +104,10 @@
 //!   this SERVICE models for every operation, which
 //!   `smithy_query(query="operation",operation="PutHypervisorPropertyMappings")` therefore
 //!   lists for this one (beside `InternalServerException` and `ThrottlingException`) even
-//!   though the operation shape itself does not — hence `extra_errors` below.
+//!   though the operation shape itself does not — hence `extra_errors` below. The same
+//!   shape, with `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`], answers a
+//!   `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose region
+//!   segment is not this endpoint's, or whose resource type is not a hypervisor.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -159,11 +162,9 @@ impl From<PutHypervisorPropertyMappingsErrorModeled> for PutHypervisorPropertyMa
 ///
 /// Named once and returned from every place this operation can reach the condition, so the
 /// answer cannot depend on which lookup noticed it.
-fn hypervisor_not_found(hypervisor_arn: &str) -> PutHypervisorPropertyMappingsError {
-    crate::state::MissingResource::Hypervisor.refusal(
-        hypervisor_arn,
-        PutHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException,
-    )
+fn hypervisor_not_found() -> PutHypervisorPropertyMappingsError {
+    crate::state::MissingResource::Hypervisor
+        .refusal(PutHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException)
 }
 
 /// The `PutHypervisorPropertyMappings` operation.
@@ -202,15 +203,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A hypervisor is REGIONAL — its region is a segment of the ARN it is minted and
-        // keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // hypervisor here, exactly as this region's `ListHypervisors` does not report it,
-        // so it is refused as the missing hypervisor it is and NOTHING is written.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.hypervisor_arn, ctx.parts());
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PutHypervisorPropertyMappingsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -242,6 +234,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         )?;
 
+        // A hypervisor is REGIONAL and a `HypervisorArn` names a HYPERVISOR — the region
+        // and the resource type are both segments of the ARN this service minted and keys
+        // the record under — so an ARN of another region, and one naming another kind of
+        // resource, identify no hypervisor HERE, exactly as this region's `ListHypervisors`
+        // does not report one. Either way the ARN is refused as the invalid resource
+        // identifier it is (`crate::state::resolve_resource_arn`, the one place this service
+        // answers that condition) and NOTHING is written. Like the tag rules above it this
+        // is a fact of the REQUEST, so it is settled before the store is asked anything.
+        crate::state::resolve_resource_arn(
+            &input.hypervisor_arn,
+            &[crate::state::MintedResource::Hypervisor],
+            ctx.parts(),
+            PutHypervisorPropertyMappingsErrorModeled::ValidationException,
+        )?;
+
         // What is left are two facts of the STORE, asked in this order: does this service
         // hold the hypervisor the request names, and — only then — which appliance would
         // apply these mappings.
@@ -258,8 +265,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // some OTHER resource still points at cannot change this answer. Nothing is written
         // before either gate passes, so the refusal is the same however often it is
         // repeated.
-        if !in_request_region || store.hypervisor(&input.hypervisor_arn).is_none() {
-            return Err(hypervisor_not_found(&input.hypervisor_arn));
+        if store.hypervisor(&input.hypervisor_arn).is_none() {
+            return Err(hypervisor_not_found());
         }
 
         // Only for a hypervisor this store HOLDS is there an appliance to ask about. A
@@ -286,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(updated) = store.set_property_mappings(&input.hypervisor_arn, mappings) else {
             // Unreachable while that guard is held; were the record ever absent here, the
             // condition is the one the first gate answers, answered identically.
-            return Err(hypervisor_not_found(&input.hypervisor_arn));
+            return Err(hypervisor_not_found());
         };
 
         // The ARN comes back off the record the store now holds, not off the request.

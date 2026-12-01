@@ -100,23 +100,27 @@
 //! region the listing request itself was addressed to ([`arn_is_in_region`], applied
 //! before the page is cut), whichever resource it lists: one store serves every region a
 //! client addresses, and a listing is an account-and-region listing, never a listing of
-//! every region at once. That scope is not the listings' alone: an operation that resolves
-//! ONE ARN reaches only the records of the region ITS request was addressed to
-//! ([`arn_is_in_request_region`]), so an ARN of another region names no resource that
-//! endpoint holds and takes exactly the refusal that OPERATION states for an ARN naming no
-//! record at all, with nothing read and nothing written — a region never reports, writes or
-//! deletes a record another region's listing owns. For an operation that RESOLVES the ARN
-//! that refusal is the missing resource it names ([`MissingResource`]). The carve-out —
-//! stated here the way [`MissingResource::Other`]'s doc carves itself out of the rule above
-//! it — is an operation whose own gate is asked BEFORE any existence lookup, where that one
-//! gate refusal already covers every ARN the operation cannot act on and splitting it in two
-//! would reveal which: `StartVirtualMachinesMetadataSync` answers its property-mappings
-//! precondition ([`MAPPINGS_NOT_CONFIGURED`]) and `TestHypervisorConfiguration` the
-//! invalid-request refusal its whole request takes ([`INVALID_PARAMETER`]). Either way the
-//! region a call was addressed to decides which records it reaches and never which refusal
-//! it states, so the two sides cannot disagree about what an endpoint holds
-//! (`tests/all/regional_single_resource_scope.rs` pins the one answer per operation,
-//! `tests/all/region_scope_refusal_is_the_operations_own.rs` which answer that is).
+//! every region at once. That scope is not the listings' alone: an operation that takes
+//! ONE of this service's resource ARNs acts only on the records of the region ITS request
+//! was addressed to ([`arn_is_in_request_region`]), and only on resources of the KIND the
+//! member that carried the ARN names. An ARN failing either — another region's segment, or
+//! a resource type the member does not name — identifies no resource at THIS endpoint, so
+//! it is refused as a fault in the resource IDENTIFIER: the common `ValidationException`
+//! with [`INVALID_RESOURCE_ARN`] and the sentence for the way it failed
+//! ([`INVALID_RESOURCE_ARN_MESSAGE`], [`UNEXPECTED_RESOURCE_TYPE_MESSAGE`]), composed in one
+//! place ([`resolve_resource_arn`]), with nothing read and nothing written — and a region
+//! never reports, writes or deletes a record another region's listing owns. Both questions
+//! are decided from the REQUEST alone, so every operation asks them FIRST: before it
+//! resolves the ARN, and before any precondition of its own
+//! (`StartVirtualMachinesMetadataSync`'s property mappings, [`MAPPINGS_NOT_CONFIGURED`], or
+//! `TestHypervisorConfiguration`'s invalid-request refusal, [`INVALID_PARAMETER`]) — so an
+//! ARN this endpoint cannot identify a resource by is never reported as a resource it
+//! looked for and missed ([`MissingResource`]), as a permissions failure, or as an unmet
+//! precondition of what the caller asked to do. One condition, one answer, for every
+//! resource and every operation
+//! (`tests/all/regional_single_resource_scope.rs` pins that the records of another region
+//! are out of reach, `tests/all/region_scope_is_an_arn_validation_fault.rs` which answer
+//! says so).
 //!
 //! A hypervisor also carries its PROPERTY MAPPINGS ([`StoredPropertyMappings`]) — the
 //! VMware-to-Amazon tag mappings and the IAM role they are applied with. They live on
@@ -177,7 +181,8 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
     BandwidthRateLimitInterval, Gateway, GatewayDetails, Hypervisor, HypervisorDetails,
-    MaintenanceStartTime, ResourceNotFoundException, Tag, VirtualMachine, VirtualMachineDetails,
+    MaintenanceStartTime, ResourceNotFoundException, Tag, ValidationException, VirtualMachine,
+    VirtualMachineDetails,
 };
 
 /// The modelled mapping shape a stored property mapping is kept as, re-exported so the
@@ -316,6 +321,40 @@ pub const INVALID_PARAMETER: &str = "InvalidParameter";
 /// See [`INVALID_PARAMETER`]: the sentence AWS states for that refusal, entirely fixed
 /// text — it names no member and echoes no value, so nothing of the request reaches it.
 pub const INVALID_PARAMETER_MESSAGE: &str = "The specified request contains invalid parameters.";
+
+/// `ValidationException$ErrorCode` for a resource ARN whose REGION segment is not the
+/// region the request was addressed to, and the sentence that states it
+/// ([`INVALID_RESOURCE_ARN_MESSAGE`]).
+///
+/// A resource of this service is regional, so an ARN carrying another region's segment
+/// identifies nothing at THIS endpoint: AWS answers it as a fault in the resource
+/// IDENTIFIER — the common `ValidationException` with this code — and not as a resource
+/// this endpoint looked for and missed, nor as a permissions or precondition failure of
+/// whatever the caller asked to do with it. `ValidationException` is a SERVICE-COMMON error
+/// (`smithy_query(query="digest")`: `common_errors`), so every operation that takes one of
+/// these ARNs can state it, and `ValidationException$ErrorCode` is documented "A description
+/// of what caused the validation error"
+/// (`smithy_query(query="shape",shape="ValidationException")`). The model enumerates no
+/// `ErrorCode` values, so the value is the one AWS is recorded sending for an ARN of another
+/// region ([`resolve_resource_arn`], `tests/all/region_scope_is_an_arn_validation_fault.rs`).
+pub const INVALID_RESOURCE_ARN: &str = "InvalidResourceARN";
+
+/// See [`INVALID_RESOURCE_ARN`]: the sentence AWS is recorded stating for an ARN of another
+/// region, entirely fixed text with no part taken from the request or the store — it names
+/// no resource kind and no region, which is why ONE sentence answers the condition for every
+/// resource and every operation of this service.
+pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "The resource does not belong to the region.";
+
+/// See [`INVALID_RESOURCE_ARN`]: the sentence AWS is recorded stating for an ARN whose
+/// RESOURCE TYPE is not one the member that carried it names — a `ServerArn` spelling
+/// `gateway/…`, a `GatewayArn` spelling `vm/…`, or a type this service does not mint at all.
+///
+/// Fixed text like its sibling above, and for the same reason: it names neither the type
+/// asked for nor the type expected, so one sentence answers the condition for every member
+/// and every operation. The two share [`INVALID_RESOURCE_ARN`] because both are the one
+/// fault — the resource IDENTIFIER does not identify a resource of this endpoint — told in
+/// the two ways an ARN can fail to.
+pub const UNEXPECTED_RESOURCE_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
 
 /// `ConflictException$ErrorCode` for associating a gateway that is already associated
 /// with a DIFFERENT server, and the sentence that states it.
@@ -489,6 +528,29 @@ pub const MAINTENANCE_START_TIME_INVALID_MESSAGE: &str =
 /// [`MAINTENANCE_START_TIME_INVALID`] names its own.
 pub const BANDWIDTH_RATE_LIMIT_SCHEDULE_INVALID: &str = "InvalidBandwidthRateLimitSchedule";
 
+/// The most intervals one bandwidth rate-limit schedule may carry: the modelled
+/// `@length(min: 0, max: 20)` of `BandwidthRateLimitIntervals`
+/// (`smithy_query(query="shape",shape="BandwidthRateLimitIntervals")`).
+///
+/// Named here, beside this service's other ceilings, because it is what bounds the WORK
+/// [`bandwidth_rate_limit_schedule_violation`] does: that validation compares the intervals
+/// of a schedule with one another, so its cost grows with the length of the list a request
+/// carries, and the list is refused past this ceiling before any of those comparisons is
+/// made. The boundary validator refuses a longer list first, so no request reaches that
+/// check — this is the validation's own floor, which holds wherever inside this crate it is
+/// called from, and it is what keeps the list a record is allowed to hold bounded too
+/// ([`StoredGateway::bandwidth_rate_limit_intervals`], written only past this validation).
+pub const MAX_BANDWIDTH_RATE_LIMIT_INTERVALS: usize = 20;
+
+/// The most days of the week ONE interval may name: the modelled `@length(min: 1, max: 7)`
+/// of `DaysOfWeek` (`smithy_query(query="shape",shape="DaysOfWeek")`), which is every day
+/// there is.
+///
+/// Beside [`MAX_BANDWIDTH_RATE_LIMIT_INTERVALS`] and for the same reason: the duplicate-day
+/// check reads each interval's days against the days before them, so the list a request
+/// carries is what bounds that work.
+pub const MAX_INTERVAL_DAYS_OF_WEEK: usize = 7;
+
 /// The minute of the day a `BandwidthRateLimitInterval` hour/minute pair names, so two
 /// endpoints of a window are compared as one number. `HourOfDay` is `@range(min: 0, max:
 /// 23)` and `MinuteOfHour` `@range(min: 0, max: 59)`, both refused at the boundary before a
@@ -538,7 +600,13 @@ fn overlapping_day_of_week(
 ///
 /// Every member of every interval is already inside the constraints the model declares by
 /// the time a handler can call this, so what is left is how the intervals stand to one
-/// another. AWS publishes no wording for these refusals, so each sentence below is an
+/// another. The two LENGTHS the model bounds are asked first all the same
+/// ([`MAX_BANDWIDTH_RATE_LIMIT_INTERVALS`], [`MAX_INTERVAL_DAYS_OF_WEEK`]): the checks below
+/// read the intervals of a schedule, and the days of an interval, against one another, so a
+/// list past its ceiling is refused before any of that work is done, whichever caller inside
+/// this crate handed the schedule over.
+///
+/// AWS publishes no wording for these refusals, so each sentence below is an
 /// example: the requirement is the error shape, its status and the `ErrorCode`, and the
 /// sentence names the intervals and the values that clash — taken from the request — so the
 /// caller can fix it from the refusal alone. An interval is named by its place in the
@@ -548,6 +616,28 @@ fn overlapping_day_of_week(
 pub fn bandwidth_rate_limit_schedule_violation(
     intervals: &[BandwidthRateLimitInterval],
 ) -> Option<String> {
+    // The lengths first, so what the checks below read is bounded by this service's own
+    // ceilings and not by the list a caller handed over.
+    if intervals.len() > MAX_BANDWIDTH_RATE_LIMIT_INTERVALS {
+        return Some(format!(
+            "The bandwidth rate limit schedule states {} intervals: a schedule carries at \
+             most {MAX_BANDWIDTH_RATE_LIMIT_INTERVALS}.",
+            intervals.len(),
+        ));
+    }
+    if let Some((index, interval)) = intervals
+        .iter()
+        .enumerate()
+        .find(|(_, interval)| interval.days_of_week.len() > MAX_INTERVAL_DAYS_OF_WEEK)
+    {
+        return Some(format!(
+            "The bandwidth rate limit interval at position {} names {} days of the week: an \
+             interval names at most {MAX_INTERVAL_DAYS_OF_WEEK}, which is every day there \
+             is.",
+            index + 1,
+            interval.days_of_week.len(),
+        ));
+    }
     // Each interval on its own first: an interval that is not a window of one day has no
     // meaningful overlap with anything else.
     for (index, interval) in intervals.iter().enumerate() {
@@ -1070,6 +1160,12 @@ pub struct StoredGateway {
     pub maintenance_start_time: MaintenanceStartTime,
     /// The bandwidth rate-limit schedule, empty until
     /// `PutBandwidthRateLimitSchedule` sets one.
+    ///
+    /// At most [`MAX_BANDWIDTH_RATE_LIMIT_INTERVALS`] intervals, each naming at most
+    /// [`MAX_INTERVAL_DAYS_OF_WEEK`] days: the one call that writes this field goes through
+    /// [`bandwidth_rate_limit_schedule_violation`], which refuses a longer schedule before
+    /// anything is written, so the record cannot grow past what the model bounds a request's
+    /// schedule by.
     pub bandwidth_rate_limit_intervals: Vec<BandwidthRateLimitInterval>,
     /// The resource's tags, by key. A map, not a list: `TagResource` merges by key and
     /// the same key set twice is one tag.
@@ -1736,6 +1832,10 @@ pub enum MintedResource {
 }
 
 impl MintedResource {
+    /// Every kind an input member that takes ANY resource of this service may name — what
+    /// the tagging operations' one `ResourceARN` / `ResourceArn` member accepts.
+    pub const EVERY_KIND: &'static [Self] = &[Self::Gateway, Self::Hypervisor, Self::VirtualMachine];
+
     /// The kind `resource_type` names, or `None` for a resource type this store mints no
     /// ARN for.
     fn for_resource_type(resource_type: &str) -> Option<Self> {
@@ -1744,6 +1844,17 @@ impl MintedResource {
             HYPERVISOR_RESOURCE_TYPE => Some(Self::Hypervisor),
             VIRTUAL_MACHINE_RESOURCE_TYPE => Some(Self::VirtualMachine),
             _ => None,
+        }
+    }
+
+    /// How this service refuses an ARN of this kind that names no record it holds: the
+    /// missing resource is one OF THIS KIND, because the kind is what the ARN named and
+    /// what the operation went looking for.
+    pub fn missing(self) -> MissingResource {
+        match self {
+            Self::Gateway => MissingResource::Gateway,
+            Self::Hypervisor => MissingResource::Hypervisor,
+            Self::VirtualMachine => MissingResource::VirtualMachine,
         }
     }
 
@@ -2018,12 +2129,19 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     ///
     /// Whether the intervals can HOLD TOGETHER is settled before this is reached — see
     /// [`bandwidth_rate_limit_schedule_violation`], the refusal the handler answers with —
-    /// so this writes the schedule it is given.
+    /// so this writes the schedule it is given. That validation is also what bounds the
+    /// schedule a record may hold ([`MAX_BANDWIDTH_RATE_LIMIT_INTERVALS`]), which is
+    /// asserted in a debug build here, where a caller that reached this without it fails
+    /// loudly; a release build writes the schedule and answers the request.
     pub fn set_bandwidth_rate_limit_schedule(
         &mut self,
         arn: &str,
         intervals: Vec<BandwidthRateLimitInterval>,
     ) -> Option<StoredGateway> {
+        debug_assert!(
+            intervals.len() <= MAX_BANDWIDTH_RATE_LIMIT_INTERVALS,
+            "a schedule past the ceiling must have been refused before it was written"
+        );
         self.gateways.get_mut(arn)?.bandwidth_rate_limit_intervals = intervals;
         self.gateways.get(arn).cloned()
     }
@@ -3318,25 +3436,21 @@ pub enum DisassociationRefusal {
 
 /// How this service refuses a well-formed resource ARN that names no resource it holds.
 ///
-/// Every such refusal is the modelled `ResourceNotFoundException`. For each KIND of
-/// resource this service names, it is answered at HTTP 400 — the status AWS is recorded
-/// giving those client refusals, whatever status the error shape's `@httpError` declares —
-/// and carries the `ErrorCode` that names WHICH kind of resource was not found, paired with
-/// the fixed sentence AWS states for that kind. The one arm that names no kind of this
-/// service's resources at all ([`Self::Other`]) is the carve-out, not an omission: this
-/// service states no `ErrorCode` for it and no refusal of AWS's is recorded for it, so it
-/// keeps the status its error shape declares and carries no `ErrorCode` member —
-/// [`Self::status_override`] and [`Self::error_code`] both answer `None` for that one arm
-/// deliberately, and `tests/all/missing_resource_refusal_is_one_answer.rs` pins it.
+/// Every such refusal is the modelled `ResourceNotFoundException`, answered at HTTP 400 —
+/// the status AWS is recorded giving those client refusals, whatever status the error
+/// shape's `@httpError` declares — carrying the `ErrorCode` that names WHICH kind of
+/// resource was not found, paired with the fixed sentence AWS states for that kind. Every
+/// arm names a kind of resource this service HAS, because an ARN naming a kind it does not
+/// have never reaches a lookup: it is refused as the invalid resource identifier it is
+/// ([`resolve_resource_arn`]) before any record is looked for.
 /// All three parts of a refusal — the status, the code and the sentence ([`Self::message`])
 /// — are read off this one value, so they cannot be chosen apart, and no handler composes a
 /// sentence of its own for an ARN it could not resolve. [`Self::refusal`] puts the three
 /// together into the modelled error, so a handler names the condition and never the answer.
 ///
 /// A sentence AWS states for one of these kinds carries NO part of the request: the ARN a
-/// caller sent is a request value, not a part of the template, so only the arm for a
-/// resource type this service does not name at all ([`Self::Other`]) words the condition
-/// around the ARN that was asked for.
+/// caller sent is a request value, not a part of the template, so no arm words the
+/// condition around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingResource {
     /// A `hypervisor/<id>` ARN with no hypervisor behind it.
@@ -3348,124 +3462,77 @@ pub enum MissingResource {
     /// ([`StoredHypervisor::property_mappings`]) — so the resource that is missing is the
     /// mappings and not the hypervisor.
     ///
-    /// Chosen by the operation that resolved the mappings, never by [`Self::for_arn`]:
-    /// the ARN names a hypervisor in both cases, and only the record says which of the
-    /// two is missing.
+    /// Chosen by the operation that resolved the mappings, never by
+    /// [`MintedResource::missing`]: the ARN names a hypervisor in both cases, and only the
+    /// record says which of the two is missing.
     PropertyMappings,
     /// A `gateway/<id>` ARN with no gateway behind it.
     ///
-    /// Named directly by every operation that resolves a gateway, because the resource
-    /// that is missing is then the gateway that operation was asked for, whatever resource
-    /// type the ARN happens to spell; [`Self::for_arn`] reaches it for the tagging
-    /// operations, which take any of this service's resources in one member.
+    /// Named directly by every operation that resolves a gateway; the tagging operations,
+    /// which take any of this service's resources in one member, reach it through the kind
+    /// their `ResourceARN` named ([`MintedResource::missing`]).
     Gateway,
     /// A `vm/<id>` ARN naming no virtual machine this service reports, reached the same
     /// two ways [`Self::Gateway`] is.
     VirtualMachine,
-    /// A resource type this service does not name at all — neither a gateway, nor a
-    /// hypervisor, nor a virtual machine.
-    ///
-    /// Reached only through [`Self::for_arn`], for the tagging operations: they take any of
-    /// this service's resources in ONE member, so an ARN of a type this service never
-    /// mints reaches a handler and names no kind of resource whose refusal AWS states. It
-    /// is the one arm that keeps the status its error shape declares and words the
-    /// condition around the ARN, because there is no kind of resource to name instead.
-    Other,
 }
 
 impl MissingResource {
-    /// Which refusal `arn` takes, read off the resource type the ARN names.
-    pub fn for_arn(arn: &str) -> Self {
-        match arn_resource_type(arn) {
-            Some(HYPERVISOR_RESOURCE_TYPE) => Self::Hypervisor,
-            Some(GATEWAY_RESOURCE_TYPE) => Self::Gateway,
-            Some(VIRTUAL_MACHINE_RESOURCE_TYPE) => Self::VirtualMachine,
-            _ => Self::Other,
-        }
-    }
-
     /// `ResourceNotFoundException$ErrorCode` — "A description of which resource wasn't
-    /// found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`) — or
-    /// `None` for a resource type this service states no code for.
-    pub fn error_code(self) -> Option<&'static str> {
+    /// found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`).
+    pub fn error_code(self) -> &'static str {
         match self {
-            Self::Hypervisor => Some(HYPERVISOR_NOT_FOUND),
-            Self::PropertyMappings => Some(MAPPINGS_NOT_FOUND),
-            Self::Gateway => Some(GATEWAY_NOT_FOUND),
-            Self::VirtualMachine => Some(VIRTUAL_MACHINE_NOT_FOUND),
-            Self::Other => None,
+            Self::Hypervisor => HYPERVISOR_NOT_FOUND,
+            Self::PropertyMappings => MAPPINGS_NOT_FOUND,
+            Self::Gateway => GATEWAY_NOT_FOUND,
+            Self::VirtualMachine => VIRTUAL_MACHINE_NOT_FOUND,
         }
     }
 
-    /// The sentence the refusal states.
-    pub fn message(self, arn: &str) -> String {
+    /// The sentence the refusal states — the fixed text AWS states for that kind of
+    /// resource, with no part of the request in it.
+    pub fn message(self) -> &'static str {
         match self {
-            Self::Hypervisor => HYPERVISOR_NOT_FOUND_MESSAGE.to_string(),
-            Self::PropertyMappings => MAPPINGS_NOT_FOUND_MESSAGE.to_string(),
-            Self::Gateway => GATEWAY_NOT_FOUND_MESSAGE.to_string(),
-            Self::VirtualMachine => VIRTUAL_MACHINE_NOT_FOUND_MESSAGE.to_string(),
-            Self::Other => resource_not_found_message(arn),
+            Self::Hypervisor => HYPERVISOR_NOT_FOUND_MESSAGE,
+            Self::PropertyMappings => MAPPINGS_NOT_FOUND_MESSAGE,
+            Self::Gateway => GATEWAY_NOT_FOUND_MESSAGE,
+            Self::VirtualMachine => VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
         }
     }
 
-    /// The status this service answers the refusal with where it is NOT the one
-    /// `ResourceNotFoundException`'s `@httpError` declares (404), and `None` where it is.
+    /// The status this service answers the refusal with, which is NOT the one
+    /// `ResourceNotFoundException`'s `@httpError` declares (404).
     ///
     /// Every kind of resource this service names is answered 400: that is the status AWS
     /// is recorded giving these refusals, and it is one answer for the condition rather
-    /// than one per operation. Only [`Self::Other`] — an ARN of a resource type this
-    /// service does not name, for which no refusal of AWS's is recorded — keeps the status
-    /// the shape declares.
-    pub fn status_override(self) -> Option<u16> {
-        match self {
-            Self::Hypervisor
-            | Self::PropertyMappings
-            | Self::Gateway
-            | Self::VirtualMachine => Some(400),
-            Self::Other => None,
-        }
+    /// than one per operation.
+    pub fn status(self) -> u16 {
+        400
     }
 
     /// The whole refusal, in the error channel of whichever operation resolved the ARN.
     ///
     /// The one place the three parts are put together: the modelled
     /// `ResourceNotFoundException` carrying [`Self::error_code`] and [`Self::message`],
-    /// answered at [`Self::status_override`] where this service states one and at the
-    /// status the error shape declares otherwise. Every operation that cannot resolve a
+    /// answered at [`Self::status`]. Every operation that cannot resolve a
     /// resource calls this instead of composing the branch itself, so no single handler can
     /// drift away from the answer the rest of the service gives for the same condition.
     ///
     /// `into_modeled` is the caller's own `ResourceNotFoundException` variant — each
     /// operation has its own generated error enum, which is the only part of the refusal
-    /// that is per operation. `named` is what the request named the missing resource by (an
-    /// ARN, or the host of a hypervisor named by host); it reaches the sentence only on the
-    /// [`Self::Other`] arm, the one that words the condition around the value asked for.
+    /// that is per operation.
     pub fn refusal<E>(
         self,
-        named: &str,
         into_modeled: impl FnOnce(ResourceNotFoundException) -> E,
     ) -> crate::scaffolded::Scaffolded<E> {
-        let error = into_modeled(ResourceNotFoundException {
-            error_code: self.error_code().map(str::to_string),
-            message: Some(self.message(named)),
-        });
-        match self.status_override() {
-            Some(status) => crate::scaffolded::Scaffolded::modeled_with_status(error, status),
-            None => crate::scaffolded::Scaffolded::Modeled(error),
-        }
+        crate::scaffolded::Scaffolded::modeled_with_status(
+            into_modeled(ResourceNotFoundException {
+                error_code: Some(self.error_code().to_string()),
+                message: Some(self.message().to_string()),
+            }),
+            self.status(),
+        )
     }
-}
-
-/// The sentence this service states for an ARN of a resource type it does not name at all
-/// and holds no record for, reached through [`MissingResource::message`] on its
-/// [`MissingResource::Other`] arm.
-///
-/// Every resource type this service DOES name is worded by the fixed sentence AWS states
-/// for that type ([`GATEWAY_NOT_FOUND_MESSAGE`], [`HYPERVISOR_NOT_FOUND_MESSAGE`],
-/// [`VIRTUAL_MACHINE_NOT_FOUND_MESSAGE`]), which carries no part of the request; this one
-/// names the ARN because there is no kind of resource to name instead.
-pub fn resource_not_found_message(arn: &str) -> String {
-    format!("The resource '{arn}' was not found.")
 }
 
 /// One `[a-zA-Z-0-9]+` ARN segment, as the modelled `GatewayArn` pattern spells it.
@@ -3497,11 +3564,60 @@ pub fn arn_is_in_region(arn: &str, region: &str) -> bool {
 /// ([`request_region`]) decides which records that request can reach, exactly as it
 /// decides which records a listing reports ([`arn_is_in_region`]): one store serves every
 /// region a client addresses, so an ARN whose region segment names another region names
-/// no resource of this endpoint — no more than one of another account would — and an
-/// operation refuses it as the missing resource it is rather than reading or deleting a
-/// record its own listings do not report.
+/// no resource of this endpoint — no more than one of another account would — and the
+/// operation refuses it as the invalid resource identifier it is
+/// ([`resolve_resource_arn`]) rather than reading or deleting a record its own listings do
+/// not report.
 pub fn arn_is_in_request_region(arn: &str, parts: &::http::request::Parts) -> bool {
     arn_is_in_region(arn, &request_region(parts))
+}
+
+/// How EVERY operation of this service refuses an `arn` that does not identify a resource
+/// of one of `kinds` at THIS endpoint, and the kind it names where it does.
+///
+/// The one place the answer to that condition is composed, as [`MissingResource::refusal`]
+/// is the one place a missing resource's is. Two questions, both facts of the REQUEST
+/// alone — the ARN's own segments against the member that carried it and the region the
+/// request was signed for ([`request_region`]) — so they are asked before any existence
+/// lookup and before any precondition of the operation asking them, and they can neither
+/// reveal nor depend on what this store holds:
+///
+/// * the ARN's REGION segment is this endpoint's, or the resource it names belongs to
+///   another region ([`INVALID_RESOURCE_ARN_MESSAGE`]);
+/// * the ARN's RESOURCE TYPE is one of the kinds the member names — a `GatewayArn` names a
+///   gateway, a `ServerArn` a hypervisor, and the tagging operations' one `ResourceARN`
+///   any of the three — or the resource it names is not of the expected type
+///   ([`UNEXPECTED_RESOURCE_TYPE_MESSAGE`]).
+///
+/// Both are the same fault to a client: the resource IDENTIFIER, the common
+/// `ValidationException` with [`INVALID_RESOURCE_ARN`], which is why one function answers
+/// them. Asking them first is what keeps one condition to one answer across the service: an
+/// ARN this endpoint cannot identify a resource by is not a resource it looked for and
+/// missed, so it is never worded as a missing resource, a permissions failure or an unmet
+/// precondition of the operation that carried it.
+///
+/// `into_modeled` is the caller's own `ValidationException` variant — each operation has
+/// its own generated error enum, which is the only part of the refusal that is per
+/// operation.
+pub fn resolve_resource_arn<E>(
+    arn: &str,
+    kinds: &[MintedResource],
+    parts: &::http::request::Parts,
+    into_modeled: impl FnOnce(ValidationException) -> E,
+) -> Result<MintedResource, crate::scaffolded::Scaffolded<E>> {
+    let refusal = |message: &str| {
+        crate::scaffolded::Scaffolded::Modeled(into_modeled(ValidationException {
+            error_code: Some(INVALID_RESOURCE_ARN.to_string()),
+            message: Some(message.to_string()),
+        }))
+    };
+    if !arn_is_in_request_region(arn, parts) {
+        return Err(refusal(INVALID_RESOURCE_ARN_MESSAGE));
+    }
+    arn_resource_type(arn)
+        .and_then(MintedResource::for_resource_type)
+        .filter(|kind| kinds.contains(kind))
+        .ok_or_else(|| refusal(UNEXPECTED_RESOURCE_TYPE_MESSAGE))
 }
 
 /// The region to mint an ARN in, falling back to [`DEFAULT_REGION`] for anything that

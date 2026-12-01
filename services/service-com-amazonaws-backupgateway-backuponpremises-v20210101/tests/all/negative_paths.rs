@@ -16,8 +16,9 @@
 //! 2. An operation that takes a `ResourceARN` resolves it as the resource type the ARN
 //!    NAMES: an ARN with no record behind it is refused with the modelled
 //!    `ResourceNotFoundException` at HTTP 400 carrying the `ErrorCode` of THAT resource
-//!    type, and an ARN of a type this service does not name at all with the 404 the shape
-//!    declares.
+//!    type, and an ARN of a type this service does not name at all — which identifies no
+//!    resource of this endpoint — with the invalid-resource-ARN answer
+//!    (`region_scope_is_an_arn_validation_fault`).
 //!
 //! What `CreateGateway` does with the `ActivationKey` it is handed lives in
 //! `gateway_activation`.
@@ -204,8 +205,8 @@ async fn a_constraint_violation_on_a_sensitive_member_never_echoes_the_value() {
 /// Rule 2: an operation that takes a `ResourceARN` answers for the resource type the ARN
 /// names — the modelled `ResourceNotFoundException` answered at HTTP 400 carrying the
 /// `ErrorCode` of the resource type that was not found, and for an ARN of a type this
-/// service does not name at all the same shape at the 404 its `@httpError` declares with no
-/// `ErrorCode`.
+/// service does not name at all the invalid-resource-ARN answer, that ARN identifying no
+/// resource of this endpoint.
 #[tokio::test]
 async fn a_missing_resource_is_refused_as_the_type_its_arn_names() {
     let engine = build_engine();
@@ -247,9 +248,9 @@ async fn a_missing_resource_is_refused_as_the_type_its_arn_names() {
         (
             "a resource type this service does not name",
             arn_of("appliance", "ap-1111111111111111"),
-            404,
-            "ResourceNotFoundException",
-            None,
+            400,
+            "ValidationException",
+            Some("InvalidResourceARN"),
         ),
     ];
 

@@ -551,8 +551,10 @@ async fn get_hypervisor_reports_the_stored_record() {
 
 /// A well-formed `ServerArn` the store holds no hypervisor under is refused as a missing
 /// hypervisor: the modelled `ResourceNotFoundException`, answered at HTTP 400 with
-/// `ErrorCode` `HypervisorNotFound`, whatever the ARN's resource type, partition, id or
-/// length — including at each published bound of the modelled shape's length.
+/// `ErrorCode` `HypervisorNotFound`, whatever the ARN's partition, id or
+/// length — including at each published bound of the modelled shape's length. An ARN whose
+/// resource type is not a hypervisor identifies no hypervisor at all and takes this
+/// service's one invalid-resource-ARN answer instead.
 #[tokio::test]
 async fn an_arn_with_no_stored_hypervisor_is_refused_as_a_missing_hypervisor() {
     let engine = build_engine();
@@ -600,27 +602,41 @@ async fn an_arn_with_no_stored_hypervisor_is_refused_as_a_missing_hypervisor() {
 
     for (case, arn) in &rows {
         let refused = get_hypervisor(&router, arn).await;
+        // A `HypervisorArn` names a HYPERVISOR, so a row naming another kind of resource
+        // identifies no hypervisor at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `hypervisor/`.
+        let (shape, error_code, message) = if arn.contains(":hypervisor/") {
+            (
+                "ResourceNotFoundException",
+                "HypervisorNotFound",
+                "The hypervisor is not found.",
+            )
+        } else {
+            (
+                "ValidationException",
+                "InvalidResourceARN",
+                "The resource does not have the expected type.",
+            )
+        };
         assert_eq!(
             (
                 refused.status,
                 refused.code.as_deref(),
                 refused.str_at("/ErrorCode"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("HypervisorNotFound")
-            ),
+            (400, Some(shape), Some(error_code)),
             "case {case:?}: GetHypervisor on an ARN with no stored hypervisor must \
-             answer 400 ResourceNotFoundException / ErrorCode HypervisorNotFound, got {} \
+             answer the condition that ARN states, got {} \
              {:?}",
             refused.status,
             refused.body
         );
         assert_eq!(
             message_of(&refused),
-            "The hypervisor is not found.",
-            "case {case:?}: the refusal must state that the hypervisor is missing, got \
+            message,
+            "case {case:?}: the refusal must state the condition it answers, got \
              {:?}",
             refused.body
         );
@@ -1129,8 +1145,9 @@ async fn deleting_a_hypervisor_removes_it_from_the_store() {
         "every record imported above was deleted, so the store must hold none"
     );
 
-    // A gateway is a different resource: its ARN names no hypervisor, so a delete of it
-    // through this operation is refused and the gateway survives.
+    // A gateway is a different KIND of resource: its ARN identifies no hypervisor at all,
+    // so a delete of it through this operation is refused as the invalid resource ARN it is
+    // (`region_scope_is_an_arn_validation_fault`) and the gateway survives.
     let gateway = create(&router, "gw-not-a-hypervisor").await;
     let refused = call(
         &router,
@@ -1139,8 +1156,12 @@ async fn deleting_a_hypervisor_removes_it_from_the_store() {
     )
     .await;
     assert_eq!(
-        (refused.status, refused.code.as_deref()),
-        (400, Some("ResourceNotFoundException")),
+        (
+            refused.status,
+            refused.code.as_deref(),
+            refused.str_at("/ErrorCode"),
+        ),
+        (400, Some("ValidationException"), Some("InvalidResourceARN")),
         "DeleteHypervisor on a gateway ARN must be refused, got {} {:?}",
         refused.status,
         refused.body

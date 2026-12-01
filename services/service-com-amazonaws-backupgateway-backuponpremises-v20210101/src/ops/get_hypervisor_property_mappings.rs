@@ -70,6 +70,10 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
+//!   a `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose
+//!   region segment is not this endpoint's, or whose resource type is not a hypervisor.
+//!   `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -87,11 +91,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#GetHypervisorPropertyMappings",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ValidationException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum GetHypervisorPropertyMappingsErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -146,14 +151,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A hypervisor is REGIONAL — its region is a segment of the ARN it is minted and
-        // keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // hypervisor here, exactly as this region's `ListHypervisors` does not report it,
-        // so it is refused as the missing hypervisor it is.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.hypervisor_arn, ctx.parts());
+        // A hypervisor is REGIONAL and a `HypervisorArn` names a HYPERVISOR — the region
+        // and the resource type are both segments of the ARN this service minted and keys
+        // the record under — so an ARN of another region, and one naming another kind of
+        // resource, identify no hypervisor HERE, exactly as this region's `ListHypervisors`
+        // does not report one. Either way the ARN is refused as the invalid resource
+        // identifier it is (`crate::state::resolve_resource_arn`, the one place this service
+        // answers that condition) before anything is read.
+        crate::state::resolve_resource_arn(
+            &input.hypervisor_arn,
+            &[crate::state::MintedResource::Hypervisor],
+            ctx.parts(),
+            GetHypervisorPropertyMappingsErrorModeled::ValidationException,
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetHypervisorPropertyMappingsErrorModeled::InternalServerException(
@@ -173,11 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the STORE — which is what this lookup asks, in that order: a mappings read of an
         // ARN naming no hypervisor is a missing HYPERVISOR, and only a hypervisor the
         // store really holds can be missing its MAPPINGS.
-        let stored = if in_request_region {
-            state.hypervisor(&input.hypervisor_arn)
-        } else {
-            None
-        };
+        let stored = state.hypervisor(&input.hypervisor_arn);
         let missing = match stored {
             None => Some(crate::state::MissingResource::Hypervisor),
             Some(hypervisor) if hypervisor.property_mappings.is_none() => {
@@ -190,7 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::MissingResource`), so every operation of this service
             // refuses a resource it holds no record for the same way.
             return Err(missing.refusal(
-                &input.hypervisor_arn,
                 GetHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException,
             ));
         }

@@ -243,9 +243,11 @@ async fn the_missing_property_mappings_refusal_states_one_fixed_sentence() {
 
 /// `StartVirtualMachinesMetadataSync` states ONE fixed sentence for every `HypervisorArn`
 /// whose property mappings are not configured — a record the store holds and a well-formed
-/// ARN naming nothing alike, in every partition the modelled `ServerArn` accepts and at
-/// each of its published length bounds — and that sentence says the mappings are not
-/// configured rather than restating the shape's generic permissions wording.
+/// hypervisor ARN naming nothing alike, in every partition the modelled `ServerArn` accepts
+/// — and that sentence says the mappings are not configured rather than restating the
+/// shape's generic permissions wording. An ARN naming another KIND of resource is not of
+/// that class at all: it identifies no hypervisor, so it is refused as the invalid resource
+/// ARN it is.
 #[tokio::test]
 async fn the_mappings_not_configured_refusal_states_one_fixed_sentence() {
     let engine = build_engine();
@@ -294,6 +296,28 @@ async fn the_mappings_not_configured_refusal_states_one_fixed_sentence() {
 
     for (case, arn) in &rows {
         let reply = start_sync(&router, arn).await;
+        if !arn.contains(":hypervisor/") {
+            // Not a `HypervisorArn` of this service at all: the ARN names another KIND of
+            // resource, so it identifies no hypervisor whose mappings could be configured
+            // and takes this service's one invalid-resource-ARN answer instead, before the
+            // precondition is asked (`region_scope_is_an_arn_validation_fault`). The
+            // modelled 50-character minimum is too short to spell `hypervisor/`, so both
+            // length rows are of that class.
+            assert_eq!(
+                refusal(&reply),
+                (
+                    400,
+                    Some("ValidationException"),
+                    Some("InvalidResourceARN"),
+                    Some("The resource does not have the expected type."),
+                ),
+                "case {case:?}: an ARN naming another kind of resource must be refused as \
+                 the invalid resource ARN it is, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+            continue;
+        }
         assert_eq!(
             refusal(&reply),
             (

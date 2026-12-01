@@ -47,8 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
 use backup_gateway::state::{
-    VmwareToAwsTagMapping, HYPERVISOR_NOT_FOUND, MAPPINGS_NOT_CONFIGURED,
-    MAPPINGS_NOT_CONFIGURED_MESSAGE, MAPPINGS_NOT_CONFIGURED_STATUS, METADATA_SYNC_CREATED_MESSAGE,
+    VmwareToAwsTagMapping, HYPERVISOR_NOT_FOUND, METADATA_SYNC_CREATED_MESSAGE,
     METADATA_SYNC_RUNNING_MESSAGE, METADATA_SYNC_SUCCEEDED_MESSAGE, METADATA_SYNC_SUCCEEDS_AFTER,
     SYNC_METADATA_CREATED, SYNC_METADATA_RUNNING, SYNC_METADATA_SUCCEEDED,
 };
@@ -57,6 +56,9 @@ use crate::gateway_lifecycle::{build_engine, build_router, call, create, Reply};
 use crate::hypervisor_property_mappings::{
     arn_of_length, expected_mappings, get_mappings, hypervisor_arn_in, import, mapping,
 };
+// One refusal of a sync is read one way across this crate's suites, the ARN deciding which
+// condition it states.
+use crate::metadata_sync_requires_property_mappings::sync_refusal;
 
 /// An `IamRoleArn` of this account in `partition`, naming `path_and_name`. The modelled
 /// member is `@length(min: 20, max: 2048)` with pattern
@@ -483,14 +485,9 @@ async fn every_configured_hypervisor_syncs_and_every_other_arn_is_refused() {
                 reply.str_at("/ErrorCode"),
                 reply.str_at("/Message")
             ),
-            (
-                MAPPINGS_NOT_CONFIGURED_STATUS,
-                Some("AccessDeniedException"),
-                Some(MAPPINGS_NOT_CONFIGURED),
-                Some(MAPPINGS_NOT_CONFIGURED_MESSAGE)
-            ),
+            sync_refusal(arn),
             "case {case:?}: a sync for an ARN this store holds no mappings under must be \
-             refused {MAPPINGS_NOT_CONFIGURED_STATUS} AccessDeniedException, got {} {:?}",
+             refused as the condition that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );

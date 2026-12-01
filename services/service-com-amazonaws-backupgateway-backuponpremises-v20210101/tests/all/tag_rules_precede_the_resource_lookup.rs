@@ -122,6 +122,29 @@ fn another_region_arn() -> String {
     )
 }
 
+/// The one answer this service gives an ARN that identifies no resource of this endpoint
+/// at all — `ValidationException` at 400 with this `ErrorCode` — and the two sentences that
+/// say WHY: the ARN belongs to another region, or its resource type is none of the three
+/// kinds the member names. One answer for that condition across the service
+/// (`region_scope_is_an_arn_validation_fault`), never a missing resource and never a tag
+/// rule. Written out rather than read off the crate, so what is asserted does not depend on
+/// the code under test.
+const INVALID_RESOURCE_ARN: (u16, &str, Option<&str>, &str) = (
+    400,
+    "ValidationException",
+    Some("InvalidResourceARN"),
+    "The resource does not belong to the region.",
+);
+
+/// [`INVALID_RESOURCE_ARN`] for the other way an ARN can identify nothing here: a resource
+/// type this service does not name.
+const UNEXPECTED_TYPE: (u16, &str, Option<&str>, &str) = (
+    400,
+    "ValidationException",
+    Some("InvalidResourceARN"),
+    "The resource does not have the expected type.",
+);
+
 /// ARNs this service holds no record under, each well formed enough to reach the handler
 /// rather than the boundary validator: every resource type this service's ARNs can name,
 /// a type it does not name at all, and another region's.
@@ -253,50 +276,59 @@ async fn a_refused_tag_pair_is_answered_the_same_way_whatever_the_arn_names() {
 }
 
 /// The other side of the ordering: a pair this service MAY persist leaves nothing for the
-/// request half to refuse, so an ARN naming no record takes the missing-resource refusal
-/// for the resource type it names — the fix for the pair rules did not swallow the lookup.
+/// request half to refuse, so an ARN naming no record takes the refusal that ARN's own
+/// condition has — the missing resource for the type it names in THIS region, and the
+/// invalid-resource-ARN answer for one of another region — so the fix for the pair rules
+/// did not swallow the lookup.
 #[tokio::test]
 async fn a_pair_this_service_may_persist_still_takes_the_missing_resource_refusal() {
     let engine = build_engine();
     let router = build_router(&engine);
 
-    // (case, an ARN this store holds no record under, the status and the `ErrorCode` the
-    // refusal states). Every resource type this service names is answered 400 with the
-    // code naming it; a type it does not name keeps the status its modelled shape declares.
-    let rows: Vec<(&str, String, u16, Option<&str>)> = vec![
+    // (case, an ARN this store holds no record under, the status, the error shape and the
+    // `ErrorCode` the refusal states). Every resource type this service names is answered
+    // 400 with the code naming it; an ARN whose type is none of them, and one of another
+    // region, identify no resource of this endpoint at all and take this service's one
+    // answer for that condition.
+    let rows: Vec<(&str, String, u16, &str, Option<&str>)> = vec![
         (
             "a gateway that was never created",
             never_created_arn(),
             400,
+            "ResourceNotFoundException",
             Some(GATEWAY_NOT_FOUND),
         ),
         (
             "a hypervisor that was never imported",
             arn_of("hypervisor", "hv-5555555555555555"),
             400,
+            "ResourceNotFoundException",
             Some(HYPERVISOR_NOT_FOUND),
         ),
         (
             "a virtual machine no sync ever reported",
             arn_of("vm", "vm-5555555555555555"),
             400,
+            "ResourceNotFoundException",
             Some(VIRTUAL_MACHINE_NOT_FOUND),
         ),
         (
             "a resource type this service does not name",
             arn_of("appliance", "ap-5555555555555555"),
-            404,
-            None,
+            UNEXPECTED_TYPE.0,
+            UNEXPECTED_TYPE.1,
+            UNEXPECTED_TYPE.2,
         ),
         (
             "a gateway of another region",
             another_region_arn(),
-            400,
-            Some(GATEWAY_NOT_FOUND),
+            INVALID_RESOURCE_ARN.0,
+            INVALID_RESOURCE_ARN.1,
+            INVALID_RESOURCE_ARN.2,
         ),
     ];
 
-    for (case, arn, status, error_code) in rows {
+    for (case, arn, status, shape, error_code) in rows {
         let refused = tag(&router, &arn, &[pair("Department", "Finance")]).await;
         let answer = answer_of(&refused);
         assert_eq!(
@@ -305,9 +337,9 @@ async fn a_pair_this_service_may_persist_still_takes_the_missing_resource_refusa
                 answer.shape.as_deref(),
                 answer.error_code.as_deref()
             ),
-            (status, Some("ResourceNotFoundException"), error_code),
-            "case {case:?}: an acceptable pair sent to an ARN naming nothing must be \
-             refused as the missing resource, got {answer:?}"
+            (status, Some(shape), error_code),
+            "case {case:?}: an acceptable pair sent to an ARN this endpoint resolves no \
+             record for must be refused as that ARN's own condition, got {answer:?}"
         );
     }
 
@@ -381,11 +413,43 @@ async fn the_per_resource_tag_ceiling_is_answered_after_the_arn_is_resolved() {
     for (case, arn) in arns_naming_nothing() {
         let refused = tag(&router, &arn, &oversized).await;
         let answer = answer_of(&refused);
-        assert_eq!(
-            answer.shape.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case:?}: a ceiling the store alone can judge must not be answered for an \
-             ARN naming no resource, got {answer:?}"
+        // The ceiling counts the tags a RESOURCE already carries, so it can never be the
+        // answer for an ARN that resolves no resource: an ARN of this region whose type is
+        // one of the three takes the missing-resource refusal, and an ARN of another region
+        // or of another type this service's one answer for an ARN it does not resolve at
+        // all.
+        let identifies_a_kind_here =
+            arn != another_region_arn() && !arn.contains(":appliance/");
+        if !identifies_a_kind_here {
+            let expected = if arn == another_region_arn() {
+                INVALID_RESOURCE_ARN
+            } else {
+                UNEXPECTED_TYPE
+            };
+            assert_eq!(
+                (
+                    answer.status,
+                    answer.shape.as_deref(),
+                    answer.error_code.as_deref(),
+                    answer.message.as_str(),
+                ),
+                (expected.0, Some(expected.1), expected.2, expected.3),
+                "case {case:?}: an ARN this endpoint identifies no resource by must take \
+                 this service's one answer for that condition, not the ceiling, got \
+                 {answer:?}"
+            );
+        } else {
+            assert_eq!(
+                answer.shape.as_deref(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: a ceiling the store alone can judge must not be answered for \
+                 an ARN naming no resource, got {answer:?}"
+            );
+        }
+        assert!(
+            !answer.message.contains("must carry at most"),
+            "case {case:?}: the ceiling refusal must not be the answer for an ARN naming no \
+             resource, got {answer:?}"
         );
     }
 

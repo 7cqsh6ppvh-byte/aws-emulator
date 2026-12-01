@@ -5,12 +5,13 @@
 //! hypervisor or a virtual machine alike. This is the ONLY file to touch for this
 //! operation.
 //!
-//! An ARN with no record behind it is refused as the resource TYPE it names: the modelled
-//! `ResourceNotFoundException` shape, answered at HTTP 400 carrying the `ErrorCode` that
-//! names which of this service's resource types was not found — or, for an ARN whose
-//! resource-type segment names no resource type this service has at all, at the status
-//! that shape's `@httpError` declares and with no `ErrorCode`, because there is no kind of
-//! resource to name ([`crate::state::MissingResource`]) — but only once the tag pairs the
+//! An ARN of one of the three kinds this service names with no record behind it is refused
+//! as the resource TYPE it names: the modelled `ResourceNotFoundException` shape, answered
+//! at HTTP 400 carrying the `ErrorCode` that names which of this service's resource types
+//! was not found ([`crate::state::MissingResource`]). An ARN whose resource-type segment
+//! names no kind this service has at all identifies no resource of this endpoint, so it
+//! never reaches that lookup: it is refused as the invalid resource ARN it is
+//! ([`crate::state::resolve_resource_arn`]). Either way only once the tag pairs the
 //! request carries have been accepted: the prose-only tag rules
 //! ([`crate::state::validate_tags`]) are facts of the request alone, so they are answered
 //! first, as they are for every other member of this service that carries an AWS tag pair.
@@ -72,6 +73,11 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal: the two tag
+//!   PAIR rules, the per-resource tag ceiling, and — with `ErrorCode`
+//!   [`crate::state::INVALID_RESOURCE_ARN`] — a `ResourceARN` that identifies no resource of
+//!   this endpoint at all: one whose region segment is not this endpoint's, or whose
+//!   resource type is none of the three this service names.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -149,15 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every resource this service tags is REGIONAL — its region is a segment of the ARN
-        // it is keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // resource here, exactly as this region's listings do not report it, so it is
-        // refused as the missing resource it is and NO tag is written.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.resource_arn, ctx.parts());
-
         // `ResourceARN`'s length and pattern and every tag's key and value constraints are
         // refused by the boundary validator before `handle` runs. What the model states
         // only in prose are the two rules of a tag PAIR — a key may not start with the
@@ -175,6 +172,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // Every resource this service tags is REGIONAL, and this one `ResourceARN` member
+        // names ANY of the three kinds it holds — a gateway, a hypervisor or a virtual
+        // machine — so an ARN of another region, and one naming a kind this service does
+        // not have at all, identify no resource HERE, exactly as this region's listings do
+        // not report one. Either way the ARN is refused as the invalid resource identifier
+        // it is (`crate::state::resolve_resource_arn`, the one place this service answers
+        // that condition) and NO tag is written; what comes back is the KIND the ARN named,
+        // which is the resource the lookup below goes looking for. Like the pair rules above
+        // it this is a fact of the REQUEST — the ARN's own segments against the member and
+        // the region the request was signed for — so it is settled before the store is asked
+        // anything, and after the rules about the pairs themselves.
+        let kind = crate::state::resolve_resource_arn(
+            &input.resource_arn,
+            crate::state::MintedResource::EVERY_KIND,
+            ctx.parts(),
+            TagResourceErrorModeled::ValidationException,
+        )?;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::InternalServerException(InternalServerException {
                 error_code: None,
@@ -190,26 +205,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource it holds (a gateway, a hypervisor and a virtual machine of a
         // hypervisor's inventory), so one lookup spans all three stores, resolving a
         // machine against the clock exactly as `GetVirtualMachine` does — and an ARN with
-        // no record behind it takes the refusal that resource type carries: the same
-        // modelled `ResourceNotFoundException` shape throughout, answered 400 with the
-        // `ErrorCode` naming the resource type that was not found, and — for a resource
-        // type this service has none of, which only a member that takes ANY resource can
-        // carry — at the status the shape declares with no `ErrorCode`
-        // (`crate::state::MissingResource`).
-        let written = if in_request_region {
-            state.merge_resource_tags(
-                &input.resource_arn,
-                &input.tags,
-                ::std::time::SystemTime::now(),
-            )
-        } else {
-            None
-        };
+        // no record behind it takes the refusal the KIND the gate above read off it
+        // carries: the same modelled `ResourceNotFoundException` shape throughout, answered
+        // 400 with the `ErrorCode` naming that kind (`crate::state::MissingResource`).
+        let written = state.merge_resource_tags(
+            &input.resource_arn,
+            &input.tags,
+            ::std::time::SystemTime::now(),
+        );
         let Some(merged) = written else {
-            return Err(crate::state::MissingResource::for_arn(&input.resource_arn).refusal(
-                &input.resource_arn,
-                TagResourceErrorModeled::ResourceNotFoundException,
-            ));
+            return Err(kind
+                .missing()
+                .refusal(TagResourceErrorModeled::ResourceNotFoundException));
         };
         // The one tag rule left that is NOT a fact of the request: the per-resource tag
         // ceiling, which can only be judged against the tags the resource already carries.

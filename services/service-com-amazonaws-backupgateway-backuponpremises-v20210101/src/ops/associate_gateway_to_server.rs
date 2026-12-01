@@ -73,6 +73,16 @@
 //!
 //! * `ConflictException` (HTTP 409) — The operation cannot proceed because it is not
 //!   supported.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
+//!   a `GatewayArn` or a `ServerArn` whose region segment is not this endpoint's, or whose
+//!   resource type is not the kind that member names, with `ErrorCode`
+//!   [`crate::state::INVALID_RESOURCE_ARN`] — the two ends asked in the order the store
+//!   resolves them. An ARN of the right region and kind that names no record is the
+//!   missing resource below instead.
+//! * `ResourceNotFoundException` — `extra_errors` widens this operation with the shape the
+//!   rest of this service answers an ARN it holds no record under with, as the comment on
+//!   the error enum below sets out; the model's own `errors` list for this operation
+//!   declares none.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -132,14 +142,8 @@ impl From<AssociateGatewayToServerErrorModeled> for AssociateGatewayToServerErro
 /// [`crate::state::MissingResource::refusal`], the one place this service chooses that
 /// refusal, so this operation cannot word the condition differently from the ones that
 /// resolve the same ARNs on their own.
-fn missing_resource(
-    missing: crate::state::MissingResource,
-    arn: &str,
-) -> AssociateGatewayToServerError {
-    missing.refusal(
-        arn,
-        AssociateGatewayToServerErrorModeled::ResourceNotFoundException,
-    )
+fn missing_resource(missing: crate::state::MissingResource) -> AssociateGatewayToServerError {
+    missing.refusal(AssociateGatewayToServerErrorModeled::ResourceNotFoundException)
 }
 
 /// The `AssociateGatewayToServer` operation.
@@ -178,13 +182,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A gateway and a hypervisor are both REGIONAL — the region each is minted in is a
-        // segment of the ARN it is keyed under — so this endpoint resolves only the records
-        // of the region the request itself was addressed to: an ARN of another region names
-        // no record here, exactly as this region's listings do not report it, so an
-        // association is refused for the end that is missing and NOTHING is written. The
-        // region is handed to the store, where both ends are resolved IN ORDER, so the
-        // scope cannot change which end a refusal names.
+        // A gateway and a hypervisor are both REGIONAL, and each member names ONE kind of
+        // resource — the `GatewayArn` a gateway, the `ServerArn` a hypervisor — the region
+        // and the resource type both being segments of the ARN this service minted and keys
+        // the record under. So an ARN of another region, and one naming the other kind,
+        // identify no record HERE, exactly as this region's listings omit one:
+        // either way the ARN is refused as the invalid resource identifier it is
+        // (`crate::state::resolve_resource_arn`, the one place this service answers that
+        // condition) and NOTHING is written. The two ends are asked in the order the store
+        // resolves them, so the scope cannot change which end an answer is about, and both
+        // are settled before the store is asked anything.
+        for (arn, kind) in [
+            (&input.gateway_arn, crate::state::MintedResource::Gateway),
+            (&input.server_arn, crate::state::MintedResource::Hypervisor),
+        ] {
+            crate::state::resolve_resource_arn(
+                arn,
+                &[kind],
+                ctx.parts(),
+                AssociateGatewayToServerErrorModeled::ValidationException,
+            )?;
+        }
+
+        // The region the records of this endpoint are keyed under, handed to the store,
+        // where both ends are resolved IN ORDER.
         let region = crate::state::request_region(ctx.parts());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -215,12 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // naming WHICH end is missing, and the sentence — and this operation
                 // carries it in the same modelled shape the rest of the service does.
                 crate::state::AssociationRefusal::NoSuchGateway => {
-                    missing_resource(crate::state::MissingResource::Gateway, &input.gateway_arn)
+                    missing_resource(crate::state::MissingResource::Gateway)
                 }
-                crate::state::AssociationRefusal::NoSuchServer => missing_resource(
-                    crate::state::MissingResource::Hypervisor,
-                    &input.server_arn,
-                ),
+                crate::state::AssociationRefusal::NoSuchServer => {
+                    missing_resource(crate::state::MissingResource::Hypervisor)
+                }
                 crate::state::AssociationRefusal::AlreadyAssociated(current) => {
                     AssociateGatewayToServerErrorModeled::ConflictException(ConflictException {
                         error_code: crate::state::GATEWAY_ALREADY_ASSOCIATED.to_string(),

@@ -439,19 +439,33 @@ async fn an_arn_with_no_stored_hypervisor_is_refused_as_a_missing_hypervisor() {
 
     for (case, arn) in &rows {
         let reply = get_mappings(&router, arn).await;
+        // A `HypervisorArn` names a HYPERVISOR, so a row naming another kind of resource
+        // identifies no hypervisor at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `hypervisor/`.
+        let expected = if arn.contains(":hypervisor/") {
+            (
+                400,
+                Some("ResourceNotFoundException"),
+                Some(HYPERVISOR_NOT_FOUND),
+            )
+        } else {
+            (
+                400,
+                Some("ValidationException"),
+                Some("InvalidResourceARN"),
+            )
+        };
         assert_eq!(
             (
                 reply.status,
                 reply.code.as_deref(),
                 reply.str_at("/ErrorCode")
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some(HYPERVISOR_NOT_FOUND)
-            ),
-            "case {case:?}: an ARN with no stored hypervisor must be refused as a missing \
-             hypervisor, got {} {:?}",
+            expected,
+            "case {case:?}: an ARN with no stored hypervisor must be refused as the \
+             condition that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );

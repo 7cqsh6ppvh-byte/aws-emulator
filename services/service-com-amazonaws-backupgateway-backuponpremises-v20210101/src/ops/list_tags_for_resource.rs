@@ -65,6 +65,10 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
+//!   a `ResourceArn` that identifies no resource of this endpoint at all: one whose region
+//!   segment is not this endpoint's, or whose resource type is none of the three this
+//!   service names. `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -82,11 +86,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#ListTagsForResource",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ValidationException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum ListTagsForResourceErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -141,14 +146,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every resource this service tags is REGIONAL — its region is a segment of the ARN
-        // it is keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // resource here, exactly as this region's listings do not report it, so it is
-        // refused as the missing resource it is.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.resource_arn, ctx.parts());
+        // Every resource this service tags is REGIONAL, and this one `ResourceArn` member
+        // names ANY of the three kinds it holds — a gateway, a hypervisor or a virtual
+        // machine — so an ARN of another region, and one naming a kind this service does
+        // not have at all, identify no resource HERE, exactly as this region's listings do
+        // not report one. Either way the ARN is refused as the invalid resource identifier
+        // it is (`crate::state::resolve_resource_arn`, the one place this service answers
+        // that condition) before anything is read; what comes back is the KIND the ARN
+        // named, which is the resource this lookup then goes looking for.
+        let kind = crate::state::resolve_resource_arn(
+            &input.resource_arn,
+            crate::state::MintedResource::EVERY_KIND,
+            ctx.parts(),
+            ListTagsForResourceErrorModeled::ValidationException,
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {
@@ -162,22 +173,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource it holds (a gateway, a hypervisor and a virtual machine of a
         // hypervisor's inventory), so one lookup spans all three stores, resolving a
         // machine against the clock exactly as `GetVirtualMachine` does — and an ARN with
-        // no record behind it takes the refusal that resource type carries: the same
-        // modelled `ResourceNotFoundException` shape throughout, answered 400 with the
-        // `ErrorCode` naming the resource type that was not found, and — for a resource
-        // type this service has none of, which only a member that takes ANY resource can
-        // carry — at the status the shape declares with no `ErrorCode`
-        // (`crate::state::MissingResource`).
-        let resolved = if in_request_region {
-            state.resource_tags(&input.resource_arn, ::std::time::SystemTime::now())
-        } else {
-            None
-        };
+        // no record behind it takes the refusal the KIND the gate above read off it
+        // carries: the same modelled `ResourceNotFoundException` shape throughout, answered
+        // 400 with the `ErrorCode` naming that kind (`crate::state::MissingResource`).
+        let resolved = state.resource_tags(&input.resource_arn, ::std::time::SystemTime::now());
         let Some((resource_arn, tags)) = resolved else {
-            return Err(crate::state::MissingResource::for_arn(&input.resource_arn).refusal(
-                &input.resource_arn,
-                ListTagsForResourceErrorModeled::ResourceNotFoundException,
-            ));
+            return Err(kind
+                .missing()
+                .refusal(ListTagsForResourceErrorModeled::ResourceNotFoundException));
         };
 
         // The persisted tags, including any the create or import call carried. An

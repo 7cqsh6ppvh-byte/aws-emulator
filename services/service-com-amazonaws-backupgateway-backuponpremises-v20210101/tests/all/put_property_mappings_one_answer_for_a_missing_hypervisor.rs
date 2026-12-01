@@ -77,6 +77,29 @@ fn missing_hypervisor() -> Answer {
     }
 }
 
+/// The one answer this service gives for an ARN it can identify no hypervisor by at all —
+/// one whose resource type is not a hypervisor — which is a different condition from a
+/// hypervisor it holds no record of (`region_scope_is_an_arn_validation_fault`).
+fn invalid_resource_arn() -> Answer {
+    Answer {
+        status: 400,
+        shape: Some("ValidationException".to_string()),
+        error_code: Some("InvalidResourceARN".to_string()),
+        message: Some("The resource does not have the expected type.".to_string()),
+    }
+}
+
+/// Which of the two `arn` states: the ARN's resource type decides, before any record is
+/// looked for. The modelled 50-character minimum is too short to spell `hypervisor/`, so a
+/// length row is of the second class.
+fn expected_answer(arn: &str) -> Answer {
+    if arn.contains(":hypervisor/") {
+        missing_hypervisor()
+    } else {
+        invalid_resource_arn()
+    }
+}
+
 /// A put of one well-formed mapping on `arn`: every modelled constraint satisfied, so the
 /// only thing left for the handler to answer is what the store holds.
 async fn put(router: &MultiServiceRouter, arn: &str) -> Reply {
@@ -243,16 +266,15 @@ async fn an_arn_naming_no_hypervisor_is_refused_one_way_however_it_came_to_name_
     let mut distinct: BTreeSet<Answer> = BTreeSet::new();
 
     for (case, arn) in &rows {
+        let expected = expected_answer(arn);
         let mut answers = Vec::new();
         for attempt in 0..2 {
             let reply = put(&router, arn).await;
             let answer = answer_of(&reply);
             assert_eq!(
-                answer,
-                missing_hypervisor(),
+                answer, expected,
                 "case {case:?}, attempt {attempt}: an ARN naming no hypervisor must be \
-                 refused with {:?}, got {answer:?}",
-                missing_hypervisor()
+                 refused with {expected:?}, got {answer:?}"
             );
             answers.push(answer);
         }
@@ -260,7 +282,9 @@ async fn an_arn_naming_no_hypervisor_is_refused_one_way_however_it_came_to_name_
             answers.windows(2).all(|pair| pair[0] == pair[1]),
             "case {case:?}: repeated puts must be refused identically, got {answers:?}"
         );
-        distinct.extend(answers);
+        if arn.contains(":hypervisor/") {
+            distinct.extend(answers);
+        }
 
         // The very same condition, asked through the operation that only READS the record:
         // one condition, one answer, whichever operation resolved it.
@@ -272,7 +296,7 @@ async fn an_arn_naming_no_hypervisor_is_refused_one_way_however_it_came_to_name_
         .await;
         assert_eq!(
             answer_of(&read),
-            missing_hypervisor(),
+            expected,
             "case {case:?}: GetHypervisor must answer the same condition the same way, got \
              {} {:?}",
             read.status,
@@ -283,7 +307,8 @@ async fn an_arn_naming_no_hypervisor_is_refused_one_way_however_it_came_to_name_
     assert_eq!(
         distinct.len(),
         1,
-        "one condition must be answered one way across every row, got {distinct:?}"
+        "one condition must be answered one way across every row that names a hypervisor \
+         this store holds no record of, got {distinct:?}"
     );
 
     // Nothing above wrote: no record appeared or vanished, the stale link is still the

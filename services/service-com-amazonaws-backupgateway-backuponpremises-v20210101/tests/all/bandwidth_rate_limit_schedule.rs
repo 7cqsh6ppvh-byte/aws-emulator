@@ -277,8 +277,9 @@ async fn get_bandwidth_rate_limit_schedule_reports_the_stored_schedule() {
 /// A well-formed `GatewayArn` the store holds no gateway under is refused with the
 /// modelled `ResourceNotFoundException` — HTTP 400 carrying `ErrorCode` `GatewayNotFound`
 /// and the fixed sentence this service states for a missing gateway, the way every other
-/// gateway operation of this service refuses one — whatever the ARN's partition, resource
-/// type, id or length.
+/// gateway operation of this service refuses one — whatever the ARN's partition, id or
+/// length; an ARN naming another KIND of resource identifies no gateway at all and takes
+/// the invalid-resource-ARN answer instead.
 #[tokio::test]
 async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
     let engine = build_engine();
@@ -322,6 +323,27 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
 
     for (case, arn) in &rows {
         let reply = get_schedule(&router, arn).await;
+        // An ARN whose resource type is not `gateway` identifies no gateway at this
+        // endpoint at all, so this service answers it as the invalid resource ARN it is
+        // before it looks for a record (`region_scope_is_an_arn_validation_fault`) — which
+        // is the answer the two length rows take too, the modelled 50-character minimum
+        // being too short to spell `gateway/` at all. Every other row is a gateway ARN that
+        // names no record.
+        let expected = if arn.contains(":gateway/") {
+            (
+                400,
+                Some("ResourceNotFoundException"),
+                Some("GatewayNotFound"),
+                Some("The specified gateway was not found."),
+            )
+        } else {
+            (
+                400,
+                Some("ValidationException"),
+                Some("InvalidResourceARN"),
+                Some("The resource does not have the expected type."),
+            )
+        };
         assert_eq!(
             (
                 reply.status,
@@ -329,14 +351,9 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
                 reply.str_at("/ErrorCode"),
                 reply.str_at("/Message"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("GatewayNotFound"),
-                Some("The specified gateway was not found."),
-            ),
-            "case {case:?}: an ARN with no stored gateway must be refused 400 \
-             ResourceNotFoundException / GatewayNotFound, got {} {:?}",
+            expected,
+            "case {case:?}: an ARN with no stored gateway must be refused as the condition \
+             that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );

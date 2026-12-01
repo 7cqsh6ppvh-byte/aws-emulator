@@ -497,7 +497,9 @@ fn near_misses(arn: &str) -> Vec<(String, String)> {
 
 /// RULE (the exactness half): the minted identity is the record's ONLY name. An ARN
 /// differing from it in a single segment or a single character of its id names no record,
-/// and is refused as a missing hypervisor; the identity itself keeps resolving, and the bare
+/// and is refused — as a missing hypervisor for a hypervisor identity of this region, and
+/// as an invalid resource ARN for one of another region or of another resource kind, which
+/// this endpoint does not resolve at all; the identity itself keeps resolving, and the bare
 /// `HypervisorId` this service reports for the record is exactly the id segment of that one
 /// ARN — so a consumer that keeps the identity it was handed resolves the record, and one
 /// that reconstructs a near-enough identity resolves nothing.
@@ -551,6 +553,36 @@ async fn nothing_but_the_exact_minted_identity_names_the_hypervisor_record() {
             &json!({ "HypervisorArn": candidate }),
         )
         .await;
+        // WHICH refusal depends on the two near misses that are not misspellings of the
+        // record's name: an ARN of another region, and one naming another KIND of resource,
+        // identify no hypervisor at THIS endpoint at all, which this service answers as the
+        // invalid resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`). Every other row is a well-formed
+        // hypervisor identity of this region that names no record, so it is the missing
+        // hypervisor it is.
+        let segments = arn_segments(candidate).expect("a near miss is an ARN of this service");
+        let expected = if segments.region != REGION {
+            (
+                400,
+                Some("ValidationException"),
+                Some("InvalidResourceARN"),
+                Some("The resource does not belong to the region."),
+            )
+        } else if segments.resource_type != "hypervisor" {
+            (
+                400,
+                Some("ValidationException"),
+                Some("InvalidResourceARN"),
+                Some("The resource does not have the expected type."),
+            )
+        } else {
+            (
+                400,
+                Some("ResourceNotFoundException"),
+                Some("HypervisorNotFound"),
+                Some("The hypervisor is not found."),
+            )
+        };
         assert_eq!(
             (
                 refused.status,
@@ -558,14 +590,9 @@ async fn nothing_but_the_exact_minted_identity_names_the_hypervisor_record() {
                 refused.str_at("/ErrorCode"),
                 refused.str_at("/Message"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("HypervisorNotFound"),
-                Some("The hypervisor is not found."),
-            ),
-            "case {case:?}: an ARN that is not the minted identity must be refused as a \
-             missing hypervisor, got {} {:?}",
+            expected,
+            "case {case:?}: an ARN that is not the minted identity must be refused, got {} \
+             {:?}",
             refused.status,
             refused.body
         );

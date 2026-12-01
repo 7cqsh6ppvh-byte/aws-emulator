@@ -36,6 +36,7 @@ use crate::gateway_lifecycle::{
 use crate::gateway_server_association::{
     arn_of, arn_of_length, associate, import, listed_hypervisor_ids, message_of,
     persisted_hypervisor_state, persisted_server_arn, reported_hypervisor_id, resource_id_of,
+    UNEXPECTED_TYPE_MESSAGE,
 };
 
 /// The `ErrorCode` this service answers with for a gateway that is associated with no
@@ -540,27 +541,41 @@ async fn a_disassociation_naming_nothing_to_clear_is_refused() {
 
     for (case, arn) in &not_found {
         let refused = disassociate(&router, arn).await;
+        // A `GatewayArn` names a GATEWAY, so a row naming another kind of resource
+        // identifies no gateway at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `gateway/`.
+        let (shape, error_code, message) = if arn.contains(":gateway/") {
+            (
+                "ResourceNotFoundException",
+                "GatewayNotFound",
+                "The specified gateway was not found.",
+            )
+        } else {
+            (
+                "ValidationException",
+                "InvalidResourceARN",
+                UNEXPECTED_TYPE_MESSAGE,
+            )
+        };
         assert_eq!(
             (
                 refused.status,
                 refused.code.as_deref(),
                 refused.str_at("/ErrorCode"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("GatewayNotFound"),
-            ),
-            "case {case:?}: an ARN with no gateway must be refused with 400 \
-             ResourceNotFoundException / GatewayNotFound, got {} {:?}",
+            (400, Some(shape), Some(error_code)),
+            "case {case:?}: an ARN with no gateway must be refused as the condition that \
+             ARN states, got {} {:?}",
             refused.status,
             refused.body
         );
         assert_eq!(
             message_of(&refused),
-            "The specified gateway was not found.",
+            message,
             "case {case:?}: the refusal must state the one fixed sentence this service \
-             words a missing gateway with, got {:?}",
+             words that condition with, got {:?}",
             refused.body
         );
         assert!(

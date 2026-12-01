@@ -12,8 +12,9 @@
 //! The rule under test: every resource of this service is regional (its region is a segment
 //! of the ARN minted for it), so a request resolves only the resources of the Region it was
 //! itself addressed to — an ARN of another Region names no resource that endpoint holds, no
-//! more than one of another account would, so it is refused exactly as an ARN that names no
-//! record at all is, and nothing is read, written or removed. The sibling
+//! more than one of another account would, so nothing is read, written or removed and the
+//! call is refused as the invalid resource ARN it is, which is not how the same operation
+//! refuses an ARN of its OWN Region that names no record. The sibling
 //! `regional_listing_scope` pins the same rule for the three listings, and the two sides
 //! cannot disagree: a record one Region's listing omits is a record its reads, its writes
 //! and its deletes do not resolve either.
@@ -359,23 +360,17 @@ fn refusal_of(reply: &Reply) -> Refusal {
     }
 }
 
-/// The baseline refusal as it reads for the ARNs that were really asked for.
-///
-/// This service's sentence for an ARN it holds no record under names the ARN that was asked
-/// for, so the comparison substitutes each absent ARN for the record's own rather than
-/// expecting the baseline's; a refusal whose sentence names no ARN is left as it stands.
-fn as_if_asked_for(baseline: &Refusal, absent: &Arns, asked: &Arns) -> Refusal {
-    let mut message = baseline.message.clone();
-    for (from, to) in [
-        (&absent.gateway, &asked.gateway),
-        (&absent.hypervisor, &asked.hypervisor),
-        (&absent.machine, &asked.machine),
-    ] {
-        message = message.replace(from.as_str(), to.as_str());
-    }
+/// The one answer this service gives an ARN whose region segment is not the endpoint's:
+/// `ValidationException` at 400 with `ErrorCode` `InvalidResourceARN` and the fixed
+/// sentence. Written out rather than read off the crate, so what is asserted does not
+/// depend on the code under test; `region_scope_is_an_arn_validation_fault` is where that
+/// one answer is pinned operation by operation.
+fn out_of_region_refusal() -> Refusal {
     Refusal {
-        message,
-        ..baseline.clone()
+        status: 400,
+        shape: Some("ValidationException".to_string()),
+        error_code: Some("InvalidResourceARN".to_string()),
+        message: "The resource does not belong to the region.".to_string(),
     }
 }
 
@@ -579,8 +574,10 @@ async fn listing_reports(
 }
 
 /// The rule: a request addressed to one Region resolves only that Region's records, so a
-/// call naming another Region's resource is refused exactly as one naming no record is, and
-/// changes nothing — while the Region that owns the resource serves the very same request.
+/// call naming another Region's resource resolves nothing and changes nothing — refused as
+/// the invalid resource ARN it is, which is NOT how that operation refuses an ARN of its
+/// own Region that names no record — while the Region that owns the resource serves the
+/// very same request.
 #[tokio::test]
 async fn a_single_resource_call_resolves_only_the_records_of_the_region_it_was_addressed_to() {
     for case in cases() {
@@ -590,8 +587,8 @@ async fn a_single_resource_call_resolves_only_the_records_of_the_region_it_was_a
         for (region_case, region) in OTHER_REGIONS {
             let absent = absent_arns(region);
 
-            // The baseline: the same operation, signed for the same region, naming
-            // resources that region never had. It has to be a refusal, or the comparison
+            // The comparison: the same operation, signed for the same region, naming
+            // resources that region never had. It has to be a refusal, or the assertions
             // below would be pinning a success.
             let baseline = refusal_of(
                 &call_in_region(&fixture.router, region, case.operation, &(case.body)(&absent))
@@ -615,9 +612,18 @@ async fn a_single_resource_call_resolves_only_the_records_of_the_region_it_was_a
             );
             assert_eq!(
                 crossed,
-                as_if_asked_for(&baseline, &absent, &fixture.owner),
-                "case {} on a {} of {OWNER} signed for {region} ({region_case}): the call must \
-                 be refused exactly as one naming no record is, got {crossed:?}",
+                out_of_region_refusal(),
+                "case {} on a {} of {OWNER} signed for {region} ({region_case}): an ARN of \
+                 another region must be refused as the invalid resource ARN it is, got \
+                 {crossed:?}",
+                case.operation,
+                case.resource
+            );
+            assert_ne!(
+                crossed, baseline,
+                "case {} on a {} of {OWNER} signed for {region} ({region_case}): the \
+                 region-scope fault must not be worded as this operation's refusal for an \
+                 ARN of its own region that names no record, got {crossed:?}",
                 case.operation,
                 case.resource
             );

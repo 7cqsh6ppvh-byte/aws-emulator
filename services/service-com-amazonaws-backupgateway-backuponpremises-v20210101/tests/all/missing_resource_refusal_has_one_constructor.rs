@@ -18,8 +18,10 @@
 //!
 //! The rows span what the rule generalises over: how a well-formed ARN came to name nothing
 //! (never created, created and deleted), the partition, the id, the resource-type segment it
-//! spells — including the segments this service names, which carry an `ErrorCode` and the
-//! overridden status, and one it names none of, which carries neither — and the length, at
+//! spells — the segments this service names, which carry the `ErrorCode` and the overridden
+//! status of the kind they name, and the ones it names none of, which identify no resource
+//! of this endpoint at all and take the invalid-resource-ARN answer instead — and the
+//! length, at
 //! each published bound of the modelled `GatewayArn` (`@length(min: 50, max: 180)`,
 //! `smithy_query(query="shape",shape="GatewayArn")`). The operations that name a missing
 //! resource by something other than an ARN (a hypervisor named by HOST) and the one kind of
@@ -82,20 +84,56 @@ fn named_kind(error_code: &str, message: &str) -> Refusal {
 
 /// The status `ResourceNotFoundException`'s own `@httpError` declares
 /// (`smithy_query(query="operation",operation="GetVirtualMachine")` lists the shape as
-/// `httpError: 404`), which the one arm naming no kind of this service's resources keeps.
+/// `httpError: 404`), which this service overrides with 400 for every kind of resource it
+/// names — asserted here as the status no refusal of this suite carries.
 const MODELLED_NOT_FOUND_STATUS: u16 = 404;
 
-/// The refusal for an ARN whose resource-type segment names no kind of resource this service
-/// has: no `ErrorCode` to name a kind, the status the shape declares, and the one sentence
-/// that words the condition around the ARN asked for.
-fn unnamed_kind(arn: &str) -> Refusal {
+/// The sentence this service states for an ARN whose RESOURCE TYPE is not a kind the member
+/// that carried it names. Written out rather than read off the crate, so what is asserted
+/// does not depend on the code under test.
+const UNEXPECTED_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
+
+/// The refusal for an ARN this endpoint can identify no resource by — one whose
+/// resource-type segment is not a kind the member names: the common `ValidationException` at
+/// 400 with `ErrorCode` `InvalidResourceARN` and the fixed sentence for an unexpected type,
+/// which is answered before any record is looked for
+/// (`region_scope_is_an_arn_validation_fault`).
+fn invalid_resource_arn() -> Refusal {
     Refusal {
-        status: MODELLED_NOT_FOUND_STATUS,
-        shape: Some("ResourceNotFoundException".to_string()),
-        error_code: None,
-        message: format!("The resource '{arn}' was not found."),
+        status: 400,
+        shape: Some("ValidationException".to_string()),
+        error_code: Some("InvalidResourceARN".to_string()),
+        message: UNEXPECTED_TYPE_MESSAGE.to_string(),
     }
 }
+
+/// What `arn` is refused with by an operation whose ARN member names `kinds`: the missing
+/// resource OF THE KIND the ARN names where that kind is one of them, and the
+/// invalid-resource-ARN answer where it is not — the ARN then identifies no resource that
+/// member can name at all.
+fn expected_for(arn: &str, kinds: &[&str]) -> Refusal {
+    let named = kinds
+        .iter()
+        .find(|kind| arn.contains(&format!(":{kind}/")))
+        .copied();
+    match named {
+        Some(GATEWAY_TYPE) => named_kind(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE),
+        Some(HYPERVISOR_TYPE) => named_kind(HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE),
+        Some(VIRTUAL_MACHINE_TYPE) => {
+            named_kind(VIRTUAL_MACHINE_NOT_FOUND, VIRTUAL_MACHINE_NOT_FOUND_MESSAGE)
+        }
+        _ => invalid_resource_arn(),
+    }
+}
+
+/// The resource-type segments of this service's ARNs, as the model spells them — written out
+/// here rather than read off the crate.
+const GATEWAY_TYPE: &str = "gateway";
+const HYPERVISOR_TYPE: &str = "hypervisor";
+const VIRTUAL_MACHINE_TYPE: &str = "vm";
+
+/// Every kind an ARN member that takes ANY resource of this service may name.
+const EVERY_TYPE: &[&str] = &[GATEWAY_TYPE, HYPERVISOR_TYPE, VIRTUAL_MACHINE_TYPE];
 
 /// An IAM role ARN the modelled `IamRoleArn` pattern accepts
 /// (`smithy_query(query="operation",operation="PutHypervisorPropertyMappings")`), so a put
@@ -192,20 +230,20 @@ fn tagging_requests(arn: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// One row of the table: a well-formed ARN this store holds no record under, and the refusal
-/// the operations that read the KIND off the ARN must answer it with.
+/// One row of the table: a well-formed ARN this store holds no record under.
 struct Row {
     case: &'static str,
     arn: String,
-    tagged_as: Refusal,
 }
 
-/// The operations that resolve one kind of resource, and the refusal that kind states.
+/// The operations whose ARN member names one or more kinds of resource, and which kinds
+/// those are — what the refusal of an ARN is read off.
 struct Group {
     /// What every operation of this group resolves, for the assertion message.
     resolves: &'static str,
+    /// The resource-type segments this group's member names.
+    kinds: &'static [&'static str],
     requests: Vec<(&'static str, Value)>,
-    expected: Refusal,
 }
 
 /// The ARNs that name no record, each well formed under every modelled shape they are handed
@@ -240,8 +278,6 @@ async fn arns_naming_nothing(router: &MultiServiceRouter) -> Vec<Row> {
         removed.status, removed.body
     );
 
-    let gateway_refusal = named_kind(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE);
-    let hypervisor_refusal = named_kind(HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE);
     let at_minimum = arn_of_length(50);
     let at_maximum = arn_of_length(180);
 
@@ -249,27 +285,22 @@ async fn arns_naming_nothing(router: &MultiServiceRouter) -> Vec<Row> {
         Row {
             case: "a gateway that was never created",
             arn: never_created_arn(),
-            tagged_as: gateway_refusal.clone(),
         },
         Row {
             case: "a gateway that was created and deleted",
             arn: deleted_gateway,
-            tagged_as: gateway_refusal.clone(),
         },
         Row {
             case: "a hypervisor that was imported and deleted",
             arn: deleted_hypervisor,
-            tagged_as: hypervisor_refusal.clone(),
         },
         Row {
             case: "another gateway id",
             arn: arn_of("gateway", "bgw-4444444444nonexistent"),
-            tagged_as: gateway_refusal,
         },
         Row {
             case: "an ARN naming a virtual machine",
             arn: arn_of("vm", "vm-4444444444444444"),
-            tagged_as: named_kind(VIRTUAL_MACHINE_NOT_FOUND, VIRTUAL_MACHINE_NOT_FOUND_MESSAGE),
         },
         Row {
             case: "the china partition",
@@ -277,7 +308,6 @@ async fn arns_naming_nothing(router: &MultiServiceRouter) -> Vec<Row> {
                 "arn:aws-cn:backup-gateway:{REGION}:{}:hypervisor/hv-0000000000000888",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            tagged_as: hypervisor_refusal.clone(),
         },
         Row {
             case: "the govcloud partition",
@@ -285,18 +315,16 @@ async fn arns_naming_nothing(router: &MultiServiceRouter) -> Vec<Row> {
                 "arn:aws-us-gov:backup-gateway:{REGION}:{}:hypervisor/hv-0000000000000777",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            tagged_as: hypervisor_refusal,
         },
         Row {
-            // A resource-type segment this service names no resource type for: the one arm
-            // that keeps the status the shape declares and states no `ErrorCode`.
+            // A resource-type segment this service names no resource type for — the
+            // modelled minimum length is too short to spell one of the three — so no member
+            // of this service can name a resource by it at all.
             case: "at the modelled 50-character minimum length",
-            tagged_as: unnamed_kind(&at_minimum),
             arn: at_minimum,
         },
         Row {
             case: "at the modelled 180-character maximum length",
-            tagged_as: unnamed_kind(&at_maximum),
             arn: at_maximum,
         },
     ]
@@ -325,35 +353,33 @@ async fn every_operation_answers_the_refusal_its_kind_of_missing_resource_states
         let groups = vec![
             Group {
                 resolves: "a gateway",
+                kinds: &[GATEWAY_TYPE],
                 requests: gateway_resolving_requests(&row.arn, &live_server),
-                expected: named_kind(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE),
             },
             Group {
                 resolves: "a hypervisor",
+                kinds: &[HYPERVISOR_TYPE],
                 requests: hypervisor_resolving_requests(&row.arn, &live_gateway),
-                expected: named_kind(HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE),
             },
             Group {
                 resolves: "a virtual machine",
+                kinds: &[VIRTUAL_MACHINE_TYPE],
                 requests: vec![("GetVirtualMachine", json!({ "ResourceArn": &row.arn }))],
-                expected: named_kind(
-                    VIRTUAL_MACHINE_NOT_FOUND,
-                    VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
-                ),
             },
             Group {
                 resolves: "any resource of this service",
+                kinds: EVERY_TYPE,
                 requests: tagging_requests(&row.arn),
-                expected: row.tagged_as.clone(),
             },
         ];
 
         for Group {
             resolves,
+            kinds,
             requests,
-            expected,
         } in groups
         {
+            let expected = expected_for(&row.arn, kinds);
             let mut answers: Vec<(&'static str, Refusal)> = Vec::new();
             for (operation, body) in requests {
                 let reply = call(&router, operation, &body).await;
@@ -362,6 +388,11 @@ async fn every_operation_answers_the_refusal_its_kind_of_missing_resource_states
                     answer, expected,
                     "case {case:?}: {operation}, which resolves {resolves}, must answer \
                      {expected:?}, got {answer:?}"
+                );
+                assert_ne!(
+                    answer.status, MODELLED_NOT_FOUND_STATUS,
+                    "case {case:?}: {operation} must answer this service's own status for \
+                     the condition, not the one the shape declares, got {answer:?}"
                 );
                 exercised.insert(operation);
                 answers.push((operation, answer));

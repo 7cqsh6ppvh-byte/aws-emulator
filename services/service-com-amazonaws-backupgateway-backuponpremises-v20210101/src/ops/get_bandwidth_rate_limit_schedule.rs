@@ -75,6 +75,10 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
+//!   a `GatewayArn` that identifies no gateway of this endpoint at all: one whose region
+//!   segment is not this endpoint's, or whose resource type is not a gateway. `ErrorCode`
+//!   [`crate::state::INVALID_RESOURCE_ARN`].
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -92,11 +96,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#GetBandwidthRateLimitSchedule",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ValidationException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum GetBandwidthRateLimitScheduleErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -151,14 +156,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A gateway is REGIONAL — its region is a segment of the ARN it is minted and
-        // keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // gateway here, exactly as this region's `ListGateways` does not report it, so it
-        // is refused as the missing resource it is.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.gateway_arn, ctx.parts());
+        // A gateway is REGIONAL and a `GatewayArn` names a GATEWAY — the region and the
+        // resource type are both segments of the ARN this service minted and keys the
+        // record under — so an ARN of another region, and one naming another kind of
+        // resource, identify no gateway HERE, exactly as this region's `ListGateways` does
+        // not report one. Either way the ARN is refused as the invalid resource identifier
+        // it is (`crate::state::resolve_resource_arn`, the one place this service answers
+        // that condition) before anything is read.
+        crate::state::resolve_resource_arn(
+            &input.gateway_arn,
+            &[crate::state::MintedResource::Gateway],
+            ctx.parts(),
+            GetBandwidthRateLimitScheduleErrorModeled::ValidationException,
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetBandwidthRateLimitScheduleErrorModeled::InternalServerException(
@@ -177,11 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gateway is a fact of the STORE. A gateway that was never created, or one already
         // deleted, is simply absent — refused the way every other gateway operation of
         // this service refuses one.
-        let resolved = if in_request_region {
-            state.gateway(&input.gateway_arn)
-        } else {
-            None
-        };
+        let resolved = state.gateway(&input.gateway_arn);
         let Some(gateway) = resolved else {
             // The status, the `ErrorCode` and the sentence come from
             // `crate::state::MissingResource`, the one place this service chooses how it
@@ -190,7 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // operation resolves exactly one resource type, so what is missing is the
             // GATEWAY it was asked for, whatever resource type the ARN spells.
             return Err(crate::state::MissingResource::Gateway.refusal(
-                &input.gateway_arn,
                 GetBandwidthRateLimitScheduleErrorModeled::ResourceNotFoundException,
             ));
         };

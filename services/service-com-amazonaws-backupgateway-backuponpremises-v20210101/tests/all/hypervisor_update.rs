@@ -350,7 +350,9 @@ async fn an_update_writes_only_the_members_it_carries_and_reads_back() {
 
 /// An `UpdateHypervisor` whose `HypervisorArn` names no stored hypervisor is refused as a
 /// missing hypervisor and writes nothing — whether the ARN was never imported, names a
-/// record that has been deleted, or spells another resource type or partition altogether.
+/// record that has been deleted, or spells another partition altogether. An ARN spelling
+/// another resource TYPE identifies no hypervisor at all and takes this service's one
+/// invalid-resource-ARN answer instead.
 #[tokio::test]
 async fn an_arn_with_no_stored_hypervisor_is_refused_as_a_missing_hypervisor() {
     let engine = build_engine();
@@ -386,19 +388,29 @@ async fn an_arn_with_no_stored_hypervisor_is_refused_as_a_missing_hypervisor() {
 
     for (case, arn) in &rows {
         let reply = update(&router, &json!({ "HypervisorArn": arn, "Name": "hv-nope" })).await;
+        // A `HypervisorArn` names a HYPERVISOR, so a row naming another kind of resource
+        // identifies no hypervisor at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `hypervisor/`.
+        let (shape, error_code) = if arn.contains(":hypervisor/") {
+            ("ResourceNotFoundException", HYPERVISOR_NOT_FOUND)
+        } else {
+            ("ValidationException", "InvalidResourceARN")
+        };
         assert_eq!(
             (reply.status, reply.code.as_deref()),
-            (400, Some("ResourceNotFoundException")),
+            (400, Some(shape)),
             "case {case:?}: an ARN with no stored hypervisor must be refused with 400 \
-             ResourceNotFoundException, got {} {:?}",
+             {shape}, got {} {:?}",
             reply.status,
             reply.body
         );
         assert_eq!(
             reply.str_at("/ErrorCode"),
-            Some(HYPERVISOR_NOT_FOUND),
-            "case {case:?}: the refusal must state the missing-hypervisor error code, got \
-             {:?}",
+            Some(error_code),
+            "case {case:?}: the refusal must state the error code of the condition it \
+             answers, got {:?}",
             reply.body
         );
         assert!(

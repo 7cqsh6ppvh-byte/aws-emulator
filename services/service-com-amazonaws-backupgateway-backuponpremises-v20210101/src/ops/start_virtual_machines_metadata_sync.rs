@@ -11,11 +11,19 @@
 //! dated at the instant the sync falls due, so from that instant `ListVirtualMachines` and
 //! `GetVirtualMachine` report them. This is the ONLY file to touch for this operation.
 //!
-//! The sync has ONE precondition: the hypervisor's PROPERTY MAPPINGS — the
+//! The `HypervisorArn` has to identify a hypervisor of THIS endpoint before any of that is
+//! asked: a hypervisor is regional and the member names one KIND of resource, so an ARN of
+//! another region, and one naming another kind, are invalid resource identifiers here and
+//! the request is refused as that ([`crate::state::resolve_resource_arn`]) — the common
+//! `ValidationException` with `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`] — rather
+//! than as an unmet precondition of a sync nobody could start
+//! (`tests/all/region_scope_is_an_arn_validation_fault.rs`).
+//!
+//! The sync itself has ONE precondition: the hypervisor's PROPERTY MAPPINGS — the
 //! VMware-to-Amazon tag mappings `PutHypervisorPropertyMappings` sets — must be configured
 //! for it ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::property_mappings_configured`]).
-//! A `HypervisorArn` this service holds no mappings under is REFUSED and nothing is
-//! written: with the modelled `AccessDeniedException`, `ErrorCode`
+//! A `HypervisorArn` OF THIS REGION that this service holds no mappings under is REFUSED
+//! and nothing is written: with the modelled `AccessDeniedException`, `ErrorCode`
 //! [`crate::state::MAPPINGS_NOT_CONFIGURED`] and the sentence AWS states for it, answered
 //! at [`crate::state::MAPPINGS_NOT_CONFIGURED_STATUS`] rather than at the status that
 //! shape's `@httpError` declares. The gate is asked BEFORE any resource-existence lookup,
@@ -81,15 +89,19 @@
 //! ## Errors
 //!
 //! * `AccessDeniedException` (HTTP 403) — The operation cannot proceed because you have
-//!   insufficient permissions. The refusal for a `HypervisorArn` this service holds no
-//!   property mappings under, with `ErrorCode`
+//!   insufficient permissions. The refusal for a `HypervisorArn` OF THIS REGION that this
+//!   service holds no property mappings under, with `ErrorCode`
 //!   [`crate::state::MAPPINGS_NOT_CONFIGURED`] — answered at
 //!   [`crate::state::MAPPINGS_NOT_CONFIGURED_STATUS`], the status AWS is recorded stating
 //!   it with, rather than at the 403 the shape's `@httpError` declares.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
+//!   a `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose
+//!   region segment is not this endpoint's, or whose resource type is not a hypervisor.
+//!   `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found. The only resource this operation resolves is the hypervisor, and an ARN
-//!   naming none takes the recorded permissions refusal above instead, so this shape is
-//!   not answered here.
+//!   of this region naming none takes the recorded permissions refusal above instead, so
+//!   this shape is not answered here.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -107,12 +119,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#StartVirtualMachinesMetadataSync",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ValidationException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum StartVirtualMachinesMetadataSyncErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -189,16 +202,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A hypervisor is REGIONAL — its region is a segment of the ARN it is minted and
-        // keyed under — so this endpoint reaches only the records of the region the request
-        // itself was addressed to (`crate::state::arn_is_in_request_region`): an ARN of
-        // another region names no hypervisor here, exactly as this region's
-        // `ListHypervisors` does not report it, so no sync of it can be started and no
-        // inventory is materialised. WHICH refusal states that is this operation's own: it
-        // is the carve-out `crate::state`'s region-scope rule names, because the gate below
-        // is asked before any existence lookup.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.hypervisor_arn, ctx.parts());
+        // A hypervisor is REGIONAL and a `HypervisorArn` names a HYPERVISOR — the region
+        // and the resource type are both segments of the ARN this service minted and keys
+        // the record under — so an ARN of another region, and one naming another kind of
+        // resource, identify no hypervisor HERE, exactly as this region's `ListHypervisors`
+        // does not report one. Either way the ARN is refused as the invalid resource
+        // identifier it is (`crate::state::resolve_resource_arn`, the one place this service
+        // answers that condition): no sync is started and no inventory materialised. Both
+        // questions are decided from the REQUEST alone, so they are asked before the store
+        // is reached at all — and so the precondition below states only what it is about.
+        crate::state::resolve_resource_arn(
+            &input.hypervisor_arn,
+            &[crate::state::MintedResource::Hypervisor],
+            ctx.parts(),
+            StartVirtualMachinesMetadataSyncErrorModeled::ValidationException,
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartVirtualMachinesMetadataSyncErrorModeled::InternalServerException(
@@ -221,10 +239,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The PRECONDITION of a sync: the hypervisor's property mappings — what
         // `PutHypervisorPropertyMappings` writes — have to be configured before its
         // virtual-machine metadata can be synced. The gate is asked BEFORE any
-        // resource-existence lookup, so an ARN naming no record at all, an ARN naming a
-        // record of another region and an ARN naming a record with no mappings take the one
-        // refusal and it reveals none of them.
-        if !in_request_region || !store.property_mappings_configured(&input.hypervisor_arn) {
+        // resource-existence lookup, so an ARN of this region naming no record at all and
+        // one naming a record with no mappings take the one refusal and it reveals neither.
+        if !store.property_mappings_configured(&input.hypervisor_arn) {
             return Err(mappings_not_configured());
         }
 

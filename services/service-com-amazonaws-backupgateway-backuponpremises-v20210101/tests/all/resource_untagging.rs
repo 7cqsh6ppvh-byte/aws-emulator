@@ -335,38 +335,43 @@ async fn untag_resource_refuses_an_arn_with_no_record() {
     let live = create(&router, "gw-live").await;
     tag(&router, "live", &live, &[("env", "test")]).await;
 
-    // (case, the ARN, expected status, expected ErrorCode member) — every resource type
-    // this service names is answered 400 with the `ErrorCode` naming that type; an ARN of
-    // a type this service does not name takes the 404 the shape's `@httpError` declares
-    // and no `ErrorCode`.
-    let rows: [(&str, String, u16, Option<&str>); 4] = [
+    // (case, the ARN, expected status, expected error shape, expected ErrorCode member) —
+    // every resource type this service names is answered 400 with the `ErrorCode` naming
+    // that type; an ARN of a type this service does not name identifies no resource of this
+    // endpoint at all and takes the invalid-resource-ARN answer
+    // (`region_scope_is_an_arn_validation_fault`).
+    let rows: [(&str, String, u16, &str, Option<&str>); 4] = [
         (
             "a gateway that was never created",
             never_created_arn(),
             400,
+            "ResourceNotFoundException",
             Some("GatewayNotFound"),
         ),
         (
             "a hypervisor that was never imported",
             arn_of("hypervisor", "hv-1111111111111111"),
             400,
+            "ResourceNotFoundException",
             Some("HypervisorNotFound"),
         ),
         (
             "a virtual machine",
             arn_of("vm", "vm-2222222222222222"),
             400,
+            "ResourceNotFoundException",
             Some("VirtualMachineNotFound"),
         ),
         (
             "a resource type this service does not name",
             arn_of("appliance", "ap-3333333333333333"),
-            404,
-            None,
+            400,
+            "ValidationException",
+            Some("InvalidResourceARN"),
         ),
     ];
 
-    for (case, arn, status, error_code) in &rows {
+    for (case, arn, status, shape, error_code) in &rows {
         let refused = untag(&router, arn, &["env"]).await;
         assert_eq!(
             (
@@ -374,9 +379,9 @@ async fn untag_resource_refuses_an_arn_with_no_record() {
                 refused.code.as_deref(),
                 refused.str_at("/ErrorCode")
             ),
-            (*status, Some("ResourceNotFoundException"), *error_code),
+            (*status, Some(*shape), *error_code),
             "case {case:?}: UntagResource on an ARN with no record must answer {status} \
-             ResourceNotFoundException (ErrorCode {error_code:?}), got {} {:?}",
+             {shape} (ErrorCode {error_code:?}), got {} {:?}",
             refused.status,
             refused.body
         );

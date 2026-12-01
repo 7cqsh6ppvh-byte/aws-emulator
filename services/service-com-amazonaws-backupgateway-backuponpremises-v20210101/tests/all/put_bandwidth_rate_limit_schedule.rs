@@ -231,8 +231,9 @@ async fn putting_a_schedule_replaces_the_schedule_before_it() {
 /// modelled `ResourceNotFoundException` — HTTP 400 carrying `ErrorCode` `GatewayNotFound`
 /// and the fixed sentence this service states for a missing gateway, the way every other
 /// gateway operation of this service
-/// refuses one — whatever the ARN's partition, resource type, id or length, and nothing is
-/// written.
+/// refuses one — whatever the ARN's partition, id or length, and nothing is
+/// written. An ARN naming another KIND of resource identifies no gateway at all and takes
+/// the invalid-resource-ARN answer instead.
 #[tokio::test]
 async fn a_put_for_an_arn_with_no_stored_gateway_is_refused_and_writes_nothing() {
     let engine = build_engine();
@@ -275,6 +276,24 @@ async fn a_put_for_an_arn_with_no_stored_gateway_is_refused_and_writes_nothing()
 
     for (case, arn) in &rows {
         let reply = put_schedule(&router, arn, &[interval(8, 0, 9, 0, &[1], None)]).await;
+        // A `GatewayArn` names a GATEWAY, so a row naming another kind of resource
+        // identifies no gateway at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `gateway/`.
+        let (shape, error_code, message) = if arn.contains(":gateway/") {
+            (
+                "ResourceNotFoundException",
+                "GatewayNotFound",
+                "The specified gateway was not found.",
+            )
+        } else {
+            (
+                "ValidationException",
+                "InvalidResourceARN",
+                "The resource does not have the expected type.",
+            )
+        };
         assert_eq!(
             (
                 reply.status,
@@ -282,21 +301,16 @@ async fn a_put_for_an_arn_with_no_stored_gateway_is_refused_and_writes_nothing()
                 reply.str_at("/ErrorCode"),
                 reply.str_at("/Message"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("GatewayNotFound"),
-                Some("The specified gateway was not found."),
-            ),
-            "case {case:?}: an ARN with no stored gateway must be refused 400 \
-             ResourceNotFoundException / GatewayNotFound, got {} {:?}",
+            (400, Some(shape), Some(error_code), Some(message)),
+            "case {case:?}: an ARN with no stored gateway must be refused as the condition \
+             that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );
         let gone = get_schedule(&router, arn).await;
         assert_eq!(
             (gone.status, gone.code.as_deref()),
-            (400, Some("ResourceNotFoundException")),
+            (400, Some(shape)),
             "case {case:?}: a refused put must not have created a record, got {} {:?}",
             gone.status,
             gone.body
@@ -561,5 +575,104 @@ async fn a_put_touches_only_the_schedule_of_the_gateway_it_names() {
         read_back(&router, &bystander).await,
         json!([]),
         "a put must not write a schedule onto another gateway"
+    );
+}
+
+/// RULE: a schedule is BOUNDED — at most `MAX_BANDWIDTH_RATE_LIMIT_INTERVALS` intervals,
+/// each naming at most `MAX_INTERVAL_DAYS_OF_WEEK` days — which is what keeps the work of
+/// deciding whether its intervals hold together, and the schedule a record may hold, bounded
+/// by this service rather than by the list a caller sends. The ceilings are the modelled
+/// `@length` maxima of `BandwidthRateLimitIntervals` (0..20) and `DaysOfWeek` (1..7)
+/// (`smithy_query(query="shape",shape="BandwidthRateLimitIntervals,DaysOfWeek")`), so a
+/// longer list is refused at the boundary over the wire; the validation keeps its own floor
+/// for every caller inside the crate, and the rows below drive both sides of each bound.
+#[tokio::test]
+async fn a_schedule_past_its_bounds_is_refused_before_its_intervals_are_compared() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+    let arn = create(&router, "gw-bounded-schedule").await;
+
+    // One interval per day-of-week pair, so a schedule of any length below the ceiling holds
+    // together: the rows differ only in HOW MANY intervals it carries.
+    let filling = |count: usize| -> Vec<BandwidthRateLimitInterval> {
+        (0..count)
+            .map(|at| {
+                let day = i32::try_from(at % 7).expect("a day ordinal fits in an i32");
+                let start = i32::try_from(at / 7).expect("an hour fits in an i32");
+                interval(start, 0, start, 59, &[day], None)
+            })
+            .collect()
+    };
+
+    // (case, the schedule, whether the put must be served)
+    let rows: [(&str, Vec<BandwidthRateLimitInterval>, bool); 3] = [
+        ("one interval short of the ceiling", filling(19), true),
+        ("exactly the modelled 20-interval ceiling", filling(20), true),
+        ("one interval past the ceiling", filling(21), false),
+    ];
+
+    for (case, schedule, served) in &rows {
+        let reply = put_schedule(&router, &arn, schedule).await;
+        if *served {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: a schedule inside its bounds must be served, got {} {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                read_back(&router, &arn).await,
+                expected_intervals(schedule),
+                "case {case:?}: the schedule just written must read back whole"
+            );
+        } else {
+            assert_eq!(
+                (reply.status, reply.code.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case:?}: a schedule past its bounds must be refused with 400 \
+                 ValidationException, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+        }
+    }
+
+    // The store holds the last schedule it accepted, so the refusal above wrote nothing.
+    assert_eq!(
+        read_back(&router, &arn).await,
+        expected_intervals(&filling(20)),
+        "a refused schedule must leave the record carrying the one it accepted"
+    );
+
+    // The validation's own floor, asked of the function every caller inside the crate goes
+    // through: a list past either ceiling is refused by its LENGTH, before any pair of
+    // intervals or any pair of days is compared.
+    let past_the_intervals = filling(21);
+    let violation = backup_gateway::state::bandwidth_rate_limit_schedule_violation(
+        &past_the_intervals,
+    );
+    assert_eq!(
+        violation.as_deref(),
+        Some("The bandwidth rate limit schedule states 21 intervals: a schedule carries at \
+              most 20."),
+        "case 21 intervals: the validation must refuse the schedule by its length, got \
+         {violation:?}"
+    );
+    // Every day there is, named once, is the longest list an interval may carry; one more
+    // entry is past that ceiling whatever it holds.
+    let every_day = vec![interval(1, 0, 2, 0, &[0, 1, 2, 3, 4, 5, 6], None)];
+    assert_eq!(
+        backup_gateway::state::bandwidth_rate_limit_schedule_violation(&every_day),
+        None,
+        "case every day once: an interval naming all seven days holds together"
+    );
+    let eight_days = vec![interval(1, 0, 2, 0, &[0, 1, 2, 3, 4, 5, 6, 0], None)];
+    let violation =
+        backup_gateway::state::bandwidth_rate_limit_schedule_violation(&eight_days);
+    assert_eq!(
+        violation.as_deref(),
+        Some("The bandwidth rate limit interval at position 1 names 8 days of the week: an \
+              interval names at most 7, which is every day there is."),
+        "case eight day entries: the validation must refuse the interval by its day count, \
+         got {violation:?}"
     );
 }

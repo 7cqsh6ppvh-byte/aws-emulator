@@ -23,7 +23,8 @@
 //! with no mappings put) and ARNs differing in resource type, partition, id and length,
 //! including each published bound of `ServerArn`.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -31,8 +32,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
 use backup_gateway::state::{
-    MAPPINGS_NOT_CONFIGURED, MAPPINGS_NOT_CONFIGURED_MESSAGE, MAPPINGS_NOT_CONFIGURED_STATUS,
-    METADATA_SYNC_SUCCEEDS_AFTER,
+    service_state, MAPPINGS_NOT_CONFIGURED, MAPPINGS_NOT_CONFIGURED_MESSAGE,
+    MAPPINGS_NOT_CONFIGURED_STATUS, METADATA_SYNC_SUCCEEDS_AFTER,
 };
 
 use crate::gateway_lifecycle::{build_engine, build_router, call, create, Reply};
@@ -48,6 +49,20 @@ const PAST_THE_SYNC: Duration =
 
 async fn get_hypervisor(router: &MultiServiceRouter, arn: &str) -> Reply {
     call(router, "GetHypervisor", &json!({ "HypervisorArn": arn })).await
+}
+
+/// The instant the store holds as the last metadata sync STARTED on the record `arn` names,
+/// or `None` for a record carrying none and for an ARN the store holds no record under.
+///
+/// The sync's own instant is what an inventory and a reported status are derived from, so a
+/// record carrying none has nothing any later instant could make due — which is how this
+/// suite asserts that a refused sync never falls due without waiting for a clock.
+fn started_sync_instant(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> Option<SystemTime> {
+    service_state(&**engine)
+        .expect("the in-memory engine must expose this state")
+        .lock()
+        .hypervisor(arn)
+        .and_then(|record| record.metadata_sync_started)
 }
 
 /// The `ResourceArn`s `ListVirtualMachines` reports, for one hypervisor when `filter` is
@@ -93,6 +108,40 @@ pub(crate) fn refusal(reply: &Reply) -> (u16, Option<&str>, Option<&str>, Option
         reply.str_at("/ErrorCode"),
         reply.str_at("/Message"),
     )
+}
+
+/// What a sync of `arn` is refused with, read off the ARN itself.
+///
+/// A `HypervisorArn` of this endpoint that this service holds no configured mappings under
+/// takes the precondition refusal, whether it names a record or nothing at all. An ARN
+/// whose resource type is not a hypervisor identifies no hypervisor AT ALL, so it is
+/// refused as the invalid resource ARN it is before the precondition is asked
+/// (`region_scope_is_an_arn_validation_fault`) — which is what the length rows take too,
+/// the modelled 50-character minimum being too short to spell `hypervisor/`. Both answers
+/// are written out rather than read off the code under test.
+pub(crate) fn sync_refusal(
+    arn: &str,
+) -> (
+    u16,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+) {
+    if arn.contains(":hypervisor/") {
+        (
+            400,
+            Some("AccessDeniedException"),
+            Some("MappingsNotConfigured"),
+            Some("HypervisorPropertyMappings is not configured for the Hypervisor"),
+        )
+    } else {
+        (
+            400,
+            Some("ValidationException"),
+            Some("InvalidResourceARN"),
+            Some("The resource does not have the expected type."),
+        )
+    }
 }
 
 /// Every `HypervisorArn` this service holds no property mappings under takes the one
@@ -147,20 +196,17 @@ async fn an_arn_with_no_configured_mappings_is_refused_one_way() {
         let reply = start_sync(&router, arn).await;
         assert_eq!(
             refusal(&reply),
-            (
-                MAPPINGS_NOT_CONFIGURED_STATUS,
-                Some("AccessDeniedException"),
-                Some(MAPPINGS_NOT_CONFIGURED),
-                Some(MAPPINGS_NOT_CONFIGURED_MESSAGE)
-            ),
+            sync_refusal(arn),
             "case {case:?}: a sync for an ARN with no configured mappings must be refused \
-             {MAPPINGS_NOT_CONFIGURED_STATUS} AccessDeniedException, got {} {:?}",
+             as the condition that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );
 
         // Nothing about the record moved: a refused sync was never started, so a
-        // hypervisor the service does report reports no sync at all.
+        // hypervisor the service does report reports no sync at all — and the store holds
+        // no started instant for it, which is what makes "it never falls due" a fact of the
+        // store rather than of the clock.
         let read = get_hypervisor(&router, arn).await;
         if read.status == 200 {
             assert_eq!(
@@ -170,10 +216,16 @@ async fn an_arn_with_no_configured_mappings_is_refused_one_way() {
                 read.body
             );
         }
+        assert_eq!(
+            started_sync_instant(&engine, arn),
+            None,
+            "case {case:?}: a refused sync must leave the record carrying no started sync"
+        );
     }
 
-    // Waiting changes nothing: a refused sync was never started, so it never falls due.
-    std::thread::sleep(PAST_THE_SYNC);
+    // There is nothing to wait for: an inventory is materialised at the instant the sync
+    // that discovered it falls due, and no row above started one, so no later instant can
+    // bring one about.
     assert_eq!(
         listed_arns(&router, None).await,
         (200, Vec::new()),

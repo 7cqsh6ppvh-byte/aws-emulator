@@ -592,6 +592,26 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
 
     for (case, arn) in &rows {
         let reply = trigger(&router, arn).await;
+        // A `GatewayArn` names a GATEWAY, so a row naming another kind of resource
+        // identifies no gateway at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `gateway/`.
+        let expected = if arn.contains(":gateway/") {
+            (
+                400,
+                Some("ResourceNotFoundException"),
+                Some("GatewayNotFound"),
+                Some("The specified gateway was not found."),
+            )
+        } else {
+            (
+                400,
+                Some("ValidationException"),
+                Some("InvalidResourceARN"),
+                Some("The resource does not have the expected type."),
+            )
+        };
         assert_eq!(
             (
                 reply.status,
@@ -599,14 +619,9 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
                 reply.str_at("/ErrorCode"),
                 reply.str_at("/Message"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("GatewayNotFound"),
-                Some("The specified gateway was not found."),
-            ),
-            "case {case:?}: an ARN with no stored gateway must be refused 400 \
-             ResourceNotFoundException / GatewayNotFound, got {} {:?}",
+            expected,
+            "case {case:?}: an ARN with no stored gateway must be refused as the condition \
+             that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );

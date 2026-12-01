@@ -40,6 +40,14 @@ use crate::gateway_lifecycle::{
     build_engine, build_router, call, create, never_created_arn, Reply, REGION,
 };
 
+/// The sentence this service states for an ARN whose RESOURCE TYPE is not the kind the
+/// member that carried it names — the one answer for that condition, paired with
+/// `ValidationException` and `ErrorCode` `InvalidResourceARN`
+/// (`region_scope_is_an_arn_validation_fault`). Written out rather than read off the crate,
+/// so what is asserted does not depend on the code under test; the sibling suites that
+/// carry a wrong-kind ARN row assert the same answer.
+pub(crate) const UNEXPECTED_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
+
 /// An ARN of this service naming `resource_type`/`id`, in the region the harness signs
 /// for.
 pub(crate) fn arn_of(resource_type: &str, id: &str) -> String {
@@ -381,11 +389,18 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
     // validator; the rows differ in which end of the link is missing, in the resource type
     // the ARN names, in the id, and — for the ServerArn — in length, including each
     // published bound of the modelled shape (len 50..500).
-    let rows: [(&str, String, String, &str, &str); 9] = [
+    //
+    // Each end names ONE kind of resource, so a row whose ARN names another kind identifies
+    // no record of that end at all: it is refused as the invalid resource ARN it is, before
+    // either end is resolved (`region_scope_is_an_arn_validation_fault`). The modelled
+    // 50-character minimum is too short to spell `hypervisor/`, so the length rows are of
+    // that class too. Every other row is an ARN of the right kind that names no record.
+    let rows: [(&str, String, String, &str, &str, &str); 9] = [
         (
             "a gateway that was never created",
             never_created_arn(),
             server_arn.clone(),
+            "ResourceNotFoundException",
             "GatewayNotFound",
             GATEWAY_NOT_FOUND_MESSAGE,
         ),
@@ -393,15 +408,17 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
             "a GatewayArn naming a hypervisor resource",
             server_arn.clone(),
             server_arn.clone(),
-            "GatewayNotFound",
-            GATEWAY_NOT_FOUND_MESSAGE,
+            "ValidationException",
+            "InvalidResourceARN",
+            UNEXPECTED_TYPE_MESSAGE,
         ),
         (
             "a GatewayArn naming a virtual machine",
             arn_of("vm", "vm-1111111111111111"),
             server_arn.clone(),
-            "GatewayNotFound",
-            GATEWAY_NOT_FOUND_MESSAGE,
+            "ValidationException",
+            "InvalidResourceARN",
+            UNEXPECTED_TYPE_MESSAGE,
         ),
         (
             "a GatewayArn in another partition",
@@ -410,6 +427,7 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
                 engine::EMULATOR_ACCOUNT_ID
             ),
             server_arn.clone(),
+            "ResourceNotFoundException",
             "GatewayNotFound",
             GATEWAY_NOT_FOUND_MESSAGE,
         ),
@@ -417,6 +435,7 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
             "a server that was never imported",
             gateway_arn.clone(),
             arn_of("hypervisor", "hv-1111111111111111"),
+            "ResourceNotFoundException",
             "HypervisorNotFound",
             HYPERVISOR_NOT_FOUND_MESSAGE,
         ),
@@ -424,6 +443,7 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
             "a server that was deleted",
             gateway_arn.clone(),
             deleted_server_arn.clone(),
+            "ResourceNotFoundException",
             "HypervisorNotFound",
             HYPERVISOR_NOT_FOUND_MESSAGE,
         ),
@@ -431,26 +451,29 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
             "a ServerArn naming a gateway resource",
             gateway_arn.clone(),
             gateway_arn.clone(),
-            "HypervisorNotFound",
-            HYPERVISOR_NOT_FOUND_MESSAGE,
+            "ValidationException",
+            "InvalidResourceARN",
+            UNEXPECTED_TYPE_MESSAGE,
         ),
         (
             "a ServerArn at the modelled 50-character minimum",
             gateway_arn.clone(),
             arn_of_length(50),
-            "HypervisorNotFound",
-            HYPERVISOR_NOT_FOUND_MESSAGE,
+            "ValidationException",
+            "InvalidResourceARN",
+            UNEXPECTED_TYPE_MESSAGE,
         ),
         (
             "a ServerArn at the modelled 500-character maximum",
             gateway_arn.clone(),
             arn_of_length(500),
-            "HypervisorNotFound",
-            HYPERVISOR_NOT_FOUND_MESSAGE,
+            "ValidationException",
+            "InvalidResourceARN",
+            UNEXPECTED_TYPE_MESSAGE,
         ),
     ];
 
-    for (case, gateway, server, error_code, message) in &rows {
+    for (case, gateway, server, shape, error_code, message) in &rows {
         let refused = associate(&router, gateway, server).await;
         assert_eq!(
             (
@@ -459,12 +482,7 @@ async fn an_association_naming_a_resource_the_store_does_not_hold_is_refused() {
                 refused.str_at("/ErrorCode"),
                 message_of(&refused).as_str(),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some(*error_code),
-                *message,
-            ),
+            (400, Some(*shape), Some(*error_code), *message),
             "case {case:?}: an ARN with no record must be refused with 400 \
              ResourceNotFoundException / ErrorCode {error_code:?} and the sentence \
              {message:?}, got {} {:?}",

@@ -646,27 +646,42 @@ async fn an_arn_with_no_recorded_machine_is_resource_not_found() {
 
     for (case, arn) in &cases {
         let refused = get_machine(&router, arn).await;
+        // This `ResourceArn` names a VIRTUAL MACHINE, so a case naming another kind of
+        // resource identifies no machine at this endpoint at all: it is refused as the
+        // invalid resource ARN it is, before any record is looked for
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `vm/` beside a
+        // 16-character id.
+        let (shape, error_code, message) = if arn.contains(":vm/") {
+            (
+                "ResourceNotFoundException",
+                "VirtualMachineNotFound",
+                "The virtual machine is not found.",
+            )
+        } else {
+            (
+                "ValidationException",
+                "InvalidResourceARN",
+                "The resource does not have the expected type.",
+            )
+        };
         assert_eq!(
             (
                 refused.status,
                 refused.code.as_deref(),
                 refused.str_at("/ErrorCode"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("VirtualMachineNotFound"),
-            ),
+            (400, Some(shape), Some(error_code)),
             "case {case:?}: GetVirtualMachine on an ARN with no stored machine must answer \
-             400 ResourceNotFoundException / VirtualMachineNotFound, got {} {:?}",
+             the condition that ARN states, got {} {:?}",
             refused.status,
             refused.body
         );
         assert_eq!(
             message_of(&refused),
-            "The virtual machine is not found.",
-            "case {case:?}: the refusal must state the fixed sentence for a missing machine \
-             and echo nothing of the request, got {:?}",
+            message,
+            "case {case:?}: the refusal must state the fixed sentence of the condition it \
+             answers and echo nothing of the request, got {:?}",
             refused.body
         );
         assert!(

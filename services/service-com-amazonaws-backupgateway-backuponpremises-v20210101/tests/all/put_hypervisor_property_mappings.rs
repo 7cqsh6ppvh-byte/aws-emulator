@@ -441,8 +441,13 @@ async fn a_put_with_no_gateway_associated_is_refused_deterministically() {
         let role = role_arn("aws", "refused");
 
         // Which condition the row states decides the answer: a record the store holds and
-        // no appliance serves is the gateway refusal; an ARN naming no record is the
-        // missing hypervisor every operation of this service refuses the one way.
+        // no appliance serves is the gateway refusal; a hypervisor ARN of this endpoint
+        // naming no record is the missing hypervisor every operation of this service refuses
+        // the one way; and an ARN naming another KIND of resource identifies no hypervisor
+        // at all, so it takes the invalid-resource-ARN answer before any record is looked
+        // for (`region_scope_is_an_arn_validation_fault`) — which is what the length rows
+        // take too, the modelled 50-character minimum being too short to spell
+        // `hypervisor/`.
         let expected = if *stored {
             (
                 400,
@@ -450,12 +455,19 @@ async fn a_put_with_no_gateway_associated_is_refused_deterministically() {
                 Some(GATEWAY_OUT_OF_DATE),
                 Some(GATEWAY_OUT_OF_DATE_MESSAGE),
             )
-        } else {
+        } else if arn.contains(":hypervisor/") {
             (
                 400,
                 Some("ResourceNotFoundException"),
                 Some(HYPERVISOR_NOT_FOUND),
                 Some(HYPERVISOR_NOT_FOUND_MESSAGE),
+            )
+        } else {
+            (
+                400,
+                Some("ValidationException"),
+                Some("InvalidResourceARN"),
+                Some("The resource does not have the expected type."),
             )
         };
 

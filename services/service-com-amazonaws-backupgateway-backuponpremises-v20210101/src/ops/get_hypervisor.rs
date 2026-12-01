@@ -62,6 +62,10 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found.
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
+//!   a `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose
+//!   region segment is not this endpoint's, or whose resource type is not a hypervisor.
+//!   `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -79,11 +83,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#GetHypervisor",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ValidationException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum GetHypervisorErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
     InternalServerException(InternalServerException),
 }
 
@@ -138,14 +143,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A hypervisor is REGIONAL — its region is a segment of the ARN it is minted and
-        // keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // hypervisor here, exactly as this region's `ListHypervisors` does not report it,
-        // so it is refused as the missing resource it is.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.hypervisor_arn, ctx.parts());
+        // A hypervisor is REGIONAL and a `HypervisorArn` names a HYPERVISOR — the region
+        // and the resource type are both segments of the ARN this service minted and keys
+        // the record under — so an ARN of another region, and one naming another kind of
+        // resource, identify no hypervisor HERE, exactly as this region's `ListHypervisors`
+        // does not report one. Either way the ARN is refused as the invalid resource
+        // identifier it is (`crate::state::resolve_resource_arn`, the one place this service
+        // answers that condition) before anything is read.
+        crate::state::resolve_resource_arn(
+            &input.hypervisor_arn,
+            &[crate::state::MintedResource::Hypervisor],
+            ctx.parts(),
+            GetHypervisorErrorModeled::ValidationException,
+        )?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetHypervisorErrorModeled::InternalServerException(InternalServerException {
@@ -158,11 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `HypervisorArn`'s length and pattern are refused by the boundary validator
         // before `handle` runs, so reaching here means the ARN is well formed; whether it
         // names a hypervisor is a fact of the STORE, which is what this lookup asks.
-        let resolved = if in_request_region {
-            state.hypervisor(&input.hypervisor_arn)
-        } else {
-            None
-        };
+        let resolved = state.hypervisor(&input.hypervisor_arn);
         let Some(hypervisor) = resolved else {
             // This operation resolves exactly one resource type, so an ARN it cannot
             // resolve is a missing HYPERVISOR whatever else the ARN spells — and this
@@ -171,7 +177,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::MissingResource`), the one place the status and the code
             // are chosen together.
             return Err(crate::state::MissingResource::Hypervisor.refusal(
-                &input.hypervisor_arn,
                 GetHypervisorErrorModeled::ResourceNotFoundException,
             ));
         };

@@ -96,7 +96,10 @@
 //!   which `smithy_query(query="operation",operation="PutBandwidthRateLimitSchedule")`
 //!   therefore lists for this one (beside `InternalServerException` and
 //!   `ThrottlingException`) even though the operation shape itself does not — hence
-//!   `extra_errors` below.
+//!   `extra_errors` below. The same shape, with `ErrorCode`
+//!   [`crate::state::INVALID_RESOURCE_ARN`], answers a `GatewayArn` that identifies no
+//!   gateway of this endpoint at all: one whose region segment is not this endpoint's, or
+//!   whose resource type is not a gateway.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -179,15 +182,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A gateway is REGIONAL — its region is a segment of the ARN it is minted and
-        // keyed under — so this endpoint resolves only the records of the region the
-        // request itself was addressed to
-        // (`crate::state::arn_is_in_request_region`): an ARN of another region names no
-        // gateway here, exactly as this region's `ListGateways` does not report it, so it
-        // is refused as the missing resource it is and NOTHING is written.
-        let in_request_region =
-            crate::state::arn_is_in_request_region(&input.gateway_arn, ctx.parts());
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PutBandwidthRateLimitScheduleErrorModeled::InternalServerException(
                 InternalServerException {
@@ -231,17 +225,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A gateway is REGIONAL and a `GatewayArn` names a GATEWAY — the region and the
+        // resource type are both segments of the ARN this service minted and keys the
+        // record under — so an ARN of another region, and one naming another kind of
+        // resource, identify no gateway HERE, exactly as this region's `ListGateways` does
+        // not report one. Either way the ARN is refused as the invalid resource identifier
+        // it is (`crate::state::resolve_resource_arn`, the one place this service answers
+        // that condition) and NOTHING is written. Like the schedule rule above it this is a
+        // fact of the REQUEST — the ARN's own segments against the member and the region
+        // the request was signed for — so it is settled before the store is asked anything.
+        crate::state::resolve_resource_arn(
+            &gateway_arn,
+            &[crate::state::MintedResource::Gateway],
+            ctx.parts(),
+            PutBandwidthRateLimitScheduleErrorModeled::ValidationException,
+        )?;
+
         // One guard spans the lookup and the write, so the record resolved is the record
         // the schedule is written to. What is left is a fact of the STORE: whether that ARN
         // names a gateway. One that was never created, or one already deleted, is simply
         // absent — refused the way every other gateway operation of this service refuses
         // one, with nothing written.
         let mut store = state.lock();
-        let written = if in_request_region {
-            store.set_bandwidth_rate_limit_schedule(&gateway_arn, bandwidth_rate_limit_intervals)
-        } else {
-            None
-        };
+        let written =
+            store.set_bandwidth_rate_limit_schedule(&gateway_arn, bandwidth_rate_limit_intervals);
         let Some(updated) = written else {
             // The status, the `ErrorCode` and the sentence come from
             // `crate::state::MissingResource`, the one place this service chooses how it
@@ -250,7 +257,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // operation resolves exactly one resource type, so what is missing is the
             // GATEWAY it was asked for, whatever resource type the ARN spells.
             return Err(crate::state::MissingResource::Gateway.refusal(
-                &gateway_arn,
                 PutBandwidthRateLimitScheduleErrorModeled::ResourceNotFoundException,
             ));
         };

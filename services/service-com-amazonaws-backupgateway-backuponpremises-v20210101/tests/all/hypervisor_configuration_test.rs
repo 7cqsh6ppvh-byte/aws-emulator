@@ -353,27 +353,36 @@ async fn a_test_naming_a_gateway_this_service_does_not_hold_is_refused() {
 
     for (case, gateway_arn, host) in &rows {
         let refused = test_configuration(&router, gateway_arn, host, None).await;
+        // A `GatewayArn` names a GATEWAY, so a row naming another kind of resource
+        // identifies no gateway at this endpoint at all: it is refused as the invalid
+        // resource ARN it is, before the configuration under test is judged
+        // (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows
+        // take, the modelled 50-character minimum being too short to spell `gateway/`.
+        let (error_code, message) = if gateway_arn.contains(":gateway/") {
+            (INVALID_PARAMETER, INVALID_PARAMETER_MESSAGE)
+        } else {
+            (
+                "InvalidResourceARN",
+                "The resource does not have the expected type.",
+            )
+        };
         assert_eq!(
             (
                 refused.status,
                 refused.code.as_deref(),
                 refused.str_at("/ErrorCode"),
             ),
-            (
-                400,
-                Some("ValidationException"),
-                Some(INVALID_PARAMETER),
-            ),
+            (400, Some("ValidationException"), Some(error_code)),
             "case {case:?}: a GatewayArn with no gateway behind it must be refused with 400 \
-             ValidationException / ErrorCode {INVALID_PARAMETER}, got {} {:?}",
+             ValidationException / ErrorCode {error_code}, got {} {:?}",
             refused.status,
             refused.body
         );
         assert_eq!(
             message_of(&refused),
-            INVALID_PARAMETER_MESSAGE,
-            "case {case:?}: the refusal must state the fixed sentence for an invalid \
-             request and echo nothing of it, got {:?}",
+            message,
+            "case {case:?}: the refusal must state the fixed sentence of the condition it \
+             answers and echo nothing of the request, got {:?}",
             refused.body
         );
         assert_eq!(

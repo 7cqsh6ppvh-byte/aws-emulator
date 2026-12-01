@@ -16,7 +16,8 @@
 //!
 //! The table below spans the class: every condition this service refuses a request for a
 //! resource it cannot resolve with — a missing gateway, a missing hypervisor, a hypervisor
-//! that carries no property mappings, a missing virtual machine, a request whose parameters
+//! that carries no property mappings, a missing virtual machine, an ARN that identifies no
+//! resource of this endpoint at all, a request whose parameters
 //! the service will not act on, and a request only a gateway can carry out for a hypervisor
 //! no gateway serves — each asked for through the operations that reach it, and each with
 //! ARNs that differ in how they came to name nothing and in the resource type they spell.
@@ -48,6 +49,13 @@ use crate::metadata_sync_restart_supersedes_the_pending_sync::start_sync_at;
 
 /// A `Host` the modelled `@length(min: 3, max: 128)` accepts.
 const HOST: &str = "198.51.100.90";
+
+/// The `ErrorCode` and the fixed sentence this service states for an ARN whose RESOURCE
+/// TYPE is not the kind the member that carried it names — an ARN that identifies no
+/// resource of this endpoint at all, which is its own condition and not a resource the
+/// operation looked for and missed (`region_scope_is_an_arn_validation_fault`).
+const INVALID_RESOURCE_ARN: &str = "InvalidResourceARN";
+const UNEXPECTED_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
 
 /// One refusal reduced to the four parts this rule is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +179,7 @@ async fn every_refusal_states_its_own_condition() {
             "a GatewayArn naming a hypervisor resource".to_string(),
             "DisassociateGatewayFromServer",
             json!({ "GatewayArn": unserved.clone() }),
-            not_found(GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE),
+            invalid(INVALID_RESOURCE_ARN, UNEXPECTED_TYPE_MESSAGE),
         ),
         (
             "an association whose gateway names nothing".to_string(),
@@ -243,10 +251,7 @@ async fn every_refusal_states_its_own_condition() {
             "a machine read naming a gateway that exists".to_string(),
             "GetVirtualMachine",
             json!({ "ResourceArn": live_gateway.clone() }),
-            not_found(
-                VIRTUAL_MACHINE_NOT_FOUND,
-                VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
-            ),
+            invalid(INVALID_RESOURCE_ARN, UNEXPECTED_TYPE_MESSAGE),
         ),
     ];
 

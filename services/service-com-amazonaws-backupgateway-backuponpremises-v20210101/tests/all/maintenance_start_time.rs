@@ -47,6 +47,41 @@ use crate::gateway_lifecycle::{
 // `ErrorCode` member and the sentence.
 use crate::metadata_sync_requires_property_mappings::refusal;
 
+/// What a `GatewayArn` this service holds no gateway under is refused with, read off the
+/// ARN itself.
+///
+/// A gateway ARN of this endpoint that names no record is the missing GATEWAY, the one way
+/// this service answers that condition. An ARN whose resource type is not `gateway`
+/// identifies no gateway at this endpoint AT ALL, so it takes this service's one
+/// invalid-resource-ARN answer before any record is looked for
+/// (`region_scope_is_an_arn_validation_fault`) — which is also what the length rows take,
+/// the modelled 50-character minimum being too short to spell `gateway/`. Both answers are
+/// written out rather than read off the crate where the code under test would supply them.
+fn expected_refusal(
+    arn: &str,
+) -> (
+    u16,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+) {
+    if arn.contains(":gateway/") {
+        (
+            400,
+            Some("ResourceNotFoundException"),
+            Some(GATEWAY_NOT_FOUND),
+            Some(GATEWAY_NOT_FOUND_MESSAGE),
+        )
+    } else {
+        (
+            400,
+            Some("ValidationException"),
+            Some("InvalidResourceARN"),
+            Some("The resource does not have the expected type."),
+        )
+    }
+}
+
 /// One maintenance window as the request states it.
 ///
 /// The members are the modelled `PutMaintenanceStartTimeInput`'s
@@ -479,8 +514,9 @@ async fn naming_both_day_members_is_refused_and_nothing_is_written() {
 /// modelled `ResourceNotFoundException` — HTTP 400 carrying `ErrorCode` `GatewayNotFound`
 /// and the fixed sentence this service states for a missing gateway, the way every other
 /// gateway operation of this service
-/// refuses one — whatever the ARN's partition, resource type, id or length, and nothing is
-/// written for it.
+/// refuses one — whatever the ARN's partition, id or length, and nothing is
+/// written for it. An ARN naming another KIND of resource identifies no gateway at all and
+/// takes the invalid-resource-ARN answer instead ([`expected_refusal`]).
 #[tokio::test]
 async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
     let engine = build_engine();
@@ -531,14 +567,9 @@ async fn an_arn_with_no_stored_gateway_is_refused_as_not_found() {
                 reply.str_at("/ErrorCode"),
                 reply.str_at("/Message"),
             ),
-            (
-                400,
-                Some("ResourceNotFoundException"),
-                Some("GatewayNotFound"),
-                Some("The specified gateway was not found."),
-            ),
-            "case {case:?}: an ARN with no stored gateway must be refused 400 \
-             ResourceNotFoundException / GatewayNotFound, got {} {:?}",
+            expected_refusal(arn),
+            "case {case:?}: an ARN with no stored gateway must be refused as the condition \
+             that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );
@@ -752,14 +783,8 @@ async fn the_missing_gateway_refusal_is_the_one_every_gateway_operation_states()
         ),
     ];
 
-    let expected = (
-        400u16,
-        Some("ResourceNotFoundException"),
-        Some(GATEWAY_NOT_FOUND),
-        Some(GATEWAY_NOT_FOUND_MESSAGE),
-    );
-
     for (arn_case, arn) in &arn_rows {
+        let expected = expected_refusal(arn);
         for (window_case, window) in window_rows() {
             let refused = put(&router, arn, &window).await;
             let answer = refusal(&refused);

@@ -62,6 +62,9 @@ use backup_gateway::state::{
 };
 
 use crate::gateway_lifecycle::{build_engine, build_router, call, create, epoch_secs, Reply, REGION};
+// One refusal of a sync is read one way across this crate's suites, the ARN deciding which
+// condition it states.
+use crate::metadata_sync_requires_property_mappings::sync_refusal;
 
 /// A hypervisor ARN in `partition` naming `id`, so the rows span every partition the
 /// modelled `ServerArn` pattern accepts (`aws`, `aws-cn`, `aws-us-gov`).
@@ -453,14 +456,9 @@ async fn a_sync_is_refused_for_every_arn_no_hypervisor_is_stored_under() {
                 reply.str_at("/ErrorCode"),
                 reply.str_at("/Message")
             ),
-            (
-                MAPPINGS_NOT_CONFIGURED_STATUS,
-                Some("AccessDeniedException"),
-                Some(MAPPINGS_NOT_CONFIGURED),
-                Some(MAPPINGS_NOT_CONFIGURED_MESSAGE)
-            ),
+            sync_refusal(arn),
             "case {case:?}: a sync for an ARN no hypervisor is stored under must be \
-             refused with {MAPPINGS_NOT_CONFIGURED_STATUS} AccessDeniedException, got {} {:?}",
+             refused as the condition that ARN states, got {} {:?}",
             reply.status,
             reply.body
         );
