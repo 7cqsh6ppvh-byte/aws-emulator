@@ -18,7 +18,7 @@
 //! refusal every other statistic earns is `bucket_metric_statistics.rs`. A window the
 //! measurement does not fall in holds no datapoint; the call writes nothing a
 //! later caller can see; and a request that describes no series — an inverted
-//! window, no statistic, a unit the metric is not published in — or a name no
+//! window, no statistic, a unit no bucket metric is published in — or a name no
 //! bucket of the request's region answers to is refused.
 //!
 //! Both services are mounted on ONE shared engine, exactly as the router mounts
@@ -825,8 +825,8 @@ async fn reading_metrics_changes_nothing_a_later_caller_sees() {
 // ---------------------------------------------------------------------------
 
 /// RULE: a request the model admits but that describes no series — a window whose
-/// end does not follow its start, a request naming no statistic, or a unit the
-/// metric is not published in — is refused with the modelled 400
+/// end does not follow its start, a request naming no statistic, or a unit no
+/// bucket metric is published in — is refused with the modelled 400
 /// `InvalidInputException`, and refusing it changes nothing.
 #[tokio::test]
 async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
@@ -892,11 +892,11 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             ),
         ),
         (
-            "BucketSizeBytes asked for in the unit the other metric is published in",
+            "BucketSizeBytes asked for in a unit no bucket metric is published in",
             request(
                 bucket,
                 "BucketSizeBytes",
-                "Count",
+                "Seconds",
                 MAX_PERIOD,
                 now - MAX_PERIOD,
                 now,
@@ -904,11 +904,11 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             ),
         ),
         (
-            "NumberOfObjects asked for in the unit the other metric is published in",
+            "NumberOfObjects asked for in a unit no bucket metric is published in",
             request(
                 bucket,
                 "NumberOfObjects",
-                "Bytes",
+                "Bytes/Second",
                 MAX_PERIOD,
                 now - MAX_PERIOD,
                 now,

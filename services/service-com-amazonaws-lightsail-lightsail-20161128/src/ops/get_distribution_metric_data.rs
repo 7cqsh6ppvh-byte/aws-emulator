@@ -261,29 +261,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `MetricStatistic` entries of `statistics`) are modelled constraints, so
         // the centralized walk refused anything outside them before this body
         // ran. What is left is what the model cannot express: the window has to
-        // be a window, the unit has to be the one the metric is published in, and
-        // the request has to ask for at least one statistic.
+        // be a window, the unit has to be one a distribution metric is published
+        // in, and the request has to ask for at least one statistic.
 
         // "The start of the time interval for which to get metric data" / "The
         // end of the time interval": an interval whose end does not follow its
         // start is no interval at all, so no window of it could be reported. The
-        // refusal is [`crate::state::inverted_window_refusal`], which names both
-        // bounds as the instants they are — this service answers that pair the
-        // same way wherever it takes one.
+        // refusal is [`crate::state::inverted_window_refusal`], the one sentence
+        // this service answers that pair with wherever it reports one finding at
+        // a time, and the discriminator it carries is the exception's own name.
         if let Some(message) =
             crate::state::inverted_window_refusal(input.start_time, input.end_time)
         {
-            return Err(invalid(message));
+            return Err(invalid_rule(message));
         }
 
         // `unit` is "The unit for the metric data request. Valid units depend on
         // the metric data being requested. For the valid units with each
-        // available metric, see the metricName parameter" — and each distribution
-        // metric's own entry states the ONE unit it is published in
-        // ([`DISTRIBUTION_METRIC_UNITS`]). A request asking for a
-        // metric in a unit it is not published in names no series, so it is
-        // refused as the invalid input it is rather than answered as if the
-        // series existed.
+        // available metric, see the metricName parameter" — so the units a
+        // distribution metric read may ask for are the ones a distribution's
+        // metrics are PUBLISHED in ([`DISTRIBUTION_METRIC_UNITS`]), and a unit
+        // outside that set names no series any of them could be answered in. The
+        // refusal states the whole set (`crate::state::invalid_unit_refusal`), so
+        // the caller can repair the request from it.
+        if let Some(message) =
+            crate::state::invalid_unit_refusal(&input.unit, DISTRIBUTION_METRIC_UNITS)
+        {
+            return Err(invalid_rule(message));
+        }
+
+        // Each distribution metric's own entry states the ONE unit it is
+        // published in, which is the unit its datapoints carry.
         let Some(published_unit) = distribution_metric_unit(&input.metric_name)
         else {
             // Unreachable while the catalog covers the modelled
@@ -296,13 +304,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.metric_name
             )));
         };
-        if input.unit != published_unit {
-            return Err(invalid(format!(
-                "unit '{}' is not a valid unit for the distribution metric {}: its published \
-                 unit is {published_unit}",
-                input.unit, input.metric_name
-            )));
-        }
 
         // `statistics` is "The statistic for the metric": a request that names
         // none asks for no statistic of the metric, so there is nothing it could
@@ -321,6 +322,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let distribution_name = input.distribution_name;
         let statistics = input.statistics;
         let period = i64::from(input.period);
+        // A read names the unit the data it asks for was measured in, so a metric
+        // answers a read naming the unit it is PUBLISHED in and no other: nothing
+        // was published for this metric in another of the units a distribution
+        // read may name, so such a read is served the empty series it describes
+        // rather than this metric's samples relabelled.
+        let in_published_unit = input.unit == published_unit;
         crate::state::with_state(&*self.engine, |store| {
             // The series is the store's, not this handler's: a resource's
             // telemetry is owned by `crate::state`, which cuts the requested
@@ -344,6 +351,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // nothing in is. The refusal belongs to the calls that act ON the
             // distribution record.
             let series = store.distribution(&distribution_name).map(|distribution| {
+                if !in_published_unit {
+                    return Vec::new();
+                }
                 crate::state::distribution_metric_series(
                     distribution,
                     crate::state::MetricRead {
@@ -395,6 +405,17 @@ fn epoch_millis(
 /// the model documents on that same shape.
 fn invalid(message: String) -> GetDistributionMetricDataError {
     GetDistributionMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a read whose window or `unit` breaks one of this operation's
+/// own rules: the modelled `InvalidInputException` carrying the discriminator the
+/// service is recorded reporting for those refusals, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> GetDistributionMetricDataError {
+    GetDistributionMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_rule(message),
+    )
     .into()
 }
 

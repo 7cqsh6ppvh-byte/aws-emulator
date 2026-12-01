@@ -569,15 +569,12 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
 /// A window this operation refuses, and the text the refusal has to name each of
 /// its bounds by.
 ///
-/// Every bound here is a dyadic fraction of a second, so the JSON number a case
-/// sends is the instant it names exactly and the rendering is a fixed string
-/// rather than a tolerance.
+/// The sentence names neither bound, so what the rows vary is which pairs the
+/// ordering rule refuses at all.
 struct RefusedWindow {
     case: &'static str,
     start: f64,
     end: f64,
-    start_text: &'static str,
-    end_text: &'static str,
     metric_name: &'static str,
     period: i64,
     statistics: &'static [&'static str],
@@ -592,8 +589,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted by whole seconds",
         start: 1_700_000_000.0,
         end: 1_699_999_000.0,
-        start_text: "1700000000",
-        end_text: "1699999000",
         metric_name: "CPUUtilization",
         period: 300,
         statistics: &["Average"],
@@ -602,8 +597,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted inside one second",
         start: 1_700_000_000.75,
         end: 1_700_000_000.25,
-        start_text: "1700000000.75",
-        end_text: "1700000000.25",
         metric_name: "MemoryUtilization",
         period: MIN_PERIOD,
         statistics: &["Maximum", "Minimum"],
@@ -612,8 +605,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted by an eighth of a second, ending on a whole one",
         start: 1_700_000_000.125,
         end: 1_700_000_000.0,
-        start_text: "1700000000.125",
-        end_text: "1700000000",
         metric_name: "CPUUtilization",
         period: MAX_PERIOD,
         statistics: &["Sum", "SampleCount"],
@@ -622,8 +613,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted across the epoch",
         start: 0.5,
         end: -0.5,
-        start_text: "0.5",
-        end_text: "-0.5",
         metric_name: "MemoryUtilization",
         period: 300,
         statistics: &["Average"],
@@ -632,8 +621,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted before the epoch, inside one second",
         start: -0.25,
         end: -0.75,
-        start_text: "-0.25",
-        end_text: "-0.75",
         metric_name: "CPUUtilization",
         period: 3_600,
         statistics: &["Minimum"],
@@ -642,8 +629,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted before the epoch, by whole seconds",
         start: -100.0,
         end: -200.0,
-        start_text: "-100",
-        end_text: "-200",
         metric_name: "MemoryUtilization",
         period: MAX_PERIOD,
         statistics: &["Average", "Maximum"],
@@ -652,8 +637,6 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "the same whole second twice",
         start: 1_700_000_000.0,
         end: 1_700_000_000.0,
-        start_text: "1700000000",
-        end_text: "1700000000",
         metric_name: "CPUUtilization",
         period: 300,
         statistics: &["Average"],
@@ -662,22 +645,20 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "the same sub-second instant twice",
         start: 1_700_000_000.5,
         end: 1_700_000_000.5,
-        start_text: "1700000000.5",
-        end_text: "1700000000.5",
         metric_name: "MemoryUtilization",
         period: MIN_PERIOD,
         statistics: &["Sum"],
     },
 ];
 
-/// RULE: the refusal of an inverted window names each bound as the INSTANT that
-/// member carried — its sub-second part and its sign included — so a window
-/// inverted inside one second, or one lying before the epoch, states the reason
-/// for its own refusal rather than two equal whole seconds. The sentence is the
-/// one this service answers that pair with wherever it takes one, which the
-/// `inverted_time_window` suite pins across every operation that takes it.
+/// RULE: an inverted window is refused with the one fixed sentence this service
+/// answers that pair with wherever it reports one finding at a time — which names
+/// neither bound, so a window inverted by whole seconds, one inverted inside a
+/// single second and one lying before the epoch all earn the same words. The
+/// `inverted_time_window` suite pins that sentence across every operation that
+/// takes such a pair.
 #[tokio::test]
-async fn an_inverted_window_refusal_names_each_bound_as_the_instant_it_carried() {
+async fn an_inverted_window_is_refused_with_the_services_own_sentence() {
     let emulator = Emulator::new();
     let region = "us-east-1";
     let service = "sub-second-service";
@@ -708,14 +689,11 @@ async fn an_inverted_window_refusal_names_each_bound_as_the_instant_it_carried()
             "InvalidInputException",
             "case a window {case}: expected the wire error InvalidInputException, got {refused:?}"
         );
-        let want = crate::inverted_time_window::inverted_window_message(
-            window.start_text,
-            window.end_text,
-        );
+        let want = crate::inverted_time_window::INVERTED_WINDOW_MESSAGE;
         assert_eq!(
             refused["message"].as_str(),
-            Some(want.as_str()),
-            "case a window {case}: expected the refusal to name both instants, {want:?}, \
+            Some(want),
+            "case a window {case}: expected the service's own sentence, {want:?}, \
              got {refused:?}"
         );
     }

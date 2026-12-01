@@ -12,23 +12,24 @@
 //! `startTime` is refused with the modelled 400 `InvalidInputException`, by every
 //! operation that takes such a pair, BEFORE the record the request names is
 //! looked up. How the refusal is WORDED follows the operation that answers it,
-//! and Lightsail words it two ways:
+//! and Lightsail words it two ways — in neither of them does a request value
+//! appear:
 //!
-//! * the readers that report their findings one at a time name each bound as the
-//!   INSTANT that member carried — its sub-second part and its sign included — so
-//!   a window inverted inside one second, or one lying before the epoch, reads as
-//!   the reason for the refusal rather than as two equal whole seconds;
+//! * the readers that report their findings one at a time answer the service's
+//!   own single sentence ([`INVERTED_WINDOW_MESSAGE`]), with the exception's own
+//!   name in the body's `code`;
 //! * the readers that AGGREGATE their findings (`GetInstanceMetricData`,
 //!   `GetRelationalDatabaseMetricData`, `GetLoadBalancerMetricData`) answer the
-//!   count of findings and then one fixed sentence per finding, naming no request
-//!   value at all — the envelope `metric_request_aggregated_findings.rs` pins
-//!   across the rules those readers check.
+//!   count of findings and then one fixed sentence per finding — the envelope
+//!   `metric_request_aggregated_findings.rs` pins across the rules those readers
+//!   check.
 //!
 //! Each window bound a case sends is a modelled `timestamp`, which this protocol
 //! carries as (possibly fractional) seconds since the epoch — so the rows differ
 //! along the sign, the magnitude and the sub-second part of both bounds, and
 //! along how far apart the two instants are: whole seconds, one millisecond, one
-//! tenth of a second, and not at all.
+//! tenth of a second, and not at all. Every one of them earns the same words,
+//! which is what makes the sentence fixed text rather than a report of the pair.
 //!
 //! The ordering of a window is checked before the record the request names is
 //! looked up — input a service cannot read is refused before it is resolved — so
@@ -48,30 +49,21 @@ use crate::instance_lifecycle::{error_code, Emulator};
 /// the Region before its window is read, so the distribution row names it.
 const DISTRIBUTION_REGION: &str = "us-east-1";
 
-/// The fixed text of the refusal, either side of the two instants it names.
+/// The whole sentence the single-finding readers refuse an inverted window with.
 ///
-/// Shared with the per-operation suites that pin the rendering of one operation's
-/// bounds exactly, so the sentence has one source in this test crate.
-pub(crate) const MESSAGE_PREFIX: &str = "startTime must be earlier than endTime, got startTime ";
-/// See [`MESSAGE_PREFIX`].
-pub(crate) const MESSAGE_INFIX: &str = " and endTime ";
-/// See [`MESSAGE_PREFIX`].
-pub(crate) const MESSAGE_SUFFIX: &str = " (seconds since the epoch)";
-
-/// The whole sentence an inverted window earns, with each bound rendered as the
-/// text the refusal names it by.
-pub(crate) fn inverted_window_message(start: &str, end: &str) -> String {
-    format!("{MESSAGE_PREFIX}{start}{MESSAGE_INFIX}{end}{MESSAGE_SUFFIX}")
-}
-
-/// How far a reported bound may sit from the instant the request named, in
-/// seconds.
+/// SOURCE: the recorded refusal of a `GetBucketMetricData` whose `startTime` was
+/// not earlier than its `endTime`. Every word of it is fixed: it names the two
+/// members by their modelled names and nothing else, so no bound a case sends can
+/// appear in it.
 ///
-/// A window bound arrives as a JSON number, so it is an `f64` before it is an
-/// instant: around the present (~1.7e9 seconds since the epoch) consecutive
-/// `f64` values are ~2.4e-7 seconds apart, so a reported bound is the requested
-/// one to well inside a microsecond — but not to the nanosecond.
-const BOUND_TOLERANCE_SECONDS: f64 = 1e-6;
+/// Shared with the per-operation suites that pin one operation's refusal, so the
+/// sentence has one source in this test crate.
+pub(crate) const INVERTED_WINDOW_MESSAGE: &str =
+    "Invalid startTime and endTime, startTime must be smaller than endTime.";
+
+/// The `code` member a single-finding refusal of this class carries: the modelled
+/// exception's own name, as the recorded `GetBucketMetricData` refusal reports it.
+pub(crate) const INVALID_INPUT_CODE: &str = "InvalidInputException";
 
 /// The blueprint, bundle and zone the control instance is created from.
 const BLUEPRINT: &str = "amazon_linux_2023";
@@ -85,8 +77,8 @@ type WindowRequest = fn(f64, f64) -> Value;
 /// How an operation WORDS its refusal of an inverted window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wording {
-    /// The sentence naming both bounds as the instants the request carried.
-    Instants,
+    /// The service's own single sentence for the pair.
+    Sentence,
     /// The aggregated envelope: how many findings there were, then one fixed
     /// sentence each, naming no request value.
     Aggregated,
@@ -126,19 +118,19 @@ const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
         "GetContainerServiceMetricData",
         None,
         container_service_metric_request,
-        Wording::Instants,
+        Wording::Sentence,
     ),
     (
         "GetBucketMetricData",
         None,
         bucket_metric_request,
-        Wording::Instants,
+        Wording::Sentence,
     ),
     (
         "GetDistributionMetricData",
         Some(DISTRIBUTION_REGION),
         distribution_metric_request,
-        Wording::Instants,
+        Wording::Sentence,
     ),
     (
         "GetLoadBalancerMetricData",
@@ -156,19 +148,19 @@ const WINDOW_TAKERS: &[(&str, Option<&str>, WindowRequest, Wording)] = &[
         "GetContainerLog",
         None,
         container_log_request,
-        Wording::Instants,
+        Wording::Sentence,
     ),
     (
         "GetRelationalDatabaseLogEvents",
         None,
         relational_database_log_request,
-        Wording::Instants,
+        Wording::Sentence,
     ),
     (
         "GetCostEstimate",
         None,
         cost_estimate_request,
-        Wording::Instants,
+        Wording::Sentence,
     ),
 ];
 
@@ -270,12 +262,12 @@ fn cost_estimate_request(start: f64, end: f64) -> Value {
 }
 
 /// A window the ordering rule refuses: the two bounds a case sends, in seconds
-/// since the epoch, and whether those two bounds are DIFFERENT instants.
+/// A window the ordering rule refuses: the case and the two bounds it sends, in
+/// seconds since the epoch.
 struct InvertedWindow {
     case: &'static str,
     start: f64,
     end: f64,
-    distinct: bool,
 }
 
 /// The windows every operation above is driven over: inverted by whole seconds,
@@ -287,68 +279,38 @@ const INVERTED_WINDOWS: &[InvertedWindow] = &[
         case: "inverted by whole seconds",
         start: 1_700_000_000.0,
         end: 1_699_999_000.0,
-        distinct: true,
     },
     InvertedWindow {
         case: "inverted inside one second",
         start: 1_700_000_000.9,
         end: 1_700_000_000.1,
-        distinct: true,
     },
     InvertedWindow {
         case: "inverted by one millisecond",
         start: 1_700_000_000.002,
         end: 1_700_000_000.001,
-        distinct: true,
     },
     InvertedWindow {
         case: "inverted before the epoch, inside one second",
         start: -0.5,
         end: -0.75,
-        distinct: true,
     },
     InvertedWindow {
         case: "inverted before the epoch, by whole seconds",
         start: -100.0,
         end: -200.0,
-        distinct: true,
     },
     InvertedWindow {
         case: "the same whole second twice",
         start: 1_700_000_000.0,
         end: 1_700_000_000.0,
-        distinct: false,
     },
     InvertedWindow {
         case: "the same sub-second instant twice",
         start: 1_700_000_000.25,
         end: 1_700_000_000.25,
-        distinct: false,
     },
 ];
-
-/// The two instants a refusal names, read back out of its message, which also
-/// asserts the sentence's fixed text.
-fn reported_bounds(case: &str, message: &str) -> (f64, f64) {
-    let rest = message.strip_prefix(MESSAGE_PREFIX).unwrap_or_else(|| {
-        panic!("case {case}: expected the message to open with {MESSAGE_PREFIX:?}, got {message:?}")
-    });
-    let (start, rest) = rest.split_once(MESSAGE_INFIX).unwrap_or_else(|| {
-        panic!("case {case}: expected the message to carry {MESSAGE_INFIX:?}, got {message:?}")
-    });
-    let end = rest.strip_suffix(MESSAGE_SUFFIX).unwrap_or_else(|| {
-        panic!("case {case}: expected the message to close with {MESSAGE_SUFFIX:?}, got {message:?}")
-    });
-    let parse = |member: &str, reported: &str| {
-        reported.parse::<f64>().unwrap_or_else(|error| {
-            panic!(
-                "case {case}: expected {member} to be reported as seconds since the epoch, got \
-                 {reported:?} ({error})"
-            )
-        })
-    };
-    (parse("startTime", start), parse("endTime", end))
-}
 
 // ---------------------------------------------------------------------------
 // The refusal, wherever this service takes a window
@@ -356,8 +318,9 @@ fn reported_bounds(case: &str, message: &str) -> (f64, f64) {
 
 /// RULE: a window whose end does not follow its start is refused with the
 /// modelled 400 `InvalidInputException` by every operation that takes such a
-/// pair, worded the way that operation words it — naming each bound as the instant
-/// that member carried, or stating the finding count and the fixed sentence.
+/// pair, worded the way that operation words it — the service's own single
+/// sentence, or the finding count and the fixed sentence per finding — and
+/// neither wording repeats a bound the request carried.
 #[tokio::test]
 async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
     let emulator = Emulator::new();
@@ -381,6 +344,17 @@ async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
                 panic!("case {case}: expected a message saying what was wrong, got {refused:?}")
             });
 
+            // Neither wording reports a bound, so neither carries the whole
+            // seconds of one: a message naming them is one this service invented.
+            for bound in [window.start, window.end] {
+                let seconds = format!("{}", bound.trunc() as i64);
+                assert!(
+                    !message.contains(&seconds),
+                    "case {case}: the refusal states the rule, not the request, so it must not \
+                     name the bound {bound}, got {message:?}"
+                );
+            }
+
             if *wording == Wording::Aggregated {
                 assert_eq!(
                     message, AGGREGATED_WINDOW_MESSAGE,
@@ -389,34 +363,16 @@ async fn an_inverted_window_is_refused_by_every_operation_that_takes_one() {
                 continue;
             }
 
-            let (reported_start, reported_end) = reported_bounds(&case, message);
-
-            assert!(
-                (reported_start - window.start).abs() <= BOUND_TOLERANCE_SECONDS,
-                "case {case}: expected the reported startTime to be the instant the request \
-                 named, {}, got {reported_start:?}",
-                window.start
+            assert_eq!(
+                message, INVERTED_WINDOW_MESSAGE,
+                "case {case}: expected the service's own sentence, got {message:?}"
             );
-            assert!(
-                (reported_end - window.end).abs() <= BOUND_TOLERANCE_SECONDS,
-                "case {case}: expected the reported endTime to be the instant the request \
-                 named, {}, got {reported_end:?}",
-                window.end
+            assert_eq!(
+                refused["code"].as_str(),
+                Some(INVALID_INPUT_CODE),
+                "case {case}: expected the discriminator {INVALID_INPUT_CODE} a client branches \
+                 on, got {refused:?}"
             );
-            if window.distinct {
-                assert!(
-                    reported_start > reported_end,
-                    "case {case}: the message must state the inversion, so the reported \
-                     startTime must be later than the reported endTime, got \
-                     {reported_start:?} and {reported_end:?}"
-                );
-            } else {
-                assert!(
-                    (reported_start - reported_end).abs() <= f64::EPSILON,
-                    "case {case}: the request named one instant twice, so both reported bounds \
-                     must be it, got {reported_start:?} and {reported_end:?}"
-                );
-            }
         }
     }
 }

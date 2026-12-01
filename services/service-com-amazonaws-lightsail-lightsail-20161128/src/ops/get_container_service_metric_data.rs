@@ -237,13 +237,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The start time of the time period" / "The end time of the time
         // period": a period whose end does not follow its start is no period at
         // all, so no window of it could be reported. The refusal is
-        // [`crate::state::inverted_window_refusal`], which names both bounds as
-        // the instants they are — this service answers that pair the same way
-        // wherever it takes one.
+        // [`crate::state::inverted_window_refusal`], the one sentence this
+        // service answers that pair with wherever it reports one finding at a
+        // time, and the discriminator it carries is the exception's own name.
         if let Some(message) =
             crate::state::inverted_window_refusal(input.start_time, input.end_time)
         {
-            return Err(invalid(message));
+            return Err(invalid_rule(message));
         }
 
         // `statistics` is "The statistic for the metric": a request that names
@@ -343,6 +343,17 @@ fn epoch_millis(
 /// that is wrong and the rule it broke.
 fn invalid(message: String) -> GetContainerServiceMetricDataError {
     GetContainerServiceMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a read whose window is no window: the modelled
+/// `InvalidInputException` carrying the discriminator the service is recorded
+/// reporting for that refusal, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> GetContainerServiceMetricDataError {
+    GetContainerServiceMetricDataErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_rule(message),
+    )
     .into()
 }
 

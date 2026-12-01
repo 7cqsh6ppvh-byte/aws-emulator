@@ -4091,60 +4091,32 @@ pub fn timestamp_key(value: ::aws_smithy_types::DateTime) -> (i64, u32) {
     (value.secs(), value.subsec_nanos())
 }
 
-/// Nanoseconds in one second, the divisor a `DateTime`'s sub-second part is held
-/// against.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-
-/// One modelled timestamp as the seconds since the epoch a refusal reports it
-/// by: the whole seconds, the sub-second part beside them, and the instant's own
-/// sign.
+/// The sentence this service refuses a `startTime`/`endTime` pair whose end does
+/// not follow its start with, wherever it reports its findings one at a time.
 ///
-/// The whole seconds alone are NOT the instant — every instant inside one second
-/// shares them, and the seconds component of a pre-epoch instant is the second
-/// BELOW it — so a message built from them alone states two equal numbers for a
-/// pair that differs. The fraction is rendered exactly, from the nanoseconds
-/// rather than through a float, and trailing zeros are dropped so a whole second
-/// still reads as one number.
-fn epoch_seconds_display(value: ::aws_smithy_types::DateTime) -> String {
-    let (secs, subsec_nanos) = timestamp_key(value);
-    if subsec_nanos == 0 {
-        return secs.to_string();
-    }
-    // `secs` is the second at or below the instant and `subsec_nanos` the part
-    // above that second, so a NEGATIVE instant's magnitude is one second less
-    // its fraction: -0.5 is seconds -1 plus 500000000 nanoseconds.
-    let (sign, whole, nanos) = if secs < 0 {
-        (
-            "-",
-            secs.unsigned_abs().saturating_sub(1),
-            NANOS_PER_SECOND - u64::from(subsec_nanos),
-        )
-    } else {
-        ("", secs.unsigned_abs(), u64::from(subsec_nanos))
-    };
-    let fraction = format!("{nanos:09}");
-    format!("{sign}{whole}.{}", fraction.trim_end_matches('0'))
-}
+/// The WHOLE sentence is fixed text: it names neither bound, so nothing in it is
+/// taken from the request — two bounds inverted by a day and two inverted by a
+/// millisecond earn the same words, because what is wrong with the pair is the
+/// same. It names the two members by their modelled names, which is all a caller
+/// needs to repair the request.
+pub const INVERTED_WINDOW_MESSAGE: &str =
+    "Invalid startTime and endTime, startTime must be smaller than endTime.";
 
 /// The refusal a time window whose end does not follow its start earns, and
-/// `None` while the pair is a window — the one sentence this service answers
-/// that pair with wherever it takes one.
+/// `None` while the pair is a window — the one sentence
+/// ([`INVERTED_WINDOW_MESSAGE`]) this service answers that pair with wherever it
+/// reports one finding at a time.
 ///
-/// Both bounds are named as the INSTANTS they are, sub-second part and sign
-/// included, so a window inverted inside one second — or one lying before the
-/// epoch — is reported as what it is rather than as two equal whole seconds.
+/// Whether the pair IS a window is read off both instants, sub-second part and
+/// sign included ([`timestamp_key`]), so a window inverted inside one second, or
+/// one lying before the epoch, is refused like any other. The readers that
+/// AGGREGATE their findings state this same rule as one sentence of their counted
+/// envelope instead (see [`metric_request`]).
 pub fn inverted_window_refusal(
     start: ::aws_smithy_types::DateTime,
     end: ::aws_smithy_types::DateTime,
 ) -> Option<String> {
-    (timestamp_key(start) >= timestamp_key(end)).then(|| {
-        format!(
-            "startTime must be earlier than endTime, got startTime {} and endTime {} \
-             (seconds since the epoch)",
-            epoch_seconds_display(start),
-            epoch_seconds_display(end)
-        )
-    })
+    (timestamp_key(start) >= timestamp_key(end)).then(|| INVERTED_WINDOW_MESSAGE.to_string())
 }
 
 /// A seed drawn once per process, so ids minted by two emulator processes from
@@ -4586,6 +4558,10 @@ pub use metric_series::*;
 /// request names is resolved.
 mod metric_request;
 pub use metric_request::*;
+
+/// The units a metric read may ask a resource type's metrics for.
+mod metric_unit;
+pub use metric_unit::*;
 
 /// Load balancers, their registrations and their attached certificates.
 mod load_balancers;

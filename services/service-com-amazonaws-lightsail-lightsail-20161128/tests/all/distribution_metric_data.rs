@@ -18,9 +18,10 @@
 //! read, which all lie outside the instants the distribution has been publishing
 //! in (the series over a window it HAS published in is
 //! `resource_metric_series.rs`) — the call writes
-//! nothing a later caller can see, a metric asked for in a unit it is not
-//! published in, a window whose end does not follow its start, or a request
-//! naming no statistic is refused with the modelled 400 `InvalidInputException`,
+//! nothing a later caller can see, a metric asked for in a unit no distribution
+//! metric is published in, a window whose end does not follow its start, or a
+//! request naming no statistic is refused with the modelled 400
+//! `InvalidInputException`,
 //! a name no distribution record answers to is SERVED the empty series published
 //! under it and names no metric,
 //! and a request made in any other Region is refused with the
@@ -423,10 +424,27 @@ async fn reading_metrics_changes_nothing_a_later_caller_sees() {
 // Refusals the handler owns
 // ---------------------------------------------------------------------------
 
-/// RULE: a request the model admits but that cannot describe a series — a metric
-/// asked for in a unit it is not published in, a window whose end does not follow
-/// its start, or a request naming no statistic — is refused with the modelled 400
-/// `InvalidInputException`, whose message names the member that is wrong.
+/// Units a distribution metric read may NOT ask for: units of other dimensions
+/// entirely, none of them a unit any row of [`PUBLISHED_UNITS`] publishes in.
+///
+/// They differ along the dimension they measure (a size, a duration, a rate and a
+/// plain tally), so the rule is exercised over more than one near miss.
+const UNPUBLISHED_UNITS: &[&str] = &["Bytes", "Seconds", "Count/Second", "Count"];
+
+/// The sentence a unit no distribution metric is published in earns, which names
+/// the whole set a read may choose from.
+///
+/// SOURCE: the recorded refusal of a `GetDistributionMetricData` naming a unit
+/// outside that set. The bracketed list is the units [`PUBLISHED_UNITS`] holds,
+/// in the order the modelled `MetricUnit` enum declares them
+/// (`smithy_query(query="shape",shape="MetricUnit")`, where `Percent` precedes
+/// `None`).
+const INVALID_UNIT_MESSAGE: &str = "Invalid unit. Unit must be one of [Percent, None].";
+
+/// RULE: a request the model admits but that cannot describe a series — a unit no
+/// distribution metric is published in, a window whose end does not follow its
+/// start, or a request naming no statistic — is refused with the modelled 400
+/// `InvalidInputException`, whose message states the rule that was broken.
 #[tokio::test]
 async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
     let emulator = Emulator::new();
@@ -435,33 +453,26 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
     distribution(&emulator, name).await;
     let before = wait_until_deployed(&emulator, name).await;
 
-    // Each row is the case, the request, and the input member whose rule it
-    // broke — which the refusal's message has to name, so a row is pinned to its
-    // own rule rather than to any 400.
-    let mut rows: Vec<(String, Value, &str)> = Vec::new();
+    // Each row is the case, the request, and the sentence the refusal has to
+    // carry — so a row is pinned to its own rule rather than to any 400. A rule
+    // whose AWS wording no recording states is pinned to the member it names.
+    let mut rows: Vec<(String, Value, Expected)> = Vec::new();
 
-    // Every metric, asked for in a unit it is NOT published in: the unit the
-    // OTHER distribution metrics are published in, plus one of another dimension
-    // entirely.
-    for (metric_name, unit) in PUBLISHED_UNITS {
-        let wrong_units: [&str; 2] = if *unit == "None" {
-            ["Percent", "Bytes"]
-        } else {
-            ["None", "Count/Second"]
-        };
-        for wrong in wrong_units {
+    // Every metric, asked for in a unit NO distribution metric is published in.
+    for (metric_name, _) in PUBLISHED_UNITS {
+        for unpublished in UNPUBLISHED_UNITS {
             rows.push((
-                format!("{metric_name} asked for in {wrong}"),
+                format!("{metric_name} asked for in {unpublished}"),
                 request(
                     name,
                     metric_name,
-                    wrong,
+                    unpublished,
                     300,
                     WINDOW_START,
                     WINDOW_START + 3_600,
                     &["Sum"],
                 ),
-                "unit",
+                Expected::Sentence(INVALID_UNIT_MESSAGE),
             ));
         }
     }
@@ -477,7 +488,7 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             WINDOW_START,
             &["Sum"],
         ),
-        "startTime",
+        Expected::Sentence(crate::inverted_time_window::INVERTED_WINDOW_MESSAGE),
     ));
     rows.push((
         "a window that ends before it starts".to_string(),
@@ -490,7 +501,7 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             WINDOW_START,
             &["Average"],
         ),
-        "startTime",
+        Expected::Sentence(crate::inverted_time_window::INVERTED_WINDOW_MESSAGE),
     ));
     // A window inverted within one second: the ordering is of INSTANTS, not of
     // whole seconds, so a sub-second inversion is refused like any other.
@@ -505,7 +516,7 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             "endTime": WINDOW_START as f64 + 0.25,
             "statistics": ["Sum"],
         }),
-        "startTime",
+        Expected::Sentence(crate::inverted_time_window::INVERTED_WINDOW_MESSAGE),
     ));
     rows.push((
         "a request naming no statistic".to_string(),
@@ -518,10 +529,10 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             WINDOW_START + 3_600,
             &[],
         ),
-        "statistics",
+        Expected::Member("statistics"),
     ));
 
-    for (case, body, member) in &rows {
+    for (case, body, expected) in &rows {
         let (status, answered) = emulator
             .call("GetDistributionMetricData", body.clone())
             .await;
@@ -534,12 +545,28 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
             "InvalidInputException",
             "case {case}: expected the wire error InvalidInputException, got {answered:?}"
         );
-        assert!(
-            answered["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(member)),
-            "case {case}: expected a message naming the member {member}, got {answered:?}"
-        );
+        match expected {
+            Expected::Sentence(sentence) => {
+                assert_eq!(
+                    answered["message"].as_str(),
+                    Some(*sentence),
+                    "case {case}: expected the service's own sentence {sentence:?}, got \
+                     {answered:?}"
+                );
+                assert_eq!(
+                    answered["code"].as_str(),
+                    Some("InvalidInputException"),
+                    "case {case}: expected the discriminator a client branches on, got \
+                     {answered:?}"
+                );
+            }
+            Expected::Member(member) => assert!(
+                answered["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(member)),
+                "case {case}: expected a message naming the member {member}, got {answered:?}"
+            ),
+        }
     }
 
     // A refused read is still a read: it changed nothing.
@@ -548,6 +575,15 @@ async fn a_request_that_describes_no_series_is_refused_as_invalid_input() {
         before, after,
         "case the distribution record after every refusal: expected {before:?}, got {after:?}"
     );
+}
+
+/// What a refusal's message has to be.
+enum Expected {
+    /// The whole sentence, fixed text the service answers that rule with.
+    Sentence(&'static str),
+    /// The input member the message has to name, for a rule whose AWS wording no
+    /// recording of this corpus states.
+    Member(&'static str),
 }
 
 /// RULE: reading a distribution metric reports the series published under the

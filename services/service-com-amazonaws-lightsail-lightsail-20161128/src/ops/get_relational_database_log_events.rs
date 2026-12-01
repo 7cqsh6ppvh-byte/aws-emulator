@@ -197,11 +197,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // end of the time interval from which to get log events": both members
         // are optional, so an absent bound leaves that side of the interval
         // open — but an interval whose end does not follow its start is no
-        // interval at all, and this service refuses that pair the same way
-        // wherever it takes one (see `GetContainerLog`).
+        // interval at all, and this service refuses that pair with one sentence
+        // wherever it reports one finding at a time
+        // (`crate::state::inverted_window_refusal`), carrying the exception's own
+        // name in `code`.
         if let (Some(start), Some(end)) = (input.start_time, input.end_time) {
             if let Some(message) = crate::state::inverted_window_refusal(start, end) {
-                return Err(invalid(message));
+                return Err(invalid_rule(message));
             }
         }
 
@@ -344,6 +346,17 @@ fn invalid_page_token(token: &str) -> GetRelationalDatabaseLogEventsError {
 /// that is wrong and the rule it broke.
 fn invalid(message: String) -> GetRelationalDatabaseLogEventsError {
     GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a read whose interval is no interval: the modelled
+/// `InvalidInputException` carrying the discriminator the service is recorded
+/// reporting for that refusal, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> GetRelationalDatabaseLogEventsError {
+    GetRelationalDatabaseLogEventsErrorModeled::InvalidInputException(
+        crate::scaffolded::invalid_input_rule(message),
+    )
     .into()
 }
 

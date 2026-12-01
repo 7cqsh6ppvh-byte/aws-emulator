@@ -299,28 +299,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entries of `statistics`) are modelled constraints, so the centralized
         // walk refused anything outside them before this body ran. What is left is
         // what the model cannot express: the window has to be a window, the unit
-        // has to be the one the metric is published in, and the request has to ask
-        // for at least one statistic.
+        // has to be one a bucket metric is published in, and the request has to
+        // ask for at least one statistic the metric is published with.
 
         // "The timestamp indicating the earliest data to be returned" / "the
         // latest data to be returned": a window whose end does not follow its
         // start spans no instant, so no data of it could be returned. The refusal
-        // is [`crate::state::inverted_window_refusal`], which names both bounds
-        // as the instants they are — this service answers that pair the same way
-        // wherever it takes one.
+        // is [`crate::state::inverted_window_refusal`], the one sentence this
+        // service answers that pair with wherever it reports one finding at a
+        // time, and the discriminator it carries is the exception's own name.
         if let Some(message) =
             crate::state::inverted_window_refusal(input.start_time, input.end_time)
         {
-            return Err(invalid(message));
+            return Err(invalid_rule(message));
         }
 
         // `unit` is "The unit for the metric data request. Valid units depend on
         // the metric data being requested. For the valid units with each available
-        // metric, see the metricName parameter" — and each bucket metric's own
-        // entry states the ONE unit it is published in ([`BUCKET_METRIC_UNITS`]).
-        // A request asking for a metric in a unit it is not published in names no
-        // series, so it is refused as the invalid input it is rather than answered
-        // as if the series existed.
+        // metric, see the metricName parameter" — so the units a bucket metric
+        // read may ask for are the ones a bucket's metrics are PUBLISHED in
+        // ([`BUCKET_METRIC_UNITS`]), and a unit outside that set names no series
+        // any of them could be answered in. The refusal states the whole set
+        // (`crate::state::invalid_unit_refusal`), so the caller can repair the
+        // request from it.
+        if let Some(message) = crate::state::invalid_unit_refusal(&input.unit, BUCKET_METRIC_UNITS)
+        {
+            return Err(invalid_rule(message));
+        }
+
+        // Each bucket metric's own entry states the ONE unit it is published in,
+        // which is the unit its datapoints carry.
         let Some(published_unit) = bucket_metric_unit(&input.metric_name) else {
             // Unreachable while the catalog covers the modelled
             // `BucketMetricName` enum, which the boundary walk restricts
@@ -332,13 +340,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.metric_name
             )));
         };
-        if input.unit != published_unit {
-            return Err(invalid(format!(
-                "unit '{}' is not a valid unit for the bucket metric {}: its published unit \
-                 is {published_unit}",
-                input.unit, input.metric_name
-            )));
-        }
 
         // `statistics` is "The statistic for the metric": a request that names none
         // asks for no statistic of the metric, so there is nothing it could be
@@ -358,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) =
             unpublished_statistics_refusal(&input.statistics, BUCKET_METRIC_STATISTICS)
         {
-            return Err(unpublished_statistics(message));
+            return Err(invalid_rule(message));
         }
 
         // Metrics are reported for a bucket this account HOLDS in the region the
@@ -432,8 +433,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its own window shares an instant with it.
         let within_request =
             window_start_ms < requested_end_ms && window_end_ms > requested_start_ms;
+        // A read names the unit the data it asks for was measured in, so the
+        // observation answers a read naming the unit the metric is PUBLISHED in
+        // and no other: nothing measured this bucket in another of the units a
+        // bucket read may name, so such a read is served the empty series it
+        // describes rather than this measurement relabelled.
+        let in_published_unit = input.unit == published_unit;
 
-        let metric_data = if within_request {
+        let metric_data = if within_request && in_published_unit {
             // Each `MetricStatistic` the request named selects one member OF the
             // datapoint, so only those are filled: a statistic nobody asked for is
             // left out rather than reported. Over a window holding a SINGLE
@@ -502,11 +509,11 @@ fn invalid(message: String) -> GetBucketMetricDataError {
     .into()
 }
 
-/// The refusal of a read asking for a statistic the metric is not published with:
-/// the modelled `InvalidInputException` carrying the discriminator the service is
-/// recorded reporting for it, the exception's own name
-/// (`crate::scaffolded::invalid_input_rule`).
-fn unpublished_statistics(message: String) -> GetBucketMetricDataError {
+/// The refusal of a read whose window, `unit` or `statistics` breaks one of this
+/// operation's own rules: the modelled `InvalidInputException` carrying the
+/// discriminator the service is recorded reporting for those refusals, the
+/// exception's own name (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> GetBucketMetricDataError {
     GetBucketMetricDataErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
         message,
     ))

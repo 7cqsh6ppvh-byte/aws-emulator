@@ -206,13 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled `TimePeriod` is "start date is inclusive, but the end date is
         // exclusive", so a window whose end does not follow its start holds no
         // instant at all and there is nothing to estimate over it. The refusal is
-        // [`crate::state::inverted_window_refusal`], which names both bounds as
-        // the instants they are — this service answers that pair the same way
-        // wherever it takes one.
+        // [`crate::state::inverted_window_refusal`], the one sentence this
+        // service answers that pair with wherever it reports one finding at a
+        // time, and the discriminator it carries is the exception's own name.
         if let Some(message) =
             crate::state::inverted_window_refusal(input.start_time, input.end_time)
         {
-            return Err(invalid(message));
+            return Err(invalid_rule(message));
         }
 
         let start_ms = epoch_millis(input.start_time, "startTime")?;
@@ -779,6 +779,17 @@ fn epoch_millis(
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> GetCostEstimateError {
     GetCostEstimateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a request whose window is no window: the modelled
+/// `InvalidInputException` carrying the discriminator the service is recorded
+/// reporting for that refusal, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> GetCostEstimateError {
+    GetCostEstimateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        message,
+    ))
     .into()
 }
 

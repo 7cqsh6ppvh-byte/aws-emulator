@@ -921,8 +921,6 @@ struct RefusedWindow {
     case: &'static str,
     start: f64,
     end: f64,
-    start_text: &'static str,
-    end_text: &'static str,
 }
 
 /// The windows an estimate cannot be made over: inverted by whole seconds, by a
@@ -933,69 +931,52 @@ const REFUSED_WINDOWS: &[RefusedWindow] = &[
         case: "inverted by whole seconds",
         start: 1_700_000_000.0,
         end: 1_699_999_000.0,
-        start_text: "1700000000",
-        end_text: "1699999000",
     },
     RefusedWindow {
         case: "inverted inside one second",
         start: 1_700_000_000.75,
         end: 1_700_000_000.25,
-        start_text: "1700000000.75",
-        end_text: "1700000000.25",
     },
     RefusedWindow {
         case: "inverted by an eighth of a second, ending on a whole one",
         start: 1_700_000_000.125,
         end: 1_700_000_000.0,
-        start_text: "1700000000.125",
-        end_text: "1700000000",
     },
     RefusedWindow {
         case: "inverted across the epoch",
         start: 0.5,
         end: -0.5,
-        start_text: "0.5",
-        end_text: "-0.5",
     },
     RefusedWindow {
         case: "inverted before the epoch, inside one second",
         start: -0.25,
         end: -0.75,
-        start_text: "-0.25",
-        end_text: "-0.75",
     },
     RefusedWindow {
         case: "inverted before the epoch, by whole seconds",
         start: -100.0,
         end: -200.0,
-        start_text: "-100",
-        end_text: "-200",
     },
     RefusedWindow {
         case: "the same whole second twice",
         start: 1_700_000_000.0,
         end: 1_700_000_000.0,
-        start_text: "1700000000",
-        end_text: "1700000000",
     },
     RefusedWindow {
         case: "the same sub-second instant twice",
         start: 1_700_000_000.5,
         end: 1_700_000_000.5,
-        start_text: "1700000000.5",
-        end_text: "1700000000.5",
     },
 ];
 
 /// RULE: a window whose `endTime` does not follow its `startTime` is refused
-/// with the one sentence this service answers that pair with wherever it takes
-/// one, naming each bound as the INSTANT that member carried — sub-second part
-/// and sign included — so a window inverted inside one second, or one lying
-/// before the epoch, states the reason for its own refusal rather than two equal
-/// whole seconds. The `inverted_time_window` suite pins the same sentence across
-/// every operation that takes such a pair.
+/// with the one fixed sentence this service answers that pair with wherever it
+/// reports one finding at a time — which names neither bound, so a window
+/// inverted by a day, one inverted inside a single second and one lying before
+/// the epoch all earn the same words. The `inverted_time_window` suite pins the
+/// same sentence across every operation that takes such a pair.
 #[tokio::test(flavor = "current_thread")]
-async fn an_inverted_window_refusal_names_each_bound_as_the_instant_it_carried() {
+async fn an_inverted_window_is_refused_with_the_services_own_sentence() {
     let emulator = Emulator::new();
     emulator
         .ok(
@@ -1025,14 +1006,11 @@ async fn an_inverted_window_refusal_names_each_bound_as_the_instant_it_carried()
             "InvalidInputException",
             "case a window {case}: expected the wire error InvalidInputException, got {refused:?}"
         );
-        let want = crate::inverted_time_window::inverted_window_message(
-            window.start_text,
-            window.end_text,
-        );
+        let want = crate::inverted_time_window::INVERTED_WINDOW_MESSAGE;
         assert_eq!(
             refused["message"].as_str(),
-            Some(want.as_str()),
-            "case a window {case}: expected the refusal to name both instants, {want:?}, \
+            Some(want),
+            "case a window {case}: expected the service's own sentence, {want:?}, \
              got {refused:?}"
         );
     }

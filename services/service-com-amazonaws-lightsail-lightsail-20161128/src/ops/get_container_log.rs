@@ -210,11 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of the time interval for which to get log data": both members are
         // optional, so an absent bound leaves that side of the interval open —
         // but an interval whose end does not follow its start is no interval at
-        // all, and this service refuses that pair the same way wherever it takes
-        // one (see `GetInstanceMetricData`).
+        // all, and this service refuses that pair with one sentence wherever it
+        // reports one finding at a time (`crate::state::inverted_window_refusal`),
+        // carrying the exception's own name in `code`.
         if let (Some(start), Some(end)) = (input.start_time, input.end_time) {
             if let Some(message) = crate::state::inverted_window_refusal(start, end) {
-                return Err(invalid(message));
+                return Err(invalid_rule(message));
             }
         }
 
@@ -310,6 +311,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// that is wrong and the rule it broke.
 fn invalid(message: String) -> GetContainerLogError {
     GetContainerLogErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a read whose interval is no interval: the modelled
+/// `InvalidInputException` carrying the discriminator the service is recorded
+/// reporting for that refusal, the exception's own name
+/// (`crate::scaffolded::invalid_input_rule`).
+fn invalid_rule(message: String) -> GetContainerLogError {
+    GetContainerLogErrorModeled::InvalidInputException(crate::scaffolded::invalid_input_rule(
+        message,
+    ))
     .into()
 }
 
